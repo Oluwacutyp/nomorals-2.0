@@ -84,6 +84,8 @@ from pathlib import Path
 from random import Random
 from typing import Any, Iterable
 
+from . import limits
+
 __all__ = ["LiteraryHouse", "Persona", "RoleProfile", "ROLES", "ROLE_ORDER"]
 
 
@@ -1913,7 +1915,12 @@ class LiteraryHouse:
                 numbered.append((name if seen[name] == 1
                                  else f"{name} #{seen[name]}", lens))
             cast = numbered
-        with ThreadPoolExecutor(max_workers=min(len(cast), 32)) as pool:
+        # one worker per reader by default; only an owner-set
+        # NM_BOOKS_PANEL_WORKERS cap bounds the parallelism
+        _workers = limits.panel_workers()
+        with ThreadPoolExecutor(max_workers=(
+                min(len(cast), _workers) if _workers > 0
+                else len(cast))) as pool:
             reactions = list(pool.map(
                 lambda prof: self._reader_reaction(prof, text, genre), cast))
         scores = [r["score"] for r in reactions]

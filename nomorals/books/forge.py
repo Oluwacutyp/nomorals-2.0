@@ -23,6 +23,7 @@ from ..core.logging_setup import get_logger
 from .failures import record_failure
 from .model import (STATUS_BUILT, STATUS_SENT, STATUS_WRITTEN, Book, BookError,
                     count_words, slugify)
+from . import limits
 from . import outline as outline_mod
 from . import write as write_mod
 
@@ -31,7 +32,19 @@ _log = get_logger(__name__)
 __all__ = ["BookForge", "md_to_xhtml", "epub_bytes", "epub_from_chapters",
            "html_book"]
 
-_NOTES_CAP = 16000
+#: Notes kept on a book: NM_BOOKS_NOTES_CHARS, unlimited (0) by
+#: default — truncation only when the owner sets a positive cap.
+def _notes_cap() -> int:
+    return limits.notes_chars()
+
+
+def _truncate_notes(notes: str) -> str:
+    text, truncated = limits.truncate_text(notes, _notes_cap())
+    if truncated:
+        _log.warning(
+            "book notes truncated to NM_BOOKS_NOTES_CHARS=%d chars "
+            "(unset it for unlimited notes)", _notes_cap())
+    return text
 
 #: words that signal the user pasted a raw request instead of a title
 _REQUEST_PREFIXES = (
@@ -272,17 +285,25 @@ def plan_book(topic: str, notes: str, context: Any,
         if not title or not isinstance(raw_chapters, list) or not raw_chapters:
             return None
         chapters = []
-        # the ceiling is the organic safety backstop (same scale as
-        # MAX_ORGANIC_CHAPTERS), not a shape decision: the prompt above
-        # tells the model the book decides its own chapter count.
-        for item in raw_chapters[:outline_mod.MAX_ORGANIC_CHAPTERS]:
+        # No ceiling by default: the model's own chapter count stands
+        # whole.  Only an owner-set NM_BOOKS_ORGANIC_CHAPTERS cap
+        # slices the plan, and then it is named in the log.
+        _cap = limits.organic_chapters()
+        if _cap > 0 and len(raw_chapters) > _cap:
+            _log.warning(
+                "planned outline truncated from %d to "
+                "NM_BOOKS_ORGANIC_CHAPTERS=%d chapters",
+                len(raw_chapters), _cap)
+        for item in limits.slice_cap(raw_chapters, _cap):
             if not isinstance(item, dict):
                 continue
             ct = str(item.get("title", "")).strip()
             beats = [str(b).strip() for b in (item.get("beats") or [])
                      if str(b).strip()]
             if ct:
-                chapters.append({"title": ct, "beats": beats[:8]})
+                chapters.append({"title": ct, "beats": list(
+                    limits.slice_cap(beats,
+                                     limits.beats_per_chapter()))})
         if len(chapters) < 3:
             return None
         low = title.lower()
@@ -315,11 +336,18 @@ def infer_chapter_count(topic: str, context: Any = None,
                 SamplingParams(temperature=0.2, max_tokens=8),
             task_kind="creative")
             n = int(re.search(r"\d+", getattr(response, "text", "") or "").group())
-            # the model's decision is the dynamic shape: accept anything
-            # sane (the backstop scale is the organic ceiling), never
-            # silently re-shrink it to a smaller range.
-            if response.ok and 3 <= n <= outline_mod.MAX_ORGANIC_CHAPTERS:
-                return n
+            # The model's decision is the dynamic shape: accept any
+            # count >= 3, however large.  An owner-set
+            # NM_BOOKS_ORGANIC_CHAPTERS cap clamps it (named in the
+            # log) instead of discarding the model's answer.
+            if response.ok and n >= 3:
+                clamped, was_clamped = limits.clamp_count(
+                    n, limits.organic_chapters())
+                if was_clamped:
+                    _log.warning(
+                        "inferred chapter count %d clamped to "
+                        "NM_BOOKS_ORGANIC_CHAPTERS=%d", n, clamped)
+                return clamped
         except Exception:  # noqa: BLE001 - heuristic fallback below
             pass
     # heuristic fallback
@@ -437,7 +465,7 @@ class BookForge:
         topic = (topic or "").strip()
         if not topic:
             raise BookError("a book needs a topic")
-        book_notes = notes.strip()[:_NOTES_CAP] if notes.strip() else ""
+        book_notes = _truncate_notes(notes.strip()) if notes.strip() else ""
         if not book_notes and research:
             book_notes = self.research_topic(topic)
         explicit = int(chapters) if chapters else 0
@@ -498,11 +526,19 @@ class BookForge:
             _log.info("book created: %s (%d chapters planned)", slug,
                       len(book.chapters))
         else:
-            # explicit owner count is the owner's decision: honored up to the
-            # organic safety backstop, never silently shrunk to a range.
+            # Explicit owner count is the owner's decision: honoured
+            # whole, however large.  Only an owner-set
+            # NM_BOOKS_ORGANIC_CHAPTERS cap clamps it, and the clamp
+            # is logged by name rather than applied silently.
+            _count, _clamped = limits.clamp_count(
+                explicit, limits.organic_chapters())
+            if _clamped:
+                _log.warning(
+                    "explicit chapter count %d clamped to "
+                    "NM_BOOKS_ORGANIC_CHAPTERS=%d for %s",
+                    explicit, _count, slug)
             outline_mod.make_outline(
-                book, n_chapters=max(3, min(explicit,
-                                            outline_mod.MAX_ORGANIC_CHAPTERS)),
+                book, n_chapters=max(3, _count),
                 context=self.context)
             _log.info("book created: %s (%d chapters planned)", slug,
                       len(book.chapters))
@@ -534,7 +570,7 @@ class BookForge:
                 text = text[400:2900]
             if text.strip():
                 parts.append(f"From {page.get('domain', page.get('url', ''))}:\n{text[:2500]}")
-        return ("\n\n".join(parts))[:_NOTES_CAP]
+        return _truncate_notes("\n\n".join(parts))
 
     # ── stage 2: write ─────────────────────────────────────────────────────
     def plan(self, slug: str) -> Book:
@@ -624,23 +660,33 @@ class BookForge:
         """Write every unwritten chapter (or up to ``limit`` of them).
 
         Organic books keep growing via continuation assessments until the
-        topic is covered — the loop ends on ``book.complete``, with a
-        hard iteration backstop so a pathological assessment can never
-        spin forever.
+        topic is covered — the loop ends on ``book.complete``.  There
+        is no iteration ceiling by default: progress itself is the
+        guard (a pass that writes nothing and adds nothing ends the
+        loop), and an owner-set NM_BOOKS_ORGANIC_CHAPTERS cap bounds
+        it through assess_continuation.  A pathological assessment
+        therefore cannot spin forever, and a legitimate long book is
+        never cut off by a baked-in number.
         """
         book = self.load(slug)
         written = 0
-        guard = 0
         while not book.complete and (limit == 0 or written < limit):
-            guard += 1
-            if guard > outline_mod.MAX_ORGANIC_CHAPTERS + 10:
-                book.concluded = True
-                self.save(book)
-                break
+            _before = (book.chapters_written, len(book.chapters),
+                       book.concluded)
             r = self.write_next(slug)
             if r.get("done"):
                 break
             written += 1
+            book = self.load(slug)
+            if (book.chapters_written, len(book.chapters),
+                    book.concluded) == _before:
+                # no progress and not done: stop honestly instead of
+                # spinning (or concluding a book nobody capped)
+                _log.warning(
+                    "write_all %s: no progress in a pass — stopping "
+                    "with %d/%d chapters written", slug,
+                    book.chapters_written, len(book.chapters))
+                break
         book = self.load(slug)
         return {
             "slug": slug,

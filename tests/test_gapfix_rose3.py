@@ -497,7 +497,7 @@ def test_registration():
         assert kind in LIST_ONELINERS, kind
         assert any(kind in kinds for _, kinds in _HELP_GROUPS), kind
         assert any(kind in kinds for _, kinds in LIST_GROUPS), kind
-    assert len(PUBLIC_COMMANDS) == 306
+    assert len(PUBLIC_COMMANDS) == 321
     assert len(CONTROL_COMMANDS) == 713
     # 303/711 were already stale on pristine 7b4649f (measured
     # 305/712 there); 306/713 = those + /fedsync, the one real

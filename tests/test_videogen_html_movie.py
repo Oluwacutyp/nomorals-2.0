@@ -522,4 +522,4 @@ def test_public_commands_include_movie():
     from nomorals.social.chat.control import PUBLIC_COMMANDS
 
     assert "movie" in PUBLIC_COMMANDS
-    assert len(PUBLIC_COMMANDS) == 303
+    assert len(PUBLIC_COMMANDS) == 321

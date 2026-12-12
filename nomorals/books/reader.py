@@ -30,6 +30,7 @@ new chapter — into reading.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -39,6 +40,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.profiles import get_profile_kind
+from . import limits
 from .failures import record_failure
 from .model import slugify
 from .sources import (ADAPTERS, Chapter, SourceAdapter, SourceError,
@@ -93,6 +95,13 @@ class FollowedStory:
     # observed at the last ingest.
     ingested_chapters: int = 0
     ingest_total: int = 0
+    #: local cover file fetched at follow time ("" = none fetched)
+    cover_path: str = ""
+    #: per-user reading positions, additive: {user: {chapter,
+    #: offset, last_read_at}}. The owner fields above stay the
+    #: owner's exactly as before; a named group reader's position
+    #: lives here and never moves the owner's.
+    progress_by_user: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -215,16 +224,37 @@ class StoryReader:
         return self.story_dir(slug) / "story.json"
 
     def _profile(self) -> dict[str, Any]:
-        # chapters fetched per sync, chapter-list walk cap, politeness
-        # pause, fetch timeout — profile-gated, never designed down.
+        # Chapters fetched per sync + chapter-list walk bound: NO
+        # baked-in caps (owner rule) — unlimited (0) by default, set
+        # via NM_BOOKS_READER_SYNC_CHAPTERS / NM_BOOKS_READER_LIST_LIMIT.
+        # The old profile table (termux 3/60, else 8/400) applies only
+        # when the owner opts in with NM_BOOKS_READER_PROFILE_CAPS=on;
+        # an explicit env cap always wins over the profile table.
+        # Politeness pause + fetch timeout stay profile-shaped.
         kind = get_profile_kind()
         lean = kind == "termux"
+        profile_caps = (os.environ.get("NM_BOOKS_READER_PROFILE_CAPS", "")
+                        .strip().lower() in ("on", "1", "true", "yes"))
+        sync_chapters = limits.reader_sync_chapters()
+        list_limit = limits.reader_list_limit()
+        if profile_caps:
+            if not sync_chapters:
+                sync_chapters = 3 if lean else 8
+            if not list_limit:
+                list_limit = 60 if lean else 400
         return {
-            "sync_chapters": 3 if lean else 8,
-            "list_limit": 60 if lean else 400,
+            "sync_chapters": sync_chapters,
+            "list_limit": list_limit,
             "pause_s": 1.2 if lean else 0.4,
             "timeout": 20.0 if lean else 30.0,
         }
+
+    @staticmethod
+    def _user_progress(story: FollowedStory,
+                       user: str) -> dict[str, Any]:
+        """One named user's position dict ({} when they never read)."""
+        entry = (story.progress_by_user or {}).get(str(user or ""))
+        return dict(entry) if isinstance(entry, dict) else {}
 
     # ── story registry ────────────────────────────────────────────────────
     def resolve_slug(self, name: str) -> str:
@@ -358,6 +388,7 @@ class StoryReader:
             story.total_chapters = meta.total_chapters or story.total_chapters
             story.status = meta.status or story.status
             story.licence = meta.licence or story.licence
+            story.cover_url = meta.cover_url or story.cover_url
             if meta.formats:
                 story.formats = list(meta.formats)
         else:
@@ -369,6 +400,21 @@ class StoryReader:
                 cover_url=meta.cover_url, followed_at=_now(),
                 licence=meta.licence, formats=list(meta.formats))
         self._save(story)
+        # Cover: fetch it where the metadata lands (the download_cover
+        # seam was dead — defined on every adapter, called nowhere).
+        # Best-effort: a failed cover never breaks the follow.
+        if meta.cover_url and not story.cover_path:
+            download_cover = getattr(adapter, "download_cover", None)
+            if callable(download_cover):
+                try:
+                    cover_path = download_cover(
+                        meta, self.story_dir(slug))
+                except Exception as exc:  # noqa: BLE001 - cover is garnish
+                    record_failure("reader.follow.cover", exc)
+                    cover_path = ""
+                if cover_path:
+                    story.cover_path = str(cover_path)
+                    self._save(story)
         _log.info("following story %s (%s)", slug, adapter.name)
         # The trigger (see the module docstring): every follow path —
         # chat command, brain tool, CLI — lands here, so the event is
@@ -430,6 +476,8 @@ class StoryReader:
                 "library_complete": bool(story.ingest_total) and
                     story.ingested_chapters >= story.ingest_total,
                 "last_read_at": story.last_read_at,
+                "cover_path": story.cover_path,
+                "progress_by_user": dict(story.progress_by_user or {}),
             })
         return out
 
@@ -507,17 +555,28 @@ class StoryReader:
             f"(source lists {len(links)} chapters)")
 
     def read(self, slug: str, chapter: int = 0, *,
-             track: bool = True) -> dict[str, Any]:
+             track: bool = True, user: str = "") -> dict[str, Any]:
         """Read a chapter (cached when available); updates progress.
 
         ``track=False`` fetches and caches exactly like a read but
-        leaves the owner's reading position alone — for non-reading
+        leaves every reading position alone — for non-reading
         consumers (bible digestion, continuation tails) that need a
-        chapter's text without moving where the owner stopped reading.
-        """
+        chapter's text without moving where anyone stopped reading.
+        ``user=''`` is the owner; a named user's position is tracked
+        separately (progress_by_user) and defaults their next read.
+        The returned text is the FULL chapter unless
+        NM_BOOKS_CHAPTER_PREVIEW_CHARS is set (then ``truncated``
+        names the cut honestly)."""
         story = self._load(slug)
         slug = story.slug
-        number = chapter or max(1, story.current_chapter or 1)
+        user = str(user or "")
+        if chapter:
+            number = chapter
+        elif user:
+            number = max(1, int(self._user_progress(story, user)
+                                .get("chapter", 0) or 0) or 1)
+        else:
+            number = max(1, story.current_chapter or 1)
         if number < 1:
             number = 1
         ch = self._cached_chapter(slug, number)
@@ -538,7 +597,12 @@ class StoryReader:
                 list((self.story_dir(slug) / "chapters").glob("*.md")))
             source_note = adapter.name
             fetched = True
-        if track:
+        if track and user:
+            story.progress_by_user = dict(story.progress_by_user or {})
+            story.progress_by_user[user] = {
+                "chapter": ch.number, "offset": 0,
+                "last_read_at": _now()}
+        elif track:
             story.current_chapter = ch.number
             story.current_offset = 0
             story.last_read_at = _now()
@@ -550,18 +614,54 @@ class StoryReader:
             "words": ch.words, "source": source_note,
             "licence": story.licence, "formats": list(story.formats),
             "prev": bool(ch.prev_url), "next": bool(ch.next_url),
-            "text": ch.text[:12000],
-            "truncated": len(ch.text) > 12000,
+            "user": user,
+            **dict(zip(("text", "truncated"), limits.truncate_text(
+                ch.text, limits.chapter_preview_chars()))),
+            "original_chars": len(ch.text),
         }
 
-    def next(self, slug: str) -> dict[str, Any]:
+    def next(self, slug: str, user: str = "") -> dict[str, Any]:
         story = self._load(slug)
-        return self.read(slug, chapter=(story.current_chapter or 0) + 1)
+        current = (int(self._user_progress(story, user)
+                       .get("chapter", 0) or 0) if user
+                   else story.current_chapter or 0)
+        return self.read(slug, chapter=current + 1, user=user)
 
-    def prev(self, slug: str) -> dict[str, Any]:
+    def prev(self, slug: str, user: str = "") -> dict[str, Any]:
         story = self._load(slug)
-        number = max(1, (story.current_chapter or 2) - 1)
-        return self.read(slug, chapter=number)
+        current = (int(self._user_progress(story, user)
+                       .get("chapter", 0) or 0) if user
+                   else story.current_chapter or 0)
+        number = max(1, (current or 2) - 1)
+        return self.read(slug, chapter=number, user=user)
+
+    def read_aloud(self, slug: str, chapter: int | None = None,
+                   user: str = "", *, tts: Any = None,
+                   out_path: str = "") -> dict[str, Any]:
+        """Synthesise a chapter aloud via mechanical/voice.
+
+        ``chapter=None`` reads where ``user`` ('' = owner) left off,
+        else chapter 1. Full chapter text (chunked by the
+        synthesizer when long; capped only by a set
+        NM_BOOKS_READ_ALOUD_CHARS, named in the result). Listening
+        does not move anyone's reading position. No TTS backend is
+        an honest ``{ok: False, reason: ...}``, never a raise."""
+        story = self._load(slug)
+        slug = story.slug
+        user = str(user or "")
+        if chapter is None:
+            if user:
+                chapter = int(self._user_progress(story, user)
+                              .get("chapter", 0) or 0) or 1
+            else:
+                chapter = story.current_chapter or 1
+        text = self.chapter_text(slug, int(chapter))
+        from .mechanical import synthesize_for_read_aloud
+        result = synthesize_for_read_aloud(text, tts=tts,
+                                           out_path=out_path)
+        result.setdefault("reason", result.get("error") or "")
+        return {**result, "slug": slug, "title": story.title,
+                "chapter": int(chapter), "user": user}
 
     def chapter_text(self, slug: str, number: int) -> str:
         """Full raw text of a chapter (fetching it first when needed).
@@ -700,7 +800,12 @@ class StoryReader:
                 "revision_ref": manifest.revision_ref}
 
     def sync(self, slug: str = "", *, chapters: int = 0) -> dict[str, Any]:
-        """Fetch the next few unread chapters for one/all followed stories."""
+        """Fetch unread chapters for one/all followed stories.
+
+        ``chapters=0`` means the profile bound
+        (NM_BOOKS_READER_SYNC_CHAPTERS), unlimited by default: sync
+        then walks to the story's known end (or until the source
+        stops serving chapters), never an invented few."""
         profile = self._profile()
         want = chapters or profile["sync_chapters"]
         targets = [self._load(slug)] if slug else [
@@ -711,7 +816,13 @@ class StoryReader:
             fetched: list[int] = []
             adapter = self._adapter(story.url)
             start = (story.current_chapter or 0) + 1
-            for n in range(start, start + want):
+            # Unlimited sync is bounded by the story itself: its
+            # known total when it has one, else the source refusing
+            # (or repeating) a chapter ends the walk honestly.
+            end = (start + want - 1 if want
+                   else story.total_chapters or 0)
+            n = start
+            while not end or n <= end:
                 try:
                     url = self._chapter_url(story, n)
                     ch = adapter.fetch_chapter(url)
@@ -720,8 +831,14 @@ class StoryReader:
                     break
                 if not ch.number:
                     ch.number = n
+                if ch.number in fetched:
+                    _log.warning("sync %s: source repeated ch%s — "
+                                 "stopping the unlimited walk",
+                                 story.slug, ch.number)
+                    break
                 self._store_chapter(story.slug, ch)
                 fetched.append(ch.number)
+                n += 1
                 time.sleep(profile["pause_s"])
             story.chapters_cached = len(
                 list((self.story_dir(story.slug) / "chapters").glob("*.md")))
@@ -886,29 +1003,45 @@ class StoryReader:
         return report
 
     # ── progress & bookmarks ──────────────────────────────────────────────
-    def get_progress(self, slug: str) -> dict[str, Any]:
+    def get_progress(self, slug: str, user: str = "") -> dict[str, Any]:
         story = self._load(slug)
+        user = str(user or "")
+        if user:
+            entry = self._user_progress(story, user)
+            return {"slug": story.slug, "title": story.title,
+                    "chapter": int(entry.get("chapter", 0) or 0),
+                    "offset": int(entry.get("offset", 0) or 0),
+                    "total_chapters": story.total_chapters,
+                    "last_read_at": entry.get("last_read_at", ""),
+                    "user": user}
         return {"slug": story.slug, "title": story.title,
                 "chapter": story.current_chapter,
                 "offset": story.current_offset,
                 "total_chapters": story.total_chapters,
-                "last_read_at": story.last_read_at}
+                "last_read_at": story.last_read_at, "user": ""}
 
     def set_progress(self, slug: str, chapter: int,
-                     offset: int = 0) -> dict[str, Any]:
+                     offset: int = 0, user: str = "") -> dict[str, Any]:
         story = self._load(slug)
         if chapter < 1:
             raise ReaderError("chapter must be >= 1")
-        story.current_chapter = chapter
-        story.current_offset = max(0, offset)
-        story.last_read_at = _now()
+        user = str(user or "")
+        if user:
+            story.progress_by_user = dict(story.progress_by_user or {})
+            story.progress_by_user[user] = {
+                "chapter": int(chapter), "offset": max(0, offset),
+                "last_read_at": _now()}
+        else:
+            story.current_chapter = chapter
+            story.current_offset = max(0, offset)
+            story.last_read_at = _now()
         self._save(story)
-        return self.get_progress(slug)
+        return self.get_progress(slug, user=user)
 
-    def resume(self, slug: str) -> dict[str, Any]:
+    def resume(self, slug: str, user: str = "") -> dict[str, Any]:
         story = self._load(slug)
-        progress = self.get_progress(slug)
-        progress["resume_chapter"] = max(1, story.current_chapter or 1)
+        progress = self.get_progress(slug, user=user)
+        progress["resume_chapter"] = max(1, progress["chapter"] or 1)
         return progress
 
     def _bookmarks_path(self, slug: str) -> Path:
@@ -931,7 +1064,8 @@ class StoryReader:
         marks = self._read_json_list(path)
         mark_id = max([m.get("id", 0) for m in marks] + [0]) + 1
         mark = {"id": mark_id, "chapter": chapter, "offset": offset,
-                "label": label or f"Chapter {chapter}", "at": _now()}
+                "label": limits.persist_truncate(
+                    label or f"Chapter {chapter}")[0], "at": _now()}
         marks.append(mark)
         path.write_text(json.dumps(marks, indent=2, ensure_ascii=False),
                         encoding="utf-8")
@@ -987,9 +1121,10 @@ def add_highlight(self: "StoryReader", slug: str, chapter: int,
     path = _highlights_path(self, slug)
     marks = self._read_json_list(path)
     hid = max([m.get("id", 0) for m in marks] + [0]) + 1
-    mark = {"id": hid, "chapter": chapter, "quote": quote[:2000],
-            "note": (note or "").strip()[:2000], "color": color,
-            "at": _now()}
+    mark = {"id": hid, "chapter": chapter,
+            "quote": limits.persist_truncate(quote)[0],
+            "note": limits.persist_truncate((note or "").strip())[0],
+            "color": color, "at": _now()}
     marks.append(mark)
     path.write_text(json.dumps(marks, indent=2, ensure_ascii=False),
                     encoding="utf-8")
@@ -1083,29 +1218,35 @@ def check_updates(self: "StoryReader",
             continue
         report.append({"slug": story.slug, "title": story.title, "ok": True,
                        "cached": len(cached), "live_total": live_total,
-                       "new_chapters": sorted(new)[:50],
+                       "new_chapters": sorted(new),
                        "new_count": len(new)})
     return {"updates": report}
 
 
 def catch_up(self: "StoryReader", slug: str,
-             limit: int = 10) -> dict[str, Any]:
-    """Read every unread cached chapter in order, advancing progress."""
+             limit: int = 0, user: str = "") -> dict[str, Any]:
+    """Read unread cached chapters in order, advancing progress.
+    ``limit=0`` (the default) reads ALL of them — no baked-in ten."""
     story = self._load(slug)
     slug = story.slug
+    user = str(user or "")
+    current = (int(self._user_progress(story, user).get("chapter", 0)
+                   or 0) if user else story.current_chapter or 0)
     cached = sorted(
         int(p.stem) for p in
         (self.story_dir(slug) / "chapters").glob("*.md")
         if p.stem.isdigit())
-    unread = [n for n in cached if n > (story.current_chapter or 0)][:limit]
+    unread = list(limits.slice_cap(
+        [n for n in cached if n > current], limit))
     read: list[dict[str, Any]] = []
     for n in unread:
-        r = self.read(slug, chapter=n)
+        r = self.read(slug, chapter=n, user=user)
         read.append({"chapter": r["chapter"], "title": r["chapter_title"],
                      "words": r["words"]})
+    after = self.get_progress(slug, user=user)["chapter"]
     return {"slug": slug, "title": story.title, "read": read,
-            "remaining": max(0, len(cached) - (story.current_chapter or 0)
-                             - len(read))}
+            "user": user,
+            "remaining": len([n for n in cached if n > after])}
 
 
 def reading_stats(self: "StoryReader",

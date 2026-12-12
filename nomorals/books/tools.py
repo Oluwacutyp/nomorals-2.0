@@ -59,7 +59,15 @@
     library_export    export bookmarks+notes (markdown/json/text)
     library_session   start/end a reading session
     library_series    series set/get/list
-    library_currently_reading → via library_stats per-book table
+    library_declassify  take a book off a class shelf
+    library_to_novel    hand a library book to the novel engine
+    library_cache_sync  export/import/list followed-story caches (zip)
+    book_read_aloud     read a library/story chapter aloud (TTS)
+    books_status        honest standalone status: caps, backends,
+                        verified vs unverified sources, modes, counts
+    book_review         L3 review of an authored book (forge.review)
+    story_export        export a followed story (pdf|epub|html)
+    serial_list / serial_status  serials on disk + one serial's state
 
     Reader (webnovel shelf):
     story_search / story_follow / story_unfollow / story_following
@@ -147,9 +155,6 @@ def _render_class_shelf(view: dict[str, Any]) -> str:
                      f"({'★' * int(book.get('rating') or 0) or '·'} "
                      f"{book.get('progress_percent', 0)}%)")
     return "\n".join(lines)
-
-__all__ = ["register"]
-
 
 #: Built-in demo premise when /novel demo gets no title.
 DEMO_PREMISE = ("A night-market cook in a cultivation city levels "
@@ -327,6 +332,27 @@ def _novel_cadence_set(context, slug: str, cadence: str,
             entry["schedule_error"] = f"{type(exc).__name__}: {exc}"
     return {**entry, "persisted": str(path),
             "scheduled": scheduled, "hook_needed": hook_needed}
+
+
+def _call_supported(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Call ``fn`` passing only the kwargs its signature accepts.
+
+    Surface tools code to interfaces landing in parallel
+    (``Library.to_novel(slug, ...)``, ``read_aloud(slug, chapter,
+    user='')``): optional kwargs the landed signature does not take
+    are dropped instead of crashing the tool, while a signature with
+    ``**kwargs`` receives everything.
+    """
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD
+           for p in params.values()):
+        return fn(*args, **kwargs)
+    return fn(*args, **{k: v for k, v in kwargs.items() if k in params})
 
 
 def register(registry: Any) -> None:
@@ -1525,10 +1551,24 @@ def register(registry: Any) -> None:
         parameters={
             "slug": "str — the book slug",
             "chapter": "int (optional) — chapter number (else outline)",
+            "limit": "int (optional, 0) — max chars of chapter text; "
+                     "0 = unlimited (the whole chapter)",
         },
     )
-    def library_read(slug: str, *, chapter: int = 0) -> dict[str, Any]:
-        return _library().read(slug, chapter=chapter)
+    def library_read(slug: str, *, chapter: int = 0,
+                     limit: int = 0) -> dict[str, Any]:
+        lib = _library()
+        result = _call_supported(lib.read, slug, chapter=chapter,
+                                 limit=int(limit or 0))
+        # An older Library.read slices text[:limit], so limit=0 would
+        # return an empty chapter; detect that honestly and re-read
+        # unbounded rather than serving "" as the chapter.
+        if (not limit and chapter and isinstance(result, dict)
+                and not result.get("text")
+                and int(result.get("words", 0) or 0) > 0):
+            result = _call_supported(lib.read, slug, chapter=chapter,
+                                     limit=2 ** 63 - 1)
+        return result
 
     @registry.register(
         "library_progress",
@@ -2604,20 +2644,270 @@ def register(registry: Any) -> None:
         parameters={
             "url": "str — novel URL",
             "limit": "int (optional, 0 = all)",
+            "keep_text": "bool (optional, false) — return the fetched "
+                         "chapter texts themselves; without it only "
+                         "counts come back (the texts are dropped, "
+                         "and the result says so)",
         },
     )
-    def story_download(url: str, limit: int = 0) -> dict[str, Any]:
+    def story_download(url: str, limit: int = 0,
+                       keep_text: bool = False) -> dict[str, Any]:
         from .sources import (adapter_for_url, book_registry_for_context,
                               normalize_url)
         adapter = adapter_for_url(
             url, source_registry=book_registry_for_context(context))
         dl = adapter.download_story(url, limit=limit)
-        return {"ok": True, "source": adapter.name,
-                "title": dl["meta"]["title"],
-                "total": dl["total"],
-                "fetched": len(dl["chapters"]),
-                "failed": dl["failed"],
-                "words": sum(len(t.split()) for t in dl["chapter_texts"])}
+        out = {"ok": True, "source": adapter.name,
+               "title": dl["meta"]["title"],
+               "total": dl["total"],
+               "fetched": len(dl["chapters"]),
+               "failed": dl["failed"],
+               "words": sum(len(t.split())
+                            for t in dl["chapter_texts"])}
+        if keep_text:
+            out["chapter_texts"] = list(dl["chapter_texts"])
+            out["chapters"] = dl["chapters"]
+        else:
+            out["note"] = ("chapter texts were fetched and dropped — "
+                           "pass keep_text=true to receive them, or "
+                           "story_follow to cache them in the library")
+        return out
+
+    # ── standalone surfaces: status, review, read-aloud, bridges ─────
+    @registry.register(
+        "books_status",
+        description=(
+            "Honest standalone status of the whole books system: every "
+            "cap with its live effective value (0 = unlimited; caps "
+            "only bite when their NM_BOOKS_* env var is set), ingest "
+            "formats with backend truth (docx dependency present?), "
+            "TTS backend readiness for read-aloud, verified vs "
+            "unverified story sources, the six novel modes, library "
+            "counts and registered job names. card_text is the "
+            "designed render with individually copyable commands — "
+            "the same report /book caps and nm book caps show."
+        ),
+        capability=Capability.FS_READ,
+    )
+    def books_status() -> dict[str, Any]:
+        from .standalone import books_status as _status
+        from .standalone import render_books_status
+
+        status = _status(context)
+        return {**status, "card_text": render_books_status(status)}
+
+    @registry.register(
+        "book_review",
+        description=(
+            "L3 review of an authored BookForge book without "
+            "rebuilding it: critique verdict, coherence findings "
+            "(contradictions counted), clean flag, bible state. The "
+            "brain parity of `nm book review`."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the book slug"},
+    )
+    def book_review(slug: str) -> dict[str, Any]:
+        review = getattr(forge(), "review", None)
+        if review is None:
+            raise ValueError(
+                "book review is unavailable — this build's BookForge "
+                "has no review() yet")
+        return review(slug)
+
+    @registry.register(
+        "library_declassify",
+        description=(
+            "Take a library book off a class shelf (the shelf itself "
+            "stays). The inverse of museum_library classify."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the book slug",
+            "class_name": "str — the class shelf to remove it from",
+        },
+    )
+    def library_declassify(slug: str,
+                           class_name: str) -> dict[str, Any]:
+        return _library().declassify(slug, class_name)
+
+    @registry.register(
+        "book_read_aloud",
+        description=(
+            "Read a chapter aloud: synthesize audio for a library "
+            "book chapter or a followed-story chapter (source=auto "
+            "picks library when the slug is shelved there, else the "
+            "story reader). Returns the audio path/backend the "
+            "read-aloud engine reports — or its honest refusal when "
+            "no TTS backend is installed (see books_status)."
+        ),
+        capability=Capability.MEDIA,
+        parameters={
+            "slug": "str — library book or followed story slug",
+            "chapter": "int (optional, 0) — chapter, 0 = resume/next",
+            "source": "str (optional, auto) — auto | library | story",
+            "user": "str (optional) — who asked (voice/profile)",
+        },
+    )
+    def book_read_aloud(slug: str, *, chapter: int = 0,
+                        source: str = "auto",
+                        user: str = "") -> dict[str, Any]:
+        src = (source or "auto").strip().lower()
+        if src not in ("auto", "library", "story"):
+            raise ValueError(
+                f"unknown source {source!r} — auto | library | story")
+        if src == "auto":
+            try:
+                shelved = {b.get("slug")
+                           for b in _library().list_books()}
+            except Exception:  # noqa: BLE001 - fall to story
+                shelved = set()
+            src = "library" if slug in shelved else "story"
+        owner = _library() if src == "library" else _reader()
+        read_aloud = getattr(owner, "read_aloud", None)
+        if read_aloud is None:
+            raise ValueError(
+                f"read-aloud is unavailable for {src} books in this "
+                "build yet — books_status reports the TTS truth")
+        # Library resumes on chapter=0; the story reader resumes on
+        # chapter=None (0 would look for a chapter zero).
+        chapter_arg = chapter if (src == "library" or chapter) else None
+        result = _call_supported(read_aloud, slug, chapter_arg,
+                                 user=user)
+        if isinstance(result, dict):
+            return {"source": src, **result}
+        return {"source": src, "result": result}
+
+    @registry.register(
+        "library_to_novel",
+        description=(
+            "Hand a library book to the novel engine: it becomes a "
+            "novel the engine can analyze, continue, complete or "
+            "extend in any of the six modes, without re-ingesting."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the library book slug",
+            "mode": "str (optional) — novel mode to start in",
+            "user": "str (optional) — who asked",
+        },
+    )
+    def library_to_novel(slug: str, *, mode: str = "",
+                         user: str = "") -> dict[str, Any]:
+        to_novel = getattr(_library(), "to_novel", None)
+        if to_novel is None:
+            raise ValueError(
+                "library_to_novel is unavailable in this build yet "
+                "— Library.to_novel has not landed")
+        result = _call_supported(to_novel, slug, mode=mode, user=user)
+        if mode and isinstance(result, dict) and result.get("slug"):
+            # Library.to_novel takes no mode — apply it through the
+            # engine instead of silently dropping the owner's pick.
+            try:
+                result = {**result,
+                          "mode_set": _novel().set_mode(
+                              result["slug"], mode, user=user)}
+            except Exception as exc:  # noqa: BLE001 - named, not hidden
+                result = {**result,
+                          "mode_error": f"mode {mode!r} not set: {exc}"}
+        if isinstance(result, dict):
+            return result
+        return {"slug": slug, "result": result}
+
+    @registry.register(
+        "library_cache_sync",
+        description=(
+            "Move a followed story's offline cache between devices "
+            "as one zip (metadata + cached chapters + bookmarks + "
+            "continuations). action=export slug [path] | import "
+            "path [slug] (traversal-safe, local files win) | list "
+            "(cached stories with sizes). No cloud claim: the zip "
+            "is the sync mechanism."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "action": "str — export | import | list",
+            "slug": "str (export; optional for import) — story slug",
+            "path": "str (import: zip path; export: destination, "
+                    "default <slug>-cache.zip)",
+        },
+    )
+    def library_cache_sync(action: str, *, slug: str = "",
+                           path: str = "") -> dict[str, Any]:
+        from . import cache_sync
+
+        act = (action or "").strip().lower()
+        if act == "list":
+            return {"cached": cache_sync.list_cached(context)}
+        if act == "export":
+            if not slug:
+                raise ValueError("cache export needs a story slug")
+            return cache_sync.export_cache(
+                context, slug, path or f"{slug}-cache.zip")
+        if act == "import":
+            if not path:
+                raise ValueError("cache import needs the zip path")
+            return cache_sync.import_cache(context, path, slug=slug)
+        raise ValueError(
+            f"unknown cache action {action!r} — export | import | list")
+
+    @registry.register(
+        "story_export",
+        description=(
+            "Export a followed story from its locally held chapters "
+            "as PDF, EPUB or HTML — completeness declared honestly, "
+            "missing chapters named, never invented. The brain "
+            "parity of /books export."
+        ),
+        capability=Capability.FS_WRITE,
+        parameters={
+            "slug": "str — the followed story slug",
+            "fmt": "str (optional, pdf) — pdf | epub | html",
+        },
+    )
+    def story_export(slug: str, *, fmt: str = "pdf") -> dict[str, Any]:
+        export = getattr(_reader(), "export_story", None)
+        if export is None:
+            raise ValueError(
+                "story export is unavailable in this build yet")
+        return export(slug, fmt)
+
+    @registry.register(
+        "serial_list",
+        description=(
+            "Every serial/novel the SerialManager holds on disk "
+            "(the CLI-only serial surface, now with brain parity): "
+            "slug, title, kind, chapters written."
+        ),
+        capability=Capability.FS_READ,
+    )
+    def serial_list() -> dict[str, Any]:
+        from .serial import SerialManager
+
+        mgr = SerialManager(context)
+        lister = getattr(mgr, "list_serials", None) or getattr(
+            mgr, "list", None)
+        if lister is not None:
+            return {"serials": lister()}
+        stories = mgr.fiction.list_stories()
+        return {"serials": stories,
+                "note": "fiction stories on disk (serials and "
+                        "novels share the shelf)"}
+
+    @registry.register(
+        "serial_status",
+        description=(
+            "One serial/novel's state: arcs, threads, cast, voice "
+            "drift log, for-whom. The brain parity of the CLI "
+            "serial status."
+        ),
+        capability=Capability.FS_READ,
+        parameters={"slug": "str — the serial/novel slug"},
+    )
+    def serial_status(slug: str) -> dict[str, Any]:
+        from .serial import SerialManager
+
+        return SerialManager(context).status(slug)
 
     # ── museum + library, next level ────────────────────────────────
     @registry.register(

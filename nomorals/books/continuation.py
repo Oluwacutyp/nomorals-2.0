@@ -38,6 +38,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from .bible import (DIGESTION_VERSION, BibleBuilder, StoryBible,
                     _STATE_MARKERS, bible_needs_redigest)
+from . import limits
 from .model import count_words, slugify
 from .voiceprint import compare, fingerprint
 from .reader import ReaderError, StoryReader
@@ -675,8 +676,10 @@ class StoryContinuer:
         parts = [p for p in (bible.arc_summary or "").split(" // ")
                  if p.strip()]
         parts.append(entry)
-        # keep the last ~8 recaps (budget); drop oldest first
-        bible.arc_summary = " // ".join(parts[-8:])
+        # Keep every recap by default; only an owner-set
+        # NM_BOOKS_ARC_SUMMARY_PARTS cap drops the oldest parts.
+        bible.arc_summary = " // ".join(
+            limits.tail_cap(parts, limits.arc_summary_parts()))
 
     # -- model path -----------------------------------------------------------
     def _model_continuation(self, bible: StoryBible, chapter_no: int,
@@ -696,8 +699,11 @@ class StoryContinuer:
         try:
             response = brain_for(self.context).chat(
                 [Message.system(system), Message.user(user)],
-                SamplingParams(temperature=temperature,
-                               max_tokens=min(12000, int(words * 1.8) + 400)),
+                SamplingParams(
+                    temperature=temperature,
+                    # sized from the word target; ceiling only when
+                    # NM_BOOKS_GEN_MAX_TOKENS is set (limits.py)
+                    max_tokens=limits.generation_max_tokens(words)),
                 task_kind="creative")
             text = (getattr(response, "text", "") or "").strip()
             if getattr(response, "ok", False) and count_words(text) >= 150:

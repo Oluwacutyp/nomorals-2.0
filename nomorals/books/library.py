@@ -57,6 +57,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..core.ids import new_id
+from . import limits
 from .failures import record_failure
 
 __all__ = ["Library", "LibraryError", "IngestResult", "SearchHit",
@@ -67,14 +68,16 @@ _WORD = re.compile(r"[A-Za-z0-9']+")
 # ingest paths: plain text reads straight off disk; everything else goes
 # through the nomorals.documents parsers (pdf, epub, docx, html).
 _TEXT_EXTS = (".txt", ".md", ".markdown", ".text")
-_DOC_EXTS = (".pdf", ".epub", ".docx", ".html", ".htm")
+_DOC_EXTS = (".pdf", ".epub", ".docx", ".html", ".htm", ".odt", ".rtf")
 _INGEST_EXTS = _TEXT_EXTS + _DOC_EXTS
 
 # ── museum + library next-level constants ─────────────────────────────
-# URL fetch: bounded read so a hostile or broken server cannot grow
-# memory without limit; the 200-char minimum and max_chars truncation
-# still apply after extraction, exactly as for files.
-_FETCH_MAX_BYTES = 20_000_000
+# URL fetch: NO baked-in byte cap (owner rule) — the read is bounded
+# only when NM_BOOKS_FETCH_MAX_BYTES is set positive (see
+# limits.fetch_max_bytes); exceeding a set cap raises, naming it.
+# _FETCH_MAX_BYTES stays as a monkeypatch seam: a positive value set
+# here wins over the env cap.
+_FETCH_MAX_BYTES = 0
 _FETCH_TIMEOUT = 30.0
 _FETCH_UA = "DevonLibrary/1.0 (+library ingest)"
 # Embedding text is truncated per chapter: the hashing embedder is
@@ -84,7 +87,9 @@ _EMBED_CHARS = 4000
 _RRF_K = 60.0
 # Health: consecutive failed checks before a source is dead.
 _HEALTH_FAIL_THRESHOLD = 3
-# Feed dedupe memory: seen item links per feed source, oldest pruned.
+# Feed dedupe memory: seen item links per feed source. Unlimited by
+# default; NM_BOOKS_FEED_SEEN set positive prunes the oldest beyond it.
+# _FEED_SEEN_CAP stays as a monkeypatch seam (non-default wins).
 _FEED_SEEN_CAP = 1000
 # Vector lane: one owner_type in the shared embeddings table; owner_id
 # encodes the kind so passages and digests share one namespace.
@@ -95,6 +100,38 @@ _VECTOR_OWNER = "library"
 # size), never truncates. 15 MB leaves headroom for the doc envelope;
 # the native SQLite lane has no such ceiling and keeps none.
 _MAX_PASSAGE_BYTES = 15_000_000
+
+
+def _fetch_limit() -> int:
+    """Effective URL-fetch byte cap (0 = unlimited)."""
+    if _FETCH_MAX_BYTES and _FETCH_MAX_BYTES > 0:
+        return int(_FETCH_MAX_BYTES)
+    return limits.fetch_max_bytes()
+
+
+def _passage_limit() -> int:
+    """Effective seam passage byte ceiling (0 = unlimited).
+
+    limits.passage_bytes() carries the finite 15 MB protective
+    default (NM_BOOKS_PASSAGE_BYTES overrides, 0 removes it); a
+    monkeypatched _MAX_PASSAGE_BYTES (anything but the default)
+    wins, for test/back-compat seams."""
+    if _MAX_PASSAGE_BYTES != 15_000_000:
+        return int(_MAX_PASSAGE_BYTES)
+    return limits.passage_bytes()
+
+
+def _feed_seen_cap() -> int:
+    """Effective feed seen-set cap (0 = unlimited)."""
+    if _FEED_SEEN_CAP != 1000:
+        return int(_FEED_SEEN_CAP)
+    return limits.cap("NM_BOOKS_FEED_SEEN", 0)
+
+
+def _persist(text: str) -> str:
+    """A persisted text field under NM_BOOKS_PERSIST_TEXT_CHARS
+    (unlimited by default — no silent 80/200/2000/4000-char cuts)."""
+    return limits.persist_truncate(text or "")[0]
 # The embeddings table DDL is byte-identical to
 # nomorals/storage/migrations.py (the memory system's table) so the
 # real VectorStore works against library.db unchanged. This creates
@@ -126,6 +163,11 @@ class IngestResult:
     strategy: str
     note: str = ""
     source_id: str = ""
+    #: honest truncation report: True only when a set cap (explicit
+    #: max_chars/max_items or the NM_BOOKS_* env cap) actually cut
+    #: the input; original_chars is the pre-cut size.
+    truncated: bool = False
+    original_chars: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -134,6 +176,8 @@ class IngestResult:
             "source_file": self.source_file,
             "seconds": round(self.seconds, 2), "strategy": self.strategy,
             "note": self.note, "source_id": self.source_id,
+            "truncated": self.truncated,
+            "original_chars": self.original_chars,
         }
 
 
@@ -331,15 +375,17 @@ def _default_fetch(url: str, timeout: float = _FETCH_TIMEOUT,
                    ) -> tuple[bytes, str, str]:
     """Fetch a URL: (body bytes, content-type, final URL after redirects).
 
-    Stdlib urllib, the repo's established fetch shape. Bounded read:
-    bodies past _FETCH_MAX_BYTES raise LibraryError instead of growing
-    memory. Network errors surface as LibraryError (never raw URLError
+    Stdlib urllib, the repo's established fetch shape. The read is
+    unbounded unless NM_BOOKS_FETCH_MAX_BYTES (or the _FETCH_MAX_BYTES
+    seam) sets a cap; a body past a SET cap raises LibraryError naming
+    it. Network errors surface as LibraryError (never raw URLError
     — the caller decides whether a source is failing or dead)."""
+    cap_bytes = _fetch_limit()
     req = urllib.request.Request(url, headers={"User-Agent": _FETCH_UA})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-            body = resp.read(_FETCH_MAX_BYTES + 1)
+            body = resp.read(cap_bytes + 1) if cap_bytes else resp.read()
             final = resp.geturl()
     except urllib.error.HTTPError as exc:
         raise LibraryError(f"fetch {url} failed: HTTP {exc.code}") from exc
@@ -347,8 +393,10 @@ def _default_fetch(url: str, timeout: float = _FETCH_TIMEOUT,
         raise LibraryError(f"fetch {url} failed: {exc.reason}") from exc
     except (OSError, ValueError) as exc:
         raise LibraryError(f"fetch {url} failed: {exc}") from exc
-    if len(body) > _FETCH_MAX_BYTES:
-        raise LibraryError(f"fetch {url} exceeded {_FETCH_MAX_BYTES} bytes")
+    if cap_bytes and len(body) > cap_bytes:
+        raise LibraryError(
+            f"fetch {url} exceeded the {cap_bytes}-byte cap "
+            "(NM_BOOKS_FETCH_MAX_BYTES)")
     return body, ctype, final
 
 
@@ -389,7 +437,10 @@ def _bytes_to_text(data: bytes, ctype: str, url: str) -> tuple[str, str, str]:
     HTML/pdf/epub/docx go through the documents engine (same parsers
     as file ingest); plain text decodes directly. Returns "" title /
     author when the document carries none — the caller guesses."""
-    if ctype in ("text/plain", "text/markdown", "text/csv", "") or \
+    if ctype in ("application/rtf", "text/rtf") or ctype.startswith(
+            "application/vnd.oasis.opendocument"):
+        pass  # odt/rtf always go through the documents parsers below
+    elif ctype in ("text/plain", "text/markdown", "text/csv", "") or \
             not ctype.startswith(("text/html", "application/pdf",
                                   "application/epub", "application/"
                                   "vnd.openxmlformats")):
@@ -521,10 +572,12 @@ CREATE TABLE IF NOT EXISTS books (
     source_id TEXT
 );
 CREATE TABLE IF NOT EXISTS reading_progress (
-    slug TEXT PRIMARY KEY,
+    slug TEXT NOT NULL,
+    user TEXT NOT NULL DEFAULT '',
     chapter INTEGER DEFAULT 1,
     offset_chars INTEGER DEFAULT 0,
-    updated_at REAL DEFAULT 0
+    updated_at REAL DEFAULT 0,
+    PRIMARY KEY (slug, user)
 );
 CREATE TABLE IF NOT EXISTS bookmarks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -658,6 +711,7 @@ _CHILD_TABLES = (
 _COMPOSITE_PK = {
     "collection_books": ("collection", "slug"),
     "book_tags": ("slug", "tag"),
+    "reading_progress": ("slug", "user"),
 }
 
 
@@ -750,6 +804,10 @@ class Library:
                     # columns, so normalize it here (None = never linked).
                     if table == "books":
                         row.setdefault("source_id", None)
+                    if table == "reading_progress":
+                        # legacy files have no user column: the row is
+                        # the owner's (''), exactly as before.
+                        row["user"] = row.get("user") or ""
                     tbl.put(row)
                 return len(rows)
             return write
@@ -791,6 +849,31 @@ class Library:
 
         port.ensure_imported(writers, after_import=seed_counters)
         self._port = port
+        self._migrate_seam_progress()
+
+    def _migrate_seam_progress(self) -> None:
+        """Legacy seam progress docs are keyed by slug alone; the
+        per-user shape keys them slug+user (owner = ''). Rewrite any
+        pre-user document in place, idempotently — without this the
+        composite-PK row reader cannot even split the old ids."""
+        try:
+            docs = self._port.find_raw("reading_progress")
+        except Exception as exc:  # noqa: BLE001 - journaled, native rows unaffected
+            record_failure("books.library.progress_migrate", exc)
+            return
+        for doc in docs:
+            doc_id = str(doc.get("_id", ""))
+            if "\x1f" in doc_id:
+                continue
+            fields = {k: v for k, v in doc.items() if k != "_id"}
+            fields.pop("user", None)
+            try:
+                self._port.put_raw("reading_progress",
+                                   f"{doc_id}\x1f", fields)
+                self._port.store.delete(
+                    self._raw("reading_progress"), doc_id)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("books.library.progress_migrate", exc)
 
     # ── seam helpers ────────────────────────────────────────────────
     #: Doc id of the corpus-version stamp in the port's meta collection.
@@ -928,8 +1011,35 @@ class Library:
         #    collections, tags, ratings) ──────────────────────────────
         con.execute(
             "CREATE TABLE IF NOT EXISTS reading_progress ("
-            " slug TEXT PRIMARY KEY, chapter INTEGER, offset_chars INTEGER, "
-            " updated_at REAL)")
+            " slug TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', "
+            " chapter INTEGER, offset_chars INTEGER, updated_at REAL, "
+            " PRIMARY KEY (slug, user))")
+        # Per-user progress migration (idempotent): a pre-user table
+        # (PK slug alone, no user column) is rebuilt with its rows as
+        # the owner's (user='') — group readers stop sharing one
+        # position, the owner's position is untouched.
+        _rp = con.execute(
+            "PRAGMA table_info(reading_progress)").fetchall()
+        _rp_cols = {r[1] for r in _rp}
+        _rp_pk = [r[1] for r in sorted(
+            (r for r in _rp if r[5]), key=lambda r: r[5])]
+        if _rp_pk != ["slug", "user"]:
+            _user_expr = "COALESCE(user, '')" if "user" in _rp_cols else "''"
+            con.execute(
+                "CREATE TABLE reading_progress_new ("
+                " slug TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', "
+                " chapter INTEGER, offset_chars INTEGER, "
+                " updated_at REAL, PRIMARY KEY (slug, user))")
+            con.execute(
+                "INSERT OR REPLACE INTO reading_progress_new"
+                "(slug, user, chapter, offset_chars, updated_at) "
+                f"SELECT slug, {_user_expr}, chapter, offset_chars, "
+                "updated_at FROM reading_progress")
+            con.execute("DROP TABLE reading_progress")
+            con.execute(
+                "ALTER TABLE reading_progress_new "
+                "RENAME TO reading_progress")
+            con.commit()
         con.execute(
             "CREATE TABLE IF NOT EXISTS bookmarks ("
             " id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT, "
@@ -1085,12 +1195,13 @@ class Library:
                 except OSError:
                     continue
                 size = len(body.encode("utf-8", errors="ignore"))
-                if size > _MAX_PASSAGE_BYTES:
+                passage_cap = _passage_limit()
+                if passage_cap and size > passage_cap:
                     raise LibraryError(
                         f"chapter {num} of {slug!r} is {size} bytes — "
-                        f"above the {_MAX_PASSAGE_BYTES}-byte seam "
-                        "passage ceiling; the chapter stays in its "
-                        "file and is not indexed on the seam")
+                        f"above the {passage_cap}-byte seam passage "
+                        "ceiling (NM_BOOKS_PASSAGE_BYTES); the chapter "
+                        "stays in its file and is not indexed on the seam")
                 self._port.put_raw(
                     "passages", f"{slug}\x1f{num}",
                     {"book_slug": slug, "book_title": title,
@@ -1127,6 +1238,8 @@ class Library:
                       source: dict[str, Any], source_file: str,
                       started: float,
                       chapter_extra: list[dict[str, Any]] | None = None,
+                      truncated: bool = False,
+                      original_chars: int = 0,
                       ) -> IngestResult:
         """Shared write tail for file/URL/feed ingest: chapter files +
         original + book.json + incremental index + books row + source
@@ -1134,6 +1247,12 @@ class Library:
         dest = self.book_dir(slug)
         chapters_dir = dest / "chapters"
         chapters_dir.mkdir(parents=True, exist_ok=True)
+        # Re-ingest: chapter files past the new chapter count are
+        # stale (a shorter edition replaced a longer one) — remove
+        # them so disk, book.json and the index agree.
+        for stale in chapters_dir.glob("*.md"):
+            if stale.stem.isdigit() and int(stale.stem) > len(chapters):
+                stale.unlink(missing_ok=True)
         (dest / original_name).write_bytes(original_bytes)
 
         total_words = 0
@@ -1210,12 +1329,16 @@ class Library:
                 con.close()
 
         note = ""
+        if truncated:
+            note = (f"truncated: input cut to the set cap "
+                    f"({original_chars} original chars)")
         vec_error = self._embed_book_vectors(slug, chapters)
         if vec_error:
             # Vectors are the retrieval accelerator, not the ingest:
             # a failed embed never fails the ingest, but it is said
             # out loud (note) and repaired by backfill_vectors().
-            note = f"vectors skipped: {vec_error}"
+            note = (note + "; " if note else "") + \
+                f"vectors skipped: {vec_error}"
 
         return IngestResult(
             slug=slug, title=title, author=author,
@@ -1223,11 +1346,16 @@ class Library:
             source_file=source_file, seconds=time.perf_counter() - started,
             strategy=strategy, note=note,
             source_id=source["source_id"],
+            truncated=truncated, original_chars=original_chars,
         )
 
     # ── ingest ────────────────────────────────────────────────────────
     def ingest(self, path: str | Path, *, title: str = "",
-               author: str = "", max_chars: int = 4_000_000) -> IngestResult:
+               author: str = "", max_chars: int = 0) -> IngestResult:
+        """Ingest a book file. ``max_chars=0`` (the default) means the
+        NM_BOOKS_INGEST_MAX_CHARS env cap, itself unlimited by
+        default; an explicit positive max_chars is honoured. Any cut
+        is reported honestly on the result (truncated/original_chars)."""
         started = time.perf_counter()
         p = Path(path).expanduser()
         if not p.exists():
@@ -1251,8 +1379,10 @@ class Library:
                 raise LibraryError(f"could not extract text from {p.name}: {exc}") from exc
             raw = full_text(doc)
             doc_title, doc_author = doc.title, doc.author
-        if len(raw) > max_chars:
-            raw = raw[:max_chars]
+        original_chars = len(raw)
+        raw, truncated = limits.truncate_text(
+            raw, max_chars if max_chars and max_chars > 0
+            else limits.ingest_max_chars())
         if len(raw.strip()) < 200:
             raise LibraryError("file is too small to be a book")
 
@@ -1279,6 +1409,7 @@ class Library:
             chapters=chapters, strategy=strategy,
             original_bytes=p.read_bytes(), original_name=p.name,
             source=source, source_file=str(p), started=started,
+            truncated=truncated, original_chars=original_chars,
         )
 
     @staticmethod
@@ -1672,7 +1803,14 @@ class Library:
             con.close()
 
     # ── read ──────────────────────────────────────────────────────────
-    def read(self, slug: str, chapter: int = 0, limit: int = 4000) -> dict[str, Any]:
+    def read(self, slug: str, chapter: int = 0, limit: int = 0,
+             user: str = "") -> dict[str, Any]:
+        """Read a chapter (or the outline). ``limit=0`` means the
+        NM_BOOKS_LIBRARY_READ_LIMIT env cap, unlimited by default —
+        the full chapter text; an explicit positive limit is
+        honoured and named via ``truncated``. Progress is recorded
+        for ``user`` ('' = the owner), so group readers keep their
+        own positions."""
         # an explicit chapter goes through the same range check as
         # bookmarks/notes: out-of-range is an honest LibraryError, never
         # a raw IndexError — and never Python's negative indexing, which
@@ -1693,10 +1831,14 @@ class Library:
             out["chapter"] = ch["number"]
             out["chapter_title"] = ch["title"]
             out["words"] = ch["words"]
-            out["text"] = text[:limit]
-            out["truncated"] = len(text) > limit
+            eff_limit = limit if limit and limit > 0 \
+                else limits.library_read_limit()
+            out["text"], out["truncated"] = limits.truncate_text(
+                text, eff_limit)
+            out["original_chars"] = len(text)
+            out["user"] = user or ""
             # reading a chapter is reading — remember where they left off
-            self.set_progress(slug, ch["number"], 0)
+            self.set_progress(slug, ch["number"], 0, user=user)
         return out
 
     def load(self, slug: str) -> dict[str, Any]:
@@ -1731,7 +1873,8 @@ class Library:
                  for r in self._t("book_tags").all()),
                 key=lambda pair: pair[1])
             prog_rows = [(r.get("slug", ""), r.get("chapter", 1))
-                         for r in self._t("reading_progress").all()]
+                         for r in self._t("reading_progress").all()
+                         if not (r.get("user") or "")]
         else:
             con, _ = self._connect()
             try:
@@ -1740,7 +1883,8 @@ class Library:
                 tag_rows = con.execute(
                     "SELECT slug, tag FROM book_tags ORDER BY tag").fetchall()
                 prog_rows = con.execute(
-                    "SELECT slug, chapter FROM reading_progress").fetchall()
+                    "SELECT slug, chapter FROM reading_progress"
+                    " WHERE user = ''").fetchall()
             finally:
                 con.close()
         tags: dict[str, list[str]] = {}
@@ -1789,7 +1933,7 @@ class Library:
             # drop the reading state too — no orphaned
             # progress/bookmarks/notes (reading_sessions + book_series
             # stay, exactly as the native path leaves them)
-            self._t("reading_progress").delete(slug)
+            self._del_composite("reading_progress", slug=slug)
             self._port.store.delete_many(
                 self._raw("bookmarks"), {"slug": slug})
             self._port.store.delete_many(
@@ -1890,7 +2034,7 @@ class Library:
             con.close()
 
     def ingest_url(self, url: str, *, title: str = "", author: str = "",
-                   fetcher: Any = None, max_chars: int = 4_000_000,
+                   fetcher: Any = None, max_chars: int = 0,
                    ) -> IngestResult:
         """Ingest a URL as a book: fetch, extract, split, index — the
         same record shape as file ingest (book dir, chapters, passages,
@@ -1911,8 +2055,10 @@ class Library:
         except Exception as exc:  # noqa: BLE001 - wrap, don't leak
             raise LibraryError(f"fetch {url} failed: {exc}") from exc
         raw, doc_title, doc_author = _bytes_to_text(data, ctype, url)
-        if len(raw) > max_chars:
-            raw = raw[:max_chars]
+        original_chars = len(raw)
+        raw, truncated = limits.truncate_text(
+            raw, max_chars if max_chars and max_chars > 0
+            else limits.ingest_max_chars())
         if len(raw.strip()) < 200:
             raise LibraryError("fetched document is too small to be a book")
         chapters, strategy = split_chapters(raw)
@@ -1929,7 +2075,10 @@ class Library:
         ctype_name = {"text/html": "source.html", "application/pdf": "source.pdf",
                       "application/epub+zip": "source.epub",
                       "application/vnd.openxmlformats-officedocument."
-                      "wordprocessingml.document": "source.docx"}.get(ctype, "source.txt")
+                      "wordprocessingml.document": "source.docx",
+                      "application/vnd.oasis.opendocument.text": "source.odt",
+                      "application/rtf": "source.rtf",
+                      "text/rtf": "source.rtf"}.get(ctype, "source.txt")
         existing = self._find_source("url", url)
         now = time.time()
         source = {
@@ -1947,6 +2096,7 @@ class Library:
             chapters=chapters, strategy=strategy,
             original_bytes=data, original_name=ctype_name,
             source=source, source_file=url, started=started,
+            truncated=truncated, original_chars=original_chars,
         )
 
     def _read_book_chapters(self, slug: str,
@@ -1971,7 +2121,7 @@ class Library:
         return chapters, extras
 
     def ingest_feed(self, url: str, *, title: str = "",
-                    fetcher: Any = None, max_items: int = 100,
+                    fetcher: Any = None, max_items: int = 0,
                     ) -> IngestResult:
         """Ingest an RSS/Atom feed as one book: items become chapters
         (item title = chapter title, item link in chapter meta).
@@ -1990,7 +2140,13 @@ class Library:
         except Exception as exc:  # noqa: BLE001 - wrap, don't leak
             raise LibraryError(f"fetch {url} failed: {exc}") from exc
         feed_title, items = _parse_feed(data)
-        items = items[:max(1, max_items)]
+        # max_items=0 -> NM_BOOKS_FEED_MAX_ITEMS, unlimited by
+        # default; a set cap cuts honestly (result.truncated).
+        eff_items = max_items if max_items and max_items > 0 \
+            else limits.feed_max_items()
+        feed_original_chars = sum(len(i.get("body") or "") for i in items)
+        feed_truncated = bool(eff_items and len(items) > eff_items)
+        items = list(limits.slice_cap(items, eff_items))
         existing = self._find_source("feed", url)
         now = time.time()
         book_title = title.strip() or feed_title.strip()
@@ -2036,7 +2192,9 @@ class Library:
         extras = old_extras + new_extras
         if not chapters:
             raise LibraryError("feed yielded no chapters to ingest")
-        seen = seen[-_FEED_SEEN_CAP:]
+        seen_cap = _feed_seen_cap()
+        if seen_cap and len(seen) > seen_cap:
+            seen = seen[-seen_cap:]
         source = {
             "source_id": existing["source_id"] if existing else new_id(),
             "kind": "feed", "origin": url, "title": book_title,
@@ -2052,7 +2210,8 @@ class Library:
             chapters=chapters, strategy="feed",
             original_bytes=data, original_name="source.xml",
             source=source, source_file=url, started=started,
-            chapter_extra=extras,
+            chapter_extra=extras, truncated=feed_truncated,
+            original_chars=feed_original_chars,
         )
         if old_chapters and new_chapters:
             res.note = (f"upsert: {len(new_chapters)} new items, "
@@ -3309,37 +3468,45 @@ class Library:
         }
 
     # ── reading progress ──────────────────────────────────────────────
-    def set_progress(self, slug: str, chapter: int, offset_chars: int = 0) -> dict[str, Any]:
-        """Remember where the owner left off: chapter + char offset."""
+    def set_progress(self, slug: str, chapter: int, offset_chars: int = 0,
+                     user: str = "") -> dict[str, Any]:
+        """Remember where a reader left off: chapter + char offset.
+        ``user=''`` is the owner (the pre-existing row, unchanged);
+        a named user gets their own row — group readers never share
+        a position."""
+        user = str(user or "")
         b = self.load(slug)  # fail fast on unknown slugs
         total = max(1, len(b["chapters"]))
         chapter = max(1, min(int(chapter), total))
         offset_chars = max(0, int(offset_chars))
         if self._port is not None:
             self._t("reading_progress").put({
-                "slug": slug, "chapter": chapter,
+                "slug": slug, "user": user, "chapter": chapter,
                 "offset_chars": offset_chars, "updated_at": time.time()})
-            return self.get_progress(slug)
+            return self.get_progress(slug, user=user)
         con, _ = self._connect()
         try:
             con.execute(
                 "INSERT OR REPLACE INTO reading_progress"
-                "(slug, chapter, offset_chars, updated_at) VALUES (?,?,?,?)",
-                (slug, chapter, offset_chars, time.time()))
+                "(slug, user, chapter, offset_chars, updated_at) "
+                "VALUES (?,?,?,?,?)",
+                (slug, user, chapter, offset_chars, time.time()))
             con.commit()
         finally:
             con.close()
-        return self.get_progress(slug)
+        return self.get_progress(slug, user=user)
 
-    def get_progress(self, slug: str) -> dict[str, Any]:
+    def get_progress(self, slug: str, user: str = "") -> dict[str, Any]:
+        user = str(user or "")
         b = self.load(slug)
         total = len(b["chapters"])
         if self._port is not None:
-            row = self._t("reading_progress").get(slug)
+            row = self._t("reading_progress").get(f"{slug}\x1f{user}")
             if row is None:
                 return {"slug": slug, "title": b["title"], "started": False,
                         "chapter": 0, "chapter_title": "", "offset_chars": 0,
-                        "percent": 0.0, "chapters": total, "updated_at": 0.0}
+                        "percent": 0.0, "chapters": total, "updated_at": 0.0,
+                        "user": user}
             ch_no = max(1, min(int(row.get("chapter", 1)), max(1, total)))
             title = b["chapters"][ch_no - 1]["title"] \
                 if 1 <= ch_no <= total else ""
@@ -3347,30 +3514,31 @@ class Library:
                     "chapter": ch_no, "chapter_title": title,
                     "offset_chars": int(row.get("offset_chars", 0)),
                     "percent": round(100.0 * ch_no / max(1, total), 1),
-                    "chapters": total,
+                    "chapters": total, "user": user,
                     "updated_at": row.get("updated_at", 0.0)}
         con, _ = self._connect()
         try:
             row = con.execute(
                 "SELECT chapter, offset_chars, updated_at FROM reading_progress"
-                " WHERE slug = ?", (slug,)).fetchone()
+                " WHERE slug = ? AND user = ?", (slug, user)).fetchone()
         finally:
             con.close()
         if row is None:
             return {"slug": slug, "title": b["title"], "started": False,
                     "chapter": 0, "chapter_title": "", "offset_chars": 0,
-                    "percent": 0.0, "chapters": total, "updated_at": 0.0}
+                    "percent": 0.0, "chapters": total, "updated_at": 0.0,
+                    "user": user}
         ch_no = max(1, min(int(row[0]), max(1, total)))
         title = b["chapters"][ch_no - 1]["title"] if 1 <= ch_no <= total else ""
         return {"slug": slug, "title": b["title"], "started": True,
                 "chapter": ch_no, "chapter_title": title,
                 "offset_chars": int(row[1]),
                 "percent": round(100.0 * ch_no / max(1, total), 1),
-                "chapters": total, "updated_at": row[2]}
+                "chapters": total, "updated_at": row[2], "user": user}
 
-    def resume(self, slug: str) -> dict[str, Any]:
+    def resume(self, slug: str, user: str = "") -> dict[str, Any]:
         """Where you left off, plus the next chapter to read."""
-        prog = self.get_progress(slug)
+        prog = self.get_progress(slug, user=user)
         b = self.load(slug)
         total = len(b["chapters"])
         if not prog["started"]:
@@ -3388,6 +3556,62 @@ class Library:
                     f"({prog['percent']}% through)")
         return {"progress": prog, "next": nxt, "hint": hint}
 
+    # ── read-aloud + novel bridge ─────────────────────────────────────
+    def read_aloud(self, slug: str, chapter: int = 0, user: str = "",
+                   *, tts: Any = None, out_path: str = "") -> dict[str, Any]:
+        """Synthesise a chapter aloud via mechanical/voice.
+
+        ``chapter=0`` reads where ``user`` left off (else chapter 1).
+        Full chapter text goes to the synthesizer (chunked there when
+        long; capped only by a set NM_BOOKS_READ_ALOUD_CHARS, named
+        in the result). No TTS backend is an honest
+        ``{ok: False, reason: ...}``, never a raise."""
+        b = self.load(slug)
+        if not chapter:
+            prog = self.get_progress(slug, user=user)
+            chapter = prog["chapter"] if prog["started"] else 1
+        b = self._check_chapter(slug, chapter)
+        ch = b["chapters"][chapter - 1]
+        path = self.book_dir(slug) / "chapters" / f"{ch['number']:03d}.md"
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        from .mechanical import synthesize_for_read_aloud
+        result = synthesize_for_read_aloud(text, tts=tts,
+                                           out_path=out_path)
+        result.setdefault("reason", result.get("error") or "")
+        return {**result, "slug": slug, "title": b["title"],
+                "chapter": ch["number"], "chapter_title": ch["title"],
+                "user": user or ""}
+
+    def to_novel(self, slug: str, engine: Any = None, *,
+                 context: Any = None, user: str = "") -> dict[str, Any]:
+        """Bridge an ingested library book into a continuable novel.
+
+        The book's full chapter text goes through
+        ``NovelEngine.import_text`` (local import — no cycle), so the
+        literary house can plan/continue it exactly like a followed
+        story. ``engine`` may be a NovelEngine (or test double with
+        ``import_text``); otherwise one is built from ``context`` or
+        this library's context. Returns the engine's result dict,
+        plus ``library_slug`` naming the source book."""
+        b = self.load(slug)
+        chapters, _extras = self._read_book_chapters(slug)
+        if not chapters:
+            raise LibraryError(f"book {slug!r} has no chapters to import")
+        text = "\n\n".join(
+            f"Chapter {i}: {title}\n\n{body}"
+            for i, (title, body) in enumerate(chapters, 1))
+        if engine is None:
+            from .novel_engine import NovelEngine
+            engine = NovelEngine(context if context is not None
+                                 else self.context)
+        result = engine.import_text(b["title"], text,
+                                    author=b.get("author", ""),
+                                    user=user or "")
+        if isinstance(result, dict):
+            result.setdefault("library_slug", slug)
+            result.setdefault("library_chapters", len(chapters))
+        return result
+
     # ── bookmarks ─────────────────────────────────────────────────────
     def _check_chapter(self, slug: str, chapter: int) -> dict[str, Any]:
         b = self.load(slug)
@@ -3402,27 +3626,28 @@ class Library:
                      label: str = "") -> dict[str, Any]:
         self._check_chapter(slug, chapter)
         offset_chars = max(0, int(offset_chars))
+        label = _persist(label.strip())
         if self._port is not None:
             bid = self._next("bookmarks")
             self._port.put_raw("bookmarks", str(bid), {
                 "id": bid, "slug": slug, "chapter": int(chapter),
-                "offset_chars": offset_chars, "label": label.strip()[:200],
+                "offset_chars": offset_chars, "label": label,
                 "created_at": time.time()})
             return {"id": bid, "slug": slug, "chapter": int(chapter),
-                    "offset_chars": offset_chars, "label": label.strip()}
+                    "offset_chars": offset_chars, "label": label}
         con, _ = self._connect()
         try:
             cur = con.execute(
                 "INSERT INTO bookmarks(slug, chapter, offset_chars, label, created_at)"
                 " VALUES (?,?,?,?,?)",
-                (slug, int(chapter), offset_chars, label.strip()[:200],
+                (slug, int(chapter), offset_chars, label,
                  time.time()))
             con.commit()
             bid = cur.lastrowid
         finally:
             con.close()
         return {"id": bid, "slug": slug, "chapter": int(chapter),
-                "offset_chars": offset_chars, "label": label.strip()}
+                "offset_chars": offset_chars, "label": label}
 
     def list_bookmarks(self, slug: str = "") -> list[dict[str, Any]]:
         if self._port is not None:
@@ -3475,7 +3700,8 @@ class Library:
     def add_note(self, slug: str, chapter: int, offset_chars: int = 0,
                  quote: str = "", note: str = "") -> dict[str, Any]:
         self._check_chapter(slug, chapter)
-        note = (note or "").strip()
+        note = _persist((note or "").strip())
+        quote = _persist((quote or "").strip())
         if not note:
             raise LibraryError("note text is required")
         if self._port is not None:
@@ -3483,25 +3709,25 @@ class Library:
             self._port.put_raw("annotations", str(nid), {
                 "id": nid, "slug": slug, "chapter": int(chapter),
                 "offset_chars": max(0, int(offset_chars)),
-                "quote": (quote or "").strip()[:2000], "note": note[:4000],
+                "quote": quote, "note": note,
                 "created_at": time.time()})
             return {"id": nid, "slug": slug, "chapter": int(chapter),
                     "offset_chars": max(0, int(offset_chars)),
-                    "quote": (quote or "").strip()[:2000], "note": note}
+                    "quote": quote, "note": note}
         con, _ = self._connect()
         try:
             cur = con.execute(
                 "INSERT INTO annotations(slug, chapter, offset_chars, quote, note, created_at)"
                 " VALUES (?,?,?,?,?,?)",
                 (slug, int(chapter), max(0, int(offset_chars)),
-                 (quote or "").strip()[:2000], note[:4000], time.time()))
+                 quote, note, time.time()))
             con.commit()
             nid = cur.lastrowid
         finally:
             con.close()
         return {"id": nid, "slug": slug, "chapter": int(chapter),
                 "offset_chars": max(0, int(offset_chars)),
-                "quote": (quote or "").strip()[:2000], "note": note}
+                "quote": quote, "note": note}
 
     def list_notes(self, slug: str = "") -> list[dict[str, Any]]:
         if self._port is not None:
@@ -3553,7 +3779,7 @@ class Library:
     # ── collections / shelves ─────────────────────────────────────────
     @staticmethod
     def _clean_collection(name: str) -> str:
-        name = (name or "").strip()[:80]
+        name = _persist((name or "").strip())
         if not name:
             raise LibraryError("collection name is required")
         return name
@@ -3712,8 +3938,8 @@ class Library:
 
     @staticmethod
     def _clean_class(name: str) -> str:
-        cleaned = re.sub(r"[^a-z0-9]+", "-",
-                         (name or "").strip().lower()).strip("-")[:40]
+        cleaned = _persist(re.sub(r"[^a-z0-9]+", "-",
+                                  (name or "").strip().lower()).strip("-"))
         if not cleaned:
             raise LibraryError(
                 "class name is required — letters, numbers, dashes")
@@ -3854,7 +4080,7 @@ class Library:
             tags = [t.strip() for t in tags.split(",")]
         out = []
         for t in tags or []:
-            t = str(t).strip().lower()[:40]
+            t = _persist(str(t).strip().lower())
             if t and t not in out:
                 out.append(t)
         return out
@@ -4153,7 +4379,8 @@ class Library:
                 if float(d.get("started_at", 0) or 0) > cutoff}
                 | {r.get("slug", "")
                    for r in self._t("reading_progress").all()
-                   if float(r.get("updated_at", 0) or 0) > cutoff})
+                   if not (r.get("user") or "")
+                   and float(r.get("updated_at", 0) or 0) > cutoff})
         else:
             con, _ = self._connect()
             try:
@@ -4161,7 +4388,8 @@ class Library:
                     "SELECT DISTINCT slug FROM reading_sessions "
                     "WHERE started_at > ? "
                     "UNION SELECT DISTINCT slug FROM reading_progress "
-                    "WHERE updated_at > ?", (cutoff, cutoff)).fetchall()
+                    "WHERE updated_at > ? AND user = ''",
+                    (cutoff, cutoff)).fetchall()
             finally:
                 con.close()
             slugs = [r[0] for r in rows]

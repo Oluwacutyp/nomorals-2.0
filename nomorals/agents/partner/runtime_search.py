@@ -421,6 +421,27 @@ class RuntimeSearchMixin:
         return "\n".join(lines)
 
     # ── BookForge ────────────────────────────────────────────────────────────
+    def _books_status_reply(self, kind: str = "book",
+                            extra_lines: list | None = None):
+        """The standalone books status as a designed, buttoned reply
+        — /book caps, bare /book status and /novel caps all render
+        the ONE report (books.standalone), so they cannot disagree.
+        Buttons correspond to the commands the render names."""
+        from ...books.standalone import books_status, render_books_status
+        from ...social.chat.tgbot_buttons import actionable
+
+        text = render_books_status(books_status(self.context))
+        if extra_lines:
+            text += "\n" + "\n".join(extra_lines)
+        rows = _novel_rows(
+            [_novel_btn("📚 Books", "book list"),
+             _novel_btn("📖 Following", "book following")],
+            [_novel_btn("🔎 Sources", "books sources"),
+             _novel_btn("🏛 Library", "books library")],
+            [_novel_btn("🎛 Caps", f"{kind} caps"),
+             _novel_btn("🏠 Home", "menu")])
+        return actionable(text, rows)
+
     def _control_book(self, tail: str, chat_key: str) -> str:
         """/book <topic> [chapters] — writes a real book in the background and
         sends the finished PDF to this chat when done.  Also: list / status /
@@ -465,21 +486,24 @@ class RuntimeSearchMixin:
                 lines.append("\n/book status [slug] for details · /book build <slug> for the pdf")
                 return "\n".join(lines)
 
+            if verb == "caps":
+                return self._books_status_reply("book")
+
             if verb == "status":
                 if len(parts) > 1:
                     return _one_line(parts[1])
                 books = forge.list_books()
+                lines = [_novel_section("authored books")]
                 if not books:
-                    if forge.last_list_unreadable:
-                        return (f"no readable books — {forge.last_list_unreadable} book(s)"
-                                " on disk are unreadable (corrupt book.json).")
-                    return "no books on disk yet."
-                lines = [f"{b['slug']} — {b['status']} · {b['written']}/{b['chapters']} ch · "
-                         f"{b['words']} words" for b in books]
+                    lines.append("no authored books on disk yet:")
+                    lines.append(_copy("/book <topic> [chapters]"))
+                lines += [f"{b['slug']} — {b['status']} · {b['written']}/{b['chapters']} ch · "
+                          f"{b['words']} words" for b in books]
                 if forge.last_list_unreadable:
                     lines.append(f"  ({forge.last_list_unreadable} book(s) on disk"
                                  " unreadable — corrupt book.json)")
-                return "\n".join(lines)
+                return self._books_status_reply("book",
+                                                extra_lines=lines)
 
             if verb == "build":
                 if len(parts) < 2:
@@ -835,12 +859,325 @@ class RuntimeSearchMixin:
                     lines.append("  (no story bible on file — threads/cast unknown)")
                 return "\n".join(lines)
 
+            if verb in ("search-stories", "follow", "following",
+                        "bible", "next", "prev", "fiction",
+                        "fiction-write", "fiction-status", "serial"):
+                # The help-advertised story/fiction verbs (they used
+                # to fall through to write-a-book-on-this-topic).
+                # Thin delegations to the same engines the brain
+                # tools and CLI use, so surfaces cannot disagree.
+                from ...social.chat.tgbot_buttons import actionable
+
+                rest = query[len(parts[0]):].strip() if parts else ""
+                try:
+                    if verb == "serial":
+                        from ...books.serial import SerialManager
+
+                        mgr = SerialManager(self.context)
+                        sub = parts[1].lower() if len(parts) > 1 else "list"
+                        if sub == "status":
+                            if len(parts) < 3:
+                                return ("usage: "
+                                        + _copy("/book serial status <slug>"))
+                            st = mgr.status(parts[2])
+                            lines = [
+                                _novel_section("serial"),
+                                f"📖 {st.get('title', parts[2])} "
+                                f"[{st.get('kind', st.get('mode', '?'))}]",
+                                f"  chapters │ {st.get('chapters_written', '?')}"
+                                f"/{st.get('total_planned') or '∞'}",
+                                f"  arc      │ {st.get('current_arc', '?')}",
+                                f"  threads  │ {len(st.get('open_threads') or [])} open",
+                                _copy(f"/book serial status {parts[2]}"),
+                                _copy("/book serial list"),
+                            ]
+                            rows = _novel_rows(
+                                [_novel_btn("📚 Serials",
+                                            "book serial list"),
+                                 _novel_btn("🏠 Home", "menu")])
+                            return actionable("\n".join(lines), rows)
+                        if sub != "list":
+                            return ("usage: " + _copy("/book serial list")
+                                    + "\n" + _copy(
+                                        "/book serial status <slug>"))
+                        lister = getattr(mgr, "list_serials", None) \
+                            or getattr(mgr, "list", None)
+                        serials = (lister() if lister is not None
+                                   else mgr.fiction.list_stories())
+                        lines = [_novel_section("serials")]
+                        buttons = []
+                        if not serials:
+                            lines.append("no serials yet — start one:")
+                            lines.append(_copy(
+                                "/book fiction <premise> --mode serial"))
+                        for entry in serials:
+                            entry = entry if isinstance(entry, dict) else {}
+                            slug = str(entry.get("slug", ""))
+                            lines.append(
+                                f"📖 {slug} — {entry.get('title', '')} "
+                                f"[{entry.get('mode', entry.get('kind', '?'))}] "
+                                f"{entry.get('chapters_written', entry.get('chapters', '?'))} ch")
+                            if slug:
+                                lines.append(_copy(
+                                    f"/book serial status {slug}"))
+                                buttons.append(_novel_btn(
+                                    f"📊 {slug[:24]}",
+                                    f"book serial status "
+                                    f"{_novel_ref(slug, 'book serial status ')}"))
+                        rows = _novel_rows(
+                            *[[b] for b in buttons],
+                            [_novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    if verb in ("fiction", "fiction-write",
+                                "fiction-status"):
+                        from ...books.fiction import FictionWriter
+
+                        writer = FictionWriter(self.context)
+                        if verb == "fiction":
+                            genre, mode, premise_words = "fantasy", "novel", []
+                            words = rest.split()
+                            i = 0
+                            while i < len(words):
+                                if words[i] == "--genre" and i + 1 < len(words):
+                                    genre = words[i + 1]
+                                    i += 2
+                                elif words[i] == "--mode" and i + 1 < len(words):
+                                    mode = words[i + 1]
+                                    i += 2
+                                else:
+                                    premise_words.append(words[i])
+                                    i += 1
+                            premise = " ".join(premise_words).strip()
+                            if not premise:
+                                return ("usage: " + _copy(
+                                    "/book fiction <premise> "
+                                    "--genre <g> --mode <novel|serial>"))
+                            result = writer.start(premise, genre=genre,
+                                                  mode=mode)
+                            slug = str(result.get("slug", ""))
+                            ch1 = result.get("chapter_1") or {}
+                            lines = [
+                                _novel_section("fiction"),
+                                f"✍️ {result.get('title', slug)} "
+                                f"[{result.get('genre', genre)}/"
+                                f"{result.get('mode', mode)}]",
+                                f"  slug │ {slug}",
+                                f"  shape │ {result.get('shape', '')}",
+                            ]
+                            if ch1.get("text"):
+                                lines.append(
+                                    f"── chapter 1 ({ch1.get('words', 0)}w)")
+                                lines.append(str(ch1["text"])[:3000])
+                            lines += [
+                                _copy(f"/book fiction-write {slug}"),
+                                _copy(f"/book fiction-status {slug}"),
+                            ]
+                            ref = _novel_ref(slug, "book fiction-status ")
+                            rows = _novel_rows(
+                                [_novel_btn("✍️ Next chapter",
+                                            f"book fiction-write {ref}"),
+                                 _novel_btn("📊 Status",
+                                            f"book fiction-status {ref}")],
+                                [_novel_btn("🏠 Home", "menu")])
+                            return actionable("\n".join(lines), rows)
+                        if len(parts) < 2:
+                            return (f"usage: "
+                                    + _copy(f"/book {verb} <slug>"))
+                        slug = parts[1]
+                        if verb == "fiction-write":
+                            direction = " ".join(parts[2:]).strip()
+                            result = writer.write_next(
+                                slug, direction=direction)
+                            lines = [
+                                _novel_section("fiction"),
+                                f"✍️ chapter {result.get('number')} "
+                                f"[{result.get('arc', '')}] "
+                                f"({result.get('words', 0)}w)",
+                            ]
+                            if result.get("validation_notes"):
+                                lines.append(
+                                    "validation: " + "; ".join(
+                                        result["validation_notes"]))
+                            if result.get("text"):
+                                lines.append(str(result["text"])[:3000])
+                            lines += [
+                                _copy(f"/book fiction-write {slug}"),
+                                _copy(f"/book fiction-status {slug}"),
+                            ]
+                        else:
+                            st = writer.status(slug)
+                            lines = [
+                                _novel_section("fiction status"),
+                                f"📖 {st.get('title', slug)} "
+                                f"[{st.get('genre', '?')}/"
+                                f"{st.get('mode', '?')}]",
+                                f"  chapters │ {st.get('chapters_written', '?')}"
+                                f"/{st.get('total_planned') or '∞'}",
+                                f"  arc      │ {st.get('current_arc', '?')}",
+                                f"  threads  │ {len(st.get('open_threads') or [])} open",
+                                f"  cast     │ {', '.join(st.get('cast') or []) or '—'}",
+                            ]
+                            for arc in st.get("arcs") or []:
+                                lines.append(
+                                    f"  ▸ {arc.get('name', '')} "
+                                    f"[{arc.get('status', '')}]")
+                            lines += [
+                                _copy(f"/book fiction-write {slug}"),
+                                _copy(f"/book fiction-status {slug}"),
+                            ]
+                        ref = _novel_ref(slug, "book fiction-status ")
+                        rows = _novel_rows(
+                            [_novel_btn("✍️ Next chapter",
+                                        f"book fiction-write {ref}"),
+                             _novel_btn("📊 Status",
+                                        f"book fiction-status {ref}")],
+                            [_novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    from ...books.reader import StoryReader
+
+                    reader = StoryReader(self.context)
+                    if verb == "search-stories":
+                        if not rest:
+                            return ("usage: " + _copy(
+                                "/book search-stories <title>"))
+                        hits = reader.search(rest, limit=10)
+                        lines = [_novel_section("story search"),
+                                 f"🔎 {len(hits)} hit(s) for “{rest}”"]
+                        buttons = []
+                        if not hits:
+                            lines.append(
+                                "no stories found on the verified "
+                                "archives — try another title:")
+                            lines.append(_copy(
+                                f"/book search-stories {rest}"))
+                        for hit in hits:
+                            hit = hit if isinstance(hit, dict) else {}
+                            lines.append(
+                                f"📖 {hit.get('title', '?')} "
+                                f"[{hit.get('source', '?')}]")
+                            if hit.get("url"):
+                                lines.append(f"   {hit['url']}")
+                                lines.append(_copy(
+                                    f"/book follow {hit['url']}"))
+                                buttons.append(_novel_btn(
+                                    f"➕ {str(hit.get('title', 'follow'))[:24]}",
+                                    f"book follow {hit['url']}"))
+                        rows = _novel_rows(
+                            *[[b] for b in buttons],
+                            [_novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    if verb == "follow":
+                        if not rest:
+                            return ("usage: " + _copy(
+                                "/book follow <url|title>"))
+                        self._ensure_story_engine()
+                        story = reader.follow(rest, chat_key=chat_key)
+                        slug = story.slug
+                        lines = [
+                            _novel_section("following"),
+                            f"📖 “{story.title}” [{story.source}] — "
+                            f"{story.total_chapters or '?'} chapters. "
+                            "She's reading it now; new chapters are "
+                            "read on discovery.",
+                            _copy(f"/book read {slug}"),
+                            _copy(f"/book next {slug}"),
+                            _copy(f"/book bible {slug}"),
+                            _copy(f"/novel status {slug}"),
+                        ]
+                        ref = _novel_ref(slug, "novel status ")
+                        rows = _novel_rows(
+                            [_novel_btn("📖 Read", f"book read {ref}"),
+                             _novel_btn("⏭ Next", f"book next {ref}")],
+                            [_novel_btn("🧠 Bible", f"book bible {ref}"),
+                             _novel_btn("📊 Status",
+                                        f"novel status {ref}")],
+                            [_novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    if verb == "following":
+                        stories = reader.following()
+                        lines = [_novel_section("following")]
+                        buttons = []
+                        if not stories:
+                            lines.append("no stories followed yet:")
+                            lines.append(_copy(
+                                "/book follow <url|title>"))
+                        for entry in stories:
+                            slug = str(entry.get("slug", ""))
+                            lines.append(
+                                f"📖 {slug} — {entry.get('title', '')} "
+                                f"ch {entry.get('progress', '?')} "
+                                f"[{entry.get('source', '?')}]")
+                            if slug:
+                                lines.append(_copy(f"/book read {slug}"))
+                                buttons.append(_novel_btn(
+                                    f"📖 {slug[:24]}",
+                                    f"book read "
+                                    f"{_novel_ref(slug, 'book read ')}"))
+                        rows = _novel_rows(
+                            *[[b] for b in buttons],
+                            [_novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    if verb == "bible":
+                        if len(parts) < 2:
+                            return "usage: " + _copy("/book bible <slug>")
+                        from ...books.continuation import StoryContinuer
+
+                        slug = parts[1]
+                        bible = StoryContinuer(self.context).prepare(slug)
+                        lines = [_novel_section("story bible"),
+                                 bible.brief()[:3000],
+                                 _copy(f"/book read {slug}"),
+                                 _copy(f"/books continue {slug}"),
+                                 _copy(f"/novel status {slug}")]
+                        ref = _novel_ref(slug, "novel status ")
+                        rows = _novel_rows(
+                            [_novel_btn("📖 Read", f"book read {ref}"),
+                             _novel_btn("✍️ Continue",
+                                        f"books continue {ref}")],
+                            [_novel_btn("📊 Status",
+                                        f"novel status {ref}"),
+                             _novel_btn("🏠 Home", "menu")])
+                        return actionable("\n".join(lines), rows)
+
+                    # next | prev
+                    if len(parts) < 2:
+                        return (f"usage: "
+                                + _copy(f"/book {verb} <slug>"))
+                    result = (reader.next(parts[1]) if verb == "next"
+                              else reader.prev(parts[1]))
+                    return self._novel_chapter_reply(
+                        reader, result["slug"],
+                        int(result.get("chapter", 1)), chat_key,
+                        kind="book", session="books")
+                except Exception as exc:  # noqa: BLE001 - chat surface
+                    record_failure(f"runtime_search._control_book.{verb}",
+                                   exc)
+                    return f"{verb} failed: {exc}"
+
             # ── new book ────────────────────────────────────────────────────
             # chapters: explicit number wins, otherwise the book grows
             # organically as it is written (no count decided up front)
             chapters = 0
             if parts and parts[-1].isdigit():
-                chapters = max(3, min(int(parts[-1]), 24))
+                # Honour the explicit count exactly — no 3–24 clamp.
+                # The only cap that may bite is the owner's own
+                # NM_BOOKS_ORGANIC_CHAPTERS, when they set it.
+                chapters = int(parts[-1])
+                try:
+                    from ...books import limits as _limits
+
+                    chapters, _clamped = _limits.clamp_count(
+                        chapters, _limits.organic_chapters())
+                except Exception:  # noqa: BLE001 - env fallback
+                    _raw = (os.environ.get(
+                        "NM_BOOKS_ORGANIC_CHAPTERS") or "").strip()
+                    if _raw.isdigit() and int(_raw) > 0:
+                        chapters = min(chapters, int(_raw))
                 topic = " ".join(parts[:-1]).strip()
             else:
                 topic = query
@@ -2955,6 +3292,8 @@ class RuntimeSearchMixin:
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1].strip() if len(parts) > 1 else ""
+        if verb == "caps":
+            return self._books_status_reply("novel")
         if verb in ("house", "personas", "persona", "ask",
                     "convene", "panel", "queue", "debate"):
             return self._control_novel_house(verb, rest, chat_key)

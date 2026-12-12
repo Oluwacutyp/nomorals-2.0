@@ -242,8 +242,41 @@ def _norm_doi(doi: str) -> str:
 
 
 def _norm_oclc(oclc: str) -> str:
-    digits = re.sub(r"\D", "", oclc or "")
-    return digits
+    """Normalise an OCLC number to its bare digits.
+
+    ``(OCoLC)ocm12345``, ``ocn12345``, ``OCoLC: 0012345`` and
+    ``12345`` are the same work — prefixes and leading zeros are
+    presentation, not identity. Returns "" when there are no digits.
+    """
+    text = str(oclc or "").strip().lower()
+    text = re.sub(r"^\(ocolc\)", "", text)
+    text = re.sub(r"^(?:ocolc|oclc)\s*[:#]?\s*", "", text)
+    text = re.sub(r"^(?:ocm|ocn|on)", "", text)
+    digits = re.sub(r"\D", "", text)
+    return digits.lstrip("0") or ("0" if digits else "")
+
+
+def _norm_identifiers(identifiers: dict[str, str] | None,
+                      ) -> dict[str, str]:
+    """Every identifier through its normaliser — the ONE shape merge
+    keys, canonical ids and stored records all share, so the same
+    ISBN/DOI/OCLC written two ways still merges. Unrecognised kinds
+    pass through stripped; values that normalise to nothing drop."""
+    out: dict[str, str] = {}
+    for kind, value in (identifiers or {}).items():
+        kind = str(kind).strip().lower()
+        raw = str(value or "").strip()
+        if not kind or not raw:
+            continue
+        if kind == "isbn":
+            raw = _isbn13(raw)
+        elif kind == "doi":
+            raw = _norm_doi(raw)
+        elif kind == "oclc":
+            raw = _norm_oclc(raw)
+        if raw:
+            out[kind] = raw
+    return out
 
 
 def _slug(text: str) -> str:
@@ -305,8 +338,9 @@ class WorkRecord:
             canonical_id=str(data.get("canonical_id", "")),
             title=str(data.get("title", "") or ""),
             authors=[str(a) for a in (data.get("authors") or [])],
-            identifiers={str(k): str(v) for k, v in
-                         (data.get("identifiers") or {}).items()},
+            identifiers=_norm_identifiers(
+                {str(k): str(v) for k, v in
+                 (data.get("identifiers") or {}).items()}),
             holdings=[Holding.from_dict(h) for h in
                       (data.get("holdings") or [])],
             created_at=float(data.get("created_at", 0.0) or 0.0),
@@ -534,10 +568,15 @@ def search_openlibrary(query: str, *, limit: int = 5,
         if not title or not key.startswith("/works/"):
             continue
         identifiers: dict[str, str] = {"openlibrary": key}
-        for raw_isbn in (doc.get("isbn") or [])[:4]:
+        for raw_isbn in (doc.get("isbn") or []):
             isbn13 = _isbn13(str(raw_isbn))
             if isbn13:
                 identifiers["isbn"] = isbn13
+                break
+        for raw_oclc in (doc.get("oclc") or []):
+            oclc = _norm_oclc(str(raw_oclc))
+            if oclc:
+                identifiers["oclc"] = oclc
                 break
         out.append(Candidate(
             title=title,
@@ -714,7 +753,7 @@ class UnionCatalog:
     @staticmethod
     def _canonical_id(candidate: Candidate) -> str:
         """Deterministic id: strongest identifier wins, else title slug."""
-        identifiers = candidate.identifiers
+        identifiers = _norm_identifiers(candidate.identifiers)
         if identifiers.get("isbn"):
             return f"work:isbn:{identifiers['isbn']}"
         if identifiers.get("doi"):
@@ -737,11 +776,11 @@ class UnionCatalog:
     def _find_by_identifier(self, candidate: Candidate,
                             ) -> tuple[WorkRecord | None, str]:
         """Identifier-keyed match. Returns (work, identifier kind)."""
-        mine = candidate.identifiers
+        mine = _norm_identifiers(candidate.identifiers)
         if not mine:
             return None, ""
         for work in self.store.list():
-            theirs = work.identifiers
+            theirs = _norm_identifiers(work.identifiers)
             for kind in ("isbn", "doi", "oclc", "openlibrary",
                          "gutenberg", "archive"):
                 if mine.get(kind) and theirs.get(kind) == mine[kind]:
@@ -785,6 +824,7 @@ class UnionCatalog:
         for cand in candidates:
             if not _norm_title(cand.title):
                 continue
+            cand.identifiers = _norm_identifiers(cand.identifiers)
             cand.source_id = source_id
             work, kind = self._find_by_identifier(cand)
             reason = ""

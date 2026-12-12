@@ -6499,7 +6499,7 @@ def _parser() -> argparse.ArgumentParser:
     book = sub.add_parser("book", aliases=CLI_ALIASES["book"], help="AI-assisted book writing: create, write, build; story reader + fiction studio")
     book.add_argument("action", nargs="?", default="list",
                      choices=["list", "create", "run", "status", "build",
-                              "review",
+                              "review", "caps", "house",
                               "search-stories", "follow", "following", "read",
                               "next", "prev", "sync", "progress", "bookmark",
                               "bible", "continue", "fiction", "fiction-write",
@@ -6528,7 +6528,8 @@ def _parser() -> argparse.ArgumentParser:
                                 "resume", "progress", "bookmark", "note",
                                 "shelf", "tag", "rate", "continue", "sources",
                                 "serial", "novel", "cache", "class",
-                                "classes", "central", "export"],
+                                "classes", "central", "export",
+                                "declassify", "read-aloud", "to-novel"],
                        help="Action to perform (last five are reader actions)")
     books.add_argument("target", nargs="?", default="",
                        help="book slug / file path / query / collection name, per action")

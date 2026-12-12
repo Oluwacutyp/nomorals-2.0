@@ -93,6 +93,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from ..media.source_registry import BOOK_SOURCE_DOMAINS
 from ..tools.browser import Node, parse_html
+from . import limits
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -615,7 +616,8 @@ class StoryMeta:
     def to_dict(self) -> dict[str, Any]:
         return {
             "title": self.title, "url": self.url, "source": self.source,
-            "author": self.author, "synopsis": self.synopsis[:600],
+            "author": self.author,
+            "synopsis": limits.persist_truncate(self.synopsis)[0],
             "genres": self.genres, "status": self.status,
             "total_chapters": self.total_chapters,
             "cover_url": self.cover_url, "updated": self.updated,
@@ -641,7 +643,8 @@ class SearchHit:
 
     def to_dict(self) -> dict[str, Any]:
         return {"title": self.title, "url": self.url, "source": self.source,
-                "author": self.author, "snippet": self.snippet[:200],
+                "author": self.author,
+                "snippet": limits.persist_truncate(self.snippet)[0],
                 "status": self.status,
                 "latest_chapter": self.latest_chapter}
 
@@ -746,10 +749,14 @@ class Fetcher:
         if referer:
             headers["Referer"] = referer
         request = urllib.request.Request(url, headers=headers, method="GET")
+        # Chapter/page HTML byte bound: none baked in — only a set
+        # NM_BOOKS_CHAPTER_FETCH_BYTES caps the read, and the cut is
+        # named in the log, never silent.
+        fetch_cap = limits.chapter_fetch_bytes()
         try:
             with opener.open(request, timeout=self.timeout) as resp:
                 status = getattr(resp, "status", 200)
-                raw = resp.read(8_000_000)
+                raw = resp.read(fetch_cap + 1) if fetch_cap else resp.read()
                 final_url = resp.geturl()
                 encoding = (resp.headers.get("Content-Encoding", "") or "").lower()
         except urllib.error.HTTPError as exc:
@@ -762,6 +769,11 @@ class Fetcher:
             # HTTPException covers IncompleteRead / BadStatusLine — the
             # truncated chunked bodies flaky proxies produce.
             raise SourceError(f"{url} unreachable: {exc}") from exc
+        if fetch_cap and len(raw) > fetch_cap:
+            _log.warning(
+                "fetch %s truncated at the %d-byte cap "
+                "(NM_BOOKS_CHAPTER_FETCH_BYTES)", url, fetch_cap)
+            raw = raw[:fetch_cap]
         if "gzip" in encoding:
             try:
                 raw = gzip.decompress(raw)
@@ -1096,12 +1108,19 @@ class SourceAdapter(ABC):
     def download_story(self, url: str, *,
                        limit: int = 0,
                        skip_urls: list[str] | None = None,
-                       on_chapter: Any = None) -> dict[str, Any]:
+                       on_chapter: Any = None,
+                       cover_dir: str | Path | None = None,
+                       fetch_cover: bool = False) -> dict[str, Any]:
         """Metadata + chapter list + full chapter fetch in one call.
 
         ``skip_urls`` = normalized chapter URLs already on disk (resume).
         ``on_chapter(done, total, chapter)`` fires per fetched chapter.
-        Failures are per-chapter and recorded, never fatal.
+        Failures are per-chapter and recorded, never fatal. Chapter
+        TEXTS ride the result (``chapter_texts``) — callers never need
+        a second fetch. ``cover_dir`` (or ``fetch_cover=True`` with a
+        cover_dir) also downloads the cover via :meth:`download_cover`
+        and reports ``cover_path`` ("" when none/failed) beside the
+        ``cover_url`` the metadata carried.
         """
         url = normalize_url(url)
         meta = self.novel(url)
@@ -1132,10 +1151,16 @@ class SourceAdapter(ABC):
                     on_chapter(i + 1, total, ch)
                 except Exception as exc:  # noqa: BLE001
                     record_failure("sources.on_chapter_cb", exc)
+        cover_path = ""
+        if meta.cover_url and (cover_dir is not None or fetch_cover):
+            cover_path = self.download_cover(
+                meta, cover_dir if cover_dir is not None
+                else Path.cwd() / "workspace" / "books" / "covers")
         return {"meta": meta.to_dict(), "total": total,
                 "chapters": [c.to_dict() | {"url": normalize_url(c.url)}
                              for c in chapters],
                 "chapter_texts": [c.text for c in chapters],
+                "cover_url": meta.cover_url, "cover_path": cover_path,
                 "failed": failed}
 
     def download_cover(self, meta: StoryMeta, dest_dir: str | Path) -> str:
@@ -1148,22 +1173,29 @@ class SourceAdapter(ABC):
                   if "." in urllib.parse.urlparse(meta.cover_url).path else "jpg")
         suffix = "".join(c for c in suffix.lower() if c.isalnum())[:4] or "jpg"
         path = dest / f"cover.{suffix}"
-        if path.exists() and path.stat().st_size > 1024:
+        if path.exists() and path.stat().st_size > 0:
             return str(path)
+        # No baked-in byte cap: only a set NM_BOOKS_COVER_FETCH_BYTES
+        # bounds the read, and an over-cap cover is refused whole
+        # (named in the log) — a truncated image is not a cover.
+        cover_cap = limits.cover_fetch_bytes()
         try:
-            final, html = self.fetcher.http_get(meta.cover_url,
-                                                referer=meta.url)
-            # http_get returns decoded text — re-fetch raw for binary
             import urllib.request as _req
             req = _req.Request(meta.cover_url,
                                headers={"User-Agent": _BROWSER_UA,
                                         "Referer": meta.url})
             with _req.urlopen(req, timeout=self.fetcher.timeout) as resp:
-                data = resp.read(10_000_000)
+                data = resp.read(cover_cap + 1) if cover_cap else resp.read()
         except Exception as exc:  # noqa: BLE001
             _log.warning("cover download failed: %s", exc)
             return ""
-        if len(data) < 1024 or not data.startswith(
+        if cover_cap and len(data) > cover_cap:
+            _log.warning(
+                "cover %s exceeds the %d-byte cap "
+                "(NM_BOOKS_COVER_FETCH_BYTES) — not saved",
+                meta.cover_url, cover_cap)
+            return ""
+        if not data or not data.startswith(
                 (b"\xff\xd8", b"\x89PNG", b"GIF8", b"RIFF")):
             return ""
         path.write_bytes(data)
@@ -1203,7 +1235,7 @@ class FreeWebNovelAdapter(SourceAdapter):
             hits.append(SearchHit(title=text or m.group(1).replace("-", " ").title(),
                                   url=href, source=self.name,
                                   status=status, latest_chapter=latest))
-            if len(hits) >= limit:
+            if limit and len(hits) >= limit:
                 break
         return hits
 
@@ -1320,7 +1352,7 @@ class NovelFullAdapter(SourceAdapter):
             status, latest = _hit_extras(dom, base, href)
             hits.append(SearchHit(title=title, url=href, source=self.name,
                                   status=status, latest_chapter=latest))
-            if len(hits) >= limit:
+            if limit and len(hits) >= limit:
                 break
         return hits
 
@@ -1476,7 +1508,7 @@ class RoyalRoadAdapter(SourceAdapter):
                             by_url[abs_url] = alt
                             break
         hits = []
-        for h in order[:limit]:
+        for h in limits.slice_cap(order, limit):
             status, latest = _hit_extras(dom, url, h)
             hits.append(SearchHit(title=by_url[h] or "Unknown", url=h,
                                   source=self.name, status=status,
@@ -1803,14 +1835,12 @@ def adapter_for_url(url: str,
     except Exception as exc:  # noqa: BLE001 - descriptor failure never breaks lookup
         record_failure("sources.descriptor_lookup", exc)
     if source_registry is not None:
-        host = _book_host(url)
-        desc = source_registry.for_domain(host) if host else None
-        if desc is not None \
-                and source_registry.origin_for(desc) == "grown" \
-                and "book" in desc.kinds:
-            grown = GenericAdapter(name=f"grown:{host}", domains=(host,))
-            grown.bind_book_registry(source_registry)
-            return grown
+        # Health-promoted grown sources, through the ONE grown-adapter
+        # builder (it binds the registry itself) — never an inline
+        # reimplementation of its selection rules.
+        for adapter in grown_book_adapters(source_registry):
+            if adapter.matches(url):
+                return adapter
     # unknown aggregator → the self-tuning generic adapter, honestly flagged
     host = (urllib.parse.urlparse(url).hostname or "unknown").lower()
     return GenericAdapter(name=f"generic:{host}", domains=(host,))
@@ -1975,9 +2005,15 @@ def search_all(query: str, *, limit: int | None = 10,
         for adapter in pool:
             previous.append((adapter, adapter._book_registry))
             adapter.bind_book_registry(source_registry)
-    # ask each source for more than the final limit: ranking can
-    # only surface an exact match the source actually returned
-    per_source = 50 if limit is None else max(limit, min(50, limit * 3))
+    # Per-source ask: no baked-in ceiling (the old 50). The ask
+    # scales with the caller's limit (ranking can only surface an
+    # exact match a source actually returned), is unlimited (0 —
+    # every adapter reads that as "all you have") when the caller
+    # asked unlimited, and NM_BOOKS_SEARCH_PER_SOURCE caps it when set.
+    per_source = 0 if limit is None else max(limit, limit * 3)
+    ceiling = limits.search_per_source()
+    if ceiling and (not per_source or ceiling < per_source):
+        per_source = ceiling
     hits: list[SearchHit] = []
     try:
         for adapter in pool:

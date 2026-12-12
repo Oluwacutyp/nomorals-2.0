@@ -94,6 +94,7 @@ from ..core.logging_setup import get_logger
 from ..storage.atomic_write import atomic_write_json
 from .bible import (ArcRecap, BibleBuilder, BibleCharacter,
                     PlotThread, StoryBible)
+from . import limits
 from .continuation import StoryContinuer
 from .model import Book, count_words, slugify
 from .reader import FollowedStory, ReaderError, StoryReader
@@ -287,8 +288,13 @@ class NovelEngine:
         return story.slug, story
 
     # ── search / add / import ─────────────────────────────────────────────
-    def _search_hits(self, query: str, fetch: int) -> list[dict[str, Any]]:
-        """Raw hits from every verified source (the search seam)."""
+    def _search_hits(self, query: str,
+                     fetch: int | None) -> list[dict[str, Any]]:
+        """Raw hits from every verified source (the search seam).
+
+        ``fetch=None`` is truly unlimited (search_all's own unlimited
+        spelling) — never a fake huge number.
+        """
         return self.reader.search(query, limit=fetch)
 
     def search(self, query: str,
@@ -306,11 +312,15 @@ class NovelEngine:
         query = (query or "").strip()
         if not query:
             raise NovelEngineError("search needs a title or author query")
-        fetch = _env_int("NM_NOVEL_SEARCH_FETCH", 50)
-        if limit:
+        # NM_NOVEL_SEARCH_FETCH unset / 0 / -1 / unlimited = truly
+        # unlimited fetch (None downstream).  A positive value is an
+        # owner-set cap, named in the result; a caller limit larger
+        # than the cap still raises the fetch so the caller gets the
+        # candidates it asked to rank.
+        _fetch_cap = limits.cap("NM_NOVEL_SEARCH_FETCH", 0)
+        fetch: int | None = _fetch_cap if _fetch_cap > 0 else None
+        if limit and fetch is not None:
             fetch = max(fetch, int(limit))
-        if fetch < 0:  # unlimited
-            fetch = 100000
         hits = self._search_hits(query, fetch)
         candidates: list[dict[str, Any]] = []
         for hit in hits or []:
@@ -366,7 +376,10 @@ class NovelEngine:
                                        c["title"].lower()))
         if limit:
             ranked = ranked[:int(limit)]
-        return {"query": query, "candidates": ranked}
+        return {"query": query, "candidates": ranked,
+                "search_fetch_cap": (
+                    f"NM_NOVEL_SEARCH_FETCH={_fetch_cap}"
+                    if _fetch_cap > 0 else None)}
 
     def _enrich_candidates(self, candidates: list[dict[str, Any]]) -> None:
         """Fill missing chapter counts from source metadata, in parallel.

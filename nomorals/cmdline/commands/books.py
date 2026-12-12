@@ -406,6 +406,75 @@ def _cmd_books(args: argparse.Namespace, context: Any) -> int:
                   f"({out['pdf_bytes']} bytes, {out['chapters']} chapters)")
             return 0
 
+
+        if action == "declassify":
+            slug = need("a book slug")
+            class_name = (getattr(args, "book_class", "") or "").strip()
+            if not class_name:
+                print("books declassify needs --class <name> — "
+                      "nm books declassify <slug> --class fiction",
+                      file=sys.stderr)
+                return 2
+            out = lib.declassify(slug, class_name)
+            _emit(args, out,
+                  f"{slug} is off the {out['class']} shelf")
+            return 0
+
+        if action == "read-aloud":
+            slug = need("a book slug")
+            read_aloud = getattr(lib, "read_aloud", None)
+            if read_aloud is None:
+                print("books read-aloud: unavailable in this build "
+                      "yet (Library.read_aloud has not landed) — "
+                      "nm book caps reports the TTS truth",
+                      file=sys.stderr)
+                return 1
+            from ...books.tools import _call_supported
+
+            out = _call_supported(
+                read_aloud, slug,
+                int(getattr(args, "chapter", 0) or 0),
+                user=getattr(args, "for_whom", "") or "")
+            payload = out if isinstance(out, dict) else {"result": out}
+            _emit(args, payload,
+                  f"read-aloud {slug}: "
+                  f"{payload.get('path') or payload.get('audio') or payload}")
+            return 0
+
+        if action == "to-novel":
+            slug = need("a book slug")
+            to_novel = getattr(lib, "to_novel", None)
+            if to_novel is None:
+                print("books to-novel: unavailable in this build yet "
+                      "(Library.to_novel has not landed)",
+                      file=sys.stderr)
+                return 1
+            from ...books.tools import _call_supported
+
+            mode = (getattr(args, "mode", "") or "").strip()
+            theme = (getattr(args, "theme", "") or "").strip()
+            if not mode and theme in (
+                    "continue_ongoing", "sequel", "original_ending",
+                    "original_unending", "continue_unending",
+                    "extended_ending"):
+                mode = theme
+            out = _call_supported(to_novel, slug, mode=mode)
+            payload = out if isinstance(out, dict) else {"result": out}
+            if mode and payload.get("slug"):
+                try:
+                    from ...books.novel_engine import NovelEngine
+
+                    payload = {**payload, "mode_set": NovelEngine(
+                        context).set_mode(payload["slug"], mode)}
+                except Exception as exc:  # noqa: BLE001
+                    payload = {**payload,
+                               "mode_error": f"mode not set: {exc}"}
+            _emit(args, payload,
+                  f"{slug} handed to the novel engine"
+                  + (f" [{mode}]" if mode else "")
+                  + f": {payload.get('slug', slug)}")
+            return 0
+
         print(f"books: unknown action {action}", file=sys.stderr)
         return 2
     except LibraryError as exc:

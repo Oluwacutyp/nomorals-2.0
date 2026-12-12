@@ -228,7 +228,7 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
 #: pins the two together — a wave that adds a kind here must add its
 #: menu line in the same change.
 PUBLIC_COMMANDS: frozenset[str] = frozenset([
-    "help", "ping", "search", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt", "news", "translate", "tl", "book", "music", "play", "video", "podcast",
+    "help", "ping", "search", "alternatives", "compute", "soundtrack", "soundscape", "evidence", "consensus", "papergraph", "scholar", "readpaper", "devask", "explain", "regex", "fmt", "news", "translate", "tl", "book", "books", "novel", "music", "play", "video", "podcast",
     "map-route", "headline", "teardown", "movie",
     "tts", "stt", "look", "image", "lens", "decode", "dns", "whois",
     "cipher", "wisdom", "think",
@@ -1178,15 +1178,20 @@ _HELP_TEXT = "\n".join(
         "  /money [scan|list|new]                   money-making opportunities hunter",
         "  /searchhist [n]                         recent research runs",
         "  — bookforge (writes a real book → pdf, sends it) —",
-        "  /book <topic> [chapters]                start a book (auto-sends the pdf)",
-        "  /book status [slug] | /book list        progress",
+        "  /book <topic> [chapters]                start a book (auto-sends the pdf; explicit chapter count honoured, no clamp)",
+        "  /book status [slug] | /book list        progress (bare status = standalone books status)",
+        "  /book caps                              every cap + backend truth (unlimited unless you set NM_BOOKS_*)",
         "  /book build <slug> | /book send <slug> <p> <chat>",
         "  — story reader (webnovels: freewebnovel · novelfull · royalroad) —",
         "  /book search-stories <title>             find a story across archives",
-        "  /book follow <url|title>                follow it (progress tracked)",
-        "  /book read <slug> [n] | next | prev     read chapters",
+        "  /book follow <url|title>                follow it (progress tracked, she reads it herself)",
+        "  /book following                         followed stories + progress",
+        "  /book read <slug> [n]                   read a chapter",
+        "  /book next <slug> | /book prev <slug>   next / previous chapter",
         "  /book bible <slug>                      auto-built story bible",
         "  /book continue <slug> [n]               keep the story going in its voice",
+        "  /book serial list | /book serial status <slug>  serials on disk + one serial's state",
+        "  /novel caps                             same standalone status as /book caps",
         "  /books read <url|slug> [n] | part <slug> | contents <slug> | continue <slug> [n] | sources | library",
         "  /library | shelf <class> | class <slug> <class> | search <words> | send <slug> | cite <slug>",
         "  — fiction studio (genre engines, novel|serial) —",
@@ -2781,12 +2786,21 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/ajo new <amount> <circle name> · list · join <id> · show <id> · pay <id> [amount] · payout <id> · remind <id> · balance <id> · order <id> <name1,name2,…> · close <id>",
             "example": "/ajo new 5000 Rent circle",
             "related": "/cgroup /treasury /balance"},
-    "book": {"what": "BookForge: writes a real book on a topic (research → outline → "
+    "book": {"what": "BookForge + story reader + fiction studio: writes a real book on a topic (research → outline → "
                      "chapters → PDF with table of contents) and sends the finished "
-                     "PDF to you when it's done. Resumable if the run is interrupted.",
-             "usage": "/book <topic> [chapters]   |   /book status [slug]  |  /book list",
-             "example": "/book eBPF for system security 8",
-             "related": "/searchdeep (it researches the topic first)"},
+                     "PDF to you when it's done (explicit chapter counts honoured — no clamp; "
+                     "caps only bite when you set NM_BOOKS_*). Also search/follow/read stories, "
+                     "story bibles, fiction and serials. Resumable if a run is interrupted.",
+             "usage": "/book <topic> [chapters] | /book status [slug] | /book caps | /book list | "
+                      "/book build <slug> | /book send <slug> <platform> <chat> | "
+                      "/book search-stories <title> | /book follow <url|title> | /book following | "
+                      "/book read <slug> [n] | /book next <slug> | /book prev <slug> | "
+                      "/book bible <slug> | /book continue <slug> [n] | "
+                      "/book fiction <premise> --genre <g> --mode <novel|serial> | "
+                      "/book fiction-write <slug> | /book fiction-status <slug> | "
+                      "/book serial list | /book serial status <slug>",
+             "example": "/book eBPF for system security 8   ·   /book search-stories my vampire system",
+             "related": "/books /novel /library"},
     "books": {"what": "Story reader + continuer (alias of /book for reading): "
                       "follow stories on legal archives (Gutenberg, Royal Road, "
                       "Scribble Hub, AO3, Wattpad, Webnovel), read chapters with "
@@ -2823,7 +2837,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                       "/novel debate <topic> | /novel demo [title] | "
                       "/novel scores <slug> | /novel cadence <slug> daily|weekly|off [hour] | "
                       "/novel follow <url|title> | "
-                      "/novel sync <slug> | /novel sources",
+                      "/novel sync <slug> | /novel sources | /novel caps",
              "example": "/novel add cultivation online   ·   /novel continue cultivation-online 3",
              "related": "/book /books"},
     "wisdom": {"what": "WisdomKeeper: ask the esoteric corpus (answer + provenance), "
@@ -5950,7 +5964,7 @@ LIST_ONELINERS: dict[str, str] = {
     "fmt": "beautify, minify, validate and convert text — JSON, YAML, TOML, XML, SQL, CSS, HTML — with errors located by line and column",
     "readpaper": "read a paper and explain it in plain language — findings quoted verbatim, equations and tables unpacked, questions answered from the paper itself",
     "structure": "turn an objective into a structured mission brief",
-    "book": "BookForge: write a real book → PDF → send",
+    "book": "BookForge + story reader + fiction: /book <topic> [chapters] | caps | search-stories <title> | follow <url|title> | read/next/prev <slug> | bible <slug> | fiction <premise> | serial list",
     "books": "story reader + continuer: /books read <url|slug> | part <slug> | contents <slug> | export <slug> [pdf|epub|html] | continue <slug> [n] | sources",
     "library": "the grand organized library: class shelves under one central library, sendable as a book — /library shelf <class> | class <slug> <class> | send <slug>",
     "decode": "identify + decode anything: /decode <data|file|hash>",
@@ -6430,7 +6444,7 @@ LIST_ONELINERS: dict[str, str] = {
     "effect": "Motion compositor: /effect create <name> [w h fps dur] | layer <name> <kind> ... | keyframe|expression|effect <name> <layer> ... | camera <name> ... | show <name> | list | effects | render <name> [out] | delete <name>",
     "artist": "Artist studio: /artist create <title> | layer|pose|camera|location|backdrop|stage|shot <id> ... | show <id> | list | status | compose|generate|edit|cutout|upscale|video <id> ...",
     "like": "last production was good: /like [notes…]",
-    "novel": "novel engine: /novel add <name|link> | search <title> | status <slug> | read <slug> [ch] | next <slug> | continue <slug> [n] [mode] | directions <slug> | mode <slug> | style <slug> | arc <slug> [write] | outline <slug> | complete <slug> | releases <slug> | reconcile <slug> | universe <slug>",
+    "novel": "novel engine: /novel add <name|link> | search <title> | status <slug> | read <slug> [ch] | next <slug> | continue <slug> [n] [mode] | directions <slug> | mode <slug> | style <slug> | arc <slug> [write] | outline <slug> | complete <slug> | releases <slug> | reconcile <slug> | universe <slug> | caps",
     "produce": "compose original music, taste-aware: /produce [spotify-url|vibe words…]",
     "rewind": "restore a coding checkpoint: /rewind [n]",
     "sham": "reply to an audio/voice note to identify the song: /sham",

@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import limits
 from .prose import split_paragraphs, split_sentences
 
 __all__ = [
@@ -162,33 +163,116 @@ def synthesize_for_read_aloud(text: str, *, tts: Any = None,
                               out_path: str = "") -> dict[str, Any]:
     """Synthesise ``text`` through ``nomorals.voice.tts.UniversalTTS``.
 
-    Returns ``{ok, backend, path, error}`` — never raises.  ``ok=False``
-    with an error string is an honest "no backend available" report,
-    not a failure of the read-aloud test: the text measurement in
+    Returns ``{ok, backend, path, error, reason, truncated,
+    original_chars, chars}`` — never raises. ``ok=False`` with a
+    reason is an honest "no backend available" report, not a failure
+    of the read-aloud test: the text measurement in
     :func:`read_aloud_check` already ran.
+
+    No baked-in 3000-char cut: the FULL text is synthesised, chunked
+    for the backend when long (the engine's ``speak_long`` /
+    voice.longform sentence chunking). Only a set
+    NM_BOOKS_READ_ALOUD_CHARS caps the input, and then
+    ``truncated``/``original_chars`` name the cut honestly. An
+    injected ``tts`` is used as-is (no backend probe second-guesses
+    the caller's engine).
     """
+    original_chars = len(text or "")
+    speak_text, truncated = limits.truncate_text(
+        text or "", limits.read_aloud_chars())
+    base: dict[str, Any] = {"truncated": truncated,
+                            "original_chars": original_chars,
+                            "chars": len(speak_text)}
+    if not speak_text.strip():
+        return {**base, "ok": False, "backend": None, "path": None,
+                "error": "nothing to read aloud",
+                "reason": "nothing to read aloud"}
+    engine = tts
+    if engine is None:
+        try:
+            from ..voice.tts import UniversalTTS, available_backends
+        except Exception as exc:  # noqa: BLE001
+            return {**base, "ok": False, "backend": None, "path": None,
+                    "error": f"voice.tts import failed: {exc}",
+                    "reason": f"voice.tts import failed: {exc}"}
+        try:
+            backends = available_backends()
+        except Exception:  # noqa: BLE001
+            backends = []
+        if not backends:
+            return {**base, "ok": False, "backend": None, "path": None,
+                    "error": "no TTS backend installed "
+                             "(see nomorals/voice/tts.py)",
+                    "reason": "no TTS backend installed "
+                              "(see nomorals/voice/tts.py)"}
+        engine = UniversalTTS()
     try:
-        from ..voice.tts import UniversalTTS, available_backends
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "backend": None, "path": None,
-                "error": f"voice.tts import failed: {exc}"}
-    try:
-        backends = available_backends()
-    except Exception:  # noqa: BLE001
-        backends = []
-    if not backends:
-        return {"ok": False, "backend": None, "path": None,
-                "error": "no TTS backend installed (see nomorals/voice/tts.py)"}
-    engine = tts or UniversalTTS()
-    try:
-        result = engine.speak(text[:3000], out_path=out_path or "")
-        return {"ok": True, "backend": result.get("backend"),
+        # Long text delegates to the long-form renderer (sentence
+        # chunking + stitching) when the engine offers it.
+        speak_long = getattr(engine, "speak_long", None)
+        if len(speak_text) > 3000 and callable(speak_long):
+            result = speak_long(speak_text, out_path=out_path or "")
+            return {**base, "ok": True,
+                    "backend": result.get("backend"),
+                    "path": result.get("path"),
+                    "paths": [result.get("path")],
+                    "segments": result.get("chunks")
+                    or result.get("segments"),
+                    "chunks": result.get("chunks"),
+                    "error": None, "reason": ""}
+        if len(speak_text) > 3000:
+            # No long-form renderer: chunk at sentence boundaries via
+            # voice.longform's splitter and speak every chunk — the
+            # whole text, never a silent first-3000.
+            try:
+                from ..voice.longform import split_sentences as _chunks
+                chunks = _chunks(speak_text)
+            except Exception:  # noqa: BLE001 - plain slicing fallback
+                chunks = [speak_text[i:i + 3000]
+                          for i in range(0, len(speak_text), 3000)]
+            paths: list[Any] = []
+            backend = None
+            segments = 0
+            for i, chunk in enumerate(chunks, 1):
+                chunk_path = out_path
+                if out_path and len(chunks) > 1:
+                    stem, dot, ext = out_path.rpartition(".")
+                    chunk_path = (f"{stem}-{i:03d}.{ext}" if dot
+                                  else f"{out_path}-{i:03d}")
+                result = engine.speak(chunk, out_path=chunk_path or "")
+                if isinstance(result, dict) and result.get("ok") is False:
+                    return {**base, "ok": False, "backend": backend,
+                            "path": paths[0] if paths else None,
+                            "paths": paths,
+                            "error": result.get("reason")
+                            or result.get("error")
+                            or f"chunk {i}/{len(chunks)} failed",
+                            "reason": result.get("reason")
+                            or result.get("error")
+                            or f"chunk {i}/{len(chunks)} failed"}
+                backend = result.get("backend") or backend
+                paths.append(result.get("path"))
+                segments += int(result.get("segments") or 1)
+            return {**base, "ok": True, "backend": backend,
+                    "path": paths[0] if paths else None, "paths": paths,
+                    "segments": segments, "chunks": len(chunks),
+                    "error": None, "reason": ""}
+        result = engine.speak(speak_text, out_path=out_path or "")
+        if isinstance(result, dict) and result.get("ok") is False:
+            reason = (result.get("reason") or result.get("error")
+                      or "TTS synthesis failed")
+            return {**base, "ok": False, "backend": result.get("backend"),
+                    "path": result.get("path"), "error": reason,
+                    "reason": reason}
+        return {**base, "ok": True, "backend": result.get("backend"),
                 "path": result.get("path"),
+                "paths": [result.get("path")],
                 "segments": result.get("segments"),
-                "error": None}
+                "error": None, "reason": ""}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "backend": None, "path": None,
-                "error": f"TTS synthesis failed: {exc}"}
+        return {**base, "ok": False, "backend": None, "path": None,
+                "error": f"TTS synthesis failed: {exc}",
+                "reason": f"TTS synthesis failed: {exc}"}
 
 
 def split_scenes(text: str) -> list[str]:

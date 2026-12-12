@@ -540,7 +540,7 @@ class WiringTests(unittest.TestCase):
         # Owner-only verb: PUBLIC_COMMANDS stays 303.
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), 321)
         self.assertNotIn("sentence", PUBLIC_COMMANDS)
 
     def test_sentence_has_one_list_group_and_help(self):

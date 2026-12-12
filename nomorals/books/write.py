@@ -14,6 +14,7 @@ import re
 from typing import Any, Callable
 
 from ..llm.brain import brain_for
+from . import limits
 from .model import STATUS_WRITTEN, Book, Chapter, count_words
 
 __all__ = ["write_chapter", "model_chapter", "template_chapter",
@@ -106,7 +107,10 @@ def model_chapter(book: Book, chapter: Chapter, prev_tail: str = "",
             ),
             Message.user(_writing_prompt(book, chapter, prev_tail)),
         ],
-        SamplingParams(temperature=0.65, max_tokens=min(12000, int(target * 1.7) + 400)),
+        # token budget sized from the word target, no ceiling
+        # unless NM_BOOKS_GEN_MAX_TOKENS is set (limits.py)
+        SamplingParams(temperature=0.65,
+                       max_tokens=limits.generation_max_tokens(target)),
     task_kind="creative")
     text = (getattr(response, "text", "") or "").strip()
     if not response.ok or count_words(text) < max(120, int(target * 0.35)):

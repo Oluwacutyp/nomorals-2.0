@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -148,25 +149,55 @@ class TestOrganicResumable(unittest.TestCase):
 
 class TestOrganicSafety(unittest.TestCase):
     def test_backstop_concludes_runaway(self):
+        # The backstop is an owner setting now: it only concludes a
+        # book when NM_BOOKS_ORGANIC_CHAPTERS is explicitly set.
         from nomorals.books.model import Book, Chapter
-        from nomorals.books.outline import (assess_continuation,
-                                            MAX_ORGANIC_CHAPTERS)
-        book = Book(topic="x", slug="x", organic=True)
-        book.chapters = [Chapter(number=i + 1, title=f"c{i}",
-                                 status="written", text="w " * 200)
-                         for i in range(MAX_ORGANIC_CHAPTERS)]
-        decision = assess_continuation(book)
+        from nomorals.books.outline import assess_continuation
+        with mock.patch.dict(os.environ,
+                             {"NM_BOOKS_ORGANIC_CHAPTERS": "60"}):
+            book = Book(topic="x", slug="x", organic=True)
+            book.chapters = [Chapter(number=i + 1, title=f"c{i}",
+                                     status="written", text="w " * 200)
+                             for i in range(60)]
+            decision = assess_continuation(book)
         self.assertTrue(decision["complete"])
         self.assertTrue(book.concluded)
+        # the cap that truncated growth is named, never silent
+        self.assertIn("NM_BOOKS_ORGANIC_CHAPTERS=60", decision["reason"])
+
+    def test_no_backstop_by_default(self):
+        # Unlimited by default: 100 chapters / 500k words does not
+        # conclude a book that still has uncovered material.
+        from nomorals.books.model import Book, Chapter
+        from nomorals.books.outline import assess_continuation
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("NM_BOOKS_ORGANIC_CHAPTERS", None)
+            os.environ.pop("NM_BOOKS_ORGANIC_WORDS", None)
+            book = Book(topic="mars voyage", slug="mars", organic=True,
+                        coverage=["mars"])
+            book.chapters = [Chapter(number=i + 1, title=f"c{i}",
+                                     status="written", text="w " * 5000)
+                             for i in range(100)]
+            self.assertGreaterEqual(book.total_words, 500_000)
+            decision = assess_continuation(book)
+        self.assertFalse(decision["complete"])
+        self.assertFalse(book.concluded)
+        self.assertEqual(len(book.chapters), 101)
 
     def test_write_all_cannot_spin_forever(self):
-        # even if assessments kept appending, write_all terminates
+        # No iteration ceiling: write_all ends because the book
+        # genuinely completes (coverage + closing arc), and the
+        # progress guard stops a pass that writes/adds nothing.
+        from nomorals.books.outline import coverage_map
         with tempfile.TemporaryDirectory() as d:
             forge = _forge(d)
-            book = forge.create("a guide to sourdough baking", research=False)
+            topic = "a guide to sourdough baking"
+            book = forge.create(topic, research=False)
             result = forge.write_all(book.slug)
             self.assertTrue(result["complete"])
-            self.assertLessEqual(result["total_chapters"], 70)
+            self.assertTrue(result["concluded"])
+            self.assertEqual(result["total_chapters"],
+                             len(coverage_map(topic)) + 4)
 
 
 class TestModelContinuation(unittest.TestCase):

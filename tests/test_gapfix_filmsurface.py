@@ -141,7 +141,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertNotIn(kind, PUBLIC_COMMANDS)
                 self.assertFalse(caller_may_run(kind, False))
                 self.assertTrue(caller_may_run(kind, True))
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), 321)
 
     def test_new_kinds_in_help_and_catalog(self) -> None:
         text = help_text()
