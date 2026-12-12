@@ -12,7 +12,15 @@ from .errors import (
     QueryError,
 )
 from .plots import PLOT_KINDS, THEMES, render_plot
-from .workspace import SUPPORTED_SUFFIXES, EXPORT_FORMATS, Dataset, DataWorkspace
+from .workspace import (
+    SUPPORTED_SUFFIXES,
+    EXPORT_FORMATS,
+    Dataset,
+    DataWorkspace,
+    query_rows_limit,
+    top_n_limit,
+    chat_rows_limit,
+)
 
 __all__ = [
     "DataSciError",
@@ -29,4 +37,7 @@ __all__ = [
     "Dataset",
     "DataWorkspace",
     "render_plot",
+    "query_rows_limit",
+    "top_n_limit",
+    "chat_rows_limit",
 ]

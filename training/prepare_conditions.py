@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Prepare video-model conditions — precompute (conditions, latents) for fine-tuning.
 
-A runnable port of upstream FineTrainers' precompute step
-(``training/prepare_dataset.sh --save_latents_and_embeddings`` +
-``Trainer.prepare_precomputations``):
+Thin shim over :func:`nomorals.training.conditioning.cli.prepare_conditions_main`
+(the same entry point ``nm train --prepare-conditions`` calls), so the
+top-level script and the CLI are one path, not two:
 
-    python training/prepare_conditions.py \
-        --data-root tests/fixtures/finetrainers-conditioning \
-        --caption-column prompts_multi.txt \
-        --video-column videos_multi.txt \
+    python training/prepare_conditions.py \\
+        --data-root tests/fixtures/finetrainers-conditioning \\
+        --caption-column prompts_multi.txt \\
+        --video-column videos_multi.txt \\
         --model-name ltx_video --precompute-conditions --demo-encoders
 
 That writes ``<data-root>/ltx_video_Lightricks-LTX-Video_precomputed/``
@@ -25,7 +25,6 @@ torch / diffusers / transformers are absent.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -35,27 +34,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from nomorals.training.conditioning.configs import parse_args  # noqa: E402
-from nomorals.training.conditioning.precompute import (  # noqa: E402
-    run_precompute_from_config,
-)
+from nomorals.training.conditioning.cli import prepare_conditions_main  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw = list(sys.argv[1:] if argv is None else argv)
-    demo = "--demo-encoders" in raw
-    raw = [arg for arg in raw if arg != "--demo-encoders"]
-    config = parse_args(raw)
-    if not config.precompute_conditions:
-        print(
-            "Nothing to do: pass --precompute-conditions to run the "
-            "precompute pass.",
-            file=sys.stderr,
-        )
-        return 2
-    report = run_precompute_from_config(config, demo=demo)
-    print(json.dumps(report.to_dict(), indent=2))
-    return 0
+    """Backwards-compatible entry point (delegates to conditioning.cli)."""
+    return prepare_conditions_main(argv)
 
 
 if __name__ == "__main__":

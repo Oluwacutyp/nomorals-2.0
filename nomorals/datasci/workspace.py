@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import time
@@ -56,7 +57,65 @@ __all__ = [
     "DataWorkspace",
     "SUPPORTED_SUFFIXES",
     "EXPORT_FORMATS",
+    "query_rows_limit",
+    "top_n_limit",
 ]
+
+# ── limits: every cap in this organ is env-configurable with an
+# unlimited default (0 = unlimited). ``NM_DATASCI_QUERY_ROWS`` bounds
+# how many rows a bare query/sql/aggregate returns to a surface;
+# ``NM_DATASCI_TOP_N`` bounds categorical charts / value counts. Both
+# are also ``datasci.query_rows`` / ``datasci.top_n`` in Settings
+# (nomorals/core/config.py), which wins over the env var when set.
+def _env_int(name: str) -> int | None:
+    """An env var as an int, or None when unset/unparseable."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        _log.warning("ignoring unparseable %s=%r", name, raw)
+        return None
+
+
+def _limit_from(settings: Any, attr: str, env_name: str) -> int:
+    """Resolve one limit: Settings.datasci.<attr> wins, then the env
+    var, then 0 (unlimited). Never negative."""
+    if settings is not None:
+        section = getattr(settings, "datasci", None)
+        value = getattr(section, attr, None) if section is not None else None
+        if isinstance(value, int):
+            return max(0, value)
+    env = _env_int(env_name)
+    return max(0, env) if env is not None else 0
+
+
+def query_rows_limit(settings: Any = None) -> int:
+    """Max rows a surface returns for a bare query/sql/aggregate
+    (``as_name`` saves the full result either way). 0 = unlimited."""
+    return _limit_from(settings, "query_rows", "NM_DATASCI_QUERY_ROWS")
+
+
+def top_n_limit(settings: Any = None) -> int:
+    """Max categories in a chart / value-count listing. 0 = unlimited."""
+    return _limit_from(settings, "top_n", "NM_DATASCI_TOP_N")
+
+
+def chat_rows_limit(settings: Any = None) -> int:
+    """Max rows previewed in a chat reply. 0 = every row.
+
+    Default 20 — a chat *render preview*, not a data cap: the full
+    result is always one ``as <name>`` away, and the brain tool /
+    CLI return the full result bounded only by
+    ``NM_DATASCI_QUERY_ROWS`` (unlimited by default)."""
+    if settings is not None:
+        section = getattr(settings, "datasci", None)
+        value = getattr(section, "chat_rows", None) if section is not None else None
+        if isinstance(value, int):
+            return max(0, value)
+    env = _env_int("NM_DATASCI_CHAT_ROWS")
+    return max(0, env) if env is not None else 20
 
 SUPPORTED_SUFFIXES = (".csv", ".json", ".jsonl", ".tsv", ".xlsx", ".xls")
 EXPORT_FORMATS = ("csv", "json", "jsonl", "xlsx")
@@ -496,13 +555,17 @@ class DataWorkspace:
         return _frame_records(ds.frame.sample(n=n, random_state=seed))
 
     def value_counts(self, name: str, column: str,
-                     n: int = 10) -> list[dict[str, Any]]:
-        """Top-``n`` values of a column with counts (JSON-safe)."""
+                     n: int | None = None) -> list[dict[str, Any]]:
+        """Top-``n`` values of a column with counts (JSON-safe).
+        ``n`` defaults to ``NM_DATASCI_TOP_N`` (0 = every value)."""
         ds = self.get(name)
         if column not in ds.columns:
             raise QueryError(
                 f"column {column!r} not in {ds.columns}")
-        vc = ds.frame[column].map(_cat_label).value_counts().head(n)
+        vc = ds.frame[column].map(_cat_label).value_counts()
+        limit = top_n_limit() if n is None else n
+        if limit and limit > 0:
+            vc = vc.head(limit)
         return [{"value": _json_safe(v), "count": int(c)}
                 for v, c in vc.items()]
 
@@ -563,7 +626,15 @@ class DataWorkspace:
                 if isinstance(skew, (int, float)) and abs(skew) >= _ALERT_SKEW:
                     _alert("SKEWED", cname, f"skew={skew:.2f}")
             else:
-                top = s.map(_cat_label).value_counts().head(5)
+                # ``top_values`` is a report summary, not a data cap:
+                # 5 by default, every value when NM_DATASCI_TOP_N=0 is
+                # explicitly set (the full column is always reachable
+                # via value_counts, which defaults to unlimited).
+                top_k = _env_int("NM_DATASCI_TOP_N")
+                top_k = 5 if top_k is None else top_k
+                top = s.map(_cat_label).value_counts()
+                if top_k > 0:
+                    top = top.head(top_k)
                 info["top_values"] = [
                     {"value": _json_safe(v), "count": int(c)}
                     for v, c in top.items()]
@@ -852,19 +923,22 @@ class DataWorkspace:
     def plot(self, name: str, kind: str, *, x: str = "", y: str = "",
              title: str = "", theme: str = "light",
              figsize: tuple[float, float] = (10, 6), dpi: int = 100,
-             bins: int = 30, grid: bool = True, top_n: int = 20,
+             bins: int = 30, grid: bool = True, top_n: int | None = None,
              trend: bool = False) -> bytes:
         """Render a dataset as a PNG chart (see :mod:`.plots`).
 
-        Returns PNG bytes; the caller stores them as an artifact.
-        Emits ``datasci.plot.rendered`` with the dataset provenance so
-        charts stay traceable to their source data.
+        ``top_n`` defaults to ``NM_DATASCI_TOP_N`` (0 = every
+        category). Returns PNG bytes; the caller stores them as an
+        artifact. Emits ``datasci.plot.rendered`` with the dataset
+        provenance so charts stay traceable to their source data.
         """
         from .plots import render_plot
         ds = self.get(name)
         png = render_plot(ds.frame, kind, x=x, y=y, title=title,
                           theme=theme, figsize=figsize, dpi=dpi, bins=bins,
-                          grid=grid, top_n=top_n, trend=trend)
+                          grid=grid,
+                          top_n=top_n_limit() if top_n is None else top_n,
+                          trend=trend)
         _emit("datasci.plot.rendered", {
             "name": name,
             "kind": kind,

@@ -14,8 +14,101 @@ The cardinal rule: **backtest results are evidence. Treat them as such.**
 
 from __future__ import annotations
 
+import json
+import os
+import time
+import uuid
 
-__all__ = ["LESSONS", "check_lesson", "lesson_for"]
+from ..core.logging_setup import get_logger
+
+_log = get_logger(__name__)
+
+__all__ = ["LESSONS", "check_lesson", "lesson_for",
+           # ── user lessons (recordable, NM_HOME-persisted) ──
+           "record_lesson", "user_lessons", "list_lessons",
+           "user_lessons_path"]
+
+
+def user_lessons_path() -> str:
+    """Where user-recorded lessons live: ``NM_TA_LESSONS_PATH`` wins,
+    else ``$NM_HOME/ta/user_lessons.json`` (``~/.nomorals`` fallback)."""
+    override = (os.environ.get("NM_TA_LESSONS_PATH") or "").strip()
+    if override:
+        return os.path.expanduser(override)
+    home = os.environ.get("NM_HOME") or "~/.nomorals"
+    return os.path.join(os.path.expanduser(home), "ta",
+                        "user_lessons.json")
+
+
+def user_lessons(path: str = "") -> list[dict]:
+    """User-recorded lessons, newest first. Never raises — a missing or
+    corrupt file reads as an empty list."""
+    target = path or user_lessons_path()
+    try:
+        if not os.path.isfile(target):
+            return []
+        with open(target, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, list):
+            return []
+        return [d for d in data if isinstance(d, dict) and d.get("id")]
+    except (OSError, ValueError):
+        _log.debug("ta user lessons load failed", exc_info=True)
+        return []
+
+
+def record_lesson(symbol: str, timeframe: str, verdict: str, evidence: str,
+                  *, why: str = "", conditions_to_revisit: str = "",
+                  path: str = "") -> dict | None:
+    """Record a user lesson from a backtest or live outcome.
+
+    ``verdict`` is free text but ``DO NOT TRADE`` carries the same
+    blocking meaning as the built-ins. Returns the stored lesson dict,
+    or None when the required fields are empty (never raises). User
+    lessons are consulted first by :func:`lesson_for` and beat a
+    built-in on an equally specific match.
+    """
+    try:
+        symbol = (symbol or "").strip().upper()
+        verdict = (verdict or "").strip()
+        evidence = (evidence or "").strip()
+        if not symbol or not verdict or not evidence:
+            return None
+        target = path or user_lessons_path()
+        items = user_lessons(target)
+        lesson = {
+            "id": "user-" + uuid.uuid4().hex[:10],
+            "symbol": symbol,
+            "timeframes": tuple(
+                t.strip().lower() for t in
+                (timeframe or "*").split(",") if t.strip()) or ("*",),
+            "verdict": verdict,
+            "evidence": evidence,
+            "why": (why or "").strip(),
+            "conditions_to_revisit": (conditions_to_revisit or "").strip(),
+            "recorded_at": time.time(),
+            "source": "user",
+        }
+        items.append(lesson)
+        parent = os.path.dirname(os.path.abspath(target))
+        os.makedirs(parent, exist_ok=True)
+        serialisable = [{**item,
+                         "timeframes": list(item.get("timeframes") or ("*",))}
+                        for item in items]
+        with open(target, "w", encoding="utf-8") as fh:
+            json.dump(serialisable, fh, sort_keys=True)
+        return lesson
+    except Exception:  # noqa: BLE001 - recording never breaks a trade flow
+        _log.debug("ta record_lesson failed", exc_info=True)
+        return None
+
+
+def list_lessons(path: str = "") -> list[dict]:
+    """All lessons: user-recorded first (newest first), then built-ins."""
+    return sorted(user_lessons(path),
+                  key=lambda d: d.get("recorded_at") or 0,
+                  reverse=True) + [dict(lesson, source="builtin")
+                                    for lesson in LESSONS]
 
 
 LESSONS: tuple[dict, ...] = (
@@ -233,13 +326,22 @@ def lesson_for(symbol: str, timeframe: str = "") -> dict | None:
     """
     sym = (symbol or "").upper()
     tf = (timeframe or "").lower()
-    # Strip common suffixes: XAUUSDm -> XAUUSD
+    # Strip broker suffixes: XAUUSDm -> XAUUSD. Only when the remainder
+    # ends in a known quote currency — a bare trailing "M" on an unknown
+    # symbol (e.g. TESTSYM) is part of the symbol, not a suffix.
+    _QUOTES = ("USD", "USDT", "USDC", "EUR", "GBP", "JPY", "CHF", "AUD",
+               "CAD", "NZD", "BTC", "ETH")
     for suffix in ("M", "M+", "."):
         if sym.endswith(suffix) and len(sym) > 6:
-            sym = sym[: -len(suffix)]
+            stripped = sym[: -len(suffix)]
+            if stripped.endswith(_QUOTES):
+                sym = stripped
+                break
     best: dict | None = None
     best_score = -1
-    for lesson in LESSONS:
+    # User-recorded lessons first: a lesson Devon recorded from a real
+    # outcome beats a built-in on an equally specific match.
+    for lesson in list_lessons():
         lsym = lesson["symbol"]
         if lsym != "*" and lsym != sym:
             # Also match XAU prefix (XAUUSD matches XAU)
