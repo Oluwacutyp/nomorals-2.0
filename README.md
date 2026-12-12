@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 910 tools, each capability-gated (census 2026-12-12 at HEAD 95452d6; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1041 tools, each capability-gated (census 2026-12-12 at HEAD 95452d6; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -118,7 +118,7 @@ through one gate (`agents/partner/brain_dispatch.py`, in front of the
 528-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(74 of 910 tools). The gate never consults a pasted table; the classification
+(79 of 1041 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -230,7 +230,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,189,776 non-blank, non-comment lines of Python across 5,716 files
+around. 2,189,784 non-blank, non-comment lines of Python across 5,716 files
 (1,434,450 lines in `nomorals/` across 3,200 files), with 50,491 test
 functions in 2,491 test files. Measured 2026-12-12 at HEAD `95452d6` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method

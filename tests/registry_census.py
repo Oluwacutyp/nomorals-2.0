@@ -20,7 +20,15 @@ lowers a pin to match a bare environment (the tool census needs the
 optional deps numpy/Pillow; without them modules fail to import and
 the count reads low, which is an environment limit, not a census).
 
-Measured 2026-12-12 at HEAD ``95452d6`` (stale-numbers audit):
+Measured 2026-12-12 at HEAD ``95452d6`` (stale-numbers audit);
+re-measured 2026-12-12 after the 24-branch merge lane
+(``lane/branch-merge2``): tools 910 → 1041 (+131: helpdesk, webgames,
+hardware-mesh, datasci/trainruns, plugin/skill control, planning,
+media per-module revival, legal, marketing/property, models
+provisioning, federated search, agents/cognition, core/context/meta
+and the rest of the census branches), needs-brain 74 → 79, control
+721 → 755, public 319 → 330, listed 718 → 755 (unlisted: none),
+dispatch branches 499 → 528. 0 failed modules.
 
 * tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
@@ -39,10 +47,10 @@ Measured 2026-12-12 at HEAD ``95452d6`` (stale-numbers audit):
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 910
+TOOL_CENSUS = 1041
 
 #: Tools whose derived needs-brain flag is set, same registry.
-NEEDS_BRAIN_CENSUS = 74
+NEEDS_BRAIN_CENSUS = 79
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 CONTROL_COMMAND_CENSUS = 755
