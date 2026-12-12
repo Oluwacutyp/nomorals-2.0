@@ -20,9 +20,11 @@ action lines, the gateway forwards the matrix to platform
 * the userbot adapter derives the same contextual buttons and
   appends them as tappable command lines (``label — /command``,
   the WhatsApp text-fallback shape) — never an inline matrix;
-* ``for_platform("telegram").supports_buttons`` is False, so the
-  gateway strips keyboards for the user account instead of
-  forwarding bytes clients ignore;
+* ``for_platform("telegram").supports_buttons`` is False (no
+  native keyboard renders), so the adapter renders authored and
+  derived buttons as action lines — the gateway forwards them
+  instead of stripping (2026-12-12: the strip lost authored
+  per-item actions);
 * the Notifier threads output_kind/output_meta through
   gateway.send, so a push that loses its explicit buttons still
   derives a fallback (keyboard on the bot, action lines here).
@@ -383,11 +385,14 @@ class UserbotButtonsLiveTests(unittest.TestCase):
         # ... and the body stays clean: no action lines on the bot.
         self.assertNotIn("── actions ──", sends[0].get("text", ""))
 
-    def test_gateway_strips_keyboards_for_telegram(self):
-        """The descriptor: the gateway no longer forwards an inline
-        matrix to platform "telegram" — but the adapter still
-        derives its lines from output_kind/output_meta (the
-        buttons=None derivation path)."""
+    def test_gateway_forwards_authored_buttons_for_telegram(self):
+        """The descriptor says no NATIVE keyboard renders for the
+        user account — but authored buttons are never stripped
+        (buttons everywhere, 2026-12-12: the strip silently lost
+        per-item actions derivation cannot reproduce). They reach
+        the adapter and render as action lines, never markup.
+        With no authored buttons the adapter still derives its
+        lines from output_kind/output_meta."""
         from nomorals.social.chat.platform_limits import for_platform
 
         self.assertFalse(for_platform("telegram").supports_buttons)
@@ -405,6 +410,16 @@ class UserbotButtonsLiveTests(unittest.TestCase):
         self.assertEqual(len(client.sends), 1)
         wire = client.sends[0]
         self.assertNotIn("buttons", wire["kwargs"])
+        self.assertIn("/finance quote BTC", wire["body"])
+        # Authored wins: no derived strip stapled underneath.
+        self.assertNotIn("/finance signal BTC", wire["body"])
+        # Undeclared: derivation still earns the full strip.
+        out = gateway.send(
+            "telegram", chat, "BTC is now 91,000.50",
+            output_kind="finance",
+            output_meta={"symbol": "BTC"})
+        self.assertTrue(out.ok)
+        wire = client.sends[1]
         self.assertIn("/finance quote BTC", wire["body"])
         self.assertIn("/finance signal BTC", wire["body"])
         self.assertIn("/menu", wire["body"])

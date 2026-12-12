@@ -20,6 +20,8 @@ stay at or under 47 bytes. :func:`check_callback_data` enforces this.
 
 from __future__ import annotations
 
+from typing import Any
+
 #: Max callback_data bytes Telegram accepts.
 CALLBACK_DATA_LIMIT = 64
 #: Bytes reserved for the "|" + 16-char HMAC signature.
@@ -1411,3 +1413,39 @@ def append_action_lines(text: str, buttons: Any,
     if not body.strip():
         return block.lstrip("\n")
     return body.rstrip() + block
+
+
+def append_reply_keyboard_lines(text: str, reply_keyboard: Any,
+                                parse_mode: str = "") -> str:
+    """A reply keyboard's text form for surfaces that render no
+    keyboard (the Telegram user account): each cell is a move /
+    command text a tap would have sent verbatim, so it rides as
+    its own copyable action line — tap-to-copy, paste, send, the
+    same typed path. Idempotent; "" keyboard (the hide verb)
+    appends nothing. Never raises."""
+    try:
+        cells = [str(cell).strip()
+                 for row in (reply_keyboard or [])
+                 for cell in (row or []) if str(cell).strip()]
+        if not cells:
+            return text
+        lines = []
+        for cell in cells:
+            if str(parse_mode or "").upper() == "HTML":
+                from .output_style import copyable_command
+
+                shown = copyable_command(cell, "telegram",
+                                         parse_mode) \
+                    if cell.startswith("/") else f"<code>{cell}</code>"
+            else:
+                shown = f"`{cell}`"
+            lines.append(shown)
+        block = "\n\n" + ACTION_LINES_DIVIDER + "\n" + "\n".join(lines)
+        body = str(text or "")
+        if body.rstrip().endswith(block.strip()):
+            return body
+        if not body.strip():
+            return block.lstrip("\n")
+        return body.rstrip() + block
+    except Exception:  # noqa: BLE001 - a fallback never breaks a send
+        return text

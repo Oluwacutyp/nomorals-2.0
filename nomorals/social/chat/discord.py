@@ -159,6 +159,13 @@ class DiscordAdapter(ChatAdapter):
         #: ``send`` with ``reply_to`` fail.
         self._discord_mod: Any = None
         self._greeted_members: set[str] = self._load_greeted()
+        #: Origin tracking for derived buttons (buttons everywhere,
+        #: 2026-12-12): the last inbound command per chat, trusted
+        #: only when that message WAS the command — the Telegram /
+        #: WhatsApp adapters' rule, mirrored. This adapter rendered
+        #: authored buttons but never derived any.
+        self._last_command: dict[str, str] = {}
+        self._last_inbound_was_command: dict[str, bool] = {}
 
     def _dc(self) -> Any:
         """The discord module, however we can get it. Never raises."""
@@ -407,6 +414,7 @@ class DiscordAdapter(ChatAdapter):
                     mentioned=self._mentions_me(message),
                     ts=(message.created_at.timestamp() if hasattr(message, "created_at") else time.time()),
                 )
+                self._note_inbound_origin(chat_id, text)
                 dc_msg.meta["envelope"] = _discord_envelope(
                     message, text)
                 if getattr(message, "edited_at", None):
@@ -655,12 +663,68 @@ class DiscordAdapter(ChatAdapter):
             record_failure(                # break the event loop
                 'discord.DiscordAdapter._handle_interaction', exc)
 
+    def _note_inbound_origin(self, chat_id: str, text: str) -> None:
+        """Record one delivered message's origin for derivation."""
+        try:
+            body = str(text or "").strip()
+            self._last_inbound_was_command[str(chat_id)] = \
+                body.startswith("/")
+            if body.startswith("/"):
+                self._last_command[str(chat_id)] = body
+            if len(self._last_command) > 256:
+                self._last_command.pop(
+                    next(iter(self._last_command)), None)
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                'discord.DiscordAdapter._note_inbound_origin', exc)
+
+    def _derive_buttons(self, chat: ChatRef, text: str, *,
+                        origin_command: str | None = None,
+                        output_kind: str | None = None,
+                        output_meta: dict[str, Any] | None = None
+                        ) -> Any:
+        """The keyboard a plain send carries when none was
+        declared: adaptive kind/content patterns, then the
+        content strip — public commands only, this bot sits in
+        public servers and an owner command's verbs must not
+        leak onto a public reply. Never raises."""
+        try:
+            from .adaptive_buttons import adaptive_buttons_for
+            from .content_buttons import content_buttons_for
+
+            if origin_command:
+                origin = origin_command
+            elif self._last_inbound_was_command.get(chat.chat_id):
+                origin = self._last_command.get(chat.chat_id, "")
+            else:
+                origin = ""
+            return (adaptive_buttons_for(
+                        output_kind=output_kind,
+                        payload=output_meta,
+                        origin_command=origin, text=text)
+                    or content_buttons_for(text, origin,
+                                           public_only=True))
+        except Exception as exc:  # noqa: BLE001
+            record_failure(
+                'discord.DiscordAdapter._derive_buttons', exc)
+            return None
+
     def send(self, chat: ChatRef, text: str, *,
              reply_to: str = "",
              buttons: list[list[tuple[str, str]]] | None = None,
              reply_keyboard: list[list[str]] | None = None,
              parse_mode: str = "",
-             fresh: bool = False) -> SendResult:
+             fresh: bool = False,
+             output_kind: str | None = None,
+             output_meta: dict[str, Any] | None = None,
+             origin_command: str | None = None) -> SendResult:
+        # Declaring output_kind/output_meta/origin_command is the
+        # seam the gateway threads them through; without them a
+        # reply here could never earn its derived keyboard.
+        if buttons is None and not reply_keyboard:
+            buttons = self._derive_buttons(
+                chat, text, origin_command=origin_command,
+                output_kind=output_kind, output_meta=output_meta)
         started = time.perf_counter()
         dc = self._dc()
         if dc is None:
@@ -708,7 +772,8 @@ class DiscordAdapter(ChatAdapter):
 
     def edit_message(self, chat: ChatRef, message_id: str, text: str, *,
                      buttons: list[list[tuple[str, str]]] | None = None,
-                     parse_mode: str = "") -> SendResult:
+                     parse_mode: str = "",
+                     origin_command: str = "") -> SendResult:
         """Edit one of our own messages in place, carrying the
         keyboard — the reader's page-turns and the funnel's edit
         paths land here. Discord's API can edit own messages; this
@@ -717,6 +782,9 @@ class DiscordAdapter(ChatAdapter):
         never a second message. ``parse_mode`` is accepted for the
         shared edit signature and ignored — Discord renders the
         Markdown the gateway already converted. Never raises."""
+        if buttons is None:
+            buttons = self._derive_buttons(
+                chat, text, origin_command=origin_command or None)
         started = time.perf_counter()
         dc = self._dc()
         if dc is None:
@@ -745,7 +813,19 @@ class DiscordAdapter(ChatAdapter):
                               seconds=time.perf_counter() - started)
 
     def send_media(self, chat: ChatRef, media: MediaRef, *, caption: str = "",
-                   parse_mode: str = "") -> SendResult:
+                   parse_mode: str = "",
+                   buttons: list[list[tuple[str, str]]] | None = None,
+                   origin_command: str | None = None,
+                   output_kind: str | None = None,
+                   output_meta: dict[str, Any] | None = None
+                   ) -> SendResult:
+        # A media-headed reply carries its keyboard on the same
+        # message (the view rides channel.send beside the file);
+        # undeclared buttons derive from caption + origin.
+        if buttons is None:
+            buttons = self._derive_buttons(
+                chat, caption, origin_command=origin_command,
+                output_kind=output_kind, output_meta=output_meta)
         started = time.perf_counter()
         dc = self._dc()
         if dc is None:
@@ -760,7 +840,12 @@ class DiscordAdapter(ChatAdapter):
                     channel = await self._channel(chat)
                     with open(media.path, "rb") as fh:
                         file = dc.File(fh, filename=os.path.basename(media.path))
-                    return await channel.send(caption or None, file=file)
+                    kwargs: dict[str, Any] = {}
+                    view = self._view_for(buttons)
+                    if view is not None:
+                        kwargs["view"] = view
+                    return await channel.send(
+                        caption or None, file=file, **kwargs)
 
                 message = self._run_on_loop(_do())
                 self.stats["sent"] += 1

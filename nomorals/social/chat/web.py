@@ -203,7 +203,25 @@ class WebAdapter(ChatAdapter):
              buttons: list[list[tuple[str, str]]] | None = None,
              reply_keyboard: list[list[str]] | None = None,
              parse_mode: str = "",
-             fresh: bool = False) -> SendResult:
+             fresh: bool = False,
+             origin_command: str | None = None,
+             output_kind: str | None = None,
+             output_meta: dict | None = None) -> SendResult:
+        # Buttons ride the captured text as action lines (the web
+        # console renders no keyboard yet; dropping them lost
+        # authored per-item actions). Undeclared buttons derive
+        # by the owner chain.
+        if buttons is None and origin_command:
+            from .content_buttons import owner_buttons_for
+
+            buttons = owner_buttons_for(
+                text, origin_command, output_kind=output_kind,
+                output_meta=output_meta)
+        if buttons:
+            from .tgbot_buttons import append_action_lines
+
+            text = append_action_lines(text, buttons,
+                                       platform="web")
         with self._lock:
             self._parts.setdefault(chat.key, []).append(text)
             self._last_send[chat.key] = time.time()

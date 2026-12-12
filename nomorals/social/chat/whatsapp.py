@@ -895,6 +895,7 @@ class WhatsAppAdapter(ChatAdapter):
         adapter; without a kind the text patterns decide."""
         try:
             from .adaptive_buttons import adaptive_buttons_for
+            from .content_buttons import content_buttons_for
             from .tgbot_buttons import personal_buttons_for
 
             if origin_command:
@@ -907,7 +908,8 @@ class WhatsAppAdapter(ChatAdapter):
                     or adaptive_buttons_for(
                         output_kind=output_kind,
                         payload=output_meta,
-                        origin_command=fresh_origin, text=text))
+                        origin_command=fresh_origin, text=text)
+                    or content_buttons_for(text, fresh_origin))
         except Exception as exc:  # noqa: BLE001
             record_failure('whatsapp.WhatsAppAdapter._derive_buttons', exc)
             return None

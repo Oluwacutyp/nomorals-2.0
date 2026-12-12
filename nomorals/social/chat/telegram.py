@@ -3238,6 +3238,7 @@ class TelegramAdapter(ChatAdapter):
         relevant; a reply with no sensible next action ships plain
         rather than filler."""
         from .adaptive_buttons import adaptive_buttons_for
+        from .content_buttons import content_buttons_for
         from .tgbot_buttons import personal_buttons_for
 
         origin = origin_command or self._fresh_origin(chat)
@@ -3245,7 +3246,8 @@ class TelegramAdapter(ChatAdapter):
                 or adaptive_buttons_for(output_kind=output_kind,
                                         payload=output_meta,
                                         origin_command=origin,
-                                        text=text))
+                                        text=text)
+                or content_buttons_for(text, origin))
 
     def send(self, chat: ChatRef, text: str, *,
              reply_to: str = "",
@@ -3282,10 +3284,18 @@ class TelegramAdapter(ChatAdapter):
             buttons = self._derive_buttons(
                 chat, text, origin_command=origin_command or "",
                 output_kind=output_kind, output_meta=output_meta)
-        from .tgbot_buttons import append_action_lines
+        from .tgbot_buttons import append_action_lines, append_reply_keyboard_lines
 
         text = append_action_lines(text, buttons,
                                    parse_mode=parse_mode)
+        if reply_keyboard:
+            # The persistent reply keyboard is equally invisible
+            # from a user account — its cells (game moves, menu
+            # commands) ride as copyable action lines instead of
+            # dead markup, and no markup is attached.
+            text = append_reply_keyboard_lines(
+                text, reply_keyboard, parse_mode=parse_mode)
+            reply_keyboard = None
         client = self._client
         if client is None:
             return SendResult(ok=False, platform=self.name, error="not connected")
@@ -8499,15 +8509,22 @@ class TelegramBotAdapter(ChatAdapter):
             # session render whose caller did not thread one).
             origin = origin_command or self._fresh_origin(chat)
             if self.owner_only:
+                from .content_buttons import content_buttons_for
+
                 resolved = (
                     personal_buttons_for(text, origin)
                     or adaptive_buttons_for(
-                        origin_command=origin, text=text))
+                        origin_command=origin, text=text)
+                    or content_buttons_for(text, origin))
             else:
+                from .content_buttons import content_buttons_for
+
                 resolved = (
                     self._public_rich_buttons(text, origin)
                     or adaptive_buttons_for(
-                        origin_command=origin, text=text))
+                        origin_command=origin, text=text)
+                    or content_buttons_for(text, origin,
+                                           public_only=True))
         params: dict[str, Any] = {
             "chat_id": int(chat.chat_id),
             "message_id": int(message_id),
@@ -8770,12 +8787,15 @@ class TelegramBotAdapter(ChatAdapter):
                         # categories, power controls, next-actions)
                         # first, then adaptive content/origin buttons.
                         # The gated bot never takes this branch.
+                        from .content_buttons import content_buttons_for
+
                         resolved = (
                             personal_buttons_for(text, fresh_origin)
                             or adaptive_buttons_for(
                                 output_kind=output_kind,
                                 payload=output_meta,
                                 origin_command=fresh_origin, text=text)
+                            or content_buttons_for(text, fresh_origin)
                         )
                     else:
                         # Gated bot: the producer's output kind (when
@@ -8788,12 +8808,16 @@ class TelegramBotAdapter(ChatAdapter):
                         # kind, as this branch used to, left every
                         # kind handler unreachable and most replies
                         # keyboardless (expression audit, 2026-11-11).
+                        from .content_buttons import content_buttons_for
+
                         resolved = (
                             self._public_rich_buttons(text, fresh_origin)
                             or adaptive_buttons_for(
                                 output_kind=output_kind,
                                 payload=output_meta,
                                 origin_command=fresh_origin, text=text)
+                            or content_buttons_for(
+                                text, fresh_origin, public_only=True)
                         )
                 if resolved:
                     keyboard = []
@@ -9058,15 +9082,22 @@ class TelegramBotAdapter(ChatAdapter):
 
             origin = origin_command or self._fresh_origin(chat)
             if self.owner_only:
+                from .content_buttons import content_buttons_for
+
                 resolved = (
                     personal_buttons_for(caption, origin)
                     or adaptive_buttons_for(
-                        origin_command=origin, text=caption))
+                        origin_command=origin, text=caption)
+                    or content_buttons_for(caption, origin))
             else:
+                from .content_buttons import content_buttons_for
+
                 resolved = (
                     self._public_rich_buttons(caption, origin)
                     or adaptive_buttons_for(
-                        origin_command=origin, text=caption))
+                        origin_command=origin, text=caption)
+                    or content_buttons_for(caption, origin,
+                                           public_only=True))
         markup = self._inline_markup(resolved)
         if markup:
             params["reply_markup"] = markup
@@ -9484,20 +9515,27 @@ class TelegramBotAdapter(ChatAdapter):
                             if origin_command is not None
                             else self._fresh_origin(chat))
             if self.owner_only:
+                from .content_buttons import content_buttons_for
+
                 buttons = (
                     personal_buttons_for(caption, fresh_origin)
                     or adaptive_buttons_for(
                         output_kind=output_kind,
                         payload=output_meta,
                         origin_command=fresh_origin, text=caption)
+                    or content_buttons_for(caption, fresh_origin)
                 )
             else:
+                from .content_buttons import content_buttons_for
+
                 buttons = (
                     self._public_rich_buttons(caption, fresh_origin)
                     or adaptive_buttons_for(
                         output_kind=output_kind,
                         payload=output_meta,
                         origin_command=fresh_origin, text=caption)
+                    or content_buttons_for(caption, fresh_origin,
+                                           public_only=True)
                 )
         started = time.perf_counter()
         path = Path(media.path)

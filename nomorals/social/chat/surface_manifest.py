@@ -311,6 +311,36 @@ SURFACES: tuple[Surface, ...] = (
         tests=("tests/test_living_chat_p1.py",),
     ),
     Surface(
+        id="content-buttons",
+        title="Content-derived buttons (every command, every surface)",
+        producer="nomorals.social.chat.content_buttons:content_buttons_for",
+        card_type="strip derived from the reply + origin command",
+        actions=(
+            ActionRef("content.mentioned", "callback",
+                      "control:drafts", "drafts post 3"),
+            ActionRef("content.usage-verb", "navigate",
+                      "control:monitor", "monitor list"),
+            ActionRef("content.related", "navigate",
+                      "control:schedule", "schedule"),
+            ActionRef("content.home", "navigate",
+                      "control:menu", "menu"),
+        ),
+        platforms=_ALL_CHAT + ("sms", "web"),
+        routes=_ALL_CHAT_ROUTES + _routes(
+            _plain("sms", "SMSAdapter (social/chat/sms.py)"),
+            _plain("web", "WebAdapter (social/chat/web.py)")),
+        operation="control dispatch; final derivation rung — "
+                  "commands the reply names, the origin command's "
+                  "bare-runnable usage verbs, its related commands, "
+                  "Home (public commands only on gated surfaces)",
+        receipt=_RECEIPT,
+        fallback="tappable action lines in the message text where "
+                 "no native keyboard renders (userbot, SMS, web, "
+                 "local); authored buttons degrade the same way, "
+                 "never stripped by the gateway",
+        tests=("tests/test_buttons_every_surface.py",),
+    ),
+    Surface(
         id="text-pattern-keyboards",
         title="Text-pattern keyboards (gated bot derivation)",
         producer="nomorals.social.chat.tgbot_buttons:buttons_for_text",

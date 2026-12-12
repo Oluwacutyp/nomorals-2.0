@@ -14,9 +14,12 @@ Field semantics:
   first chunk as the caption, the rest as follow-up text.
 * ``max_file_mb`` — inline-media cap in megabytes. ``0`` means no cap
   (in-process surfaces). Media over the cap is sent as a document.
-* ``supports_buttons`` — the platform renders keyboards (inline buttons
-  *and* reply keyboards). The gateway strips keyboards for platforms
-  that cannot render them instead of sending bytes the platform ignores.
+* ``supports_buttons`` — the platform renders NATIVE keyboards
+  (inline buttons *and* reply keyboards). It never gates delivery:
+  authored buttons reach every adapter that declares them, and a
+  platform without native keyboards renders them as tappable
+  action lines in the text (buttons everywhere, 2026-12-12 — the
+  old gateway strip silently lost authored per-item actions).
 * ``supports_html`` — the platform accepts an HTML parse mode.
 * ``supports_media_edit`` — in-place media editing is implemented.
 * ``supports_text_edit`` — in-place TEXT editing of the account's
@@ -77,11 +80,10 @@ _LIMITS: dict[str, PlatformLimits] = {
     # account and official clients silently show nothing, with
     # no error anywhere, so the old True was true only at the
     # Telethon-call level and false at rendering. The gateway
-    # therefore strips keyboards for this platform instead of
-    # forwarding bytes the client ignores, and the adapter
-    # derives the same buttons and renders them as tappable
-    # command lines in the message text (see
-    # TelegramAdapter.send). Text edit is real via the
+    # therefore forwards authored buttons to the adapter, which
+    # renders them (and the buttons it derives) as tappable
+    # command lines in the message text instead of markup
+    # clients ignore (see TelegramAdapter.send). Text edit is real via the
     # edit_message verb; what the surface lacks is the throttled
     # edit_progress seam (progressive display binds the Bot API
     # adapters) and edit_media — those absences are named, not

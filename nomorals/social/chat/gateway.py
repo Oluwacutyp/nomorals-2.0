@@ -992,9 +992,10 @@ class ChatGateway:
     ) -> tuple[SendResult, int]:
         """Send one already-sized chunk. Returns ``(result, attempts)``.
 
-        Keyboards and parse mode are gated on the platform's descriptor:
-        platforms that cannot render them never receive them (previously
-        they were forwarded and silently ignored). Retries are classified
+        Parse mode is gated on the platform's descriptor; keyboards
+        are not — authored buttons reach every adapter that declares
+        them and each renders its own form (native keyboard or
+        tappable action lines). Retries are classified
         (transient → backoff+jitter, terminal → 1 attempt).
 
         ``fresh`` reaches the adapter on the FIRST attempt only, and
@@ -1020,12 +1021,31 @@ class ChatGateway:
         """
         limits = for_platform(chat.platform)
         kwargs: dict[str, Any] = {"reply_to": reply_to}
-        if buttons is not None and limits.supports_buttons:
-            kwargs["buttons"] = buttons
+        # Authored buttons are NEVER stripped here (buttons
+        # everywhere, 2026-12-12): supports_buttons names whether
+        # the platform renders a NATIVE keyboard, not whether the
+        # actions may travel. Stripping silently lost authored
+        # per-item actions (a drafts board's Approve/Discard ids)
+        # on the userbot/SMS/web/local — derivation cannot
+        # reproduce them. The buttons reach any adapter whose
+        # send declares them, and each adapter renders its own
+        # honest form: native keyboard, Discord view, WhatsApp
+        # interactive/list, or tappable action lines in the text.
+        if buttons is not None or reply_keyboard is not None:
+            try:
+                import inspect
+
+                _send_params = inspect.signature(
+                    adapter.send).parameters
+            except (TypeError, ValueError):
+                _send_params = {}
+            if buttons is not None and "buttons" in _send_params:
+                kwargs["buttons"] = buttons
+            if reply_keyboard is not None \
+                    and "reply_keyboard" in _send_params:
+                kwargs["reply_keyboard"] = reply_keyboard
         if parse_mode and limits.supports_html:
             kwargs["parse_mode"] = parse_mode
-        if reply_keyboard is not None and limits.supports_buttons:
-            kwargs["reply_keyboard"] = reply_keyboard
         adapter_accepts_fresh = False
         if fresh:
             try:

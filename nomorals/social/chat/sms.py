@@ -461,9 +461,27 @@ class SMSAdapter(ChatAdapter):
              buttons: list[list[tuple[str, str]]] | None = None,
              reply_keyboard: list[list[str]] | None = None,
              parse_mode: str = "",
-             fresh: bool = False) -> SendResult:
+             fresh: bool = False,
+             origin_command: str | None = None,
+             output_kind: str | None = None,
+             output_meta: dict | None = None) -> SendResult:
         started = time.perf_counter()
-        # SMS is text-only: buttons and parse modes are dropped, not faked.
+        # SMS renders no keyboard — buttons ride the text as
+        # tappable command lines (buttons everywhere, 2026-12-12;
+        # they used to be dropped outright, authored per-item
+        # actions included). Undeclared buttons derive by the
+        # owner chain, exactly like every other owner surface.
+        if buttons is None and origin_command:
+            from .content_buttons import owner_buttons_for
+
+            buttons = owner_buttons_for(
+                text, origin_command, output_kind=output_kind,
+                output_meta=output_meta)
+        if buttons:
+            from .tgbot_buttons import append_action_lines
+
+            text = append_action_lines(text, buttons,
+                                       platform="sms")
         if self._twilio is None:
             self.stats["send_errors"] += 1
             return SendResult(ok=False, platform=self.name,
