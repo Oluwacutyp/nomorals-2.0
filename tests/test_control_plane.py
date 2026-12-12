@@ -558,7 +558,10 @@ class RegistryCountTests(unittest.TestCase):
     def test_registry_count_is_808_after_f3(self) -> None:
         registry = ToolRegistry(SimpleNamespace()).register_builtins()
         tools = registry.schemas()
-        self.assertEqual(len(tools), 837,  # 837: 833 on main 71bdbb6d8 + 4 MCP brain tools
+        # 884 on main 4f0beb8; 892 after this lane (hardware/mesh) added
+        # 8: kinect, mesh, hub_server, native, offline, devon_os, power,
+        # __power_tick__.
+        self.assertEqual(len(tools), 892,  # 892: 884 on main 4f0beb8 + 8 hardware/mesh tools
                          "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video; 833 on main 71bdbb6d8 (five merged branches added 13 tools over the stale 820); 837 after this lane (MCP universal) added mcp_resources, mcp_prompts, mcp_manage, mcp_server_info")
 
 

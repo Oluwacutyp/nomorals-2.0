@@ -3390,6 +3390,13 @@ class ToolRegistry:
             "prompt_compiler",
             "skill_compiler",
             "proxy", "proxy_rotation", "proxylab", "pytest_runner", "robot",
+            "kinect",  # Azure Kinect probe — first-class hardware surface
+            "mesh",  # device mesh nodes + task queue
+            "hub_server",  # device hub server (not the MediaHub)
+            "native_kernels",  # C++ kernels + fallback (tool name "native")
+            "offline",  # offline queue / sync / capability matrix
+            "devon_os",  # L6 kernel, services, health, snapshots (tool "devon_os")
+            "power",  # battery/thermal-aware scheduler (revived)
             "sandbox_code", "scriptgen",
             "trace_view",
             "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",

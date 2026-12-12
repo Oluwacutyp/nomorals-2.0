@@ -58,12 +58,14 @@ from .server import (
     MAX_WAIT_SECONDS,
     PULL_MAX_LIMIT,
     HubServer,
+    hub_config,
     serve,
 )
 
 __all__ = [
     "HubServer",
     "serve",
+    "hub_config",
     "MAX_BODY_BYTES",
     "PULL_MAX_LIMIT",
     "MAX_WAIT_SECONDS",

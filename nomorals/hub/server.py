@@ -55,7 +55,7 @@ from ..sync.store import SyncRecord, SyncStore
 from ..version import __version__
 
 __all__ = [
-    "HubServer", "serve",
+    "HubServer", "serve", "hub_config",
     "MAX_BODY_BYTES", "PULL_MAX_LIMIT",
     "MAX_WAIT_SECONDS", "DEFAULT_RATE_LIMIT",
 ]
@@ -65,16 +65,48 @@ _log = get_logger(__name__)
 #: Largest request body the hub will read — a backstop against a runaway
 #: or hostile client. Push batches are already size-bounded client-side
 #: (512KB); this is an order of magnitude above any legitimate call.
+#: Configurable: ``NM_HUB_MAX_BODY_BYTES`` (bytes, ``0`` = unlimited) or
+#: the ``max_body_bytes`` argument to :class:`HubServer` / :func:`serve`.
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
 #: Upper bound on one /sync/pull page — protects the hub from a client
-#: asking for the whole store in one response.
+#: asking for the whole store in one response. Configurable:
+#: ``NM_HUB_PULL_MAX_LIMIT`` (``0`` = unlimited) or the
+#: ``pull_max_limit`` argument. The default page stays 500.
 PULL_MAX_LIMIT = 5000
 
 #: Upper bound on any long-poll wait (mesh poll ``wait``, sync pull
 #: ``timeout``, mesh wait ``timeout``). Keeps one slow client from
 #: holding a handler thread — and a shutdown — indefinitely.
+#: Configurable: ``NM_HUB_MAX_WAIT_SECONDS`` or the ``max_wait``
+#: argument (``0`` = wait without a cap — only for a trusted LAN hub).
 MAX_WAIT_SECONDS = 60.0
+
+
+def _env_int(name: str, default: int) -> int:
+    """An int env var, or ``default`` when unset/unparseable."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return default
+
+
+def hub_config() -> dict[str, Any]:
+    """The hub's effective limits, after env overrides.
+
+    ``0`` means unlimited for ``max_body_bytes`` / ``pull_max_limit``.
+    ``max_wait`` is a safety bound, not a functional cap: it defaults
+    to 60s and ``0`` means uncapped waiting (trusted LAN only).
+    """
+    return {
+        "max_body_bytes": _env_int("NM_HUB_MAX_BODY_BYTES", MAX_BODY_BYTES),
+        "pull_max_limit": _env_int("NM_HUB_PULL_MAX_LIMIT", PULL_MAX_LIMIT),
+        "max_wait_seconds": float(
+            os.environ.get("NM_HUB_MAX_WAIT_SECONDS") or MAX_WAIT_SECONDS),
+    }
 
 #: Default per-IP request budget: 600 requests per 60s window. Generous
 #: for long-polling workers (one request per wait cycle), tight enough to
@@ -253,6 +285,10 @@ class HubServer:
       ``NM_HUB_CORS_ORIGINS`` (comma-separated) overrides.
     * ``request_timeout`` — per-connection socket timeout, seconds.
     * ``max_wait`` — cap for long-poll ``wait``/``timeout`` params.
+    * ``max_body_bytes`` — largest request body accepted (``0`` =
+      unlimited). ``NM_HUB_MAX_BODY_BYTES`` overrides the default.
+    * ``pull_max_limit`` — upper bound on one /sync/pull page (``0`` =
+      unlimited). ``NM_HUB_PULL_MAX_LIMIT`` overrides the default.
 
     Plain-argument config wins; when an argument is left at its default
     the matching ``NM_HUB_*`` env var (``TOKEN``, ``HOST``, ``PORT``,
@@ -274,6 +310,8 @@ class HubServer:
         cors_origins: tuple[str, ...] | None = None,
         request_timeout: float = 30.0,
         max_wait: float = MAX_WAIT_SECONDS,
+        max_body_bytes: int | None = None,
+        pull_max_limit: int | None = None,
     ) -> None:
         if db is None:
             raise ValueError("db is required")
@@ -309,6 +347,16 @@ class HubServer:
         self.keyfile = keyfile
         self.request_timeout = float(request_timeout)
         self.max_wait = max(0.0, float(max_wait))
+        # Limits: explicit argument wins, else NM_HUB_* env, else the
+        # module default. 0 = unlimited for both.
+        if max_body_bytes is None:
+            max_body_bytes = _env_int("NM_HUB_MAX_BODY_BYTES",
+                                      MAX_BODY_BYTES)
+        if pull_max_limit is None:
+            pull_max_limit = _env_int("NM_HUB_PULL_MAX_LIMIT",
+                                      PULL_MAX_LIMIT)
+        self.max_body_bytes = max(0, int(max_body_bytes))
+        self.pull_max_limit = max(0, int(pull_max_limit))
         self.cors_origins = tuple(cors_origins)
         self._limiter = (_RateLimiter(rate_limit, rate_window)
                          if rate_limit and rate_limit > 0 else None)
@@ -335,6 +383,24 @@ class HubServer:
     @property
     def uptime_seconds(self) -> float:
         return time.time() - self._started_at
+
+    def status_dict(self) -> dict[str, Any]:
+        """Plain status for tools/CLI: address, liveness, limits."""
+        return {
+            "running": self._server is not None,
+            "url": self.url,
+            "host": self.host,
+            "port": self.port,
+            "tls": self.tls,
+            "uptime_seconds": round(self.uptime_seconds, 1),
+            "max_body_bytes": self.max_body_bytes,
+            "max_body_bytes_unlimited": self.max_body_bytes == 0,
+            "pull_max_limit": self.pull_max_limit,
+            "pull_max_limit_unlimited": self.pull_max_limit == 0,
+            "max_wait_seconds": self.max_wait,
+            "device_id": getattr(self.sync_peer, "device_id", None)
+            if hasattr(self, "sync_peer") else None,
+        }
 
     # ── auth / limits ────────────────────────────────────────────────────
 
@@ -366,10 +432,10 @@ class HubServer:
             length = int(handler.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length > MAX_BODY_BYTES:
+        if self.max_body_bytes and length > self.max_body_bytes:
             raise _HttpError(413, "body_too_large",
                              f"request body {length} bytes exceeds "
-                             f"{MAX_BODY_BYTES} byte limit")
+                             f"{self.max_body_bytes} byte limit")
         raw = handler.rfile.read(max(length, 0)) if length else b""
         if not raw:
             return {}
@@ -688,7 +754,7 @@ class HubServer:
         return {"ok": True, "applied": int(applied), "results": results}
 
     def _sync_pull(self, query: dict[str, list[str]]) -> dict[str, Any]:
-        limit = self._pull_limit(query)
+        limit = self._pull_limit(query, hi=self.pull_max_limit)
         store = self.sync_peer.store
         timeout = min(max(_qfloat(query, "timeout", 0.0), 0.0),
                       self.max_wait)
@@ -740,9 +806,13 @@ class HubServer:
         return recs
 
     @staticmethod
-    def _pull_limit(query: dict[str, list[str]]) -> int:
-        return _qint(query, "limit", _DEFAULT_PULL_LIMIT,
-                     lo=1, hi=PULL_MAX_LIMIT)
+    def _pull_limit(query: dict[str, list[str]], *,
+                    hi: int) -> int:
+        if hi and hi > 0:
+            return _qint(query, "limit", _DEFAULT_PULL_LIMIT,
+                         lo=1, hi=hi)
+        # hi == 0 means unlimited: no upper clamp, floor at 1.
+        return _qint(query, "limit", _DEFAULT_PULL_LIMIT, lo=1, hi=None)
 
     # ── ops helpers ──────────────────────────────────────────────────────
 
@@ -1000,12 +1070,15 @@ def serve(
     cors_origins: tuple[str, ...] | None = None,
     request_timeout: float = 30.0,
     max_wait: float = MAX_WAIT_SECONDS,
+    max_body_bytes: int | None = None,
+    pull_max_limit: int | None = None,
     background: bool = True,
 ) -> HubServer:
     """Start the hub server. Returns the server instance.
 
     Extra keyword arguments (``certfile``, ``keyfile``, ``rate_limit``,
-    ``rate_window``, ``cors_origins``, ``request_timeout``, ``max_wait``)
+    ``rate_window``, ``cors_origins``, ``request_timeout``, ``max_wait``,
+    ``max_body_bytes``, ``pull_max_limit``)
     are passed to :class:`HubServer`; unset values fall back to
     ``NM_HUB_*`` env vars.
     """
@@ -1014,6 +1087,8 @@ def serve(
                        keyfile=keyfile, rate_limit=rate_limit,
                        rate_window=rate_window,
                        cors_origins=cors_origins,
-                       request_timeout=request_timeout, max_wait=max_wait)
+                       request_timeout=request_timeout, max_wait=max_wait,
+                       max_body_bytes=max_body_bytes,
+                       pull_max_limit=pull_max_limit)
     server.start(background=background)
     return server

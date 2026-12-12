@@ -44,6 +44,8 @@ CLI_ALIASES: dict[str, list[str]] = {
     "outcomes": [],
     "notify": [],
     "offline": [],
+    "kinect": [],
+    "hubserver": ["hbs"],
     "train": ["tr"],
     "render": [],
     "benchmark": ["bm"],
@@ -497,6 +499,34 @@ def _parser() -> argparse.ArgumentParser:
     pulse.add_argument("--json", action="store_true", help="Output as JSON")
     power_sub.add_parser("status", help="power mode status")
     power_sub.add_parser("battery", help="battery/thermal status (power monitor)")
+    power_sched = power_sub.add_parser(
+        "scheduler",
+        help="power-aware scheduler: queue, defer, poll (the revived organ)",
+        description=("nm power scheduler status\n"
+                     "nm power scheduler enqueue <type> [--class light|medium|heavy] [--tier T]\n"
+                     "nm power scheduler poll [--worker W] [--batch N]\n"
+                     "nm power scheduler deferred [--class light|medium|heavy]\n"
+                     "nm power scheduler ledger\n"
+                     "nm power scheduler tick"),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    power_sched.add_argument("scheduler_verb", nargs="?", default="status",
+                             choices=["status", "enqueue", "poll", "deferred",
+                                      "ledger", "tick"],
+                             help="Scheduler action")
+    power_sched.add_argument("task_type", nargs="?", default="",
+                             help="task type (enqueue)")
+    power_sched.add_argument("--class", dest="power_class", default="light",
+                             choices=["light", "medium", "heavy"],
+                             help="power class (enqueue/deferred)")
+    power_sched.add_argument("--tier", default="background",
+                             choices=["critical", "important", "background", "bulk"],
+                             help="task tier (enqueue)")
+    power_sched.add_argument("--worker", default="cli",
+                             help="worker name (poll)")
+    power_sched.add_argument("--batch", type=int, default=5,
+                             help="max tasks to claim (poll)")
+    power_sched.add_argument("--json", action="store_true",
+                             help="Output as JSON")
 
     bench = sub.add_parser("benchmark", aliases=CLI_ALIASES["benchmark"],
                            help="K3 scoreboard: benchmark the agent system")
@@ -5529,6 +5559,44 @@ def _parser() -> argparse.ArgumentParser:
                            help="Action to perform")
     offline_p.add_argument("--json", action="store_true",
                            help="Output as JSON")
+
+    kinect_p = sub.add_parser("kinect", aliases=CLI_ALIASES["kinect"],
+        help="Azure Kinect probe: SDK, devices, frames",
+        description=("nm kinect status\n"
+                     "nm kinect probe [--frames N]\n"
+                     "nm kinect info\n"
+                     "nm kinect parity\n"
+                     "A missing SDK or device is a report, not a failure; "
+                     "the record/playback half lives under nm mocap kinect."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    kinect_p.add_argument("kinect_action", nargs="?", default="status",
+                          choices=["probe", "status", "info", "parity"],
+                          help="Action to perform")
+    kinect_p.add_argument("--frames", type=int, default=0,
+                          help="frames to capture (probe)")
+    kinect_p.add_argument("--json", action="store_true",
+                          help="Output as JSON")
+
+    hubserver_p = sub.add_parser("hubserver", aliases=CLI_ALIASES["hubserver"],
+        help="device hub server (NOT the MediaHub — nm hub is media)",
+        description=("nm hubserver status\n"
+                     "nm hubserver config\n"
+                     "nm hubserver serve [--host H] [--port P]\n"
+                     "nm hubserver stop\n"
+                     "The device hub: mesh + sync over one listener. "
+                     "serve runs it in the foreground (Ctrl-C stops it)."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    hubserver_p.add_argument("hubserver_action", nargs="?", default="status",
+                             choices=["status", "config", "serve", "stop"],
+                             help="Action to perform")
+    hubserver_p.add_argument("--host", default="",
+                             help="bind host (serve)")
+    hubserver_p.add_argument("--port", type=int, default=0,
+                             help="bind port (serve)")
+    hubserver_p.add_argument("--json", action="store_true",
+                             help="Output as JSON")
 
     av_p = sub.add_parser("av", aliases=CLI_ALIASES["av"],
         help="antivirus: engine, last sweep, quarantine, scan on demand",

@@ -44,6 +44,7 @@ from .runtime_smarthome import RuntimeSmarthomeMixin
 from .runtime_camwall import RuntimeCamwallMixin
 from .runtime_env import RuntimeEnvMixin
 from .runtime_robot import RuntimeRobotMixin
+from .runtime_hardware_mesh import RuntimeHardwareMeshMixin
 from .runtime_memory import RuntimeMemoryMixin
 from .runtime_games import RuntimeGamesMixin
 from .runtime_provision import RuntimeProvisionMixin
@@ -436,6 +437,7 @@ class PartnerRuntime(
     RuntimeCamwallMixin,
     RuntimeEnvMixin,
     RuntimeRobotMixin,
+    RuntimeHardwareMeshMixin,
     RuntimeMemoryMixin,
     RuntimeGamesMixin,
     RuntimeSystemMixin,
@@ -5229,6 +5231,21 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "health drift tick job not registered: %s",
+                        exc)
+                # Power tick (hardware/mesh round): one durable
+                # "power tick" job (every 5m) sampling the live power
+                # monitor and reporting the power-aware scheduler's
+                # gate — which classes flow, which are deferred, what
+                # escalated. The headline scheduler was tested but
+                # dead (zero callers); this tick is its heartbeat.
+                # Idempotent; best-effort.
+                try:
+                    from ...power.jobs import ensure_power_tick_job
+
+                    ensure_power_tick_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "power tick job not registered: %s",
                         exc)
                 # Delegation manager: one durable "delegation manager
                 # tick" job (every 5m) recovering delegated runs
@@ -15331,6 +15348,27 @@ class PartnerRuntime(
         if kind == "robot":
             return self._control_robot(command.tail, chat_key,
                                        message=message)
+        if kind == "kinect":
+            return self._control_kinect(command.tail, chat_key,
+                                        message=message)
+        if kind == "mesh":
+            return self._control_mesh(command.tail, chat_key,
+                                      message=message)
+        if kind == "hubserver":
+            return self._control_hubserver(command.tail, chat_key,
+                                           message=message)
+        if kind == "native":
+            return self._control_native(command.tail, chat_key,
+                                        message=message)
+        if kind == "offline":
+            return self._control_offline(command.tail, chat_key,
+                                         message=message)
+        if kind == "devonos":
+            return self._control_devonos(command.tail, chat_key,
+                                         message=message)
+        if kind == "powerplan":
+            return self._control_powerplan(command.tail, chat_key,
+                                           message=message)
         if kind == "vtuber":
             return self._control_vtuber(command.tail, chat_key,
                                         message=message)

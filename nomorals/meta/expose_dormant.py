@@ -210,18 +210,11 @@ _REGISTRY_CANDIDATES: list[Entry] = [
        "from nomorals.matching.chat import format_batch  # format_batch(batch)",
        ("format_batch",)),
     # -- mesh / hub / native / api / context ------------------------------
-    _e("mesh node", "nomorals.mesh.node",
-       "Mesh node registry: identity, heartbeat, presence across phone / cloud worker / laptop.",
-       "from nomorals.mesh.node import NodeRegistry  # NodeRegistry().heartbeat(node)",
-       ("NodeRegistry", "MeshNode")),
-    _e("mesh tasks", "nomorals.mesh.tasks",
-       "Mesh task dispatch over the durable work queue; topic-namespace targeting.",
-       "from nomorals.mesh.tasks import MeshTasks  # MeshTasks().dispatch(task)",
-       ("MeshTasks", "MeshTask")),
-    _e("hub server", "nomorals.hub.server",
-       "Hub HTTP server: mesh + sync over one stdlib listener, thread-per-connection.",
-       "from nomorals.hub.server import *  # serve(host, port)",
-       ()),
+    # NOTE (hardware/mesh round): "mesh node", "mesh tasks" and "hub
+    # server" used to be listed here as working-but-unwired. They are
+    # wired now — CLI (`nm mesh`, `nm hubserver`), brain tools
+    # (`mesh`, `hub_server`) and chat (`/mesh`, `/hubserver`) — so the
+    # entries were removed instead of left stale.
     _e("native biometric", "nomorals.native.biometric",
        "Phone-native biometric approval (fingerprint) for sensitive actions via Termux:API.",
        "from nomorals.native.biometric import *  # approve_with_biometric(reason)",

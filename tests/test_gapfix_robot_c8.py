@@ -390,7 +390,10 @@ class ToolTests(unittest.TestCase):
 
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        # 884 on main 4f0beb8 (music universal merged after the 814 pin);
+        # 892 after this lane (hardware/mesh) added 8: kinect, mesh,
+        # hub_server, native, offline, devon_os, power, __power_tick__.
+        self.assertEqual(len(registry._tools), 892)
         self.assertIn("robot", registry._tools)
 
     def test_tool_status_drive_scan_map(self) -> None:
@@ -510,7 +513,9 @@ class WiringTests(unittest.TestCase):
         from nomorals.social.chat.control import PUBLIC_COMMANDS
 
         self.assertNotIn("robot", PUBLIC_COMMANDS)
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        # 319 on main 4f0beb8 (main moved past the 303 pin; this lane
+        # adds no public commands — all seven new ones are owner-only).
+        self.assertEqual(len(PUBLIC_COMMANDS), 319)
 
     def test_cli_alias_and_parser(self) -> None:
         from nomorals.cmdline.parser import CLI_ALIASES, _parser

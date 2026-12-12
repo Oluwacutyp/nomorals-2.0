@@ -179,6 +179,8 @@ from .commands.weather import _cmd_weather
 from .commands.why import _cmd_why
 from .commands.wisdom import _cmd_wisdom
 from .commands.mesh import _cmd_mesh
+from .commands.kinect import _cmd_kinect
+from .commands.hubserver import _cmd_hubserver
 from .commands.sync import _cmd_sync
 from .commands.failures import _cmd_failures
 from .commands.menu import _cmd_menu
@@ -550,6 +552,8 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "doc": _CommandSpec(_cmd_doc),
     "wisdom": _CommandSpec(_cmd_wisdom),
     "mesh": _CommandSpec(_cmd_mesh),
+    "kinect": _CommandSpec(_cmd_kinect),
+    "hubserver": _CommandSpec(_cmd_hubserver),
     "sync": _CommandSpec(_cmd_sync),
     "failures": _CommandSpec(_cmd_failures, needs_context=False),
     "menu": _CommandSpec(_cmd_menu),

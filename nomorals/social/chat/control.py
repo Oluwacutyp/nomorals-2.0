@@ -998,6 +998,13 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "camwall": (0, None),    # /camwall … — IP cameras wall: load, start, status, export, serve (owner-only)
     "env": (0, None),        # /env … — environment variables, read-only inspection (owner-only)
     "robot": (0, None),      # /robot … — robot daemon: drive, map, localize (owner-only)
+    "kinect": (0, None),    # /kinect … — Azure Kinect probe: SDK, devices, frames (owner-only)
+    "mesh": (0, None),      # /mesh … — device mesh: nodes, dispatch, poll (owner-only)
+    "hubserver": (0, None), # /hubserver … — device hub server (NOT the MediaHub) (owner-only)
+    "native": (0, None),    # /native … — C++ kernels: status, build, benchmark (owner-only)
+    "offline": (0, None),   # /offline … — offline queue, matrix, sync (owner-only)
+    "devonos": (0, None),   # /devonos … — Devon's OS kernel: status, services, health, snapshots (owner-only)
+    "powerplan": (0, None), # /powerplan … — battery/thermal-aware scheduling (owner-only; /power is the owner-seal power mode)
     "clonevoice": (1, 1),  # /clonevoice <name> — attach a voice note, clone it
     "voices": (0, 0),      # /voices — list every voice, cloned vs built-in
     "bet": (0, None),        # /bet analyze <home> vs <away> [odds…] | bankroll | backtest
@@ -4931,6 +4938,34 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/robot list | create [name] | status [name] | drive <left> [right] [seconds] [name] | stop [name] | start [name] | tick [name] | scan <ranges-json> [name] | scan cloudcam [session] [name] | map [name] | localize <ranges-json> [name] | plan <steps-json> [name] | serve [name] | unserve [name] | served | blink [l1] [l2] [name] | battery [name] | attach loopback|serial <port> [name] | detach [name] | drop [name] | export <dir> [name]",
               "example": "/robot drive 100 100 2",
               "related": "/mocap /live /cloudcam /map"},
+    "kinect": {"what": "Azure Kinect depth sensor — probe the SDK, count the devices, read calibration and capture real frames. A missing SDK or a missing device is a report, never a fake reading. (The `kinect` brain tool and `nm kinect` CLI drive the same probe; `nm mocap kinect` is the record/playback half.) Owner only.",
+              "usage": "/kinect status | probe [frames N] | info | parity",
+              "example": "/kinect probe frames 5",
+              "related": "/mocap /robot /cloudcam"},
+    "mesh": {"what": "Device mesh — phone/cloud node presence (ready → suspect → gone) and the durable leased task queue with heartbeats, retry policies and capability routing. Local database by default; NM_HUB_URL talks to a remote hub. (The `mesh` brain tool and `nm mesh` CLI drive the same mesh.) Owner only.",
+              "usage": "/mesh nodes | register [name] | heartbeat <node-id> | dispatch <type> [target] [-- <json-payload>] | poll <node-id> | pending [node] | prune | stats",
+              "example": "/mesh nodes",
+              "related": "/hubserver /control"},
+    "hubserver": {"what": "Devon's device hub server — mesh + sync over one stdlib HTTP listener (bearer auth, long-poll, /health /ready /metrics). NOT the MediaHub: /hub and `nm hub` are the media surface, this one is the device rendezvous point. Limits are configurable (NM_HUB_MAX_BODY_BYTES / NM_HUB_PULL_MAX_LIMIT / NM_HUB_MAX_WAIT_SECONDS, 0 = unlimited for the first two). (The `hub_server` brain tool and `nm hubserver` CLI drive the same hub.) Owner only.",
+              "usage": "/hubserver status | config | serve [host] [port] | stop",
+              "example": "/hubserver status",
+              "related": "/mesh /control"},
+    "native": {"what": "Native C++ accelerators (vecsim top-k, mlptrain, bpe, memextract) with their pure-Python fallback — a missing build is silent degradation, never a failure; status names exactly which kernels fell back. (The `native` brain tool and `nm native` CLI drive the same kernels.) Owner only.",
+              "usage": "/native status | build | benchmark",
+              "example": "/native status",
+              "related": "/doctor /models"},
+    "offline": {"what": "Offline fallback — persisted action queue, FIFO sync with conflict flagging (never clobbers), degraded-capability matrix. Inert while online by design; status reads the durable state and says plainly it cannot see live connectivity from a durable read. (The `offline` brain tool and `nm offline` CLI drive the same state.) Owner only.",
+              "usage": "/offline status | queue | matrix | sync",
+              "example": "/offline status",
+              "related": "/doctor"},
+    "devonos": {"what": "Devon's own OS control plane — the L6 kernel supervising this process: lifecycle, service registry, health monitor, snapshots, resources. Reads the live kernel attached at boot, never a fresh unstarted one pretending to be live. (The `devon_os` brain tool and `nm os` CLI drive the same kernel.) Owner only.",
+              "usage": "/devonos status | services | health | snapshots | snapshot [label] | resources",
+              "example": "/devonos status",
+              "related": "/doctor /update"},
+    "powerplan": {"what": "Battery/thermal-aware scheduling — the power monitor's degradation ladder and the power-aware scheduler (light/medium/heavy classes, tier shedding, subsystem budgets, durable deferral, energy ledger). Heavy work genuinely waits for good power; the 5-minute power tick names what is waiting and why. (The `power` brain tool and `nm power scheduler` CLI drive the same scheduler; `/power` itself is the owner-seal power mode.) Owner only.",
+              "usage": "/powerplan status | scheduler | enqueue <type> [class] [tier] | deferred [class] | ledger | tick",
+              "example": "/powerplan scheduler",
+              "related": "/doctor"},
     "shorts": {"what": "Devon's short-form content empire: niche → script → voiceover → AI visuals → beat-synced edit → captions → publish.",
               "usage": "/shorts make <niche> \"<topic>\" [--now] | /shorts niches | /shorts status | /shorts calendar | /shorts ledger",
               "example": "/shorts make motivation \"discipline beats motivation\" --now",
@@ -5470,7 +5505,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("decoding & crypto", ["decode", "cookies", "cookielab", "structure", "cipher",
                            "monitor", "watcher", "investigate", "breach"]),
     ("media system", ["music", "distribute", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "dj", "mix", "produce", "like", "dislike", "cookies",
-                      "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
+                      "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot", "kinect",
                       "steal", "sticker", "convert", "gif", "emoji", "customemoji", "emojiart", "react"]),
     ("execution · archives · builders", ["exec", "zip", "apps", "fix", "deliver"]),
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
@@ -5480,7 +5515,8 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
-                           "browser", "takeover", "paper", "backup"]),
+                           "browser", "takeover", "paper", "backup",
+                           "mesh", "hubserver", "native", "offline", "devonos", "powerplan"]),
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
                           "doctor", "registry",
                           "update", "pull", "deploy", "restart"]),
@@ -5746,7 +5782,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("media system — music · playback · video · podcast",
      ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
-      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot",
+      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot", "kinect",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
       "emojiart", "react", "create",
       "awoo", "baka", "bite", "blush", "bonk", "bored",
@@ -5818,7 +5854,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
-      "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
+      "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env",
+      "mesh", "hubserver", "native", "offline", "devonos", "powerplan"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
@@ -6237,6 +6274,13 @@ LIST_ONELINERS: dict[str, str] = {
     "camwall": "IP cameras wall — constantly refreshing cameras — /camwall load | status | start | export | serve",
     "env": "environment variables, read-only — /env get | list | check | status | dotenv",
     "robot": "robot daemon — drive, map, localize — /robot drive 100 100 2 | scan | map | localize",
+    "kinect": "Azure Kinect probe — SDK, devices, frames — /kinect status | probe [frames N] | info | parity",
+    "mesh": "device mesh — nodes + task queue — /mesh nodes | dispatch <type> | poll <node-id> | pending",
+    "hubserver": "device hub server (not the MediaHub) — /hubserver status | config | serve | stop",
+    "native": "C++ kernels vs fallback — /native status | build | benchmark",
+    "offline": "offline queue + matrix + sync — /offline status | queue | matrix | sync",
+    "devonos": "Devon's OS kernel — /devonos status | services | health | snapshots | snapshot",
+    "powerplan": "power-aware scheduling — /powerplan status | scheduler | enqueue | deferred | tick",
     "image": "look up an image (format, dims, seen-before) — or generate one from a prompt",
     "lens": "reverse image search",
     "schedule": "cron-style in-process jobs — add/list/run, or 'cron <expr>' to inspect an expression",

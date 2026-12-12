@@ -1349,6 +1349,28 @@ def register(registry: Any) -> None:
                     "error": f"health drift tick failed: {exc}"}
 
     @registry.register(
+        "__power_tick__",
+        description="Run one power tick: sample the live power monitor, "
+        "open the power-aware scheduler over the shared database, and "
+        "report which power classes flow, which are deferred, and what "
+        "is waiting (including tasks escalated past max_deferrals). "
+        "Scheduler-internal; runs every ~5m. Routine and silent — a "
+        "healthy grid with an empty queue reports and pings nobody. "
+        "The tick never starts work itself; admission happens at "
+        "poll() time, when a worker claims tasks.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _power_tick_tool() -> dict[str, Any]:
+        from ..power.jobs import run_power_tick_once
+
+        try:
+            return run_power_tick_once()
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"power tick failed: {exc}"}
+
+    @registry.register(
         "__workflow_tick__",
         description="Run one workflow tick: start every queued "
         "workflow script on a background thread, reap finished "

@@ -76,6 +76,22 @@ DEGRADATION_TIERS: dict[int, tuple[str, list[str]]] = {
     3: ("critical", ["critical"]),
 }
 
+# Low-battery threshold (percent) for the degradation ladder.
+# Configurable: NM_POWER_LOW_BATTERY_PCT (default 30). Read at sample
+# time so a changed env var takes effect without a restart.
+import os as _os
+
+
+def low_battery_pct() -> float:
+    raw = _os.environ.get("NM_POWER_LOW_BATTERY_PCT")
+    if raw is None or not str(raw).strip():
+        return 30.0
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return 30.0
+
+
 LOW_BATTERY_PCT = 30.0
 CRITICAL_BATTERY_PCT = 15.0
 
@@ -351,13 +367,13 @@ class _LocalSampler:
                 ok = False
                 throttled = True
                 reasons.append(f"battery critical ({pct:.0f}%)")
-            elif pct < LOW_BATTERY_PCT:
+            elif pct < low_battery_pct():
                 throttled = True
                 reasons.append(f"battery low ({pct:.0f}%)")
         if s.thermal_state == "hot":
             throttled = True
             reasons.append("thermal hot")
-            if pct is not None and pct < LOW_BATTERY_PCT and not charging:
+            if pct is not None and pct < low_battery_pct() and not charging:
                 ok = False
                 reasons.append("hot + low battery")
         elif s.thermal_state == "warm":
@@ -367,7 +383,7 @@ class _LocalSampler:
         if not ok:
             level = 3
         elif throttled:
-            level = 2 if pct is not None and pct < LOW_BATTERY_PCT else 1
+            level = 2 if pct is not None and pct < low_battery_pct() else 1
         if s.thermal_state == "hot" and level < 2:
             level = 2
         name, tiers = DEGRADATION_TIERS[level]
