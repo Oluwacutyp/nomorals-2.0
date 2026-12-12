@@ -172,6 +172,56 @@ def _proxy(pool: Any = None) -> dict[str, Any]:
     return report
 
 
+def _playbooks() -> dict[str, Any]:
+    """Site playbooks (were dead: builtin_registry never called)."""
+    try:
+        from .playbooks import builtin_registry
+        reg = builtin_registry()
+        return {"ok": True, "names": reg.names(),
+                "playbooks": [p.to_dict() for p in reg.all()]}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def _downloads() -> dict[str, Any]:
+    """Download registry (service downloads.json), read-only."""
+    import json as _json
+    path = (Path.home() / ".nomorals" / "browser-service"
+            / "downloads.json")
+    if not path.exists():
+        return {"ok": True, "count": 0, "downloads": [],
+                "note": "no downloads recorded yet"}
+    try:
+        raw = _json.loads(path.read_text(encoding="utf-8"))
+        recs = list(raw.values()) if isinstance(raw, dict) else list(raw)
+        return {"ok": True, "count": len(recs), "downloads": recs}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def _session_health() -> dict[str, Any]:
+    """Session-health registry state (module was unwired; the
+    registry is process-local and starts empty — reported
+    honestly rather than inventing health)."""
+    try:
+        from .session_health import SessionHealthRegistry
+        reg = _HEALTH_REGISTRY
+        sites = {site: h.to_dict()
+                 for site, h in reg._health.items()}
+        return {"ok": True, "sites": sites, "count": len(sites),
+                "note": "process-local registry; sites register "
+                        "as sessions are checked"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+try:
+    from .session_health import SessionHealthRegistry as _SHR
+    _HEALTH_REGISTRY = _SHR()
+except Exception:  # noqa: BLE001
+    _HEALTH_REGISTRY = None  # type: ignore[assignment]
+
+
 def browser_status(*, pool: Any = None,
                    probe_timeout_s: float = 0.6) -> dict[str, Any]:
     """The one honest report. Never raises; failures are rows."""
@@ -205,6 +255,9 @@ def browser_status(*, pool: Any = None,
         report["proxy"] = _proxy(pool)
     except Exception as exc:  # noqa: BLE001
         report["proxy"] = {"error": f"{type(exc).__name__}: {exc}"}
+    report["playbooks"] = _playbooks()
+    report["downloads"] = _downloads()
+    report["session_health"] = _session_health()
     # Takeover: state only — features parked by the owner.
     report["takeover"] = {
         "parked": True,

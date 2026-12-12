@@ -2452,7 +2452,7 @@ def register(registry: Any) -> None:
         "browser_status",
         description=(
             "Devon's browser estate, honestly: action=status|caps|"
-            "engines|sessions|profiles|parallel_read. status = "
+            "engines|sessions|profiles|playbooks|downloads|health|parallel_read. status = "
             "rendered engine ready or why not, every selectable "
             "engine probed live (chromium/devon/octo/gologin/"
             "multilogin/adspower/dolphin/kameleo), concurrency + "
@@ -2466,7 +2466,7 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.NET_BROWSER,
         parameters={
-            "action": "str — status|caps|engines|sessions|profiles|parallel_read (default status)",
+            "action": "str — status|caps|engines|sessions|profiles|playbooks|downloads|health|parallel_read (default status)",
             "urls": "list[str] — for parallel_read: URLs to fetch concurrently",
             "max_chars": "int (optional) — per-page text cap for parallel_read (0 = unlimited)",
         },
@@ -2505,6 +2505,12 @@ def register(registry: Any) -> None:
             except Exception as exc:  # noqa: BLE001 - status is data
                 out["error"] = f"{type(exc).__name__}: {exc}"
             return out
+        if verb in ("playbooks", "downloads", "health"):
+            from ..browser import standalone as _sa
+            fn = {"playbooks": _sa._playbooks,
+                  "downloads": _sa._downloads,
+                  "health": _sa._session_health}[verb]
+            return {"action": verb, verb: fn()}
         if verb == "parallel_read":
             wanted = [str(u).strip() for u in (urls or [])
                       if str(u).strip()]
@@ -2518,7 +2524,10 @@ def register(registry: Any) -> None:
                     respect_robots=respect_robots, proxy_url=proxy_url)
                 opened = sess.do("open", url=url)
                 text = sess.do("text", max_chars=max_chars or 10**18)
+                from ..browser.filtering import detect_prompt_injection
                 return {"ok": bool(opened.get("ok", True)), "url": url,
+                        "injection_flags": detect_prompt_injection(
+                            text.get("text", "") or ""),
                         "title": opened.get("title", ""),
                         "status": opened.get("status"),
                         "chars": text.get("chars", 0),
@@ -2530,4 +2539,4 @@ def register(registry: Any) -> None:
                     "results": results}
         raise ToolError(
             "browser_status action must be "
-            "status|caps|engines|sessions|profiles|parallel_read")
+            "status|caps|engines|sessions|profiles|playbooks|downloads|health|parallel_read")

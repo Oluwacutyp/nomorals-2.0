@@ -82,3 +82,21 @@ for politeness throttling; unset = unlimited.
 - Chromium provisioning still lazy at first rendered use
   (`ensure_playwright`); status now makes absence visible before
   that instead of after a failure.
+
+## Follow-up census sweep (same round)
+
+Second sweep found more: agent `max_steps=30` was hardcoded at the
+only production call site (now `NM_BROWSER_AGENT_MAX_STEPS`, 0 =
+unlimited default — goal/cancel/approval still stop a run), gate
+rounds, LLM-decider elements/history, live-view shots, console/
+network/dialog ring buffers and snapshot chars are all env knobs
+now (28 total in `browser/limits.py`, all registered in the config
+map). Dead modules revived through the status surface: site
+playbooks (`builtin_registry` was never called), the download
+registry, and the session-health registry are reported by
+`browser_status` / actions `playbooks|downloads|health`;
+`parallel_read` results carry `injection_flags` from the previously
+unwired prompt-injection filter. Remaining classified-dead pieces
+(recorder, receipts, stuck detector, styles, profiles store,
+download queue) stay library-only behind the service equivalents
+that production actually uses — named here, not silently dropped.

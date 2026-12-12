@@ -3724,7 +3724,7 @@ class RuntimeReachMixin:
             owner_chat=chat_key or "",
             task_label=f"browser run {url}",
             resume_state={"url": url, "goal": goal},
-            max_steps=30, approve=approver,
+            approve=approver,
             decide_llm=self._browser_run_decider(goal),
             vision_brain=self._browser_run_brain(),
             on_progress=job.note_progress,

@@ -104,6 +104,33 @@ LIMITS: dict[str, tuple[str, float, str, str]] = {
     "task_steps": (
         "NM_BROWSER_MAX_TASK_STEPS", 0, "cap",
         "steps in one browser task program"),
+    "agent_steps": (
+        "NM_BROWSER_AGENT_MAX_STEPS", 0, "cap",
+        "steps in one browser agent run (goal/cancel still stop it)"),
+    "gate_rounds": (
+        "NM_BROWSER_GATE_ROUNDS", 3, "attempt",
+        "cookie/consent gate-clearing rounds"),
+    "decider_elements": (
+        "NM_BROWSER_DECIDER_MAX_ELEMENTS", 40, "protective",
+        "elements shown to the LLM decider"),
+    "decider_history": (
+        "NM_BROWSER_DECIDER_MAX_HISTORY", 10, "protective",
+        "history entries shown to the LLM decider"),
+    "liveview_shots": (
+        "NM_BROWSER_LIVEVIEW_MAX_SHOTS", 25, "protective",
+        "live-view screenshots per attach"),
+    "ring_console": (
+        "NM_BROWSER_RING_CONSOLE", 300, "protective",
+        "console entries kept per rendered tab"),
+    "ring_network": (
+        "NM_BROWSER_RING_NETWORK", 500, "protective",
+        "network entries kept per rendered tab"),
+    "ring_dialogs": (
+        "NM_BROWSER_RING_DIALOGS", 50, "protective",
+        "dialog entries kept per rendered tab"),
+    "snapshot_chars": (
+        "NM_BROWSER_SNAPSHOT_MAX_CHARS", 60000, "protective",
+        "chars in a rendered-tab accessibility snapshot"),
     "recipe_wait_s": (
         "NM_BROWSER_RECIPE_MAX_WAIT_S", 30.0, "attempt",
         "max wait seconds for one recipe step"),

@@ -165,6 +165,11 @@ class ScreenshotResult:
         return {"path": self.path, "artifact_uri": self.artifact_uri}
 
 
+def _ring_cap(name: str) -> int:
+    from .limits import limit as _limit
+    return int(_limit(name))
+
+
 class _HistoryList(list):
     """Tab history: unlimited by default; NM_BROWSER_HISTORY_PER_TAB
     trims oldest entries when the owner sets it. A list subclass so
@@ -831,7 +836,7 @@ class RenderedTab:
     def _remember(self, buf: list[dict[str, Any]], entry: dict[str, Any],
                   cap: int) -> None:
         buf.append(entry)
-        if len(buf) > cap:
+        if cap > 0 and len(buf) > cap:
             del buf[: len(buf) - cap]
 
     def _on_console_msg(self, msg: Any) -> None:
@@ -857,7 +862,7 @@ class RenderedTab:
                                                 "columnNumber")
                          if isinstance(loc, dict)},
             "ts": time.time(),
-        }, 300)
+        }, _ring_cap("ring_console"))
 
     def _on_request(self, request: Any) -> None:
         try:
@@ -871,7 +876,7 @@ class RenderedTab:
             "method": method if isinstance(method, str) else str(method),
             "url": url if isinstance(url, str) else str(url),
             "ts": time.time(),
-        }, 500)
+        }, _ring_cap("ring_network"))
 
     def _on_response(self, response: Any) -> None:
         try:
@@ -908,7 +913,7 @@ class RenderedTab:
                 entry["content_length"] = int(clen)
         except Exception as exc:  # noqa: BLE001 - cosmetic
             record_failure("service._on_response.headers", exc)
-        self._remember(self._network_log, entry, 500)
+        self._remember(self._network_log, entry, _ring_cap("ring_network"))
 
     def _on_dialog(self, dialog: Any) -> None:
         try:
@@ -924,7 +929,7 @@ class RenderedTab:
             "policy": self._dialog_policy,
             "ts": time.time(),
         }
-        self._remember(self._dialog_log, record, 50)
+        self._remember(self._dialog_log, record, _ring_cap("ring_dialogs"))
         if self._dialog_policy == "record":
             return  # caller handles it; the page stays on the modal
         try:
@@ -2317,7 +2322,7 @@ class RenderedTab:
             raise BrowserError(f"rendered scroll failed: {exc}") from exc
 
     # -- accessibility snapshot (agent interaction model) ----------------------
-    def snapshot(self, max_chars: int = _SNAPSHOT_MAX_CHARS) -> dict[str, Any]:
+    def snapshot(self, max_chars: int | None = None) -> dict[str, Any]:
         """The page as an accessibility tree with ``[ref=..]`` handles —
         the browser-use / Playwright-MCP interaction model.
 
@@ -2330,7 +2335,10 @@ class RenderedTab:
         snapshot after the DOM changes.
         """
         page = self._require_loaded()
-        max_chars = max(1000, int(max_chars or _SNAPSHOT_MAX_CHARS))
+        if max_chars is None:
+            from .limits import limit as _limit
+            max_chars = int(_limit("snapshot_chars"))
+        max_chars = max(0, int(max_chars))  # 0 = unlimited
         text: Any = ""
         source = "fallback"
         locator_fn = getattr(page, "locator", None)
@@ -2376,10 +2384,10 @@ class RenderedTab:
                 else:
                     cleaned.append(line)
             text = "\n".join(cleaned)
-        truncated = len(text) > max_chars
+        truncated = max_chars > 0 and len(text) > max_chars
         self._snap_refs = refs
         return {
-            "snapshot": text[:max_chars],
+            "snapshot": text[:max_chars] if max_chars > 0 else text,
             "refs": dict(refs),
             "source": source,
             "truncated": truncated,

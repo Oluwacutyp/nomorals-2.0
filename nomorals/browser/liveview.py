@@ -102,14 +102,17 @@ class LiveView:
         shot: Callable[[], Any],
         *,
         profile: str | None = None,
-        max_shots: int = LIVE_VIEW_MAX_SHOTS,
+        max_shots: int | None = None,
         min_interval_s: float | None = None,
         clock: Callable[[], float] | None = None,
         caption_style: str = "rich",
     ) -> None:
         self._shot = shot
         self._profile = profile
-        self._max_shots = max(1, int(max_shots))
+        if max_shots is None:
+            from .limits import limit as _limit
+            max_shots = int(_limit("liveview_shots"))
+        self._max_shots = max(0, int(max_shots))  # 0 = unlimited
         self._interval = (min_interval_s if min_interval_s is not None
                           else _interval_for(profile))
         self._clock = clock or time.monotonic
@@ -163,7 +166,7 @@ class LiveView:
             if action:
                 self._pending_action = action
                 self._actions += 1
-            if self._shots >= self._max_shots:
+            if self._max_shots > 0 and self._shots >= self._max_shots:
                 return  # capped: keep the latest action for the finish frame
             now = self._clock()
             if now - self._last_sent < self._interval:
@@ -250,7 +253,8 @@ class LiveView:
         return format_elapsed(self._clock() - self._started_at)
 
     def _progress(self) -> str:
-        return f"{min(self._shots, self._max_shots)}/{self._max_shots}"
+        cap = self._max_shots or "∞"
+        return f"{self._shots}/{cap}"
 
     def _opening_caption(self) -> str:
         if self._caption_style == "compact":

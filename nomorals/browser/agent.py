@@ -375,7 +375,7 @@ class AgentLoop:
                  approve: Callable[[Decision, Observation], bool] | None = None,
                  verify: Callable[[Action, Page, Page], bool] | None = None,
                  dry_run: bool = False,
-                 max_steps: int = 30,
+                 max_steps: int | None = None,
                  on_trace: Callable[[AgentTrace], None] | None = None,
                  on_progress: Callable[[dict[str, Any]], None] | None = None,
                  on_blocked: Callable[[Observation, str], str] | None = None,
@@ -389,7 +389,10 @@ class AgentLoop:
         self.approve = approve
         self.verify = verify or (lambda _a, _b, _c: True)
         self.dry_run = dry_run
-        self.max_steps = max(1, int(max_steps))
+        if max_steps is None:
+            from .limits import limit as _limit
+            max_steps = int(_limit("agent_steps"))
+        self.max_steps = max(0, int(max_steps))  # 0 = unlimited
         self.on_trace = on_trace
         self.on_progress = on_progress
         #: Wall handler: called with (observation, detection) when a
@@ -660,7 +663,9 @@ class AgentLoop:
             return out
         last_result: dict[str, Any] | None = None
         cancelled = False
-        for step in range(1, self.max_steps + 1):
+        step = 0
+        while self.max_steps == 0 or step < self.max_steps:
+            step += 1
             if self._cancel_seen():
                 # Step boundary: the previous action completed and
                 # was verified; no page operation is in flight, so
