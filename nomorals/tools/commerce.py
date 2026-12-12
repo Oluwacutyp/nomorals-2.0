@@ -254,7 +254,8 @@ def register(registry: Any) -> None:
         capability="network",
         parameters={
             "action": "str — stores|store|provision|recovery_stats|"
-                      "recovery_report|cart_webhook|run_due_steps|"
+                      "recovery_report|cart_webhook|run_due_steps|status|"
+                      "cart_stats|cart_funnel|cart_expire|dunning_tick|"
                       "products|page|pay|invoice|subscribe|ship|"
                       "reconcile|ticket|report|tax",
             "store_id": "str — for store",
@@ -344,6 +345,11 @@ def register(registry: Any) -> None:
                             "error": "webhook not recognized as a cart event"}
                 return {"ok": True, "cart_id": cart.id,
                         "opted_in": cart.opted_in}
+            if action in ("status", "cart_stats", "cart_funnel",
+                          "cart_expire", "dunning_tick"):
+                from ..commerce.standalone import run_tool_action
+
+                return run_tool_action(action, **kwargs)
             if action == "run_due_steps":
                 rec = _recovery()
                 sent = rec.run_due_steps()

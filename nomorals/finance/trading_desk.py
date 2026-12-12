@@ -35,6 +35,7 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from ..ta.analyst import executor_check
 from .budgets import finance_paths
+from .limits import effective_limit, truncate_detail
 
 _log = get_logger("nomorals.finance.trading")
 
@@ -198,14 +199,17 @@ class TradingDesk:
         journal_path: str | Path | None = None,
         state_path: str | Path | None = None,
         now: Any = None,
+        settings: Any = None,
     ) -> None:
         if mode not in ("paper", "live"):
             raise DeskError(f"mode must be paper|live, got {mode!r}")
         self.connector = connector
         self.policy = policy or RiskPolicy()
         self.mode = mode
-        self.journal_path = Path(journal_path) if journal_path else _journal_path()
-        self.state_path = Path(state_path) if state_path else _desk_state_path()
+        self.journal_path = (Path(journal_path) if journal_path
+                             else _journal_path(settings))
+        self.state_path = (Path(state_path) if state_path
+                           else _desk_state_path(settings))
         self._now = now or time.time
         self._paper_positions: dict[str, PaperPosition] = {}
         self._load_state()
@@ -245,8 +249,11 @@ class TradingDesk:
         with self.journal_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
 
-    def journal(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Last N journal records, newest first."""
+    def journal(self, *, limit: int | None = 50) -> list[dict[str, Any]]:
+        """Last N journal records, newest first.
+
+        ``limit`` None/<=0 reads the whole journal (subject only to
+        NM_FINANCE_JOURNAL_MAX when set)."""
         if not self.journal_path.exists():
             return []
         recs = []
@@ -259,7 +266,10 @@ class TradingDesk:
                 recs.append(json.loads(line))
             except ValueError:
                 continue
-        return recs[-limit:][::-1]
+        effective = effective_limit(limit, "NM_FINANCE_JOURNAL_MAX")
+        if effective is not None:
+            recs = recs[-effective:]
+        return recs[::-1]
 
     # ── account / market data (read-only, shared) ─────────────────
 
@@ -425,7 +435,7 @@ class TradingDesk:
         day_start = self._now() - (self._now() % 86400)
         total = 0.0
         seen = False
-        for rec in self.journal(limit=10000):
+        for rec in self.journal(limit=0):
             if rec.get("ts", 0) < day_start:
                 break
             if rec.get("event") in ("paper_close", "live_close"):
@@ -453,7 +463,7 @@ class TradingDesk:
         """Realized P&L over the trailing 7 days (account currency)."""
         week_start = self._now() - 7 * 86400
         total = 0.0
-        for rec in self.journal(limit=10000):
+        for rec in self.journal(limit=0):
             if rec.get("ts", 0) < week_start:
                 break
             if rec.get("event") in ("paper_close", "live_close"):
@@ -470,7 +480,7 @@ class TradingDesk:
         (the active streak); both zero when no closed trades yet.
         """
         wins = losses = 0
-        for rec in self.journal(limit=10000):
+        for rec in self.journal(limit=0):
             if rec.get("event") not in ("paper_close", "live_close"):
                 continue
             try:
@@ -808,7 +818,7 @@ class TradingDesk:
         self._journal("live_open", instrument=instrument.upper(), side=side,
                       volume=volume, stop_loss=stop_loss,
                       take_profit=take_profit,
-                      response=str(result)[:500])
+                      response=truncate_detail(result))
         return {"ok": True, "response": result}
 
     def live_close(self, position_id: str, *,
@@ -821,7 +831,7 @@ class TradingDesk:
         result = self.connector.close_position(
             position_id, confirmed=confirmed, db=db, context=context)
         self._journal("live_close", position_id=position_id,
-                      response=str(result)[:500])
+                      response=truncate_detail(result))
         return {"ok": True, "response": result}
 
     def live_close_partial(self, position_id: str, volume: float, *,
@@ -841,7 +851,7 @@ class TradingDesk:
             db=db, context=context)
         self._journal("live_partial_close", position_id=position_id,
                       volume=float(volume),
-                      response=str(result)[:500])
+                      response=truncate_detail(result))
         return {"ok": True, "response": result}
 
     # ── reporting ─────────────────────────────────────────────────
@@ -849,7 +859,7 @@ class TradingDesk:
     def _closed_trades(self) -> list[dict[str, Any]]:
         """Closed trades from the journal, oldest → newest."""
         out = []
-        for rec in self.journal(limit=10000):
+        for rec in self.journal(limit=0):
             if rec.get("event") not in ("paper_close", "live_close"):
                 continue
             try:

@@ -484,7 +484,9 @@ def test_compound_rule_and_semantics():
     st2 = _gstore()
     st2.add_rule(G.parse_rule("alert if cpa > ₦10000 or frequency > 3 for 1 days on ad1"))
     fired = G.evaluate(st2, metrics_fn=lambda ad: {"cpa": 100, "frequency": 9.0})
-    assert len(fired) == 1 and fired[0].action == "alert" and fired[0].ok
+    assert len(fired) == 1 and fired[0].action == "alert"
+    # census #14: no alert channel configured -> honest not-ok, never fake-fired
+    assert not fired[0].ok and "alert" in (fired[0].reason or "").lower()
 
 
 def test_min_spend_evidence_gate_holds_streak():

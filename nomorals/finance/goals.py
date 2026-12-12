@@ -24,7 +24,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
-from .budgets import finance_paths
+from .budgets import finance_paths, finance_store_path
 from .ledger import Ledger, format_naira
 from .style import bar, current_theme
 
@@ -80,10 +80,10 @@ class Goal:
 class GoalStore:
     """Persistent goal registry. JSON file."""
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None,
+                 settings: Any = None) -> None:
         if path is None:
-            _, budgets_path = finance_paths(None)
-            path = Path(budgets_path).parent / "goals.json"
+            path = finance_store_path(settings, "goals.json")
         self.path = Path(path)
         #: Set when the last _load found the file unreadable; while
         #: set, _save refuses rather than overwriting the quarantined
@@ -225,6 +225,7 @@ def create_goal(
     category: str = "savings",
     goal_type: str = GOAL_TARGET,
     store: GoalStore | None = None,
+    settings: Any = None,
 ) -> Goal:
     """Validate and persist a savings goal. Raises ValueError on bad input.
 
@@ -254,7 +255,7 @@ def create_goal(
         created_at=time.time(),
         goal_type=goal_type,
     )
-    return (store or GoalStore()).add(goal)
+    return (store or GoalStore(finance_store_path(settings, "goals.json"))).add(goal)
 
 
 def _contributions(goal: Goal, ledger: Ledger, now: float) -> list[Any]:

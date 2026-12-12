@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from . import limits
+
 __all__ = [
     "Product",
     "cover_brief",
@@ -71,8 +73,13 @@ def cover_brief(product: Product) -> dict[str, Any]:
     name = (product.name or "").strip() or "Untitled product"
     subject = product.image_spec.strip() or f"a clean product photo of {name}"
     voice = product.brand_voice.strip() or "warm, honest Nigerian storefront"
+    tag_cap = limits.storefront_tags()
+    shown_tags = product.tags if tag_cap is None else product.tags[:tag_cap]
     setting = ("market-stall warmth, natural daylight" if not product.tags
-               else f"styled around: {', '.join(product.tags[:4])}")
+               else f"styled around: {', '.join(shown_tags)}"
+               + (f" (+{len(product.tags) - len(shown_tags)} more tags, "
+                  "NM_COMMERCE_STOREFRONT_TAGS)"
+                  if len(shown_tags) < len(product.tags) else ""))
     return {
         "product_id": product.id,
         "slug": _slug(name),

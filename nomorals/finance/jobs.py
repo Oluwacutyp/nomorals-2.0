@@ -41,8 +41,16 @@ def ensure_finance_jobs(scheduler: Any) -> list[dict[str, Any]]:
     Idempotent by name. Returns one status dict per job.
     """
     out: list[dict[str, Any]] = []
+    live = scheduler.list_jobs() or []
     for name, spec, payload in _JOBS:
         job = ensure_job(scheduler, name, spec, "tool", payload)
         out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
-                    "job_id": job.get("id")})
+                    "job_id": job.get("id"),
+                    "copies": max(len([j for j in live
+                                       if isinstance(j, dict)
+                                       and j.get("name") == name]), 1),
+                    "enabled": [bool(j.get("enabled", True))
+                                for j in live
+                                if isinstance(j, dict)
+                                and j.get("name") == name] or [True]})
     return out

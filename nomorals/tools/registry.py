@@ -3668,6 +3668,25 @@ class ToolRegistry:
                 "error": f"{type(exc).__name__}: {exc}",
             })
 
+        # Marketing + property (census #14): same out-of-package shape.
+        # marketing.register attaches the `marketing` brain tool plus the
+        # three __marketing_*_tick__ handlers its boot jobs dispatch to;
+        # property.register attaches the `property` tool (scamcheck /
+        # passport / truecost / value / valuepick / status) Devon could
+        # not run herself before (legacy per-module hooks were rejected
+        # by this registry and never called).
+        for _mod_name in ("marketing", "property"):
+            try:
+                _mod = _importlib.import_module(f"nomorals.{_mod_name}.tools")
+                _mod.register(self)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("tool module %r failed to register: %s: %s",
+                             _mod_name, type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": _mod_name,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+
         # The universal music system (nomorals.music): search, download,
         # variants, lyrics, lyric video — one register() over the whole
         # package, same deferred-import shape as the media block above.

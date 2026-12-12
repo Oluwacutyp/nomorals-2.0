@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any
 
 from .ledger import Ledger, format_naira
+from .limits import env_window_days
 
 _log = logging.getLogger(__name__)
 
@@ -75,17 +76,22 @@ class Warning:
         }
 
 
-def _outgoing(ledger: Ledger, *, days: int = 90,
+def _outgoing(ledger: Ledger, *, days: int | None = None,
               now: float | None = None) -> list[Any]:
-    """Outgoing (spend-kind) transfer-like transactions for the baseline."""
+    """Outgoing (spend-kind) transfer-like transactions for the baseline.
+
+    ``days`` None -> NM_FINANCE_GUARD_WINDOW_DAYS (legacy 90);
+    0 -> all history."""
     now = time.time() if now is None else now
-    since = now - days * 86400
+    if days is None:
+        days = env_window_days("NM_FINANCE_GUARD_WINDOW_DAYS", 90)
+    since = now - days * 86400 if days > 0 else None
     txns = ledger.transactions(since=since, until=now, kind="spend")
     # Transfer-like: notes mentioning a recipient ("to Mama", "transfer").
     return [t for t in txns if t.amount_kobo > 0]
 
 
-def median_outgoing(ledger: Ledger, *, days: int = 90,
+def median_outgoing(ledger: Ledger, *, days: int | None = None,
                     now: float | None = None) -> int | None:
     """Median outgoing amount in kobo, or None when history is too thin."""
     amounts = sorted(t.amount_kobo for t in _outgoing(ledger, days=days,
@@ -95,9 +101,12 @@ def median_outgoing(ledger: Ledger, *, days: int = 90,
     return int(statistics.median(amounts))
 
 
-def known_recipients(ledger: Ledger, *, days: int = 180,
+def known_recipients(ledger: Ledger, *, days: int | None = None,
                      now: float | None = None) -> set[str]:
     """Recipient names seen in outgoing transfer notes (lowercased)."""
+    if days is None:
+        days = env_window_days(
+            "NM_FINANCE_KNOWN_RECIPIENTS_WINDOW_DAYS", 180)
     names: set[str] = set()
     for t in _outgoing(ledger, days=days, now=now):
         note = (t.note or "").lower()

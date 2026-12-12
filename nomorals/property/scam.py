@@ -40,6 +40,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
+from .limits import cap as _env_cap, clip as _clip, take as _take
 from .cross_listing import (
     Listing,
     PropertyPassportStore,
@@ -198,7 +199,7 @@ class ScamReport:
                    "danger": "🔶", "hard_stop": "🛑"}.get(f.severity, "•")
             lines.append(f"{sev} {f.message}")
             if f.evidence:
-                lines.append(f"   ↳ {f.evidence[:120]}")
+                lines.append(f"   ↳ {_clip(f.evidence)}")
         if not self.flags:
             lines.append("No red flags found in the seven automated checks.")
         if self.cross_listing:
@@ -463,7 +464,7 @@ def _check_duplicates(store: ScamStore | None, photo_hash: str,
         "duplicate", "warn",
         f"Same photos/address seen in {len(dups)} earlier listing(s) — "
         "scammers recycle one property across many ads.",
-        f"first seen: {dups[0].get('url', 'unknown')[:80]}")]
+        f"first seen: {_clip(str(dups[0].get('url', 'unknown')))}")]
 
 
 def _check_reverse_image(photo_analyzer, photo_bytes: bytes) -> list[ScamFlag]:
@@ -481,7 +482,7 @@ def _check_reverse_image(photo_analyzer, photo_bytes: bytes) -> list[ScamFlag]:
             "reverse_image", "warn",
             "Listing photos appear to come from elsewhere — "
             "ask for a live video of the property.",
-            result[:120])]
+            _clip(result))]
     return []
 
 
@@ -500,7 +501,10 @@ def _check_fees(text: str) -> list[ScamFlag]:
 def _check_address(text: str) -> list[ScamFlag]:
     t = (text or "").lower()
     has_number = bool(re.search(r"\bno\.?\s*\d+|\bplot\s*\d+|\d+\s+[a-z]+\s+(street|road|close|avenue)", t))
-    has_street = bool(re.search(r"(street|road|close|avenue|estate)\b", t))
+    # \b on both sides: without the leading one, "abroad" contains
+    # "road" and a landmark-only address from an abroad-landlord
+    # listing read as having a street (census #14).
+    has_street = bool(re.search(r"\b(street|road|close|avenue|estate)\b", t))
     landmark_only = (not has_number and not has_street
                      and bool(re.search(r"(near|opposite|behind|beside|around)\b", t)))
     if landmark_only:
@@ -631,12 +635,16 @@ def check_listing(url_or_text: str, *,
         # addresses (so neither the duplicate check nor the
         # cross-listing grouping could see them as one property).
         addr_text = _URL_RE.sub(" ", text)
-        addr_m = re.search(r"(?:address|location)[:\s]+(.{0,80})",
-                           addr_text, re.I)
+        _window = _env_cap("NM_PROPERTY_ADDRESS_WINDOW_CHARS", 80)
+        addr_m = re.search(
+            r"(?:address|location)[:\s]+("
+            + (r".{0,%d}" % _window if _window else r"[^\n]*") + ")",
+            addr_text, re.I)
         raw_address = (addr_m.group(1).strip().rstrip(".").strip()
                        if addr_m else "")
         address_norm = _normalize_address(
-            raw_address if raw_address else text[:80])
+            raw_address if raw_address
+            else (text[:_window] if _window else text))
         phash = _photo_hash(photo_bytes) if photo_bytes else ""
         source = _listing_source(raw, report.url)
 
@@ -799,17 +807,19 @@ def _general_signals_section(text: str) -> str:
              f"(score {result.get('score', 0.0):.2f})"]
     if flags:
         lines.append("   flags: " + ", ".join(flags))
-        for reason in (result.get("reasons") or [])[:4]:
-            lines.append(f"   ↳ {reason[:160]}")
+        for reason in _take(result.get("reasons") or [],
+                                "NM_PROPERTY_MAX_SIGNAL_REASONS"):
+            lines.append(f"   ↳ {_clip(str(reason))}")
     else:
         lines.append("   no general scam patterns matched.")
     return "\n".join(lines)
 
 
 def register(registry) -> None:
-    """Tool-registry hook."""
-    try:
-        registry.register("scamcheck", control_scamcheck,
-                          "Nigerian rental scam check — seven automated checks on any listing.")
-    except Exception:  # noqa: BLE001
-        _log.debug("scamcheck register failed", exc_info=True)
+    """Tool-registry hook — delegates to the single ``property``
+    brain tool (census #14). The old body registered with a
+    positional description and no capability, which the current
+    registry rejects, and nothing called it."""
+    from .tools import register as _register_property_tool
+
+    _register_property_tool(registry)

@@ -1180,14 +1180,21 @@ class BriefStore:
                     "platform": r["platform"],
                     "predicted_engagement": r["predicted_engagement"],
                     "scheduled_for": r["scheduled_for"]}
-                    for r in rows[:max(1, int(limit or 10))]]
+                    for r in (rows[:int(limit)] if limit and int(limit) > 0 else rows)]
             if self._db is None:
                 return []
-            rows = self._db.execute(
-                "SELECT draft_id, topic, platform, predicted_engagement,"
-                " scheduled_for FROM drafts WHERE scheduled_for > ?"
-                " ORDER BY scheduled_for ASC LIMIT ?",
-                (time.time(), max(1, int(limit or 10)))).fetchall()
+            if limit and int(limit) > 0:
+                rows = self._db.execute(
+                    "SELECT draft_id, topic, platform, predicted_engagement,"
+                    " scheduled_for FROM drafts WHERE scheduled_for > ?"
+                    " ORDER BY scheduled_for ASC LIMIT ?",
+                    (time.time(), int(limit))).fetchall()
+            else:  # limit <= 0 = unlimited
+                rows = self._db.execute(
+                    "SELECT draft_id, topic, platform, predicted_engagement,"
+                    " scheduled_for FROM drafts WHERE scheduled_for > ?"
+                    " ORDER BY scheduled_for ASC",
+                    (time.time(),)).fetchall()
             return [dict(r) for r in rows]
         except Exception as exc:  # noqa: BLE001
             record_failure("briefs.BriefStore.calendar", exc)
@@ -1237,7 +1244,8 @@ def _get_store() -> BriefStore:
 def _usage() -> str:
     return (
         "📋 brief-first content pipeline\n"
-        "/brief <topic> — build a SERP-derived brief (quality-scored)\n"
+        "/brief <topic> — build a brief (quality-scored; heuristic "
+        "unless a search source is wired)\n"
         "/score <draft text> — score a draft against the latest brief\n"
         "/content run <topic> — full pipeline: brief → draft → score\n"
         "/content schedule <draft_id> <when> — schedule (refuses without a brief)\n"

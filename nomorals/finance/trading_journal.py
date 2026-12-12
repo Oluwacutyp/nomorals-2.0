@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .budgets import finance_paths
+from .limits import effective_limit
 
 _log = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def append_event(event: str, *, settings: Any = None,
     return record
 
 
-def read_events(*, limit: int = 50, event: str | None = None,
+def read_events(*, limit: int | None = 50, event: str | None = None,
                 settings: Any = None,
                 path: str | Path | None = None) -> list[dict[str, Any]]:
     """Journal records, newest first; ``event`` filters by kind.
@@ -74,8 +75,9 @@ def read_events(*, limit: int = 50, event: str | None = None,
             records.append(rec)
     if event is not None:
         records = [r for r in records if r.get("event") == event]
-    if limit > 0:
-        records = records[-limit:]
+    effective = effective_limit(limit, "NM_FINANCE_JOURNAL_MAX")
+    if effective is not None:
+        records = records[-effective:]
     return records[::-1]
 
 
@@ -138,7 +140,7 @@ def latest_event(event: str, *, settings: Any = None,
     return None
 
 
-def equity_curve(*, limit: int = 500, settings: Any = None,
+def equity_curve(*, limit: int | None = 500, settings: Any = None,
                  path: str | Path | None = None) -> dict[str, Any]:
     """The desk's equity curve from the journal, oldest first.
 

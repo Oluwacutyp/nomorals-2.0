@@ -113,6 +113,12 @@ from .send import (
     confirm_send_otp,
     masked_account,
 )
+from .standalone import (
+    finance_status,
+    render_finance_status,
+    run_ledger_cli,
+    ledger_cli_help,
+)
 from .trading_desk import (
     RiskPolicy,
     PaperPosition,
@@ -159,6 +165,9 @@ __all__ = [
     # send
     "RecipientStore", "parse_send_request", "resolve_recipient",
     "send_money", "confirm_send", "confirm_send_otp", "masked_account",
+    # standalone surface
+    "finance_status", "render_finance_status", "run_ledger_cli",
+    "ledger_cli_help",
     # trading desk
     "RiskPolicy", "PaperPosition", "DeskError", "TradingDesk",
     "size_position", "expected_value_r",

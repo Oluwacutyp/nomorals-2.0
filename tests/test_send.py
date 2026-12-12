@@ -96,7 +96,9 @@ def test_missing_template_fails_send():
 
 # ── retry / backoff ───────────────────────────────────────────────────────
 
-def test_retry_with_backoff_then_dead():
+def test_retry_with_backoff_then_dead(monkeypatch):
+    # census #14: attempts unlimited by default; finite cap via env
+    monkeypatch.setenv("NM_MARKETING_SEND_MAX_ATTEMPTS", "5")
     e = _eng()
     e.save_template("hi", "hello", "")
     e.register_provider("flaky", kind="mock", rate_per_minute=1000,

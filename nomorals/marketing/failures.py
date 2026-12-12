@@ -73,12 +73,19 @@ from collections import deque
 from dataclasses import dataclass
 from nomorals.core import failure_store as _failure_store
 
-__all__ = ["Failure", "record_failure", "recent_failures",
-           "failure_count", "clear_failures", "format_failures"]
+from .limits import env_int
 
-#: Ring size: enough to see a failing rule's history, small enough to
-#: never grow. Oldest entries drop off silently by design.
+__all__ = ["Failure", "record_failure", "recent_failures",
+           "failure_count", "clear_failures", "format_failures", "ledger_cap"]
+
+#: Legacy default ring size. Live size is ``ledger_cap()``:
+#: NM_MARKETING_FAILURE_LEDGER unset = 200 (protective), 0 = unlimited,
+#: N = keep newest N. Read at record time, so the knob is live.
 _MAX_FAILURES = 200
+
+
+def ledger_cap() -> int:
+    return max(0, env_int("NM_MARKETING_FAILURE_LEDGER", _MAX_FAILURES))
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,7 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
+_ledger: deque[Failure] = deque()  # trimmed to ledger_cap() on record
 _lock = threading.Lock()
 _total = 0
 
@@ -128,6 +135,10 @@ def record_failure(site: str, exc: BaseException) -> None:
     with _lock:
         _ensure_loaded()
         _ledger.append(entry)
+        cap = ledger_cap()
+        if cap:
+            while len(_ledger) > cap:
+                _ledger.popleft()
         _total += 1
         _store.save(
             [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
@@ -135,11 +146,12 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger; limit <= 0 = all retained."""
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    items.reverse()
+    return items if limit is None or int(limit) <= 0 else items[:int(limit)]
 
 
 def failure_count() -> int:

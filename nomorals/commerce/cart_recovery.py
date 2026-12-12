@@ -14,7 +14,9 @@ Hard rules (test-enforced):
 - Explicit opt-in REQUIRED. Only carts with opted_in=True enter the
   sequence. No opt-in → no messages, ever. The opt-in *source* is recorded
   (Meta requires documented consent naming the business).
-- Max 3 messages per cart. Recovery cancels the remaining steps.
+- Message cap per cart is NM_COMMERCE_CART_MAX_MESSAGES (protective
+  default 3; 0 = unlimited, chained step by step). Recovery cancels
+  the remaining steps.
 - Never raises on send failure — a dead bridge must not break the pipeline.
   Failed sends retry once with a 15-minute backoff.
 
@@ -36,6 +38,7 @@ never community. It lives in nomorals/commerce/, away from community scope.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import uuid
@@ -43,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from . import limits
 
 _log = get_logger(__name__)
 
@@ -63,9 +67,13 @@ STEPS: tuple[tuple[int, int, str], ...] = (
     (2, 24 * 3600, "nudge"),       # 24 h  — objection handling, no discount
     (3, 72 * 3600, "last_call"),   # 72 h  — urgency + optional incentive
 )
+#: Protective defaults only — the effective caps resolve through
+#: :mod:`nomorals.commerce.limits` (NM_COMMERCE_CART_MAX_MESSAGES /
+#: NM_COMMERCE_CART_MAX_RETRIES; 0 = unlimited). These constants remain
+#: as the named defaults for back-compat imports.
 MAX_MESSAGES = 3
 MAX_RETRIES = 2
-RETRY_BACKOFF_S = 15 * 60  # 15 minutes
+RETRY_BACKOFF_S = 15 * 60  # 15 minutes (NM_COMMERCE_CART_RETRY_BACKOFF_S)
 
 
 def _naira(kobo: int) -> str:
@@ -225,11 +233,17 @@ class CartRecovery:
         opt_out_text: str = "Reply STOP to opt out.",
         now: Callable[[], float] | None = None,
         store: Any = None,
+        max_messages: int | None = None,
+        max_retries: int | None = None,
     ) -> None:
         self.db_path = db_path
         self.sender = sender or default_whatsapp_sender
         self.schedule_fn = schedule_fn
         self.steps = steps or STEPS
+        # None = resolve from env on every use (limits.py); an explicit
+        # 0 means unlimited, a positive int is that cap.
+        self._max_messages = max_messages
+        self._max_retries = max_retries
         self.coupon_fn = coupon_fn
         self.opt_out_text = opt_out_text
         self._now = now or time.time
@@ -246,6 +260,58 @@ class CartRecovery:
         self._db = sqlite3.connect(db_path)
         self._db.row_factory = sqlite3.Row
         self._init_schema()
+
+    # ── caps (limits.py; 0/unlimited = None) ────────────────────────
+
+    def max_messages(self) -> int | None:
+        if self._max_messages is not None:
+            return self._max_messages if self._max_messages > 0 else None
+        return limits.cart_max_messages()
+
+    def max_retries(self) -> int | None:
+        if self._max_retries is not None:
+            return self._max_retries if self._max_retries > 0 else None
+        return limits.cart_max_retries()
+
+    def _effective_steps(self) -> list[tuple[int, int, str]]:
+        """The sequence to schedule at intake for the effective cap.
+
+        Finite cap below the base sequence truncates it; above it,
+        extra steps repeat the final template every
+        NM_COMMERCE_CART_EXTRA_STEP_INTERVAL_S. Unlimited schedules
+        the base sequence and chains further steps as each final
+        step sends (see run_step), so intake never pre-schedules
+        infinity.
+        """
+        cap = self.max_messages()
+        base = list(self.steps)
+        if cap is None:
+            return base
+        if cap <= len(base):
+            return base[:cap]
+        # A cap is a maximum, not a target: only an explicitly
+        # configured cap (env or constructor) extends the sequence
+        # past its base steps — a custom 2-step sequence under the
+        # protective default stays 2 steps.
+        explicit = self._max_messages is not None or bool(
+            os.environ.get(
+                "NM_COMMERCE_CART_MAX_MESSAGES", "").strip())
+        if not explicit:
+            return base
+        last_no, last_delay, last_tpl = base[-1]
+        interval = limits.cart_extra_step_interval_s()
+        extra = [(last_no + i, last_delay + i * interval, last_tpl)
+                 for i in range(1, cap - len(base) + 1)]
+        return base + extra
+
+    def _template_for(self, step: int) -> str | None:
+        for n, _d, t in self._effective_steps():
+            if n == step:
+                return t
+        if self.max_messages() is None and self.steps:
+            # Chained unlimited steps reuse the final template.
+            return self.steps[-1][2]
+        return None
 
     def _import_into(self, port: Any) -> None:
         """The one-time lazy file import (see SidecarPort): carts and
@@ -449,8 +515,12 @@ class CartRecovery:
                 )
             if cart.opted_in:
                 incentive = self._reserve_incentive(cart)
-                last_step_no = max(n for n, _d, _t in self.steps)
-                for step_no, delay, _template in self.steps:
+                seq = self._effective_steps()
+                # Incentive rides the final *scheduled* step; under an
+                # unlimited cap that is the base sequence's last step,
+                # and chained steps after it carry no incentive.
+                last_step_no = max(n for n, _d, _t in seq)
+                for step_no, delay, _template in seq:
                     run_at = now + delay
                     if self._port is not None:
                         self._put_step({
@@ -534,9 +604,7 @@ class CartRecovery:
             if row is None or row["status"] != "abandoned" or not row["opted_in"]:
                 self._cancel_step(cart_id, step)
                 return False
-            template_key = next(
-                (t for n, _d, t in self.steps if n == step), None
-            )
+            template_key = self._template_for(step)
             if template_key is None:
                 return False
             step_row = self._step_row(cart_id, step)
@@ -555,14 +623,17 @@ class CartRecovery:
             if ok:
                 self._update_step(cart_id, step, sent_at=now,
                                   status="sent", attempts=attempts + 1)
+                self._chain_next_step(cart_id, step, now)
             else:
                 attempts += 1
-                if attempts < MAX_RETRIES:
-                    # Retry once after a backoff — a flapping bridge
+                retry_cap = self.max_retries()
+                if retry_cap is None or attempts < retry_cap:
+                    # Retry after a backoff — a flapping bridge
                     # shouldn't cost the whole sequence.
-                    self._update_step(cart_id, step, status="failed",
-                                      attempts=attempts,
-                                      run_at=now + RETRY_BACKOFF_S)
+                    self._update_step(
+                        cart_id, step, status="failed",
+                        attempts=attempts,
+                        run_at=now + limits.cart_retry_backoff_s())
                 else:
                     self._update_step(cart_id, step, status="failed",
                                       attempts=attempts)
@@ -572,6 +643,30 @@ class CartRecovery:
             _log.debug("run_step failed", exc_info=True)
             return False
 
+    def _chain_next_step(self, cart_id: str, step: int,
+                         now: float) -> None:
+        """Unlimited cap: schedule step+1 when the last scheduled
+        step sends, so the sequence continues until recovery/expiry
+        instead of stopping at the base sequence."""
+        if self.max_messages() is not None:
+            return
+        scheduled = [d["step"] for d in self._step_docs(cart_id)]
+        if not scheduled or step < max(scheduled):
+            return
+        nxt = step + 1
+        run_at = now + limits.cart_extra_step_interval_s()
+        self._put_step({"cart_id": cart_id, "step": nxt,
+                        "run_at": run_at, "status": "pending",
+                        "incentive_code": ""})
+        if self.schedule_fn is not None:
+            try:
+                self.schedule_fn(
+                    f"cart-recovery-{cart_id}-step{nxt}", run_at,
+                    "cart_recovery_step",
+                    {"cart_id": cart_id, "step": nxt})
+            except Exception:  # noqa: BLE001 — scheduling is best-effort
+                _log.debug("schedule_fn failed", exc_info=True)
+
     def run_due_steps(self) -> int:
         """Send all pending steps whose run_at has passed. Returns count sent.
 
@@ -579,17 +674,26 @@ class CartRecovery:
         """
         try:
             now = self._now()
+            retry_cap = self.max_retries()
             if self._port is not None:
                 rows = [d for d in self._step_docs()
                         if d["status"] in ("pending", "failed")
-                        and (d["attempts"] or 0) < MAX_RETRIES
+                        and (retry_cap is None
+                             or (d["attempts"] or 0) < retry_cap)
                         and d["run_at"] <= now]
+            elif retry_cap is None:
+                rows = self._db.execute(
+                    """SELECT cart_id, step FROM cart_steps
+                       WHERE status IN ('pending', 'failed')
+                         AND run_at <= ?""",
+                    (now,),
+                ).fetchall()
             else:
                 rows = self._db.execute(
                     """SELECT cart_id, step FROM cart_steps
                        WHERE status IN ('pending', 'failed')
                          AND attempts < ? AND run_at <= ?""",
-                    (MAX_RETRIES, now),
+                    (retry_cap, now),
                 ).fetchall()
             sent = 0
             for row in rows:
@@ -662,17 +766,26 @@ class CartRecovery:
             row = self._cart_row(cart_id)
             if row is None or row["status"] != "abandoned":
                 return False
+            retry_cap = self.max_retries()
             if self._port is not None:
                 open_steps = sum(
                     1 for d in self._step_docs(cart_id)
                     if d["status"] in ("pending", "failed")
-                    and (d["attempts"] or 0) < MAX_RETRIES)
+                    and (retry_cap is None
+                         or (d["attempts"] or 0) < retry_cap))
+            elif retry_cap is None:
+                open_steps = self._db.execute(
+                    """SELECT COUNT(*) AS n FROM cart_steps
+                       WHERE cart_id = ?
+                         AND status IN ('pending', 'failed')""",
+                    (cart_id,),
+                ).fetchone()["n"]
             else:
                 open_steps = self._db.execute(
                     """SELECT COUNT(*) AS n FROM cart_steps
                        WHERE cart_id = ? AND status IN ('pending', 'failed')
                          AND attempts < ?""",
-                    (cart_id, MAX_RETRIES),
+                    (cart_id, retry_cap),
                 ).fetchone()["n"]
             if open_steps:
                 return False  # sequence still has life
@@ -683,9 +796,15 @@ class CartRecovery:
             _log.debug("mark_expired failed", exc_info=True)
             return False
 
-    def expire_dead_carts(self, *, grace_days: float = 7.0) -> int:
-        """Expire abandoned carts whose whole sequence finished long ago."""
+    def expire_dead_carts(self, *,
+                          grace_days: float | None = None) -> int:
+        """Expire abandoned carts whose whole sequence finished long ago.
+
+        ``grace_days=None`` resolves NM_COMMERCE_CART_EXPIRE_GRACE_DAYS
+        (default 7)."""
         try:
+            if grace_days is None:
+                grace_days = limits.cart_expire_grace_days()
             cutoff = self._now() - grace_days * 86400
             if self._port is not None:
                 rows = [r for r in self._port.tables["carts"].find()

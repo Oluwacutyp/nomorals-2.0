@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
-from .budgets import finance_paths
+from .budgets import finance_paths, finance_store_path
+from .limits import env_max, truncate_detail
 from .ledger import format_naira
 from .style import current_theme, sparkline
 
@@ -133,7 +134,7 @@ def _rail_mono(vault: Any, fx_fn: Callable) -> list[RailBalance]:
             info = conn.get_account(aid) if aid else {}
         except Exception as exc:  # noqa: BLE001
             out.append(RailBalance(rail="mono", label=f"Mono {aid or 'account'}",
-                                   status="error", detail=str(exc)[:120]))
+                                   status="error", detail=truncate_detail(exc)))
             continue
         acc = info.get("account") or info
         bal = acc.get("balance")
@@ -293,15 +294,15 @@ def collect_balances(
             if "not connected" in str(exc).lower():
                 found = [RailBalance(rail=name, label=name.capitalize(),
                                      status="not_connected",
-                                     detail=str(exc)[:120])]
+                                     detail=truncate_detail(exc))]
             else:
                 _log.debug("balance rail %s failed", name, exc_info=True)
                 found = [RailBalance(rail=name, label=name.capitalize(),
-                                     status="error", detail=str(exc)[:120])]
+                                     status="error", detail=truncate_detail(exc))]
         except Exception as exc:  # noqa: BLE001 - one rail never sinks the sheet
             _log.debug("balance rail %s failed", name, exc_info=True)
             found = [RailBalance(rail=name, label=name.capitalize(),
-                                 status="error", detail=str(exc)[:120])]
+                                 status="error", detail=truncate_detail(exc))]
         for rb in found:
             overview.rails.append(rb)
             if rb.status == "ok" and rb.amount_ngn is not None:
@@ -355,9 +356,8 @@ def asset_mix(ov: MoneyOverview) -> dict[str, float]:
 
 # ── caching + net-worth history ────────────────────────────────────
 
-def _net_worth_path() -> Path:
-    _, budgets_path = finance_paths(None)
-    return Path(budgets_path).parent / "net_worth.jsonl"
+def _net_worth_path(settings: Any = None) -> Path:
+    return finance_store_path(settings, "net_worth.jsonl")
 
 
 class BalanceCache:
@@ -368,7 +368,12 @@ class BalanceCache:
     fail-soft on the live pass.
     """
 
-    def __init__(self, ttl_seconds: float = 300.0) -> None:
+    def __init__(self, ttl_seconds: float | None = None) -> None:
+        # None -> NM_FINANCE_BALANCE_CACHE_TTL_SECONDS, else 300s.
+        # An explicit 0 disables caching (every get is live).
+        if ttl_seconds is None:
+            ttl_seconds = env_max(
+                "NM_FINANCE_BALANCE_CACHE_TTL_SECONDS") or 300.0
         self.ttl = float(ttl_seconds)
         self._cached: MoneyOverview | None = None
         self._at: float = 0.0
@@ -388,9 +393,10 @@ class BalanceCache:
 
 
 def snapshot_net_worth(ov: MoneyOverview,
-                       path: str | Path | None = None) -> dict[str, Any]:
+                       path: str | Path | None = None,
+                       settings: Any = None) -> dict[str, Any]:
     """Append today's net-worth snapshot (Copilot's trend, natively)."""
-    path = Path(path) if path else _net_worth_path()
+    path = Path(path) if path else _net_worth_path(settings)
     rec = {
         "ts": ov.collected_at or time.time(),
         "total_ngn": round(ov.total_ngn, 2),
@@ -404,12 +410,15 @@ def snapshot_net_worth(ov: MoneyOverview,
 
 
 def net_worth_series(days: int = 30,
-                     path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Trailing net-worth snapshots, oldest → newest."""
-    path = Path(path) if path else _net_worth_path()
+                     path: str | Path | None = None,
+                     settings: Any = None) -> list[dict[str, Any]]:
+    """Trailing net-worth snapshots, oldest → newest.
+
+    ``days`` <= 0 returns the whole history."""
+    path = Path(path) if path else _net_worth_path(settings)
     if not path.exists():
         return []
-    cutoff = time.time() - days * 86400
+    cutoff = time.time() - days * 86400 if days > 0 else 0.0
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -425,10 +434,11 @@ def net_worth_series(days: int = 30,
 
 
 def render_net_worth_trend(days: int = 30,
-                           theme: str | None = None) -> str:
+                           theme: str | None = None,
+                           settings: Any = None) -> str:
     """Sparkline trend of net worth — the view every aggregator has."""
     th = current_theme(theme)
-    series = net_worth_series(days)
+    series = net_worth_series(days, settings=settings)
     if len(series) < 2:
         return "not enough net-worth history yet — run /balances a few " \
                "times and I'll chart the trend."

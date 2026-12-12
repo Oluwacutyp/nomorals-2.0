@@ -329,5 +329,5 @@ def test_store_commerce_verbs_registered_owner_only():
     assert caller_may_run("store", is_owner=True)
     assert {
         "products", "page", "pay", "invoice", "subscribe", "ship",
-        "reconcile", "ticket", "report", "tax",
+        "reconcile", "ticket", "report", "tax", "status", "cart",
     } == COMMERCE_VERBS

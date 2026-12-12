@@ -71,9 +71,17 @@ def ensure_trading_jobs(scheduler: Any) -> list[dict[str, Any]]:
          {"tool": "trading", "args": {"action": "pipeline_audit"}}),
     )
     out: list[dict[str, Any]] = []
+    live = scheduler.list_jobs() or []
     for name, spec, payload in jobs:
         job = ensure_job(scheduler, name, spec, "tool", payload, routine=True,
                             overlap_policy="skip")
         out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
-                    "job_id": job.get("id")})
+                    "job_id": job.get("id"),
+                    "copies": max(len([j for j in live
+                                       if isinstance(j, dict)
+                                       and j.get("name") == name]), 1),
+                    "enabled": [bool(j.get("enabled", True))
+                                for j in live
+                                if isinstance(j, dict)
+                                and j.get("name") == name] or [True]})
     return out

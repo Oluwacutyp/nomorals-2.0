@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import limits
 from .analytics import monthly_client_report
 from .logistics import CARRIERS, rate_quote, tracking
 from .logistics import eta as _eta
@@ -51,6 +52,9 @@ __all__ = ["COMMERCE_VERBS", "handle_store_commerce"]
 COMMERCE_VERBS: set[str] = {
     "products", "page", "pay", "invoice", "subscribe", "ship",
     "reconcile", "ticket", "report", "tax",
+    # Standalone census #14: honest status + cart-recovery surface
+    # (previously tool-only / dead: funnel_report, expire_dead_carts).
+    "status", "cart",
 }
 
 _USAGE = (
@@ -73,7 +77,8 @@ _USAGE = (
     "[| priority | channel | phone] | list [open|all] | show <id> | assign "
     "<id> <assignee> | reply <id> [template] | close <id> [resolution] | "
     "stats · /store report [YYYY-MM] · /store tax <amount_kobo> "
-    "[jurisdiction]"
+    "[jurisdiction] | list · /store status · /store cart "
+    "stats|funnel [days]|expire [grace_days]|weekly"
 )
 
 
@@ -170,8 +175,56 @@ def handle_store_commerce(tail: str, *, home: Path | str,
             return _report(store, rest, settings=settings, ledger=ledger)
         if verb == "tax":
             return _tax(rest)
+        if verb == "status":
+            from .standalone import format_status
+
+            return format_status(home=home)
+        if verb == "cart":
+            return _cart(home, rest)
     except (ValueError, PaymentError) as exc:
         return str(exc)
+    return _USAGE
+
+
+def _cart(home: Path | str, rest: str) -> str:
+    """Cart-recovery surface: stats/funnel/expire/weekly.
+
+    Revives funnel_report + expire_dead_carts (no production caller
+    before census #14). Reads/writes the same db the brain tool uses.
+    """
+    from .cart_recovery import CartRecovery
+
+    parts = (rest or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "stats"
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    db_path = Path(home).expanduser() / "commerce" / "cart_recovery.db"
+    if not db_path.exists() and sub != "expire":
+        return ("no cart-recovery db yet — it is created by the first "
+                "opted-in cart webhook. Caps: max_messages="
+                f"{limits.cart_max_messages() or 'unlimited'}, "
+                f"max_retries={limits.cart_max_retries() or 'unlimited'} "
+                "(NM_COMMERCE_CART_*; 0=unlimited).")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    recovery = CartRecovery(db_path=str(db_path))
+    if sub == "stats":
+        stats = recovery.stats()
+        return ("🛒 cart recovery (7d): "
+                + ", ".join(f"{k}={v}" for k, v in stats.items()))
+    if sub == "funnel":
+        try:
+            days = float(arg) if arg else 7.0
+        except ValueError:
+            return "usage: /store cart funnel [days]"
+        return recovery.funnel_report(days)
+    if sub == "weekly":
+        return recovery.weekly_report()
+    if sub == "expire":
+        try:
+            grace = float(arg) if arg else None
+        except ValueError:
+            return "usage: /store cart expire [grace_days]"
+        expired = recovery.expire_dead_carts(grace_days=grace)
+        return f"expired {expired} dead cart(s)."
     return _USAGE
 
 
@@ -236,6 +289,19 @@ def _products(store: CommerceStore, rest: str) -> str:
             store.save_catalog(catalog)
             return f"removed product: {pid}"
         return f"no product '{pid}'. Use /store products list."
+    if sub == "sync":
+        # Diff-only against a remote listing (JSON list); never applies.
+        try:
+            remote = json.loads(arg) if arg else []
+        except ValueError:
+            return "usage: /store products sync <json list of products>"
+        if not isinstance(remote, list):
+            return "usage: /store products sync <json list of products>"
+        diff = catalog.sync(remote)
+        return ("catalog sync diff (report only, nothing applied): "
+                f"added={len(diff.get('added', []))} "
+                f"changed={len(diff.get('changed', []))} "
+                f"removed={len(diff.get('removed', []))}")
     if sub == "feed":
         fmt = (arg.strip().lower() or "json")
         if fmt not in ("json", "csv"):
@@ -518,9 +584,11 @@ def _subscribe(store: CommerceStore, rest: str) -> str:
         return f"subscription {sub_id} cancelled."
     if sub == "dunning":
         try:
-            limit = int(arg.strip().split(None, 1)[0]) if arg.strip() else 15
+            limit = (int(arg.strip().split(None, 1)[0])
+                     if arg.strip() else None)
         except ValueError:
-            return "usage: /store subscribe dunning [n]"
+            return "usage: /store subscribe dunning [n]  (0 = all)"
+        total = len(store.list_dunning_attempts(limit=0))
         attempts = store.list_dunning_attempts(limit=limit)
         if not attempts:
             return ("no dunning attempts yet — the daily dunning tick "
@@ -535,6 +603,11 @@ def _subscribe(store: CommerceStore, rest: str) -> str:
                 f"• {when} {a.get('customer')} — {a.get('outcome')} "
                 f"(attempt {a.get('attempt')}) via {a.get('provider')}"
                 + (f" — {a.get('reason')}" if a.get("reason") else ""))
+        if len(attempts) < total:
+            lines.append(
+                f"[truncated dunning journal: showing {len(attempts)} "
+                f"of {total} — /store subscribe dunning 0 for all; "
+                "default cap NM_COMMERCE_DUNNING_JOURNAL_LIMIT]")
         return "\n".join(lines)
     return _USAGE
 
@@ -626,6 +699,25 @@ def _ship(store: CommerceStore, rest: str) -> str:
                 detail += f"for {stored.get('recipient')}"
             lines.append("on record: " + (detail.strip() or "recorded shipment"))
         return "\n".join(lines)
+    if sub == "validate":
+        head, fields = _split_pipes(arg)
+        # /store ship validate <line1> | <locality> | <state> |
+        #   [postal] | [phone] | [country]
+        from .logistics import Address, validate_address
+
+        result = validate_address(Address(
+            line1=head,
+            locality=fields[0] if len(fields) > 0 else "",
+            state=fields[1] if len(fields) > 1 else "",
+            postal_code=fields[2] if len(fields) > 2 else "",
+            phone=fields[3] if len(fields) > 3 else "",
+            country=fields[4] if len(fields) > 4 and fields[4] else "NG"))
+        if result["ok"]:
+            addr = result["normalized"]
+            return (f"address structure ok: {addr.line1}, "
+                    f"{addr.locality}, {addr.state} {addr.country} "
+                    "(structure only — existence needs a geocoder)")
+        return "address problems: " + "; ".join(result["errors"])
     if sub == "list":
         shipments = store.list_shipments()
         if not shipments:
@@ -741,7 +833,10 @@ def _ticket(store: CommerceStore, rest: str) -> str:
         for t in tickets:
             lines.append(
                 f"• {t.id}: {t.customer or t.customer_phone} "
-                f"[{t.priority}] [{t.status}] — {t.message[:60]}")
+                f"[{t.priority}] [{t.status}] — "
+                + limits.truncate(t.message,
+                                  limits.ticket_preview_chars(),
+                                  label="ticket message"))
         return "\n".join(lines)
     if sub == "show":
         ticket = _find_ticket(inbox, arg)
@@ -789,6 +884,15 @@ def _ticket(store: CommerceStore, rest: str) -> str:
         inbox.close(ticket, resolution=fields[0] if fields else "")
         store.save_inbox(inbox)
         return f"ticket {ticket.id} closed."
+    if sub == "breached":
+        breached = inbox.breached()
+        if not breached:
+            return "no SLA-breached tickets. ✅"
+        lines = [f"⚠️ {len(breached)} SLA-breached ticket(s):"]
+        for t in breached:
+            lines.append(f"• {t.id}: {t.customer or t.customer_phone} "
+                         f"[{t.priority}] [{t.status}]")
+        return "\n".join(lines)
     if sub == "stats":
         stats = inbox.stats()
         return (
@@ -835,6 +939,15 @@ def _report(store: CommerceStore, rest: str, *, settings: Any = None,
 
 def _tax(rest: str) -> str:
     tokens = (rest or "").strip().split()
+    if tokens and tokens[0].lower() == "list":
+        from .tax import jurisdictions
+
+        lines = ["🧾 tax jurisdictions (NM_COMMERCE_TAX_<CODE>_BPS "
+                 "overrides):"]
+        for code, j in sorted(jurisdictions().items()):
+            lines.append(f"• {code}: {j.name} {j.tax_name} "
+                         f"{j.rate_bps / 100}% — {j.notes}")
+        return "\n".join(lines)
     if not tokens:
         return "usage: /store tax <amount_kobo> [jurisdiction]"
     amount = _amount(tokens[0])

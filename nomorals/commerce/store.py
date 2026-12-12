@@ -38,6 +38,8 @@ from typing import Any
 
 __all__ = ["CommerceStore", "default_commerce_path"]
 
+from . import limits
+
 
 def default_commerce_path(home: Path | str | None = None) -> Path:
     """The durable commerce file under a home (``<home>/data/commerce.json``)."""
@@ -207,11 +209,18 @@ class CommerceStore:
             self._save()
             return dict(entry)
 
-    def list_dunning_attempts(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Most recent dunning attempts first (default 50)."""
+    def list_dunning_attempts(self, *,
+                              limit: int | None = None) -> list[dict[str, Any]]:
+        """Most recent dunning attempts first.
+
+        ``limit=None`` resolves NM_COMMERCE_DUNNING_JOURNAL_LIMIT
+        (protective default 50); ``limit=0`` (or env 0) = all rows.
+        """
         rows = self._rows("dunning")
         rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
-        return rows[:max(1, int(limit))]
+        effective = limits.dunning_journal_limit() if limit is None \
+            else (int(limit) if int(limit) > 0 else None)
+        return rows if effective is None else rows[:effective]
 
     # ── support ────────────────────────────────────────────────────
 
