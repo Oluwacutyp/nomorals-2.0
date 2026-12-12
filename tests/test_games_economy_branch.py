@@ -24,12 +24,96 @@ class Ctx:
         self.db = db
 
 
+
+def _patch_game_data_dirs():
+    """Point the disk-backed game stores at a fresh tmp dir.
+
+    Ghosts/invented designs/tournaments/seasons default to dirs
+    INSIDE the repo (nomorals/games/data/...): unpatched, a finished
+    game writes ghost files into the tree and the next engine loads
+    invented designs a previous test saved — shared state leaking
+    across tests (and into git status). Returns (tmp, patchers);
+    _close_engine stops them.
+    """
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    from nomorals.games import ghosts as _ghosts
+    from nomorals.games import invent as _invent
+    from nomorals.games import tournaments as _tourn
+    from nomorals.games import tournaments_seasons as _seasons
+
+    tmp = tempfile.TemporaryDirectory(prefix="nm-games-data-")
+    root = Path(tmp.name)
+    for sub in ("ghosts", "invent", "tournaments", "seasons"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    patchers = [
+        mock.patch.object(_ghosts, "ghost_dir",
+                          return_value=root / "ghosts"),
+        mock.patch.object(_invent, "invention_dir",
+                          return_value=root / "invent"),
+        mock.patch.object(_tourn, "tournament_dir",
+                          return_value=root / "tournaments"),
+        mock.patch.object(_seasons, "seasons_root",
+                          lambda *a, **k: root / "seasons"),
+    ]
+    for p in patchers:
+        p.start()
+    return tmp, patchers
+
+
+def _close_engine(engine):
+    """Shutdown + close the db + stop data-dir patches.
+
+    engine.shutdown() alone leaks the Database's write-agent pool
+    (4 agent threads + watchdog per db, forever): a suite creating
+    an engine per test accumulates hundreds of threads, the box
+    starves, and unrelated tests flake (watchdog-reaped
+    transactions, expired turn clocks). The test created the db;
+    the test closes it.
+    """
+    try:
+        engine.shutdown()
+    finally:
+        db = getattr(engine, "db", None)
+        if db is not None:
+            db.close()
+        for p in getattr(engine, "_test_patchers", []):
+            p.stop()
+        tmp = getattr(engine, "_test_tmp", None)
+        if tmp is not None:
+            tmp.cleanup()
+
+
+
+_ENGINES: list = []
+
+
+@pytest.fixture(autouse=True)
+def _close_engines():
+    # Patch the disk-backed game stores for EVERY test in the file
+    # (some build a Tournament directly, with no engine): unpatched
+    # they write into nomorals/games/data/ inside the repo.
+    tmp, patchers = _patch_game_data_dirs()
+    yield
+    while _ENGINES:
+        _close_engine(_ENGINES.pop())
+    for p in patchers:
+        p.stop()
+    tmp.cleanup()
+
+
 def _ctx(tmp_path):
+    tmp, patchers = _patch_game_data_dirs()
     db = Database(":memory:")
     db.migrate()
     sent: list[tuple[str, str]] = []
     engine = GameEngine(
         Ctx(db), send=lambda chat, text: sent.append((chat, text)))
+    engine._test_tmp = tmp
+    engine._test_patchers = patchers
+    _ENGINES.append(engine)
     return db, engine, sent
 
 
@@ -116,6 +200,9 @@ def test_mafia_one_human_scores(tmp_path):
     host = Player.from_sender("telegram", "111", "P111")
     room, _ = engine.start("tg:1", "mafia", host, kind="group")
     game = _game(engine, "mafia")
+    # one human is below mafia's human minimum: a waiting lobby,
+    # and score/options must still answer on the lobby state.
+    assert room.status == "waiting"
     assert isinstance(game.score(room, host), (int, dict))
     room.state["phase"] = "vote"
     assert game.describe_options(room)

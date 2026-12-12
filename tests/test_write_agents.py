@@ -661,6 +661,112 @@ class IdleHolderReapTests(unittest.TestCase):
             db.query("SELECT COUNT(*) c FROM t")[0]["c"], 1)
 
 
+    def test_queued_owner_statement_is_not_idle(self):
+        # A transaction whose NEXT statement is already queued in the
+        # space is working, not idling — the agents are merely slow
+        # to claim it (loaded box). The idle reaper must not roll it
+        # back: the queued job is the owner's own, so it also must
+        # not read as a "waiter" tightening the idle bound. This is
+        # the watchdog-reaped migrate / games-suite flake shape.
+        from nomorals.storage.db import _WriteAgents, _WriteJob
+
+        db = _mem_db()
+        self.addCleanup(db.close)
+        conn = db._connection()
+        conn.execute("CREATE TABLE t (a INTEGER)")
+        conn.commit()
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO t VALUES (1)")
+        agents = _WriteAgents(db, 0)
+        owner = threading.get_ident()
+        now = time.monotonic()
+        agents._txn_owner = owner
+        agents._txn_owner_name = "queued-owner"
+        agents._txn_since = now - 5
+        agents._txn_last_activity = now - 5
+        agents._txn_conn = conn
+        agents._txn_agent = 999999
+        job = _WriteJob("execute", "INSERT INTO t VALUES (2)", (),
+                        owner, "queued-owner", 0)
+        agents._space.submit_job(job, 0)
+        try:
+            self.assertFalse(
+                agents._maybe_reap_stale_txn(waiter_waiting=True))
+            self.assertTrue(conn.in_transaction)
+        finally:
+            conn.rollback()
+
+
+    def test_nested_savepoint_depth_restored_on_cleanup_failure(self):
+        # If the watchdog rolled the transaction back, the nested
+        # savepoint's ROLLBACK TO / RELEASE fail too. Depth must
+        # still restore and the ORIGINAL exception must propagate —
+        # a leaked depth poisons every later routed call on the
+        # thread with a stale-generation error.
+        db = _mem_db()
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE t (a INTEGER)")
+        real_execute = db.execute
+
+        def flaky(sql, params=()):
+            if str(sql).startswith(("ROLLBACK TO", "RELEASE")):
+                raise StorageError("no such savepoint")
+            return real_execute(sql, params)
+
+        with db.transaction():
+            db.execute("INSERT INTO t VALUES (1)")
+            with mock.patch.object(db, "execute", flaky), \
+                    self.assertRaises(ValueError), db.transaction():
+                raise ValueError("inner boom")
+            self.assertEqual(getattr(db._depth, "value", 0), 1)
+        self.assertEqual(getattr(db._depth, "value", 0), 0)
+        # the thread is usable afterwards, not generation-poisoned
+        self.assertEqual(
+            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 1)
+
+    def test_sync_on_other_connection_does_not_clear_txn_owner(self):
+        # A job that applied on a DIFFERENT agent's connection (the
+        # stale claim-snapshot race: an agent wakes from the space
+        # wait and claims the owner's next statement believing no
+        # transaction is open) must not clear the txn registry
+        # while the real transaction stays open on its connection —
+        # that desync left the transaction dangling and the next
+        # DDL died "database table is locked" mid-migrate.
+        from nomorals.storage.db import _WriteAgents, _WriteJob
+
+        db = _mem_db()
+        self.addCleanup(db.close)
+        conn = db._connection()
+        conn.execute("CREATE TABLE t (a INTEGER)")
+        conn.commit()
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO t VALUES (1)")
+        import sqlite3
+        other = sqlite3.connect(db._memory_uri, uri=True,
+                                isolation_level=None)
+        self.addCleanup(other.close)
+        self.assertIsNot(other, conn)
+        self.assertFalse(other.in_transaction)
+        agents = _WriteAgents(db, 0)
+        owner = threading.get_ident()
+        agents._txn_owner = owner
+        agents._txn_owner_name = "owner"
+        agents._txn_since = time.monotonic()
+        agents._txn_last_activity = time.monotonic()
+        agents._txn_conn = conn
+        agents._txn_agent = 424242
+        job = _WriteJob("stmt", "CREATE TABLE x (a INTEGER)", (),
+                        owner, "owner", 0)
+        try:
+            # sync as if that job applied on the other connection
+            # (not in a transaction): owner must survive.
+            agents._sync_txn_state(job, other, 434343)
+            self.assertEqual(agents._txn_owner, owner)
+            self.assertTrue(conn.in_transaction)
+        finally:
+            conn.rollback()
+
+
 class CloseTests(unittest.TestCase):
     def test_close_then_write_raises(self):
         db = _mem_db()

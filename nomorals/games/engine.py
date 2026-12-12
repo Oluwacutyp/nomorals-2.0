@@ -2408,49 +2408,62 @@ class GameEngine:
         The room-table pops happen after the guard is released (under the
         engine lock) to keep lock order engine → room everywhere.
         """
-        with room.guard:
-            # Bound every DB wait in the settle: a held writer
-            # used to make a finishing move burn the full 30s
-            # write-lock timeout per write (the settle DDL, the
-            # transaction begin, the credits) — minutes for one
-            # move, and the legacy settle could lose the reply
-            # entirely. The first wait costs the bound; later
-            # waits in the same block fail fast while the writer
-            # is still held, so the whole settle stays inside the
-            # reply budget. A settle that cannot begin takes the
-            # abort path inside (room back to active, recovery
-            # sweep retries); credits that cannot land are
-            # retried by the player store.
-            _wt = getattr(self.db, "write_timeout", None) \
-                if self.db is not None else None
-            _ctx = _wt(_PERSIST_WRITE_TIMEOUT_S) \
-                if callable(_wt) else nullcontext()
-            with _ctx:
-                try:
-                    msgs, rematch_mem, fair_mem = self._finish_inner(
-                        room, extra)
-                except Exception as exc:  # noqa: BLE001
-                    # A settle failure must NEVER escape the move
-                    # (2026-12-04: a StorageError out of the finish
-                    # left the room stranded "finished"-in-memory —
-                    # never settled, never popped — so every later
-                    # move answered [] and the chat fell through to
-                    # the brain). _finish_inner flips the room to
-                    # "finished" before the settle reads, so restore
-                    # it to active here: the table stays open, the
-                    # player gets the honest abort line, and the
-                    # recovery sweep re-finishes it (is_over is
-                    # still true) once the fault clears. The
-                    # settlement ledger's replay path keeps a
-                    # re-finish from double-paying.
-                    record_failure("_finish", exc)
-                    _log.exception("game finish failed: %s", room.game)
-                    room.status = "active"
-                    room._settle_aborted = True
-                    msgs = ["⚠ the settle failed — nothing was paid. "
-                            "the table stays open; the settle will "
-                            "retry on its own."]
-                    rematch_mem, fair_mem = None, None
+        # A settle abort is usually transient (the 0.5s write bound
+        # tripped on a loaded box): retry the whole finish a few
+        # times before leaving the room for the recovery sweep, so
+        # a quit/finishing move actually closes the table instead
+        # of flaking open. The settlement ledger's replay path
+        # keeps a re-finish from double-paying.
+        msgs: list[str] = []
+        rematch_mem = fair_mem = None
+        for _attempt in range(3):
+            with room.guard:
+                # Bound every DB wait in the settle: a held writer
+                # used to make a finishing move burn the full 30s
+                # write-lock timeout per write (the settle DDL, the
+                # transaction begin, the credits) — minutes for one
+                # move, and the legacy settle could lose the reply
+                # entirely. The first wait costs the bound; later
+                # waits in the same block fail fast while the writer
+                # is still held, so the whole settle stays inside the
+                # reply budget. A settle that cannot begin takes the
+                # abort path inside (room back to active, recovery
+                # sweep retries); credits that cannot land are
+                # retried by the player store.
+                _wt = getattr(self.db, "write_timeout", None) \
+                    if self.db is not None else None
+                _ctx = _wt(_PERSIST_WRITE_TIMEOUT_S) \
+                    if callable(_wt) else nullcontext()
+                with _ctx:
+                    try:
+                        msgs, rematch_mem, fair_mem = self._finish_inner(
+                            room, extra)
+                    except Exception as exc:  # noqa: BLE001
+                        # A settle failure must NEVER escape the move
+                        # (2026-12-04: a StorageError out of the finish
+                        # left the room stranded "finished"-in-memory —
+                        # never settled, never popped — so every later
+                        # move answered [] and the chat fell through to
+                        # the brain). _finish_inner flips the room to
+                        # "finished" before the settle reads, so restore
+                        # it to active here: the table stays open, the
+                        # player gets the honest abort line, and the
+                        # recovery sweep re-finishes it (is_over is
+                        # still true) once the fault clears. The
+                        # settlement ledger's replay path keeps a
+                        # re-finish from double-paying.
+                        record_failure("_finish", exc)
+                        _log.exception("game finish failed: %s", room.game)
+                        room.status = "active"
+                        room._settle_aborted = True
+                        msgs = ["⚠ the settle failed — nothing was paid. "
+                                "the table stays open; the settle will "
+                                "retry on its own."]
+                        rematch_mem, fair_mem = None, None
+            if not getattr(room, "_settle_aborted", False):
+                break
+            if _attempt < 2:
+                time.sleep(0.05 * (_attempt + 1))
         if getattr(room, "_settle_aborted", False):
             # the settle rolled back and the room was restored to
             # active (see _finish_inner): it stays live so the
@@ -3055,8 +3068,12 @@ class GameEngine:
                     # WHOLE settle back (nobody is paid), keep the
                     # plan row as the retry signal, and surface the
                     # failure instead of the old silent half-pay.
-                    settle_cm.__exit__(type(exc), exc,
-                                       exc.__traceback__)
+                    try:
+                        settle_cm.__exit__(type(exc), exc,
+                                           exc.__traceback__)
+                    except Exception:  # noqa: BLE001 - abort stands
+                        _log.debug("settle rollback exit failed",
+                                   exc_info=True)
                     settle_cm = None
                     settle_aborted = True
                     record_failure("_finish_inner:settle", exc)
@@ -3077,8 +3094,21 @@ class GameEngine:
                      "on its own."], None, None)
         if settle_cm is not None:
             # commit the settle: the receipts flip lands in the
-            # SAME transaction as every credit above.
-            settle_store.mark_applied(room.id, settle_receipts)
+            # SAME transaction as every credit above. The exit must
+            # run even when mark_applied fails (watchdog reap): a
+            # skipped __exit__ leaks the thread's transaction depth
+            # and poisons every later routed call on this thread.
+            try:
+                settle_store.mark_applied(room.id, settle_receipts)
+            except BaseException as exc:  # noqa: BLE001 - rollback, raise
+                try:
+                    settle_cm.__exit__(type(exc), exc,
+                                       exc.__traceback__)
+                except Exception:  # noqa: BLE001 - original stands
+                    _log.debug("settle rollback exit failed",
+                               exc_info=True)
+                settle_cm = None
+                raise
             settle_cm.__exit__(None, None, None)
             settle_cm = None
         # post-commit group-purse mirrors: fire each due sink once

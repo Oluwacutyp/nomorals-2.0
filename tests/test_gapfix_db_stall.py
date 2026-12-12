@@ -117,7 +117,7 @@ class TestMigrationV89(unittest.TestCase):
     def test_v89_applies_and_indexes_news_delivery(self) -> None:
         db = _mem_db()
         try:
-            self.assertEqual(latest_version(), 90)  # v90 (notifications dedupe) is now latest
+            self.assertEqual(latest_version(), 95)  # v95 (media_queue_chat_id) is now latest
             idx = {r["name"] for r in db.query("PRAGMA index_list(news_items)")}
             self.assertIn("idx_news_items_delivery", idx)
             cols = {r["name"] for r in db.query("PRAGMA table_info(news_items)")}

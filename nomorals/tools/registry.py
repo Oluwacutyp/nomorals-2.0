@@ -499,6 +499,8 @@ def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
                 try:
                     mod = importlib.import_module(mod_name)
                 except Exception:  # noqa: BLE001 - an unimportable module is unresolvable, never fatal
+                    _log.debug("local import %r unresolvable",
+                               mod_name, exc_info=True)
                     continue
             for alias in node.names:
                 if alias.name == "*":
@@ -513,6 +515,8 @@ def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
                     try:
                         mod = importlib.import_module(alias.name)
                     except Exception:  # noqa: BLE001 - unimportable is unresolvable, never fatal
+                        _log.debug("local import %r unresolvable",
+                                   alias.name, exc_info=True)
                         continue
                 out[alias.asname or alias.name.split(".")[0]] = mod
     return out
@@ -3141,8 +3145,9 @@ class ToolRegistry:
                     record_failure(
                         "tools.registry.duplicate",
                         ValueError(f"duplicate tool name {name!r}"))
-                except Exception:
-                    pass
+                except Exception:  # noqa: BLE001 - ledger down; warning below still fires
+                    _log.debug("duplicate-tool ledger record failed",
+                               exc_info=True)
                 _log.warning(
                     "duplicate tool name %r: first registration stands "
                     "(duplicate_mode=%s)", name, self.duplicate_mode)
@@ -3268,7 +3273,8 @@ class ToolRegistry:
                 _save_needs_brain_cache(cache_path, fingerprint, flags,
                                         manifest)
             except Exception:  # noqa: BLE001 - cache save never breaks boot
-                pass
+                _log.debug("needs-brain cache save failed",
+                           exc_info=True)
         return result
 
     def alias(self, new_name: str, target: str) -> bool:

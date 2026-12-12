@@ -1261,12 +1261,23 @@ class Database:
                 # roll the savepoint back like any other failure —
                 # skipping this arm used to leave the savepoint (and
                 # the outer transaction) open on the writer forever.
-                self.execute(f"ROLLBACK TO {savepoint}")
-                self.execute(f"RELEASE {savepoint}")
-                self._depth.value = depth
+                # Cleanup is best-effort: if the watchdog already
+                # rolled the whole transaction back, ROLLBACK TO /
+                # RELEASE fail too — the original exception is the
+                # one that must propagate, and depth must restore
+                # either way (a leaked depth poisons every later
+                # routed call on this thread with a generation error).
+                for _sql in (f"ROLLBACK TO {savepoint}",
+                             f"RELEASE {savepoint}"):
+                    try:
+                        self.execute(_sql)
+                    except Exception:  # noqa: BLE001 - see above
+                        _log.debug("savepoint cleanup %s failed",
+                                   _sql, exc_info=True)
                 raise
             else:
                 self.execute(f"RELEASE {savepoint}")
+            finally:
                 self._depth.value = depth
             return
 
@@ -2195,6 +2206,28 @@ class _WriteSpace:
         with self._cond:
             return not self._pending
 
+    def has_pending(self, *, owner: int | None = None,
+                    exclude_owner: int | None = None) -> bool:
+        """Any unclaimed job in the space, optionally owner-filtered.
+
+        The idle reaper reads this both ways: a pending job FROM the
+        transaction owner means its next statement is queued (the
+        owner is working, the agents are merely slow to claim), and
+        only a pending job from someone ELSE is a waiter queued
+        behind the holder.
+        """
+        with self._cond:
+            for job in self._pending.values():
+                if job.cancelled:
+                    continue
+                if owner is not None and job.owner != owner:
+                    continue
+                if exclude_owner is not None \
+                        and job.owner == exclude_owner:
+                    continue
+                return True
+            return False
+
     def pending_count(self) -> int:
         with self._cond:
             return len(self._pending)
@@ -2578,7 +2611,23 @@ class _WriteAgents:
                         # open, applies normally.
                         with self._state_lock:
                             open_owner = self._txn_owner
-                        if open_owner is not None and open_owner != job.owner:
+                            open_agent = self._txn_agent
+                        if open_owner is not None and (
+                                open_owner != job.owner
+                                or ident != open_agent):
+                            # Also the owner's OWN job on the WRONG
+                            # agent: claim() filters by a snapshot of
+                            # (txn_owner, txn_agent) taken before the
+                            # space wait, so an agent that woke from
+                            # the wait can claim the owner's next
+                            # statement with a stale "no transaction"
+                            # snapshot and apply it on its own
+                            # connection — outside the transaction,
+                            # where its DDL then locks against the
+                            # transaction connection ("database table
+                            # is locked" mid-migrate) and _sync clears
+                            # the owner while the real transaction
+                            # stays open. Re-queue for the txn agent.
                             self._space.resubmit(job)
                             continue
                         with self._state_lock:
@@ -2676,15 +2725,30 @@ class _WriteAgents:
                       if owner is not None and self._txn_last_activity
                       else 0.0)
             in_flight = self._applying_agent is not None
+            owner_in_flight = any(
+                job.owner == owner
+                for job, _started in self._in_flight.values())
             txn_conn = self._txn_conn
             txn_agent = self._txn_agent
         if owner is None:
             return False
         dead = not any(t.ident == owner for t in threading.enumerate())
         stale = held_s > _STALE_TXN_REAP_S
+        # A queued statement FROM the owner is work, not idleness:
+        # on a loaded box the agents can be seconds behind claiming
+        # it, and reaping then rolls back a live transaction whose
+        # next statement was already handed over (the watchdog-reaped
+        # migrate / games-suite flake). Likewise only a queued job
+        # from someone else is a waiter tightening the bound — the
+        # owner's own queued job must not tighten it onto itself.
+        owner_queued = owner_in_flight or self._space.has_pending(
+            owner=owner)
+        waiter_waiting = waiter_waiting and self._space.has_pending(
+            exclude_owner=owner)
         idle_bound = (_IDLE_TXN_REAP_WAITING_S if waiter_waiting
                       else _IDLE_TXN_REAP_S)
-        idle = (not in_flight and idle_s > idle_bound)
+        idle = (not in_flight and not owner_queued
+                and idle_s > idle_bound)
         if not dead and not stale and not idle:
             return False
         if dead:
@@ -2843,11 +2907,25 @@ class _WriteAgents:
                     else:
                         cur = db._with_lock_retry(lambda: conn.executemany(job.sql, job.params))
                 elif in_txn:
-                    cur = conn.execute(job.sql, job.params)
+                    # Single statements retry on locked/busy even
+                    # inside a transaction: the statement is atomic
+                    # (nothing applied), and shared-cache table locks
+                    # from a reader on another connection otherwise
+                    # kill e.g. a migration's CREATE INDEX outright
+                    # ("database table is locked" in setUp migrate).
+                    # executemany above stays unretried — a partial
+                    # batch could double-apply.
+                    cur = db._with_lock_retry(
+                        lambda: conn.execute(job.sql, job.params))
                 else:
                     cur = db._with_lock_retry(lambda: conn.execute(job.sql, job.params))
                 rows = cur.fetchall() if cur.description is not None else []
                 job.result = _RoutedCursor(rows, cur.lastrowid, cur.rowcount, cur.description)
+                # Finalize the statement now: an unclosed cursor on
+                # this agent's connection holds a shared-cache table
+                # lock that blocks the NEXT agent's DDL on that table
+                # ("database table is locked" mid-migrate).
+                cur.close()
                 elapsed = time.perf_counter() - started
                 db._bump_stat("queries")
                 db._bump_stat("query_seconds", elapsed)
@@ -2920,14 +2998,19 @@ class _WriteAgents:
                         "name": job.owner_name,
                         "since": self._txn_since,
                     }
-            elif in_txn and self._txn_owner is not None:
+            elif in_txn and self._txn_owner is not None \
+                    and conn is self._txn_conn:
                 # A statement landed inside the open transaction: the
                 # owner is working, not idling — refresh the idle clock
-                # so the idle reaper never fires on live work. Only the
-                # owner's jobs apply while a transaction is open, so
-                # this refresh can only come from the owner itself.
+                # so the idle reaper never fires on live work.
                 self._txn_last_activity = time.monotonic()
-            elif not in_txn and self._txn_owner is not None:
+            elif not in_txn and self._txn_owner is not None \
+                    and conn is self._txn_conn:
+                # Only the transaction's OWN connection closing
+                # clears the owner. A job that somehow applied on
+                # another agent's connection (stale claim snapshot)
+                # must not desync the registry while the real
+                # transaction stays open on its connection.
                 self._txn_owner = None
                 self._txn_owner_name = ""
                 self._txn_last_activity = 0.0

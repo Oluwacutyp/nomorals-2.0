@@ -210,7 +210,8 @@ def test_request_approval_failure_records(monkeypatch):
     import nomorals.core.policy as core_policy
 
     reg = _reg(db=None, policy=object())
-    reg.register("gated", lambda: "ok", confirm="biometric")
+    reg.register("gated", lambda: "ok", confirm="biometric",
+                 capability="sys.config")
     monkeypatch.setattr(core_policy, "approve_with_biometric",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("bio broke")))
     assert reg.request_approval("gated") is None
@@ -219,7 +220,8 @@ def test_request_approval_failure_records(monkeypatch):
 
 def test_request_approval_no_biometric_no_record():
     reg = ToolRegistry()
-    reg.register("plain", lambda: "ok", confirm=False)
+    reg.register("plain", lambda: "ok", confirm=False,
+                 capability="fs.read")
     assert reg.request_approval("plain") is None
     assert _sites() == []
 

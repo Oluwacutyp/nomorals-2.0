@@ -80,6 +80,7 @@ class LoadSettingsChannelConfigTest(unittest.TestCase):
         settings = load_settings(
             env={
                 "NM_LLM_PROVIDER": "hf_serverless",
+                "NM_HF_TOKEN": "hf_test_token",
                 "NM_LLM_FALLBACK_CHAIN": "groq,openrouter",
                 "NM_GROQ_API_KEY": "gsk_test_key",
                 "NM_GROQ_MODEL": "openai/gpt-oss-120b",
@@ -91,6 +92,7 @@ class LoadSettingsChannelConfigTest(unittest.TestCase):
             use_env_file=False,
         )
         self.assertEqual(settings.llm.provider, "hf_serverless")
+        self.assertEqual(settings.llm.hf_token, "hf_test_token")
         self.assertEqual(settings.llm.fallback_chain, ["groq", "openrouter"])
         self.assertEqual(settings.llm.groq_api_key, "gsk_test_key")
         self.assertEqual(settings.llm.groq_model, "openai/gpt-oss-120b")

@@ -57,11 +57,75 @@ class Ctx:
 
 
 def make_engine():
+    tmp, patchers = _patch_game_data_dirs()
     db = Database(":memory:")
     db.migrate()
     sent: list[str] = []
     engine = GameEngine(Ctx(db), send=lambda chat, text: sent.append(text))
+    engine._test_tmp = tmp
+    engine._test_patchers = patchers
     return engine, sent
+
+
+def _patch_game_data_dirs():
+    """Point the disk-backed game stores at a fresh tmp dir.
+
+    Ghosts/invented designs/tournaments/seasons default to dirs
+    INSIDE the repo (nomorals/games/data/...): unpatched, a finished
+    game writes ghost files into the tree and the next engine loads
+    invented designs a previous test saved — shared state leaking
+    across tests (and into git status). Returns (tmp, patchers);
+    _close_engine stops them.
+    """
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    from nomorals.games import ghosts as _ghosts
+    from nomorals.games import invent as _invent
+    from nomorals.games import tournaments as _tourn
+    from nomorals.games import tournaments_seasons as _seasons
+
+    tmp = tempfile.TemporaryDirectory(prefix="nm-games-data-")
+    root = Path(tmp.name)
+    for sub in ("ghosts", "invent", "tournaments", "seasons"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    patchers = [
+        mock.patch.object(_ghosts, "ghost_dir",
+                          return_value=root / "ghosts"),
+        mock.patch.object(_invent, "invention_dir",
+                          return_value=root / "invent"),
+        mock.patch.object(_tourn, "tournament_dir",
+                          return_value=root / "tournaments"),
+        mock.patch.object(_seasons, "seasons_root",
+                          lambda *a, **k: root / "seasons"),
+    ]
+    for p in patchers:
+        p.start()
+    return tmp, patchers
+
+
+def _close_engine(engine):
+    """Shutdown + close the db + stop data-dir patches.
+
+    engine.shutdown() alone leaks the Database's write-agent pool
+    (4 agent threads + watchdog per db, forever): a suite creating
+    an engine per test accumulates hundreds of threads, the box
+    starves, and unrelated tests flake (watchdog-reaped
+    transactions, expired turn clocks). The test created the db;
+    the test closes it.
+    """
+    try:
+        engine.shutdown()
+    finally:
+        db = getattr(engine, "db", None)
+        if db is not None:
+            db.close()
+        for p in getattr(engine, "_test_patchers", []):
+            p.stop()
+        tmp = getattr(engine, "_test_tmp", None)
+        if tmp is not None:
+            tmp.cleanup()
 
 
 ADA = Player.from_sender("telegram", "456", "Ada")
@@ -109,6 +173,7 @@ class EngineLifecycleTests(unittest.TestCase):
             "SELECT name FROM sqlite_master WHERE type='table'")}
         for t in ("game_rooms", "game_players", "game_wallet"):
             self.assertIn(t, tables)
+        db.close()
 
     def test_no_thread_leak_on_shutdown(self):
         before = {t.name for t in threading.enumerate()}
@@ -119,6 +184,7 @@ class EngineLifecycleTests(unittest.TestCase):
         time.sleep(0.2)
         after = {t.name for t in threading.enumerate()}
         self.assertFalse({"nm-game-turns"} & (after - before))
+        _close_engine(engine)
 
     def test_room_survives_restart(self):
         db = Database(":memory:")
@@ -134,26 +200,26 @@ class EngineLifecycleTests(unittest.TestCase):
         self.assertIsNotNone(restored, "room did not survive restart")
         self.assertEqual(restored.game, "trivia")
         self.assertEqual(restored.state["round"], room.state["round"])
-        engine2.shutdown()
+        _close_engine(engine2)
 
     def test_unknown_game_rejected(self):
         engine, _ = make_engine()
         with self.assertRaises(ValueError):
             engine.start("telegram:1", "chess", ADA)
-        engine.shutdown()
+        _close_engine(engine)
 
     def test_group_only_game_refuses_dm(self):
         engine, _ = make_engine()
         with self.assertRaises(ValueError):
             engine.start("telegram:1", "mafia", ADA, kind="dm")
-        engine.shutdown()
+        _close_engine(engine)
 
     def test_second_game_refused_while_live(self):
         engine, _ = make_engine()
         engine.start("telegram:1", "wordchain", ADA)
         with self.assertRaises(ValueError):
             engine.start("telegram:1", "trivia", ADA)
-        engine.shutdown()
+        _close_engine(engine)
 
     def test_cross_platform_simultaneous_rooms(self):
         engine, _ = make_engine()
@@ -165,7 +231,7 @@ class EngineLifecycleTests(unittest.TestCase):
         self.assertTrue(any("yellow" in m for m in out))
         self.assertEqual(len(engine.rooms()), 2,
                          "one platform's move touched the other's room")
-        engine.shutdown()
+        _close_engine(engine)
 
     def test_quit_credits_ledger(self):
         engine, _ = make_engine()
@@ -175,6 +241,7 @@ class EngineLifecycleTests(unittest.TestCase):
         self.assertEqual(engine.rooms(), [])
         prof = engine.store.get(ADA.key)
         self.assertEqual(prof.games_played, 1)
+        _close_engine(engine)
 
     def test_command_status_and_help(self):
         engine, _ = make_engine()
@@ -183,6 +250,7 @@ class EngineLifecycleTests(unittest.TestCase):
         self.assertIn("wordchain", status[0])
         help_ = engine.move("telegram:1", "/help", ADA)
         self.assertIn("last letter", help_[0])
+        _close_engine(engine)
 
 
 # ── easy games ───────────────────────────────────────────────────────────────
@@ -192,7 +260,7 @@ class EasyGamesTests(unittest.TestCase):
         self.engine, self.sent = make_engine()
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def test_wordchain_plays_to_a_finish(self):
         WORDS = ["yellow", "owl", "willow", "octopus", "spoon", "novel",
@@ -332,7 +400,7 @@ class MediumGamesTests(unittest.TestCase):
         self.engine, self.sent = make_engine()
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def test_king_of_the_hill(self):
         def responder(r, state):
@@ -512,7 +580,7 @@ class AmbitiousGamesTests(unittest.TestCase):
         self.engine, self.sent = make_engine()
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def test_world_town_grows_and_persists(self):
         self.engine.start("telegram:1", "world", ADA)
@@ -623,7 +691,7 @@ class PlayerEconomyTests(unittest.TestCase):
         self.econ = self.engine.economy
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def test_win_loss_streaks(self):
         self.store.record_outcome(ADA, won=True, game="duel", points=60,
@@ -707,7 +775,7 @@ class AtomicEconomyTests(unittest.TestCase):
         db = Database(f"{self._tmp.name}/t.db")
         db.migrate()
         self.engine = GameEngine(Ctx(db), send=lambda c, t: None)
-        self.addCleanup(self.engine.shutdown)
+        self.addCleanup(_close_engine, self.engine)
         self.store = self.engine.store
         self.econ = self.engine.economy
 
@@ -786,11 +854,11 @@ class RoomGuardTests(unittest.TestCase):
         db = Database(f"{self._tmp.name}/t.db")
         db.migrate()
         self.engine = GameEngine(Ctx(db), send=lambda c, t: None)
-        self.addCleanup(self.engine.shutdown)
+        self.addCleanup(_close_engine, self.engine)
         self.store = self.engine.store
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def test_room_has_guard(self):
         room, _ = self.engine.start("local:g1", "numberguess", ADA, kind="dm")

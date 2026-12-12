@@ -339,11 +339,13 @@ class Tournament:
 
     def pay_pot(self, store: Any, platform: str = "spine") -> str:
         """Award the pot to the tournament winner."""
-        from .players import Player
         pot = self.pot_amount()
         if not (pot and self.winner):
             return ""
-        p = Player.from_sender(platform, self.winner, self.winner)
+        # Same key split as collect_antes: winner is already a
+        # platform:sender key — from_sender(platform, winner) would
+        # pay a phantom spine:telegram:... profile.
+        p = _player_for_key(self.winner, platform)
         store.record_outcome(p, won=True, game="tournament", coins=pot)
         return f"{self.winner} banks 🪙 {pot}"
 

@@ -30,11 +30,75 @@ class Ctx:
 
 
 def make_engine():
+    tmp, patchers = _patch_game_data_dirs()
     db = Database(":memory:")
     db.migrate()
     sent: list[tuple[str, str]] = []
     engine = GameEngine(Ctx(db), send=lambda c, t: sent.append((c, t)))
+    engine._test_tmp = tmp
+    engine._test_patchers = patchers
     return engine, db, sent
+
+
+def _patch_game_data_dirs():
+    """Point the disk-backed game stores at a fresh tmp dir.
+
+    Ghosts/invented designs/tournaments/seasons default to dirs
+    INSIDE the repo (nomorals/games/data/...): unpatched, a finished
+    game writes ghost files into the tree and the next engine loads
+    invented designs a previous test saved — shared state leaking
+    across tests (and into git status). Returns (tmp, patchers);
+    _close_engine stops them.
+    """
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+
+    from nomorals.games import ghosts as _ghosts
+    from nomorals.games import invent as _invent
+    from nomorals.games import tournaments as _tourn
+    from nomorals.games import tournaments_seasons as _seasons
+
+    tmp = tempfile.TemporaryDirectory(prefix="nm-games-data-")
+    root = Path(tmp.name)
+    for sub in ("ghosts", "invent", "tournaments", "seasons"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    patchers = [
+        mock.patch.object(_ghosts, "ghost_dir",
+                          return_value=root / "ghosts"),
+        mock.patch.object(_invent, "invention_dir",
+                          return_value=root / "invent"),
+        mock.patch.object(_tourn, "tournament_dir",
+                          return_value=root / "tournaments"),
+        mock.patch.object(_seasons, "seasons_root",
+                          lambda *a, **k: root / "seasons"),
+    ]
+    for p in patchers:
+        p.start()
+    return tmp, patchers
+
+
+def _close_engine(engine):
+    """Shutdown + close the db + stop data-dir patches.
+
+    engine.shutdown() alone leaks the Database's write-agent pool
+    (4 agent threads + watchdog per db, forever): a suite creating
+    an engine per test accumulates hundreds of threads, the box
+    starves, and unrelated tests flake (watchdog-reaped
+    transactions, expired turn clocks). The test created the db;
+    the test closes it.
+    """
+    try:
+        engine.shutdown()
+    finally:
+        db = getattr(engine, "db", None)
+        if db is not None:
+            db.close()
+        for p in getattr(engine, "_test_patchers", []):
+            p.stop()
+        tmp = getattr(engine, "_test_tmp", None)
+        if tmp is not None:
+            tmp.cleanup()
 
 
 ADA = Player.from_sender("telegram", "456", "Ada")
@@ -100,7 +164,7 @@ class PerGameQuitHygieneTests(unittest.TestCase):
             for game, _kind, _move in GAME_MOVES:
                 self.assertIn(game, registered, f"{game} missing from engine")
         finally:
-            engine.shutdown()
+            _close_engine(engine)
 
     def test_quit_clears_every_game(self):
         for game, kind, move in GAME_MOVES:
@@ -159,12 +223,17 @@ class PerGameQuitHygieneTests(unittest.TestCase):
             room2, _ = engine.start(chat, game, ADA, kind=kind)
             self.assertNotEqual(room2.id, room_id,
                                 f"{game}: fresh start reused the old room")
-            self.assertEqual(room2.status, "active")
-            self.assertIs(engine.live(chat), room2)
+            # mafia holds a waiting lobby below its human minimum;
+            # every other game opens active. Either way a brand-new
+            # table exists and quit below must clear it.
+            self.assertIn(room2.status, ("active", "waiting"))
+            self.assertIs(engine.live(chat) or engine.lobby(chat),
+                          room2)
             engine.quit(chat)
             self.assertIsNone(engine.live(chat))
+            self.assertIsNone(engine.lobby(chat))
         finally:
-            engine.shutdown()
+            _close_engine(engine)
 
 
 class RelayQuitHygieneTests(unittest.TestCase):
@@ -172,7 +241,7 @@ class RelayQuitHygieneTests(unittest.TestCase):
         self.engine, self.db, self.sent = make_engine()
 
     def tearDown(self):
-        self.engine.shutdown()
+        _close_engine(self.engine)
 
     def _duel(self):
         inv = self.engine.relay.create_invite("t:duelA", ADA, "ttt")
@@ -260,7 +329,7 @@ class StartFailureHygieneTests(unittest.TestCase):
             self.assertEqual(room.status, "active")
             engine.quit("t:boom")
         finally:
-            engine.shutdown()
+            _close_engine(engine)
 
 
 class RestartQuitHygieneTests(unittest.TestCase):
@@ -280,7 +349,7 @@ class RestartQuitHygieneTests(unittest.TestCase):
             self.assertEqual(active_rows(db, "t:rest"), [])
             self.assertIsNone(eng2.live("t:rest"))
         finally:
-            eng2.shutdown()
+            _close_engine(eng2)
 
     def test_restored_room_keeps_ai_seats(self):
         db = Database(":memory:")
@@ -296,7 +365,7 @@ class RestartQuitHygieneTests(unittest.TestCase):
             self.assertTrue(ai, "AI seats came back as humans after restore")
             eng2.quit("t:ai")
         finally:
-            eng2.shutdown()
+            _close_engine(eng2)
 
 
 class HistoryPruneTests(unittest.TestCase):
@@ -321,7 +390,7 @@ class HistoryPruneTests(unittest.TestCase):
             self.assertNotIn("old1", rows)
             self.assertIn("new1", rows)
         finally:
-            engine.shutdown()
+            _close_engine(engine)
 
 
 if __name__ == "__main__":

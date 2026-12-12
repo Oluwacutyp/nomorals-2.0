@@ -112,6 +112,8 @@ class _EngineCase(unittest.TestCase):
                               return_value=self.tmp / "seasons"),
             mock.patch.object(tourn_mod, "tournament_dir",
                               return_value=self.tmp / "tournaments"),
+            mock.patch.object(invent_mod, "invention_dir",
+                              return_value=self.tmp / "invent"),
         ]
         for p in self._patches:
             p.start()
@@ -134,6 +136,10 @@ class _EngineCase(unittest.TestCase):
             self.engine.shutdown()
         except Exception:  # noqa: BLE001 - shutdown must not mask the test
             pass
+        # Close the db too: shutdown alone leaks its write-agent
+        # pool (4 agents + watchdog per db) — hundreds of threads
+        # across a suite starve the box and flake unrelated tests.
+        self.db.close()
 
     def _win_numberguess(self, chat: str, player: Player, **start_kw):
         """Finish a numberguess the player wins; returns (room, move output)."""
@@ -180,6 +186,7 @@ class InventedGameTests(_EngineCase):
             self.assertEqual(engine.live("local:a1").status, "active")
         finally:
             engine.shutdown()
+            _db.close()
 
     def test_invented_game_winner_and_score_feed_the_settle(self):
         self._install_design()
@@ -199,6 +206,7 @@ class InventedGameTests(_EngineCase):
             self.assertEqual(room.status, "finished")
         finally:
             engine.shutdown()
+            _db.close()
 
     def test_unknown_invented_name_still_refuses_honestly(self):
         with self.assertRaises(ValueError):
@@ -435,6 +443,7 @@ class LaserPngTests(_EngineCase):
 
     def test_png_without_a_media_callback_names_the_file(self):
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         engine = GameEngine(Ctx(db), send=lambda c, t: None)
         try:
@@ -447,6 +456,7 @@ class LaserPngTests(_EngineCase):
                 text.split("frame saved to ")[1].split()[0]).exists())
         finally:
             engine.shutdown()
+            db.close()
 
 
 # ── A4: tournaments auto-advance ───────────────────────────────────────────
@@ -721,6 +731,7 @@ class ListTests(_EngineCase):
                 self.assertEqual(len(names), 46)
             finally:
                 engine.shutdown()
+                _db.close()
 
     def _list_reply(self, chat: str, kind: str = "dm"):
         stub = SimpleNamespace(context=SimpleNamespace())
@@ -785,6 +796,7 @@ class CliTests(unittest.TestCase):
 
     def test_cli_leaderboard_empty_then_seeded(self):
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         ctx = Ctx(db)
         buf = io.StringIO()
@@ -793,6 +805,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("board is empty", buf.getvalue())
         db2 = Database(":memory:")
+        self.addCleanup(db2.close)
         db2.migrate()
         ctx2 = Ctx(db2)
         eng = GameEngine(ctx2, send=lambda c, t: None)
@@ -812,6 +825,7 @@ class CliTests(unittest.TestCase):
     def test_cli_tournament_lists_and_shows(self):
         tmp = Path(tempfile.mkdtemp())
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         ctx = Ctx(db)
         with mock.patch.object(tourn_mod, "tournament_dir",
@@ -843,6 +857,7 @@ class CliTests(unittest.TestCase):
         from contextlib import redirect_stderr
         tmp = Path(tempfile.mkdtemp())
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         ctx = Ctx(db)
         with mock.patch.object(seasons_mod, "seasons_root",
@@ -865,6 +880,7 @@ class CliTests(unittest.TestCase):
 
     def test_cli_ratings_empty(self):
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         ctx = Ctx(db)
         buf = io.StringIO()
@@ -906,6 +922,7 @@ class ToolsStandingsTests(unittest.TestCase):
             # must not leak the patches (see _EngineCase.setUp).
             self.addCleanup(p.stop)
         db = Database(":memory:")
+        self.addCleanup(db.close)
         db.migrate()
         self.db = db
         self.reg = _FakeRegistry(Ctx(db))
@@ -919,6 +936,7 @@ class ToolsStandingsTests(unittest.TestCase):
                 eng.shutdown()
             except Exception:  # noqa: BLE001 - shutdown must not mask the test
                 pass
+        self.db.close()
 
     def test_leaderboard_action(self):
         out = self.games(action="leaderboard")

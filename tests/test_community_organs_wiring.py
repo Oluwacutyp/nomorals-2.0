@@ -339,8 +339,10 @@ def test_orchestration_fleet_registry_tick_and_job():
     assert "device-a" in second.health()  # shared across instances
 
     ctx, chat = _ctx(root), _chat()
-    control_cgroup("schedule 0 hello fleet", context=ctx, chat=chat,
-                   sender="Ada", sender_id="u1")
+    scheduled = control_cgroup("schedule 0 hello fleet", context=ctx,
+                               chat=chat, sender="Ada", sender_id="u1",
+                               sender_is_admin=True)
+    assert "Scheduled" in scheduled
     sent: list[tuple[str, str, str]] = []
 
     def sender(platform: str, target: str, text: str) -> bool:

@@ -914,7 +914,9 @@ class MafiaGame(MultiGame):
 
     def describe_options(self, room) -> list[str]:
         if room.state.get("phase") == "vote":
-            opts = [room.player(k).name for k in room.state["alive"]
+            # a waiting lobby has no alive list yet (setup never ran)
+            opts = [room.player(k).name
+                    for k in room.state.get("alive", [])
                     if room.player(k) is not None]
             return opts + ["skip"]
         return []
@@ -949,9 +951,12 @@ class MafiaGame(MultiGame):
 
     def describe_state(self, room):
         s = room.state
-        alive = [room.player(k).name for k in s["alive"]]
-        return (f"night {min(s['kills'] + 1, s['nights'])}/{s['nights']} · "
-                f"phase: {s['phase']} · alive: {', '.join(alive)}")
+        alive = [room.player(k).name for k in s.get("alive", [])
+                 if room.player(k) is not None]
+        return (f"night {min(s.get('kills', 0) + 1, s.get('nights', 5))}"
+                f"/{s.get('nights', 5)} · "
+                f"phase: {s.get('phase', 'setup')} · "
+                f"alive: {', '.join(alive)}")
 
     def dm_finale_event(self, room):
         s = room.state

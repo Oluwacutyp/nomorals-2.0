@@ -424,8 +424,10 @@ class PivotRuntimeTests(unittest.TestCase):
 
         self._tmp = tempfile.TemporaryDirectory(prefix="nm-test-pivot-")
         rt = PartnerRuntime.__new__(PartnerRuntime)
+        db = Database(":memory:")
+        db.migrate()  # production boot migrates; kv_store must exist
         rt.context = SimpleNamespace(
-            db=Database(":memory:"),
+            db=db,
             settings=SimpleNamespace(
                 community_dir=self._tmp.name,
                 home=self._tmp.name),
@@ -506,7 +508,8 @@ class PivotRuntimeTests(unittest.TestCase):
                        "at": "2026-11-28T10:00:00+00:00"}],
             "counters": {"subscribers": 12345}}
         out = self._lookup("5478650254", "@star_chan")
-        assert "Star Channel" in out
+        from nomorals.social.chat.design import name as design_name
+        assert design_name("Star Channel") in out
         assert "on auction" in out.lower()
         assert "minimum bid 1 250 TON" in out
         assert "Hello channel" in out
@@ -524,7 +527,8 @@ class PivotRuntimeTests(unittest.TestCase):
             "listed": False, "for_sale": False, "sold": False,
             "price_ton": ""}
         out = self._lookup("5478650254", "@ada_lovelace")
-        assert "Ada Lovelace" in out
+        from nomorals.social.chat.design import name as design_name
+        assert design_name("Ada Lovelace") in out
         assert "not shown" in out.lower()
         assert "previews only channels" in out.lower()
         assert "t.me/s preview: not applicable" in out.lower()

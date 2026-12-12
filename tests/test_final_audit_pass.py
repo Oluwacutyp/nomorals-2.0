@@ -223,13 +223,17 @@ def _run_evening_slot(deliver_ok, rows):
     fake = _FakeNotifier(rows)
     captured = {}
 
-    def fake_deliver(ctx, slot, text):
+    def fake_deliver(ctx, slot, text, proposals=None):
         captured["text"] = text
+        captured["proposals"] = proposals
         return deliver_ok
 
     ctx = SimpleNamespace()
     with patch.object(mp, "_compose_evening",
-                      return_value=("wrap text", [])), \
+                      return_value=("wrap text", [],
+                                   {"shown": [], "archivable": [],
+                                    "held_rest": 0, "not_shown": 0,
+                                    "line": ""})), \
             patch.object(mp, "slot_voice", return_value=False), \
             patch.object(mp, "_deliver_slot_text", fake_deliver), \
             patch.object(mp, "_deliver_stories", return_value=[]), \
