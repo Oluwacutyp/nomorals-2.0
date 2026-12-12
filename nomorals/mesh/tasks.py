@@ -36,7 +36,7 @@ __all__ = [
     "MeshTasks",
     "RetryPolicy",
     "BROADCAST_TOPIC",
-    "MESH_MAX_PAYLOAD_BYTES",
+    "MESH_MAX_PAYLOAD_BYTES", "_payload_limit",
     "format_tasks_table",
 ]
 
@@ -95,6 +95,20 @@ BROADCAST_TOPIC = "mesh:broadcast"
 #: Task payloads are envelopes, not file transfers — a runaway producer
 #: embedding megabytes would bloat the queue DB and slow every poll.
 #: Anything bigger belongs in the artifact store with a reference here.
+#: Configurable: ``NM_MESH_MAX_PAYLOAD_BYTES`` (bytes, ``0`` = unlimited).
+#: The default stays 1 MiB; the limit is read at dispatch time so a
+#: process that changes the env var sees the new value.
+def _payload_limit() -> int:
+    import os as _os
+    raw = _os.environ.get("NM_MESH_MAX_PAYLOAD_BYTES")
+    if raw is None or not str(raw).strip():
+        return 1 * 1024 * 1024
+    try:
+        return max(0, int(str(raw).strip()))
+    except ValueError:
+        return 1 * 1024 * 1024
+
+
 MESH_MAX_PAYLOAD_BYTES = 1 * 1024 * 1024
 
 #: How long a task heartbeat extends the lease when the caller doesn't
@@ -311,11 +325,12 @@ class MeshTasks:
             )
         payload = payload or {}
         size = len(json.dumps(payload, default=str))
-        if size > MESH_MAX_PAYLOAD_BYTES:
+        _limit = _payload_limit()
+        if _limit and size > _limit:
             from .errors import PayloadTooLarge
             raise PayloadTooLarge(
                 f"task payload is {size} bytes (limit "
-                f"{MESH_MAX_PAYLOAD_BYTES}); put large blobs in the artifact "
+                f"{_limit}); put large blobs in the artifact "
                 "store and reference them instead")
         if target_capabilities or target_labels:
             target_node = self._resolve_selector(

@@ -32,6 +32,38 @@ from ...storage.kv import KVStore
 from .approvals import _direct_approve, _direct_deny, _key_set
 from .brain import PartnerBrain
 from .brain_gate import BrainGate, is_personal_platform
+from .runtime_live import RuntimeLiveMixin
+from .runtime_meta import RuntimeMetaMixin
+from .runtime_mission import RuntimeMissionMixin
+from .runtime_build import RuntimeBuildMixin
+from .runtime_schedule import RuntimeScheduleMixin
+from .runtime_voice import RuntimeVoiceMixin
+from .runtime_mocap import RuntimeMocapMixin
+from .runtime_smarthome import RuntimeSmarthomeMixin
+from .runtime_camwall import RuntimeCamwallMixin
+from .runtime_env import RuntimeEnvMixin
+from .runtime_robot import RuntimeRobotMixin
+from .runtime_hardware_mesh import RuntimeHardwareMeshMixin
+from .runtime_memory import RuntimeMemoryMixin
+from .runtime_games import RuntimeGamesMixin
+from .runtime_provision import RuntimeProvisionMixin
+from .runtime_group import RuntimeGroupMixin
+from .runtime_expression import RuntimeExpressionMixin
+from .runtime_fun import RuntimeFunMixin
+from .runtime_system import RuntimeSystemMixin
+from .runtime_media import RuntimeMediaMixin, play_claim_var, play_owner_var
+from .runtime_intel import RuntimeIntelMixin
+from .runtime_search import RuntimeSearchMixin
+from .runtime_wisdom import RuntimeWisdomMixin
+from .runtime_reach import RuntimeReachMixin
+from .runtime_anime import RuntimeAnimeMixin
+from .runtime_chatops import RuntimeChatOpsMixin
+from .runtime_makers import RuntimeMakersMixin
+from .runtime_mock_screens import RuntimeMockScreensMixin
+from .runtime_fonts import RuntimeFontsMixin
+from .runtime_workflow import RuntimeWorkflowMixin
+from .runtime_plan import RuntimePlanMixin
+from .runtime_grill import RuntimeGrillMixin
 from .failures import failure_count, recent_failures, record_failure
 from .reply_guard import (
     deliberation_reason,
@@ -435,6 +467,7 @@ class PartnerRuntime(
     RuntimeCamwallMixin,
     RuntimeEnvMixin,
     RuntimeRobotMixin,
+    RuntimeHardwareMeshMixin,
     RuntimeMemoryMixin,
     RuntimeGamesMixin,
     RuntimeSystemMixin,
@@ -5281,6 +5314,21 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "health drift tick job not registered: %s",
+                        exc)
+                # Power tick (hardware/mesh round): one durable
+                # "power tick" job (every 5m) sampling the live power
+                # monitor and reporting the power-aware scheduler's
+                # gate — which classes flow, which are deferred, what
+                # escalated. The headline scheduler was tested but
+                # dead (zero callers); this tick is its heartbeat.
+                # Idempotent; best-effort.
+                try:
+                    from ...power.jobs import ensure_power_tick_job
+
+                    ensure_power_tick_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "power tick job not registered: %s",
                         exc)
                 # Delegation manager: one durable "delegation manager
                 # tick" job (every 5m) recovering delegated runs
@@ -15792,6 +15840,27 @@ class PartnerRuntime(
         if kind == "robot":
             return self._control_robot(command.tail, chat_key,
                                        message=message)
+        if kind == "kinect":
+            return self._control_kinect(command.tail, chat_key,
+                                        message=message)
+        if kind == "mesh":
+            return self._control_mesh(command.tail, chat_key,
+                                      message=message)
+        if kind == "hubserver":
+            return self._control_hubserver(command.tail, chat_key,
+                                           message=message)
+        if kind == "native":
+            return self._control_native(command.tail, chat_key,
+                                        message=message)
+        if kind == "offline":
+            return self._control_offline(command.tail, chat_key,
+                                         message=message)
+        if kind == "devonos":
+            return self._control_devonos(command.tail, chat_key,
+                                         message=message)
+        if kind == "powerplan":
+            return self._control_powerplan(command.tail, chat_key,
+                                           message=message)
         if kind == "vtuber":
             return self._control_vtuber(command.tail, chat_key,
                                         message=message)

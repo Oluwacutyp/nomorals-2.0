@@ -355,10 +355,11 @@ def _attach_os_kernel(runtime: object, context: object,
     and the bot still runs, unsupervised (the missing ``"kernel"``
     section in the beacon shows it).
     """
-    from nomorals.os.kernel import OSKernel
+    from nomorals.os.kernel import OSKernel, register_live_kernel
 
     try:
         kernel = OSKernel()
+        register_live_kernel(kernel)
         runtime._kernel = kernel  # noqa: SLF001 — beacon reads it duck-typed
         scheduler = getattr(runtime, "_scheduler", None)
         if scheduler is not None:
@@ -595,6 +596,9 @@ def main() -> int:
                 try:
                     if kernel is not None:
                         kernel.stop()
+                        from nomorals.os.kernel import register_live_kernel
+
+                        register_live_kernel(None)
                 except Exception as exc:  # noqa: BLE001 - best-effort shutdown
                     record_failure("run_chat_bot.shutdown_kernel", exc)
                 try:

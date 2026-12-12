@@ -18,6 +18,7 @@ exponential backoff.
 from __future__ import annotations
 
 from .backoff import STRATEGIES, BackoffPolicy
+from .config import power_config, scheduler_kwargs, tick_spec
 from .energy import BASE_WATTS, WATTS_PER_MEM_MB, EnergyLedger
 from .errors import (
     InvalidPowerSpecError,
@@ -46,6 +47,14 @@ from .scheduler import (
     PowerTask,
 )
 from .telemetry import emit_event
+from .jobs import (
+    POWER_JOB,
+    POWER_TOOL,
+    default_db_path,
+    ensure_power_tick_job,
+    run_power_tick_once,
+    shared_scheduler,
+)
 
 __all__ = [
     "PowerError",
@@ -74,4 +83,13 @@ __all__ = [
     "TASK_TIERS",
     "CONSTRAINT_KEYS",
     "emit_event",
+    "power_config",
+    "scheduler_kwargs",
+    "tick_spec",
+    "POWER_JOB",
+    "POWER_TOOL",
+    "default_db_path",
+    "ensure_power_tick_job",
+    "run_power_tick_once",
+    "shared_scheduler",
 ]
