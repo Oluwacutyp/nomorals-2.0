@@ -165,10 +165,11 @@ async def ensure_finance_digest_job(scheduler: Any, context: Any) -> bool:
     """Register the weekly finance digest — by delegating, not duplicating.
 
     The digest's one scheduling path is
-    :func:`nomorals.finance.jobs.ensure_finance_jobs` (durable
-    scheduler, job ``"finance digest"``, tool ``finance_digest``,
-    which composes via :func:`compose_weekly_digest`).  This registrar
-    is a compatibility shim over it: given the durable scheduler it
+    :func:`nomorals.finance.jobs.ensure_finance_jobs` (canonical
+    agent scheduler, job ``"finance digest"``, tool
+    ``finance_digest``, registered there via ``ensure_job`` upsert,
+    composing via :func:`compose_weekly_digest`).  This registrar is
+    a compatibility shim over it: given the canonical scheduler it
     delegates and reports whether the digest job is (now) scheduled;
     given anything else (e.g. the async cron scheduler) it returns
     False and logs why instead of minting a second job that could
@@ -178,7 +179,9 @@ async def ensure_finance_digest_job(scheduler: Any, context: Any) -> bool:
     with the other ``ensure_*_job`` registrars; the delegated path
     does not need it.
     """
-    if hasattr(scheduler, "list_jobs") and hasattr(scheduler, "add"):
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
         from .jobs import FINANCE_DIGEST_JOB, ensure_finance_jobs
 
         try:

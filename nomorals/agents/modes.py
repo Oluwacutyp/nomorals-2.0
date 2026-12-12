@@ -66,13 +66,15 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.ids import new_id
 from ..core.jobs import shared_registry
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .planner import AgentPlanner, Plan, PlanResult, PlanStep
 
 _log = get_logger(__name__)
@@ -1189,7 +1191,7 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-def _step_spec_key(step: "PlanStep") -> tuple:
+def _step_spec_key(step: PlanStep) -> tuple:
     """Fingerprint of the work a step IS (not just its id).
 
     Two plan versions can reuse the same positional ``step_id`` for
@@ -1625,7 +1627,7 @@ class AgentModes:
                 mark = ("✓" if init.status == "done"
                         else "…" if init.status == "proposed"
                         else "✗")
-                extra = (f" — awaiting approval: /proposals"
+                extra = (" — awaiting approval: /proposals"
                          if init.status == "proposed" else "")
                 lines.append(f"  {mark} {init.label} [{init.status}]{extra}")
             return "\n".join(lines)
@@ -1843,30 +1845,7 @@ def ensure_agent_modes_tick_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = job.get("name", "") if isinstance(job, dict) \
-                else getattr(job, "name", "")
-            if name == AGENT_MODES_TICK_JOB:
-                job_spec = job.get("spec", "") if isinstance(job, dict) \
-                    else getattr(job, "spec", "")
-                timeout = job.get("run_timeout_s", 0.0) \
-                    if isinstance(job, dict) \
-                    else getattr(job, "run_timeout_s", 0.0)
-                try:
-                    timeout = float(timeout or 0.0)
-                except (TypeError, ValueError):
-                    timeout = 0.0
-                if (_spec_matches(job_spec, spec)
-                        and timeout == TICK_RUN_TIMEOUT_S):
-                    return job
-                job_id = job.get("id", "") if isinstance(job, dict) \
-                    else getattr(job, "id", "")
-                try:
-                    scheduler.remove(job_id)
-                except Exception:  # noqa: BLE001 - stale job removal
-                    pass
-                break
-        return scheduler.add(AGENT_MODES_TICK_JOB, spec, "tool",
+        return ensure_job(scheduler, AGENT_MODES_TICK_JOB, spec, "tool",
                              {"tool": AGENT_MODES_TICK_TOOL, "args": {}},
                              run_timeout_s=TICK_RUN_TIMEOUT_S, routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

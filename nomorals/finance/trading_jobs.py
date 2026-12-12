@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..scheduler.ensure import ensure_job
+
 __all__ = ["ensure_trading_jobs", "TRADING_PIPELINE_JOB",
            "TRADING_AUDIT_JOB"]
 
@@ -69,13 +71,9 @@ def ensure_trading_jobs(scheduler: Any) -> list[dict[str, Any]]:
          {"tool": "trading", "args": {"action": "pipeline_audit"}}),
     )
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     for name, spec, payload in jobs:
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        job = scheduler.add(name, spec, "tool", payload, routine=True,
+        job = ensure_job(scheduler, name, spec, "tool", payload, routine=True,
                             overlap_policy="skip")
-        out.append({"name": name, "scheduled": True,
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out

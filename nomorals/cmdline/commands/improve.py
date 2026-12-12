@@ -5,9 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any
 from pathlib import Path
-
+from typing import Any
 
 
 def _inbox_obj(context: Any) -> Any:
@@ -22,7 +21,7 @@ def _inbox_obj(context: Any) -> Any:
         from ...tools.vision import make_inbox_vision_hook
 
         hook = make_inbox_vision_hook(context)
-    return Inbox(root, db=context.db, vision=hook)
+    return Inbox(root, db=context.db, vision=hook, context=context)
 
 
 def _cmd_improve(args: argparse.Namespace, context: Any) -> int:
@@ -68,8 +67,7 @@ def _cmd_improve(args: argparse.Namespace, context: Any) -> int:
                           f"{(l['prevention'] or l['lesson'])[:100]}")
             return 0
         if action == "skill":
-            from ...agents.skill_evolution import (
-                SkillEvolutionLoop, SkillEvolutionError)
+            from ...agents.skill_evolution import SkillEvolutionError, SkillEvolutionLoop
             loop = SkillEvolutionLoop(context)
             try:
                 proposal = loop.propose(args.name)

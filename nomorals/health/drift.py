@@ -23,10 +23,12 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
+from ..scheduler.ensure import ensure_job
 from .coach import guard_coaching
 from .previsit import CRISIS_RESOURCES
 
@@ -396,13 +398,7 @@ class DriftMonitor:
         if len(sleeps) >= MIN_DAYS:
             hours = [h for _, h in sleeps]
             avg = sum(hours) / len(hours)
-            if avg <= SLEEP_SEVERE_H:
-                signals.append(DriftSignal(
-                    "sleep_debt",
-                    f"your last {MIN_DAYS} nights averaged {avg:.1f}h sleep "
-                    f"(target 7–9h)",
-                    value=avg))
-            elif avg <= SLEEP_DEBT_H:
+            if avg <= SLEEP_SEVERE_H or avg <= SLEEP_DEBT_H:
                 signals.append(DriftSignal(
                     "sleep_debt",
                     f"your last {MIN_DAYS} nights averaged {avg:.1f}h sleep "
@@ -791,21 +787,7 @@ def ensure_health_drift_job(scheduler, *, spec=DRIFT_SPEC):
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name != DRIFT_JOB:
-                continue
-            job_spec = (job.get("spec") if isinstance(job, dict)
-                        else getattr(job, "spec", None))
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                job_id = (job.get("id") if isinstance(job, dict)
-                          else getattr(job, "id", None))
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(DRIFT_JOB, spec, "tool",
+        return ensure_job(scheduler, DRIFT_JOB, spec, "tool",
                              {"tool": DRIFT_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

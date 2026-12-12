@@ -5,65 +5,33 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import inspect
-import json
 import re
 import threading
 import time
-from datetime import datetime
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from typing import Any, Callable
-from ...llm.brain import brain_for
+from datetime import datetime
+from typing import Any
+
 from ...core.logging_setup import get_logger
-from ...partner.chat_modes import (
-    feature_disabled_reply as _chat_modes_disabled_reply,
-    feature_for_command as _chat_modes_feature_for,
-    game_disabled_reply as _chat_modes_game_disabled_reply,
-    is_feature_disabled as _chat_modes_is_feature_disabled,
-    is_game_disabled as _chat_modes_is_game_disabled,
-    is_games_disabled as _chat_modes_is_games_disabled,
-    is_games_only as _chat_modes_is_games_only)
-from ...partner.gating import (
-    gate_decision, is_gated_surface, is_owner_chat, is_restricted)
-from ...partner.presence import Presence, decide_presence, human_typing_seconds
+from ...llm.brain import brain_for
+from ...partner.chat_modes import feature_disabled_reply as _chat_modes_disabled_reply
+from ...partner.chat_modes import feature_for_command as _chat_modes_feature_for
+from ...partner.chat_modes import game_disabled_reply as _chat_modes_game_disabled_reply
+from ...partner.chat_modes import is_feature_disabled as _chat_modes_is_feature_disabled
+from ...partner.chat_modes import is_game_disabled as _chat_modes_is_game_disabled
+from ...partner.chat_modes import is_games_disabled as _chat_modes_is_games_disabled
+from ...partner.chat_modes import is_games_only as _chat_modes_is_games_only
+from ...partner.gating import is_gated_surface, is_owner_chat
+from ...partner.presence import Presence, human_typing_seconds
 from ...social.chat.base import ChatKind, ChatMessage, ChatRef
 from ...social.chat.gateway import ChatGateway
-from ...social.chat.typography import apply_stamp
-from ...social.chat.typography import escape_unknown_html_tags
+from ...social.chat.typography import apply_stamp, escape_unknown_html_tags
 from ...storage.kv import KVStore
-from .brain import PartnerBrain
 from .approvals import _direct_approve, _direct_deny, _key_set
-from .runtime_live import RuntimeLiveMixin
-from .runtime_meta import RuntimeMetaMixin
-from .runtime_mission import RuntimeMissionMixin
-from .runtime_build import RuntimeBuildMixin
-from .runtime_schedule import RuntimeScheduleMixin
-from .runtime_voice import RuntimeVoiceMixin
-from .runtime_mocap import RuntimeMocapMixin
-from .runtime_smarthome import RuntimeSmarthomeMixin
-from .runtime_camwall import RuntimeCamwallMixin
-from .runtime_env import RuntimeEnvMixin
-from .runtime_robot import RuntimeRobotMixin
-from .runtime_memory import RuntimeMemoryMixin
-from .runtime_games import RuntimeGamesMixin
-from .runtime_provision import RuntimeProvisionMixin
-from .runtime_group import RuntimeGroupMixin
-from .runtime_expression import RuntimeExpressionMixin
-from .runtime_fun import RuntimeFunMixin
-from .runtime_system import RuntimeSystemMixin
-from .runtime_media import RuntimeMediaMixin, play_claim_var, play_owner_var
-from .runtime_intel import RuntimeIntelMixin
-from .runtime_search import RuntimeSearchMixin
-from .runtime_wisdom import RuntimeWisdomMixin
-from .runtime_reach import RuntimeReachMixin
-from .runtime_anime import RuntimeAnimeMixin
-from .runtime_chatops import RuntimeChatOpsMixin
-from .runtime_makers import RuntimeMakersMixin
-from .runtime_mock_screens import RuntimeMockScreensMixin
-from .runtime_fonts import RuntimeFontsMixin
-from .runtime_workflow import RuntimeWorkflowMixin
-from .runtime_plan import RuntimePlanMixin
-from .runtime_grill import RuntimeGrillMixin
+from .brain import PartnerBrain
+from .brain_gate import BrainGate, is_personal_platform
 from .failures import failure_count, recent_failures, record_failure
 from .reply_guard import (
     deliberation_reason,
@@ -71,7 +39,38 @@ from .reply_guard import (
     guard_reply_parts,
     scrub_narration,
 )
-from .brain_gate import BrainGate, is_personal_platform
+from .runtime_anime import RuntimeAnimeMixin
+from .runtime_build import RuntimeBuildMixin
+from .runtime_camwall import RuntimeCamwallMixin
+from .runtime_chatops import RuntimeChatOpsMixin
+from .runtime_env import RuntimeEnvMixin
+from .runtime_expression import RuntimeExpressionMixin
+from .runtime_fonts import RuntimeFontsMixin
+from .runtime_fun import RuntimeFunMixin
+from .runtime_games import RuntimeGamesMixin
+from .runtime_grill import RuntimeGrillMixin
+from .runtime_group import RuntimeGroupMixin
+from .runtime_intel import RuntimeIntelMixin
+from .runtime_live import RuntimeLiveMixin
+from .runtime_makers import RuntimeMakersMixin
+from .runtime_media import RuntimeMediaMixin, play_claim_var, play_owner_var
+from .runtime_memory import RuntimeMemoryMixin
+from .runtime_meta import RuntimeMetaMixin
+from .runtime_mission import RuntimeMissionMixin
+from .runtime_mocap import RuntimeMocapMixin
+from .runtime_mock_screens import RuntimeMockScreensMixin
+from .runtime_plan import RuntimePlanMixin
+from .runtime_provision import RuntimeProvisionMixin
+from .runtime_reach import RuntimeReachMixin
+from .runtime_robot import RuntimeRobotMixin
+from .runtime_schedule import RuntimeScheduleMixin
+from .runtime_search import RuntimeSearchMixin
+from .runtime_smarthome import RuntimeSmarthomeMixin
+from .runtime_system import RuntimeSystemMixin
+from .runtime_voice import RuntimeVoiceMixin
+from .runtime_wisdom import RuntimeWisdomMixin
+from .runtime_workflow import RuntimeWorkflowMixin
+
 _log = get_logger(__name__)
 
 #: How long a failed shared-claims open waits before the next
@@ -955,7 +954,7 @@ class PartnerRuntime(
             _log.debug("discord greeter dropped: pool shut down")
 
     def _greet_discord_newcomer(self, guild_name: str, member: dict) -> None:
-        from ...social.chat.base import ChatMessage, ChatRef
+        from ...social.chat.base import ChatMessage
 
         adapter = self.gateway.adapters.get("discord")
         if adapter is None:
@@ -1198,7 +1197,11 @@ class PartnerRuntime(
         owner-only commands from non-owners) drops silently.
         """
         from ...social.chat.control import (
-            CONTROL_COMMANDS, GAME_COMMANDS, caller_may_run, parse_control)
+            CONTROL_COMMANDS,
+            GAME_COMMANDS,
+            caller_may_run,
+            parse_control,
+        )
 
         text = (message.text or "").strip()
         if not text.startswith("/"):
@@ -1811,8 +1814,7 @@ class PartnerRuntime(
         if message.incoming and not message.text.strip():
             from ..features import feature_enabled as _fe
             if _fe(self.context, "voice"):
-                from ...voice.pingpong import (
-                    has_voice_media, transcribe_voice_media_with_reason)
+                from ...voice.pingpong import has_voice_media, transcribe_voice_media_with_reason
                 if has_voice_media(message):
                     heard, _stt_reason = transcribe_voice_media_with_reason(
                         self.context, message)
@@ -1846,8 +1848,7 @@ class PartnerRuntime(
                                 return
                             # Ekiti pronunciation check (owner only): an armed
                             # /ekiti check consumes the next voice note here.
-                            from ...learn.dialect import (
-                                consume_check, pending_check)
+                            from ...learn.dialect import consume_check, pending_check
                             if pending_check(message.chat.key):
                                 try:
                                     scored = consume_check(
@@ -2528,8 +2529,11 @@ class PartnerRuntime(
                 self._run_control_command(message, None)
                 return
             from ...social.chat.control import (
-                GAME_COMMANDS, caller_may_run, parse_control,
-                split_command_stack)
+                GAME_COMMANDS,
+                caller_may_run,
+                parse_control,
+                split_command_stack,
+            )
 
             command = parse_control(message.text)
             _log.debug("game command check: text=%r, command=%s",
@@ -3599,8 +3603,8 @@ class PartnerRuntime(
         part after it fall back to TEXT — a mid-reply voice failure must
         never silently drop the rest of the reply.
         """
-        from ...voice.pingpong import ogg_duration
         from ...social.chat.voice_transport import send_voice_note
+        from ...voice.pingpong import ogg_duration
         sent_any = False
         part_list = list(parts or [])
         for idx, part in enumerate(part_list):
@@ -3774,7 +3778,7 @@ class PartnerRuntime(
             and (message.chat.kind != ChatKind.GROUP
                  or partner_cfg.typing_in_groups)
         )
-        _log.info("_send_reply: %d part(s), typing_on=%s, chat=%s", 
+        _log.info("_send_reply: %d part(s), typing_on=%s, chat=%s",
                   len(parts), typing_on, message.chat.key)
         try:
             send_failed = False
@@ -4067,16 +4071,43 @@ class PartnerRuntime(
                         record_failure("runtime.PartnerRuntime.start", e)
                         _log.debug("no resource advisor for scheduler",
                                    exc_info=True)
+                # NM_SCHEDULER_* env wins over settings at boot
+                # (docs/SCHEDULER.md config table).
+                import os as _os
+
+                def _env_num(name, fallback, cast=float):
+                    raw = (_os.environ.get(name) or "").strip()
+                    try:
+                        return cast(raw) if raw else fallback
+                    except ValueError:
+                        _log.warning("bad %s=%r — using %s",
+                                     name, raw, fallback)
+                        return fallback
+
                 self._scheduler = Scheduler(
                     self.context,
                     gateway=self.gateway,
-                    tick_seconds=getattr(sched_settings, "tick_seconds", 60.0),
-                    max_concurrent=getattr(sched_settings, "max_concurrent", 2),
-                    wall_seconds=getattr(sched_settings, "wall_seconds", 300.0),
+                    tick_seconds=_env_num(
+                        "NM_SCHEDULER_TICK_S",
+                        getattr(sched_settings, "tick_seconds", 60.0)),
+                    max_concurrent=_env_num(
+                        "NM_SCHEDULER_MAX_CONCURRENT",
+                        getattr(sched_settings, "max_concurrent", 2), int),
+                    wall_seconds=_env_num(
+                        "NM_SCHEDULER_WALL_S",
+                        getattr(sched_settings, "wall_seconds", 300.0)),
                     resources=_resources,
+                    # enabled/tool_grant_mode resolve in ctor:
+                    # env NM_SCHEDULER_* > config > default.
                 )
-                if sched_settings.enabled:
+                if self._scheduler.enabled:
                     self._scheduler.start()
+                else:
+                    _log.warning(
+                        "scheduler DISABLED (scheduler.enabled=0 / "
+                        "NM_SCHEDULER_ENABLED=0): boot jobs register "
+                        "and adds succeed, but NOTHING will fire "
+                        "until re-enabled + restart")
                 # expose to agents: the cognitive loop's cost-aware cadence
                 # (wave 63) reschedules its own job through this handle
                 self.context.extras["scheduler"] = self._scheduler
@@ -4084,31 +4115,41 @@ class PartnerRuntime(
                 # (improvement.auto_tick, mode != "off"); run a cycle on a
                 # schedule. Idempotent — one durable job by name.
                 imp = getattr(self.settings, "improvement", None)
-                if imp is not None and imp.auto_tick and imp.mode != "off":
-                    try:
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "improvement tick"]
-                        if not have:
-                            self._scheduler.add(
-                                "improvement tick", "every 6h", "tool",
-                                {"tool": "improve", "args": {"action": "cycle"}},
-                                routine=True,
-                            )
-                    except Exception as exc:  # noqa: BLE001 - optional
-                        _log.warning(
-                            "improvement tick job not registered: %s", exc)
+                try:
+                    if imp is not None and imp.auto_tick \
+                            and imp.mode != "off":
+                        _imp_hours = float(
+                            getattr(sched_settings, "interval_hours", 6.0)
+                            or 6.0)
+                        # interval_hours was a deprecated no-op; when
+                        # set non-default it now drives this tick
+                        # (the ctor also warns). Default stays 6h.
+                        self._scheduler.ensure_job(
+                            "improvement tick",
+                            f"every {_imp_hours:g}h", "tool",
+                            {"tool": "improve",
+                             "args": {"action": "cycle"}},
+                            routine=True)
+                    elif imp is not None:
+                        from ...scheduler.ensure import remove_job_by_name
+
+                        remove_job_by_name(self._scheduler,
+                                           "improvement tick")
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "improvement tick job not registered: %s", exc)
                 # Mining session: daily conversation→training-data mining.
                 # Idempotent — one durable job by name. Mines new chat
                 # pairs into scored bundles for nm train; manual runs
                 # still work via /data mine.
                 try:
-                    have_mine = [j for j in self._scheduler.list_jobs()
-                                 if j.get("name") == "mining session"]
-                    if not have_mine:
-                        self._scheduler.add(
-                            "mining session", "daily 03:00", "tool",
-                            {"tool": "train_mine", "args": {}},
-                        )
+                    _mine_routine = _os.environ.get(
+                        "NM_MINING_ROUTINE", "1").strip().lower() \
+                        not in ("0", "false", "no", "off")
+                    self._scheduler.ensure_job(
+                        "mining session", "daily 03:00", "tool",
+                        {"tool": "train_mine", "args": {}},
+                        routine=_mine_routine)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("mining session job not registered: %s", exc)
                 # Autonomous organs: research + wisdom run their own ticks on
@@ -4133,14 +4174,10 @@ class PartnerRuntime(
                      "wisdom_organ_tick", True, True),
                 ):
                     try:
-                        _have = [j for j in self._scheduler.list_jobs()
-                                 if j.get("name") == _name]
-                        if not _have:
-                            self._scheduler.add(
-                                _name, _spec, "tool",
-                                {"tool": _tool, "args": {}},
-                                heavy=_heavy, routine=_routine,
-                            )
+                        self._scheduler.ensure_job(
+                            _name, _spec, "tool",
+                            {"tool": _tool, "args": {}},
+                            heavy=_heavy, routine=_routine)
                     except Exception as exc:  # noqa: BLE001 - optional
                         _log.warning("%s job not registered: %s", _name, exc)
                 # Prompt 01: skill self-rewrite loop + synthesis scan jobs.
@@ -4188,8 +4225,7 @@ class PartnerRuntime(
                 # Idempotent by name; catch-up runs once on boot if Devon
                 # was down at briefing time.
                 try:
-                    from ..morning_briefing import (
-                        ensure_briefing_job, check_catchup)
+                    from ..morning_briefing import check_catchup, ensure_briefing_job
                     ensure_briefing_job(self.context)
                     check_catchup(self.context)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -4201,8 +4237,7 @@ class PartnerRuntime(
                 # 00:00).  Idempotent by name; catch-up covers
                 # slots whose time passed without delivery.
                 try:
-                    from ..morning_pulse import (
-                        ensure_pulse_jobs, check_all_catchup)
+                    from ..morning_pulse import check_all_catchup, ensure_pulse_jobs
                     ensure_pulse_jobs(self.context)
                     check_all_catchup(self.context)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -4344,8 +4379,7 @@ class PartnerRuntime(
                 # back-in-stock, silent otherwise). Idempotent by
                 # name; a stale spec is replaced.
                 try:
-                    from ...commerce.price_history import (
-                        ensure_price_history_job)
+                    from ...commerce.price_history import ensure_price_history_job
 
                     ensure_price_history_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
@@ -4480,8 +4514,7 @@ class PartnerRuntime(
                 # and the /explore board, never job alerts.
                 # Idempotent by name.
                 try:
-                    from ...media.explore.jobs import (
-                        ensure_explore_jobs)
+                    from ...media.explore.jobs import ensure_explore_jobs
                     ensure_explore_jobs(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("exploration jobs not registered: %s",
@@ -4523,8 +4556,7 @@ class PartnerRuntime(
                 # cell. Routine: outcomes live on the calendar, the
                 # publish ledger and /calendar, not job alerts.
                 try:
-                    from ..shorts_publisher import (
-                        ensure_shorts_publisher_job)
+                    from ..shorts_publisher import ensure_shorts_publisher_job
                     ensure_shorts_publisher_job(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("shorts publisher job not registered:"
@@ -4546,8 +4578,7 @@ class PartnerRuntime(
                 # keyless provider; keyed providers never probed;
                 # pass #91).
                 try:
-                    from ...finance.price_jobs import (
-                        ensure_price_source_health_jobs)
+                    from ...finance.price_jobs import ensure_price_source_health_jobs
                     ensure_price_source_health_jobs(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("price source health job not "
@@ -4639,8 +4670,7 @@ class PartnerRuntime(
                 # 6h — re-verify sources + discovery candidates,
                 # promote the verified, shed the dead; pass #86).
                 try:
-                    from ...media.source_jobs import (
-                        ensure_source_health_jobs)
+                    from ...media.source_jobs import ensure_source_health_jobs
                     ensure_source_health_jobs(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("download source health job not "
@@ -4651,8 +4681,7 @@ class PartnerRuntime(
                 # engine below does the reading itself, immediately
                 # on the discovery event.  Idempotent by name.
                 try:
-                    from ...books.jobs import (
-                        ensure_novel_cadence_jobs, ensure_story_jobs)
+                    from ...books.jobs import ensure_novel_cadence_jobs, ensure_story_jobs
                     ensure_story_jobs(self._scheduler)
                     ensure_novel_cadence_jobs(
                         self._scheduler,
@@ -4666,9 +4695,9 @@ class PartnerRuntime(
                 # periods; presence heartbeat notices/prepares every 30m.
                 # Idempotent; safe to call on every boot.
                 try:
+                    from ...autonomy.coordinator import IdleCoordinator
                     from ...autonomy.idle import IdleMonitor, note_activity
                     from ...autonomy.presence import ensure_heartbeat_job
-                    from ...autonomy.coordinator import IdleCoordinator
                     ws_dir = getattr(self.context.settings,
                                      "workspace_dir", ".")
                     self._idle_monitor = IdleMonitor(ws_dir)
@@ -4732,25 +4761,30 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("trigger engine not started: %s", exc)
                     self._trigger_engine = None
-                # Dead-things revival D1/D4: daily email triage +
-                # weekly red-team run on the TriggerEngine's async
-                # cron scheduler (the live firing surface for these
-                # registrars). Idempotent; best-effort.
+                # Daily email triage + weekly red-team: ONE live
+                # registration each, on the canonical agent scheduler
+                # (registrar census below: ensure_email_triage_agent_job
+                # / ensure_redteam_agent_job, ensure_job upsert).  An
+                # earlier build registered them on the TriggerEngine's
+                # async cron scheduler instead; those persisted cron
+                # rows are cancelled here so a database that booted
+                # that build cannot double-fire alongside the
+                # canonical jobs.  Idempotent; best-effort.
                 try:
                     import asyncio
 
-                    from ..email_triage import ensure_email_triage_job
-                    from ..redteam import ensure_redteam_weekly_job
+                    from ..email_triage import EMAIL_DAILY_TASK_ID
+                    from ..redteam import REDTEAM_WEEKLY_TASK_ID
 
                     if getattr(self, "_trigger_engine", None) is not None:
                         _cron = self._trigger_engine._ensure_scheduler()
+                        asyncio.run(_cron.cancel_cron(EMAIL_DAILY_TASK_ID))
                         asyncio.run(
-                            ensure_email_triage_job(_cron, self.context))
-                        asyncio.run(ensure_redteam_weekly_job(_cron))
+                            _cron.cancel_cron(REDTEAM_WEEKLY_TASK_ID))
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
-                        "email triage / redteam jobs not registered: %s",
-                        exc)
+                        "legacy email triage / redteam cron rows not "
+                        "retired: %s", exc)
                 # Wave E: always-on research loop — one durable
                 # "research loop" job (every NM_RESEARCH_LOOP_HOURS,
                 # default 6h) ticking the Wave C organs (swarm -> digest
@@ -4823,6 +4857,10 @@ class PartnerRuntime(
                 # (config, power mode, or the durable `nm autonomy on`).
                 # Idempotent.
                 from ..cognition import autonomy_enabled as _auto_on
+                if not _auto_on(self.context):
+                    from ...scheduler.ensure import remove_job_by_name
+
+                    remove_job_by_name(self._scheduler, "cognitive loop")
                 if _auto_on(self.context):
                     try:
                         # Warm the tick's lazy imports on the main
@@ -4839,42 +4877,24 @@ class PartnerRuntime(
                         except Exception:  # noqa: BLE001 - warm is best-effort
                             _log.debug("cognitive import warm failed",
                                        exc_info=True)
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "cognitive loop"]
-                        if not have:
-                            try:
-                                from ..cognition import CognitiveLoop
+                        try:
+                            from ..cognition import CognitiveLoop
 
-                                hours = CognitiveLoop(self.context) \
-                                    .effective_interval()
-                            except Exception as e:
-                                record_failure("runtime.PartnerRuntime.start:2232", e)
-                                _auto = getattr(self.settings, "autonomy", None)
-                                hours = max(0.25, float(getattr(
-                                    _auto, "interval_hours", 6.0) or 6.0))
-                            hours = max(0.25, hours)
-                            self._scheduler.add(
-                                "cognitive loop", f"every {hours:g}h", "tool",
-                                {"tool": "autonomy", "args": {"action": "tick"}},
-                                # A wedged loop must never stack a second
-                                # worker behind the first (2026-12-04:
-                                # 1 → 2 → 3 abandoned workers). The
-                                # ghost gate is the hard backstop; skip
-                                # is the declared policy.
-                                overlap_policy="skip",
-                            )
-                        else:
-                            # Reconcile the persisted row with the policy
-                            # the code now declares: add() only sets
-                            # overlap_policy on a fresh row, so a loop
-                            # registered months ago keeps the policy it
-                            # was born with (concurrent) forever — the
-                            # news poll needed the same reconcile.
-                            row = have[0]
-                            if ((row.get("overlap_policy") or "concurrent")
-                                    != "skip"):
-                                self._scheduler.set_overlap_policy(
-                                    row["id"], "skip")
+                            hours = CognitiveLoop(self.context) \
+                                .effective_interval()
+                        except Exception as e:
+                            record_failure("runtime.PartnerRuntime.start:2232", e)
+                            _auto = getattr(self.settings, "autonomy", None)
+                            hours = max(0.25, float(getattr(
+                                _auto, "interval_hours", 6.0) or 6.0))
+                        hours = max(0.25, hours)
+                        # ensure_job reconciles cadence + owned overlap
+                        # policy in place, preserving disable/history.
+                        self._scheduler.ensure_job(
+                            "cognitive loop", f"every {hours:g}h", "tool",
+                            {"tool": "autonomy", "args": {"action": "tick"}},
+                            overlap_policy="skip",
+                            owned_fields={"overlap_policy"})
                     except Exception as exc:  # noqa: BLE001 - optional
                         _log.warning(
                             "cognitive loop job not registered: %s", exc)
@@ -4884,15 +4904,11 @@ class PartnerRuntime(
                     from ..monitor import MonitorAgent as _MonitorAgent
 
                     if _MonitorAgent(self.context).list():
-                        have = [j for j in self._scheduler.list_jobs()
-                                if j.get("name") == "monitor tick"]
-                        if not have:
-                            self._scheduler.add(
-                                "monitor tick", "every 5m", "tool",
-                                {"tool": "monitor",
-                                 "args": {"action": "tick"}},
-                                routine=True,
-                            )
+                        self._scheduler.ensure_job(
+                            "monitor tick", "every 5m", "tool",
+                            {"tool": "monitor",
+                             "args": {"action": "tick"}},
+                            routine=True)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("monitor tick job not registered: %s", exc)
                 # Agent modes: the autonomous-modes engine gets its
@@ -5365,6 +5381,55 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "show schedule tick job not registered: %s", exc)
+                # Registrar census: Gmail triage + weekly red-team on
+                # the canonical agent scheduler — the one live
+                # registration each (legacy async cron rows retired
+                # above). Idempotent by name via ensure_job upsert;
+                # red-team stays workstation-only, triage no-ops
+                # until Gmail is connected.
+                try:
+                    from ..email_triage import ensure_email_triage_agent_job
+
+                    ensure_email_triage_agent_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "gmail triage job not registered: %s", exc)
+                try:
+                    from ..redteam import ensure_redteam_agent_job
+
+                    ensure_redteam_agent_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "redteam weekly job not registered: %s", exc)
+                # Formerly-dead registrars (audit): community events,
+                # legal portfolio/regulatory, marketing guardrails,
+                # travel price-watch, saved search + evergreen — each
+                # now registers a real tick tool on the canonical
+                # scheduler; their async twins remain for that stack.
+                for _label, _mod, _fn in (
+                    ("community event reminders",
+                     "nomorals.community.events", "ensure_schedule"),
+                    ("contracts portfolio",
+                     "nomorals.legal.portfolio", "ensure_schedule"),
+                    ("regulatory watch",
+                     "nomorals.legal.regulatory", "ensure_schedule"),
+                    ("guardrails daily",
+                     "nomorals.marketing.guardrails", "ensure_schedule"),
+                    ("price watch",
+                     "nomorals.travel.watchers", "ensure_schedule"),
+                    ("saved search",
+                     "nomorals.triggers.saved_search", "ensure_schedule"),
+                    ("evergreen repost",
+                     "nomorals.social.voice", "ensure_evergreen_job"),
+                ):
+                    try:
+                        import importlib as _il
+
+                        getattr(_il.import_module(_mod), _fn)(
+                            self._scheduler)
+                    except Exception as exc:  # noqa: BLE001 - optional
+                        _log.warning("%s job not registered: %s",
+                                     _label, exc)
             except Exception as exc:  # noqa: BLE001 - scheduler is optional
                 _log.warning("scheduler failed to start: %s", exc)
                 self._scheduler = None
@@ -9870,7 +9935,9 @@ class PartnerRuntime(
             return None
         try:
             from ...travel.itinerary import (
-                ItineraryBuilder, confirmation_hook, added_message,
+                ItineraryBuilder,
+                added_message,
+                confirmation_hook,
             )
         except Exception as e:
             record_failure("runtime.PartnerRuntime._trip_hook", e)
@@ -10003,9 +10070,8 @@ class PartnerRuntime(
         Returns a reply string when a full-song intent fired, else None.
         Never raises — failures return honest error strings.
         """
-        from ...media.vocals import (
-            RVCVoiceRegistry, parse_full_request, make_full_song)
         from ...media.music import STYLES
+        from ...media.vocals import RVCVoiceRegistry, make_full_song, parse_full_request
         req = parse_full_request(message.text, STYLES)
         if req is None:
             return None
@@ -10047,7 +10113,10 @@ class PartnerRuntime(
         error string, never silence.
         """
         from ...social.drafts import (
-            DraftQueue, detect_explicit_post, execute_post, media_notes,
+            DraftQueue,
+            detect_explicit_post,
+            execute_post,
+            media_notes,
             schedule_post,
         )
         intent = detect_explicit_post(message.text)
@@ -10186,8 +10255,9 @@ class PartnerRuntime(
         the message (expired / confirmed / cancelled, buttons
         removed) when the pending resolves or the window closes.
         """
-        from ...social.chat.control import CONFIRM_TTL_S
         import time as _time
+
+        from ...social.chat.control import CONFIRM_TTL_S
 
         pending: dict = getattr(self, "_pending_confirms", None)
         if pending is None:
@@ -10466,8 +10536,12 @@ class PartnerRuntime(
         ever silent, because every step's output is in the reply.
         """
         from ...social.chat.control import (
-            NON_STACKABLE_COMMANDS, STACK_DENIAL_REPLY,
-            expand_prev_placeholders, parse_control, caller_may_run)
+            NON_STACKABLE_COMMANDS,
+            STACK_DENIAL_REPLY,
+            caller_may_run,
+            expand_prev_placeholders,
+            parse_control,
+        )
         from ...social.chat.sms import SMS_BLOCKED_REPLY, sms_allows
 
         is_owner = True if message is None else self._is_operator(message)
@@ -11168,8 +11242,8 @@ class PartnerRuntime(
                     self._note_control_answer(message, _out)
                     return _out
             if _uid:
-                from ...social.chat.base import (
-                    ChatKind as _CK, ChatRef as _CR)
+                from ...social.chat.base import ChatKind as _CK
+                from ...social.chat.base import ChatRef as _CR
                 try:
                     _sent = self.gateway.send(
                         message.chat.platform,
@@ -12097,11 +12171,17 @@ class PartnerRuntime(
         raising, so chat never dies on a dispatch-table gap.
         """
         from ...social.chat.control import (
-            CONFIRMABLE_COMMANDS, ControlCommand, GAME_START_COMMANDS,
-            TELEGRAM_CLEANUP_KINDS, TELEGRAM_P5_KINDS,
+            CONFIRMABLE_COMMANDS,
+            GAME_START_COMMANDS,
+            TELEGRAM_CLEANUP_KINDS,
+            TELEGRAM_P5_KINDS,
             WHATSAPP_UNSUPPORTED_KINDS,
-            caller_may_run, detailed_help, parse_control,
-            public_menu_text)
+            ControlCommand,
+            caller_may_run,
+            detailed_help,
+            parse_control,
+            public_menu_text,
+        )
         from ..power import power_mode_for
 
         # Bare /start is a menu trigger, not the /start <platform>
@@ -12358,8 +12438,7 @@ class PartnerRuntime(
         # so a stack whose first line would fail the whole-text arg
         # count (e.g. /status followed by /mood) still stacks.
         if not _no_stack:
-            from ...social.chat.control import (
-                MAX_STACK_DEPTH, split_command_stack)
+            from ...social.chat.control import MAX_STACK_DEPTH, split_command_stack
             _segments = split_command_stack(text)
             if _segments is not None and len(_segments) > 1:
                 if len(_segments) > MAX_STACK_DEPTH:

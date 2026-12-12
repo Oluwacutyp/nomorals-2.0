@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...scheduler.ensure import ensure_job
+
 __all__ = ["ensure_pumpdesk_jobs", "PUMPDESK_WATCH_JOB",
            "PUMPDESK_STUDY_JOB"]
 
@@ -36,17 +38,13 @@ def ensure_pumpdesk_jobs(scheduler: Any) -> list[dict[str, Any]]:
     """Register the desk's watch + study jobs.  Idempotent by name.
     Returns one status dict per job."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     for name, spec, payload in _JOBS:
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
         # The study grades calls: its work unit is calls (the total
         # is the live backlog, unknowable at registration — the
         # counted-iterator organ reports the position as it grades).
         progress_unit = "calls" if name == PUMPDESK_STUDY_JOB else ""
-        job = scheduler.add(name, spec, "tool", payload, routine=True,
+        job = ensure_job(scheduler, name, spec, "tool", payload, routine=True,
                             progress_unit=progress_unit)
-        out.append({"name": name, "scheduled": True,
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out

@@ -475,10 +475,8 @@ def build_context(
         from ..connectors.googleflow import GoogleFlowConnector
         from ..connectors.registry import create_connector
         from ..media.downloader import set_connector_factory as _set_dl_factory
-        from ..media_edit.generate import (
-            set_connector_factory as _set_gen_factory)
-        from ..media_edit.video_models import (
-            set_connector_factory as _set_vm_factory)
+        from ..media_edit.generate import set_connector_factory as _set_gen_factory
+        from ..media_edit.video_models import set_connector_factory as _set_vm_factory
         _set_dl_factory(create_connector)
         _set_gen_factory(create_connector)
         _set_vm_factory(GoogleFlowConnector)
@@ -499,6 +497,29 @@ def build_context(
 
         _set_sched_factory(_Scheduler)
         _set_room_resolver(_resolve_room_ref)
+        # SchedulerFacade: the single access point over the canonical
+        # agent engine, exposed for tools/CLI.  Lazy agent instance:
+        # constructing Scheduler has DB side effects, so build it on
+        # first use through a tiny proxy-free factory attribute.
+        from ..scheduler.facade import SchedulerFacade as _Facade
+        from .scheduler import parse_schedule_spec as _parse_spec
+
+        class _LazyAgentScheduler:
+            def __init__(self, ctx: Any) -> None:
+                self._ctx = ctx
+                self._real: Any = None
+
+            def _build(self) -> Any:
+                if self._real is None:
+                    self._real = _Scheduler(self._ctx)
+                return self._real
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._build(), name)
+
+        context.scheduler_facade = _Facade(
+            agent_scheduler=_LazyAgentScheduler(context),
+            spec_parser=_parse_spec, backend="agent")
     except Exception as exc:  # noqa: BLE001 — tool factories are optional
         _log.debug("tool service factories not wired: %s", exc)
 
@@ -538,8 +559,7 @@ def build_context(
     # Best-effort: unwired, the pipeline runs exactly as before and
     # a scheduled fire fails loudly naming this wire.
     try:
-        from ..social.content_pipeline import (
-            set_cell_factory as _set_cell_factory)
+        from ..social.content_pipeline import set_cell_factory as _set_cell_factory
         from ..social.drafts import wire_draft_poster as _wire_poster
         from .content_cell import make_weekly_cell as _make_weekly_cell
 
@@ -600,7 +620,6 @@ def persist_provider_override(db: Any, provider: str,
     at every boot (:func:`_apply_provider_override`), so a switch made mid-
     conversation survives a restart.
     """
-    import json as _json
 
     provider = (provider or "").strip().lower()
     if not provider:

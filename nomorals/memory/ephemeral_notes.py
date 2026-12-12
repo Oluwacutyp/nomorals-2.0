@@ -47,6 +47,7 @@ from typing import Any
 
 from ..core.cipher import CipherError, aes_decrypt, aes_encrypt
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 __all__ = [
     "BURN_LOG_MAX",
@@ -398,23 +399,7 @@ def ensure_burn_note_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != BURN_NOTE_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             BURN_NOTE_JOB, spec, "tool",
             {"tool": BURN_NOTE_TOOL, "args": {}}, routine=True)
     except Exception:

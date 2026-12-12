@@ -41,12 +41,13 @@ import json
 import random
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .tournaments_seasons import record_season_results
 
 _log = get_logger(__name__)
@@ -114,7 +115,7 @@ class QuizRound:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "QuizRound":
+    def from_dict(cls, d: dict[str, Any]) -> QuizRound:
         return cls(id=str(d.get("id", new_short_id())),
                    group_id=str(d.get("group_id", "")),
                    date=str(d.get("date", "")),
@@ -442,9 +443,15 @@ def run_daily_quiz_tick_once(*, context: Any = None,
     so no round is ever left open and unpaid.
     """
     from ..agents.group_rhythm import (
-        BOT_WAIT_S, TICK_BUCKET_S, _claim, _claimed_by,
-        _default_sender, _open_claim_ledger, _run_identity,
-        _sent_ok, _wait_for_bot_claim,
+        BOT_WAIT_S,
+        TICK_BUCKET_S,
+        _claim,
+        _claimed_by,
+        _default_sender,
+        _open_claim_ledger,
+        _run_identity,
+        _sent_ok,
+        _wait_for_bot_claim,
     )
     from ..social.chat.base import ChatRef
 
@@ -470,8 +477,8 @@ def run_daily_quiz_tick_once(*, context: Any = None,
                   if isinstance(is_owner_surface, bool)
                   else derived_owner)
     db = getattr(context, "db", None) if context is not None else None
-    today = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
-    hour = datetime.fromtimestamp(now, tz=timezone.utc).hour
+    today = datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%d")
+    hour = datetime.fromtimestamp(now, tz=UTC).hour
     summary: dict[str, Any] = {"ok": True, "groups": 0, "posted": 0,
                                "skipped": 0, "failed": []}
     bot_absent_until = 0.0
@@ -505,9 +512,7 @@ def run_daily_quiz_tick_once(*, context: Any = None,
             if holder and holder != own:
                 summary["skipped"] += 1
                 continue
-            if holder == own:
-                pass
-            elif owner_side and time.monotonic() < bot_absent_until:
+            if holder == own or owner_side and time.monotonic() < bot_absent_until:
                 pass
             elif owner_side:
                 if _wait_for_bot_claim(claim, marker, own,
@@ -585,14 +590,7 @@ def ensure_daily_quiz_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == QUIZ_JOB:
-                if str(_job_field(job, "spec")) == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(QUIZ_JOB, spec, "tool",
+        return ensure_job(scheduler, QUIZ_JOB, spec, "tool",
                              {"tool": QUIZ_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

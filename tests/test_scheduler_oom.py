@@ -32,7 +32,7 @@ def _ctx(**kw):
 
 def _make_due_job(sched, name, *, run_timeout_s=30.0, lateness_s=300.0):
     job = sched.add(name, "every 1h", "tool", {"tool": "t", "args": {}},
-                    run_timeout_s=run_timeout_s)
+                    run_timeout_s=run_timeout_s, retry_floor=1)
     past = time.time() - lateness_s
     sched.db.execute(
         "UPDATE schedule_jobs SET next_run = ? WHERE id = ?",

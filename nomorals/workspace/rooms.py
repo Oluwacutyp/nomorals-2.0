@@ -36,13 +36,14 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError
-from ..core.logging_setup import get_logger
 from ..core.ids import new_short_id
+from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .inbox import redact_secrets
 
 _log = get_logger(__name__)
@@ -107,7 +108,7 @@ def _utcnow() -> float:
 
 
 def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
 
 
 # ── Room record ────────────────────────────────────────────────────────────
@@ -259,7 +260,7 @@ class RoomContext:
     Exiting the ``with`` block checkpoints automatically.
     """
 
-    def __init__(self, manager: "RoomManager", room: Room) -> None:
+    def __init__(self, manager: RoomManager, room: Room) -> None:
         self._manager = manager
         self._room = room
         # resolved once: the sandbox root every path is checked against
@@ -386,7 +387,7 @@ class RoomContext:
         self._manager._persist(self._room)  # noqa: SLF001
 
     # -- context manager ------------------------------------------------------
-    def __enter__(self) -> "RoomContext":
+    def __enter__(self) -> RoomContext:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -938,7 +939,7 @@ class RoomManager:
         rooms = self.list()
         if rooms is None:
             return None
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
         lines = ["# Rooms index", "", f"_updated {now} · {len(rooms)} rooms_",
                  ""]
         for status in ("active", "paused", "archived"):
@@ -1209,17 +1210,9 @@ def ensure_rooms_tick_job(context: Any) -> dict[str, Any]:
     from ..agents.scheduler import Scheduler
 
     sched = Scheduler(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == ROOMS_TICK_JOB_NAME]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have:
-        return {"name": ROOMS_TICK_JOB_NAME, "already_scheduled": True,
-                "job_id": have[0].get("id")}
-    job = sched.add(ROOMS_TICK_JOB_NAME, "every 5m", "tool",
+    job = ensure_job(sched, ROOMS_TICK_JOB_NAME, "every 5m", "tool",
                     {"tool": "room", "args": {"action": "tick"}},
                     routine=True)
     _log.info("scheduled rooms tick job: %s", ROOMS_TICK_JOB_NAME)
-    return {"name": ROOMS_TICK_JOB_NAME, "scheduled": True,
+    return {"name": ROOMS_TICK_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}

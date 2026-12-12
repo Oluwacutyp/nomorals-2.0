@@ -43,14 +43,15 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any
 
 from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
 from ..core.progress import observe_count as _observe_progress_count
-from ..core.style import active_theme, header, kv_lines, paint, styled_table
+from ..core.style import active_theme, header, kv_lines, paint
 from .failures import record_failure
 
 
@@ -927,7 +928,7 @@ class Database:
             "transaction %s close abandoned after %gs; the write agents "
             "still hold the transaction", kind, 3 * _WRITE_LOCK_TIMEOUT_S)
 
-    def __enter__(self) -> "Database":
+    def __enter__(self) -> Database:
         return self
     def __exit__(self, *exc: object) -> None:
         self.close()
@@ -1238,7 +1239,7 @@ class Database:
 
     # ── transactions ─────────────────────────────────────────────────────────
     @contextmanager
-    def transaction(self, *, immediate: bool = True) -> Iterator["Database"]:
+    def transaction(self, *, immediate: bool = True) -> Iterator[Database]:
         """Re-entrant transaction. Nested calls become SAVEPOINTs.
 
         ``immediate=True`` acquires the write lock at BEGIN, so two writers fail
@@ -1650,7 +1651,7 @@ class Database:
     def row_count(self, name: str) -> int:
         return int(self.scalar(f'SELECT COUNT(*) FROM "{name}"', default=0))
 
-    def migrate(self) -> "MigrationSummary":
+    def migrate(self) -> MigrationSummary:
         """Apply all pending migrations, then refresh the query planner."""
         from .migrations import MIGRATIONS
         from .schema import MigrationRunner
@@ -1824,7 +1825,7 @@ class AsyncDatabase:
 
         return _offloaded
 
-    def transaction(self, **kwargs: Any) -> "_AsyncTransaction":
+    def transaction(self, **kwargs: Any) -> _AsyncTransaction:
         return _AsyncTransaction(self, **kwargs)
 
 
@@ -3034,7 +3035,7 @@ def require_row(row: dict[str, Any] | None, what: str = "row") -> dict[str, Any]
     return row
 
 
-def release_thread_connection(db: "Database | None") -> None:
+def release_thread_connection(db: Database | None) -> None:
     """Best-effort per-thread DB connection release for one-shot workers.
 
     No-op when the thread never touched the DB or ``db`` is None — safe to
@@ -3064,7 +3065,7 @@ def _looks_corrupt(exc: BaseException) -> bool:
     return any(marker in text for marker in _CORRUPT_MARKERS)
 
 
-def open_database(path: str | os.PathLike[str], **kwargs: Any) -> tuple["Database", bool, str | None]:
+def open_database(path: str | os.PathLike[str], **kwargs: Any) -> tuple[Database, bool, str | None]:
     """Open ``path`` and run migrations, quarantining a corrupt file instead
     of dying.
 

@@ -24,6 +24,7 @@ import logging
 import time
 from datetime import UTC, datetime
 
+from ..scheduler.ensure import ensure_job
 from .attempt import AttemptQueue
 from .ledger import HonestyLedger
 
@@ -196,14 +197,7 @@ def ensure_impossible_digest_job(scheduler, spec: str = "every 6h") -> dict | No
     cadence actually lands. Never raises: returns None on failure.
     """
     try:
-        have = [j for j in scheduler.list_jobs()
-                if j.get("name") == "impossible digest"]
-        if have:
-            expected = _every_seconds(spec)
-            if expected is None or have[0].get("spec") == f"every {int(expected)}s":
-                return have[0]
-            scheduler.remove(have[0]["id"])
-        return scheduler.add(
+        return ensure_job(scheduler,
             name="impossible digest",
             spec=spec,
             payload_kind="tool",

@@ -36,9 +36,10 @@ import re
 import time
 from typing import Any
 
+from .. import organs as _organs
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
-from .. import organs as _organs
+from ..scheduler.ensure import ensure_job
 from . import patterns as _patterns
 from . import weakness as _weakness
 from .failures import record_failure
@@ -217,9 +218,9 @@ def _last_surface_ts(db: Any) -> float:
 def _now_in_tz(tz_offset: float = 0.0,
                ts: float | None = None) -> dict[str, Any]:
     import datetime as _dt
-    base = (_dt.datetime.fromtimestamp(ts, tz=_dt.timezone.utc)
+    base = (_dt.datetime.fromtimestamp(ts, tz=_dt.UTC)
             if ts is not None
-            else _dt.datetime.now(_dt.timezone.utc))
+            else _dt.datetime.now(_dt.UTC))
     now = base + _dt.timedelta(hours=tz_offset)
     hour = now.hour
     if 5 <= hour < 12:
@@ -959,19 +960,15 @@ def ensure_heartbeat_job(scheduler: Any) -> None:
         if hasattr(scheduler, "register_action"):
             scheduler.register_action(
                 "__presence_heartbeat__", _heartbeat_fire)
-        have = [j for j in scheduler.list_jobs()
-                if j.get("name") == "presence-heartbeat"]
-        if not have:
-            # No metadata kwarg: Scheduler.add has no metadata param
-            # and schedule_jobs has no metadata column — the job is
-            # identified by name ("presence-heartbeat").
-            scheduler.add(
-                name="presence-heartbeat",
-                spec="*/30 * * * *",
-                payload_kind="tool",
-                payload={"tool": "__presence_heartbeat__", "args": {}},
-                routine=True,
-            )
+        job = ensure_job(
+            scheduler,
+            name="presence-heartbeat",
+            spec="*/30 * * * *",
+            payload_kind="tool",
+            payload={"tool": "__presence_heartbeat__", "args": {}},
+            routine=True,
+        )
+        if job.get("status") == "created":
             _log.info("presence heartbeat job registered")
     except Exception as exc:  # noqa: BLE001
         _log.warning("presence heartbeat registration failed: %s", exc)

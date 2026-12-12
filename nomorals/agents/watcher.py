@@ -41,10 +41,12 @@ import contextlib
 import os
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -648,39 +650,14 @@ def ensure_watch_loop_job(
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            name = (
-                job.get("name")
-                if isinstance(job, dict)
-                else getattr(job, "name", None)
-            )
-            if name != WATCH_LOOP_JOB:
-                continue
-            job_spec = (
-                job.get("spec")
-                if isinstance(job, dict)
-                else getattr(job, "spec", None)
-            )
-            if job_spec == spec:
-                _reconcile_overlap_skip(scheduler, job)
-                return job
-            with contextlib.suppress(Exception):
-                job_id = (
-                    job.get("id")
-                    if isinstance(job, dict)
-                    else getattr(job, "id", None)
-                )
-                scheduler.remove(job_id)
-            break
-        job = scheduler.add(
+        job = ensure_job(scheduler,
             WATCH_LOOP_JOB,
             spec,
             "tool",
             {"tool": WATCH_LOOP_TOOL, "args": {}},
             routine=True,
-            overlap_policy="skip",
+            overlap_policy="skip", owned_fields={"overlap_policy"},
         )
-        _reconcile_overlap_skip(scheduler, job)
         return job
     except Exception as exc:  # noqa: BLE001
         record_failure("watcher.ensure_watch_loop_job", exc)

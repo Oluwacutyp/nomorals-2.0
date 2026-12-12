@@ -26,7 +26,6 @@ is skipped for that day. The host seat is Devon's own.
 """
 from __future__ import annotations
 
-import contextlib
 import time
 from typing import Any
 
@@ -201,33 +200,27 @@ def run_invented_game_challenge_once(
 
 def ensure_invented_game_challenge_job(
         scheduler: Any, *, spec: str = CHALLENGE_SPEC) -> Any:
-    """Register the durable daily invented-game challenge job.
-
-    Idempotent — mirrors ``ensure_season_tick_job``: an existing
-    job at the requested cadence is returned as-is, a stale one is
-    replaced. Best-effort: never raises (a missing scheduler just
-    means no scheduled challenge runs; the tick is still callable
-    directly). The job is ``routine=True`` — runs journal with
-    honesty (skipped/missed runs record ok=False) and never page.
-    """
+    """Register the durable tick job via canonical ``ensure_job``
+    upsert: idempotent by name, spec compared canonically (declared
+    ``every 5m`` vs stored ``every 300s`` is the same job — the old
+    naive ``==`` remove+re-added it every boot, destroying disable
+    state and history), stale spec reconciled in place.
+    Best-effort: never raises.  Returns the live job row."""
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = job.get("name", "") if isinstance(job, dict) \
-                else getattr(job, "name", "")
+        from ..scheduler.ensure import ensure_job
+
+        result = ensure_job(scheduler, CHALLENGE_JOB, spec, "tool",
+                            {"tool": CHALLENGE_TOOL, "args": {}},
+                            routine=True)
+        for row in (scheduler.list_jobs() or []):
+            name = (row.get("name") if isinstance(row, dict)
+                    else getattr(row, "name", None))
             if name == CHALLENGE_JOB:
-                stored = job.get("spec", "") if isinstance(job, dict) \
-                    else getattr(job, "spec", "")
-                if str(stored or "") == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    jid = job.get("id", "") if isinstance(job, dict) \
-                        else getattr(job, "id", "")
-                    scheduler.remove(jid)
-                break
-        return scheduler.add(CHALLENGE_JOB, spec, "tool",
-                             {"tool": CHALLENGE_TOOL, "args": {}},
-                             routine=True)
+                return row
+        return result
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None
+
+

@@ -29,6 +29,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...scheduler.ensure import ensure_job
+
 __all__ = ["ensure_marketdesk_jobs", "MARKETDESK_STUDY_JOB",
            "MARKETDESK_SIGNALS_JOB", "MARKETDESK_PATTERN_WATCH_JOB"]
 
@@ -53,12 +55,8 @@ def ensure_marketdesk_jobs(scheduler: Any) -> list[dict[str, Any]]:
     Idempotent by name. Returns one status dict per job.
     """
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
     for name, spec, payload in _JOBS:
-        if name in have:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        job = scheduler.add(name, spec, "tool", payload, routine=True)
-        out.append({"name": name, "scheduled": True,
+        job = ensure_job(scheduler, name, spec, "tool", payload, routine=True)
+        out.append({"name": name, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                     "job_id": job.get("id")})
     return out

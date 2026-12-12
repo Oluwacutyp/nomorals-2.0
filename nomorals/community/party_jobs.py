@@ -24,12 +24,10 @@ the final report.  Never raises.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -310,28 +308,27 @@ def run_party_tick_once(*, context: Any = None, store: Any = None,
 
 def ensure_party_job(scheduler: Any, *,
                      spec: str = PARTY_SPEC) -> Any:
-    """Register the durable party tick job. Idempotent — mirrors
-    ``ensure_group_ritual_job``: an existing job at the requested
-    cadence is returned as-is, a stale one is replaced.
-    Best-effort: never raises."""
+    """Register the durable tick job via canonical ``ensure_job``
+    upsert: idempotent by name, spec compared canonically (declared
+    ``every 5m`` vs stored ``every 300s`` is the same job — the old
+    naive ``==`` remove+re-added it every boot, destroying disable
+    state and history), stale spec reconciled in place.
+    Best-effort: never raises.  Returns the live job row."""
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
+        from ..scheduler.ensure import ensure_job
+
+        result = ensure_job(scheduler, PARTY_JOB, spec, "tool",
+                            {"tool": PARTY_TOOL, "args": {}},
+                            routine=True)
+        for row in (scheduler.list_jobs() or []):
+            name = (row.get("name") if isinstance(row, dict)
+                    else getattr(row, "name", None))
             if name == PARTY_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(PARTY_JOB, spec, "tool",
-                             {"tool": PARTY_TOOL, "args": {}},
-                             routine=True)
+                return row
+        return result
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None
+
+

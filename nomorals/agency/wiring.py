@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..scheduler.ensure import ensure_job
 from .adapters import AgencyAuthority, build_adapters
 from .expansion import ExpansionSystems
 from .initiatives import InitiativeStore
@@ -79,23 +80,7 @@ def ensure_agency_shift_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = job.get("name", "") if isinstance(job, dict) \
-                else getattr(job, "name", "")
-            if name == AGENCY_SHIFT_JOB:
-                job_spec = job.get("spec", "") if isinstance(job, dict) \
-                    else getattr(job, "spec", "")
-                if (_shift_spec_matches(job_spec, spec)
-                        and _job_run_timeout(job) == SHIFT_RUN_TIMEOUT_S):
-                    return job
-                job_id = job.get("id", "") if isinstance(job, dict) \
-                    else getattr(job, "id", "")
-                try:
-                    scheduler.remove(job_id)
-                except Exception:  # noqa: BLE001 - stale job removal
-                    pass
-                break
-        return scheduler.add(AGENCY_SHIFT_JOB, spec, "tool",
+        return ensure_job(scheduler, AGENCY_SHIFT_JOB, spec, "tool",
                              {"tool": AGENCY_SHIFT_TOOL},
                              run_timeout_s=SHIFT_RUN_TIMEOUT_S,
                              # The shift runs systems: its work unit is
@@ -275,8 +260,7 @@ def compose_agency(context: Any, *, db: Any = None) -> dict[str, Any]:
         return Opportunity.from_dict
 
     def _graph_fns():
-        from ..planning.graph_missions import (
-            PlanGraph, execute_graph, plan_authoring)
+        from ..planning.graph_missions import PlanGraph, execute_graph, plan_authoring
         return PlanGraph.from_dict, execute_graph, plan_authoring
 
     graph_factory, graph_execute, graph_compile = _try(_graph_fns) or (

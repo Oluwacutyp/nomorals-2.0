@@ -6,7 +6,6 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
-from types import SimpleNamespace
 
 from nomorals.agents.context import build_context
 from nomorals.cmdline.commands.db import _cmd_db
@@ -81,8 +80,11 @@ class ScheduleCliTests(unittest.TestCase):
              ["schedule", "add", "j1", "every 30m", "message", "hi"], self.ctx)
         rc, out = _run(_cmd_schedule, ["schedule", "list", "--json"], self.ctx)
         self.assertEqual(rc, 0)
-        jobs = json.loads(out)
-        self.assertTrue(any(j["name"] == "j1" for j in jobs))
+        # Surfaces round: list --json is the paginated envelope
+        # (jobs + total/matched/page/pages), not a bare array.
+        payload = json.loads(out)
+        self.assertEqual(payload["total"], payload["matched"])
+        self.assertTrue(any(j["name"] == "j1" for j in payload["jobs"]))
 
     def test_add_bad_spec(self):
         rc, _ = _run(_cmd_schedule,

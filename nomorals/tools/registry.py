@@ -8,9 +8,6 @@ which is the minimum bar for leaving an autonomous system running unattended.
 
 from __future__ import annotations
 
-from .typed_encoding import _decode_typed, _encode_typed
-from .registry_failures import record_failure
-
 import ast
 import contextlib
 import contextvars
@@ -25,20 +22,27 @@ import sys
 import threading
 import time
 import types
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 
 from ..core.errors import (
-    CapabilityDenied, ConstraintViolation, NotFound, ToolError, ToolNotFound,
-    ValidationError, classify,
+    CapabilityDenied,
+    ConstraintViolation,
+    ToolError,
+    ToolNotFound,
+    ValidationError,
+    classify,
 )
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
+from .registry_failures import record_failure
+from .typed_encoding import _decode_typed, _encode_typed
 
 __all__ = ["ToolRegistry", "ToolSpec", "ToolHealth", "OpResult", "current_call_frame",
            "sanitize_tool_description", "annotations_for_kind",
@@ -2820,21 +2824,21 @@ class OpResult:
     retryable: bool = False
 
     @classmethod
-    def success(cls, value: Any = None) -> "OpResult":
+    def success(cls, value: Any = None) -> OpResult:
         return cls(status="success", value=value)
 
     @classmethod
     def partial(cls, value: Any = None, *, error: str = "",
-                retryable: bool = False) -> "OpResult":
+                retryable: bool = False) -> OpResult:
         return cls(status="partial", value=value, error=error,
                    retryable=retryable)
 
     @classmethod
-    def failed(cls, error: str, *, retryable: bool = False) -> "OpResult":
+    def failed(cls, error: str, *, retryable: bool = False) -> OpResult:
         return cls(status="failed", error=error, retryable=retryable)
 
     @classmethod
-    def uncertain(cls, error: str) -> "OpResult":
+    def uncertain(cls, error: str) -> OpResult:
         return cls(status="uncertain", error=error, retryable=False)
 
 
@@ -3013,7 +3017,6 @@ class ToolRegistry:
         registry with extension tools is not falsely red — register the
         extension to clear it.
         """
-        from ..core.policy import Capability as _Cap
         bad: list[dict[str, str]] = []
         for name, spec in sorted(self._tools.items()):
             cap = (spec.capability or "").strip()
@@ -3349,7 +3352,7 @@ class ToolRegistry:
                 f" (+{_more} more)" if _more else "")
         return missing
 
-    def register_builtins(self) -> "ToolRegistry":
+    def register_builtins(self) -> ToolRegistry:
         """Wire up the standard tool set. Imports are deferred per tool."""
         if self._builtin_registered:
             return self
@@ -3466,6 +3469,7 @@ class ToolRegistry:
             "gameplayer",
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
+            "scheduling",  # Devon schedules/inspects her own jobs + reminders
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).
@@ -3485,7 +3489,7 @@ class ToolRegistry:
                     "error": f"{type(exc).__name__}: {exc}",
                 })
                 continue
-        
+
         # Custom tools authored by the tool creator (toolmaker.install drops
         # them into nomorals/tools/custom/). A fresh registry must pick them
         # up without any extra wiring — auto-registration is the contract.
@@ -3558,22 +3562,23 @@ class ToolRegistry:
                 "error": f"{type(exc).__name__}: {exc}",
             })
         try:
-            from ..media import music as _music, playback as _playback
-            from ..media import video as _video
-            from ..media import library as _library
             from ..media import ace_step as _ace_step
-            from ..media import vocals as _vocals
+            from ..media import blender_live as _blender_live
             from ..media import distribute as _distribute
-            from ..media import musicgen_chain as _musicgen_chain
             from ..media import global_rhythm as _global_rhythm
-            from ..media import sonic_bible as _sonic_bible
-            from ..media import music_critique as _music_critique
+            from ..media import library as _library
             from ..media import lora_global as _lora_global
-            from ..media.explore import tool as _explore_tool
+            from ..media import music as _music
+            from ..media import music_critique as _music_critique
+            from ..media import musicgen_chain as _musicgen_chain
+            from ..media import playback as _playback
+            from ..media import sonic_bible as _sonic_bible
+            from ..media import tonal_g2p as _tonal_g2p
             from ..media import trellis as _trellis
             from ..media import unirig as _unirig
-            from ..media import blender_live as _blender_live
-            from ..media import tonal_g2p as _tonal_g2p
+            from ..media import video as _video
+            from ..media import vocals as _vocals
+            from ..media.explore import tool as _explore_tool
 
             for _mod in (_music, _playback, _library, _video,
                          _ace_step, _vocals, _distribute,
@@ -5137,7 +5142,8 @@ class ToolRegistry:
         commands to inspect/fix it.
         """
         from ..core.oversight import args_digest, is_oversight_target
-        from ..core.policy import Capability as _Cap, RoutineGrant
+        from ..core.policy import Capability as _Cap
+        from ..core.policy import RoutineGrant
 
         spec = self._tools.get(name)
         if spec is None:
@@ -5227,7 +5233,7 @@ class ToolRegistry:
                 f"/registry explain {name}",
                 f"/registry simulate {name} routine",
                 f"nm tools --explain {name}",
-                f"nm tools --dashboard",
+                "nm tools --dashboard",
             ],
         }
 

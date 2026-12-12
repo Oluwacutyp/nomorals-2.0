@@ -4,16 +4,22 @@ Manages the same in-process cron-style jobs (the ``schedule_jobs`` table
 the chat command writes to): at / every / daily, with
 ``message | tool | command`` actions.
 
-    nm schedule list [--json]
+    nm schedule list [page|all] [per n] [state] [filter] [--json]
+    nm schedule status [name-or-id] [--json]
     nm schedule health [--json]
-    nm schedule runs <name-or-id> [--json]
+    nm schedule explain <name-or-id> [--json]
+    nm schedule preview <name-or-id> [n] [--json]
+    nm schedule runs <name-or-id> [n] [--json]
+    nm schedule update <name-or-id> key=value … [--json]
+    nm schedule pause|resume <name-or-id> [recompute|fire_now|missed_policy]
+    nm schedule revive <name-or-id|dead> [now]
     nm schedule add <name> <when> message <text...>
     nm schedule add <name> <when> tool <tool-name> [<json-args>]
     nm schedule add <name> <when> command <shell-command...>
     nm schedule rm <name-or-id>
     nm schedule enable|disable <name-or-id>
     nm schedule routine <name-or-id> <on|off>
-    nm schedule run <name-or-id>
+    nm schedule run <name-or-id> [consume]
     nm schedule cron <minute hour day month weekday> [tz <IANA>] [n <1..10>] [--json]
 
 ``when``: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | '22:00' | '30m'
@@ -29,6 +35,7 @@ after ``<name>`` up to the first ``message|tool|command`` keyword is the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import time
@@ -36,15 +43,38 @@ from typing import Any
 
 
 def _scheduler(context: Any):
-    from ...agents.scheduler import Scheduler
+    """The single access point: SchedulerFacade over the canonical
+    agent engine (context's facade when wired, else built here)."""
+    facade = getattr(context, "scheduler_facade", None)
+    if facade is not None:
+        return facade.agent_scheduler
+    from ...agents.scheduler import Scheduler, parse_schedule_spec
+    from ...scheduler.facade import SchedulerFacade
 
-    return Scheduler(context)
+    agent = Scheduler(context)
+    facade = SchedulerFacade(agent_scheduler=agent,
+                             spec_parser=parse_schedule_spec,
+                             backend="agent")
+    with contextlib.suppress(Exception):  # frozen context stand-ins
+        context.scheduler_facade = facade
+    return facade.agent_scheduler
+
+
+def _facade(context: Any):
+    _scheduler(context)
+    return getattr(context, "scheduler_facade", None)
 
 
 def _usage() -> int:
-    print("usage: nm schedule list [--json]\n"
+    print("usage: nm schedule list [page|all] [per n] [enabled|disabled|failed|overdue|routine|heavy] [filter] [--json]\n"
+          "       nm schedule status [name-or-id] [--json]\n"
           "       nm schedule health [--json]\n"
-          "       nm schedule runs <name-or-id> [--json]\n"
+          "       nm schedule explain <name-or-id> [--json]\n"
+          "       nm schedule preview <name-or-id> [n] [--json]\n"
+          "       nm schedule runs <name-or-id> [n] [--json]\n"
+          "       nm schedule update <name-or-id> key=value … [--json]\n"
+          "       nm schedule pause|resume <name-or-id> [recompute|fire_now|missed_policy]\n"
+          "       nm schedule revive <name-or-id|dead> [now]\n"
           "       nm schedule add <name> <when> message <text...> |\n"
           "                              tool <tool-name> [<json-args>] |\n"
           "                              command <shell-command...>\n"
@@ -56,7 +86,7 @@ def _usage() -> int:
           "       nm schedule rm <name-or-id>\n"
           "       nm schedule enable|disable <name-or-id>\n"
           "       nm schedule routine <name-or-id> <on|off>\n"
-          "       nm schedule run <name-or-id>\n"
+          "       nm schedule run <name-or-id> [consume]\n"
           "       nm schedule cron <minute hour day month weekday> "
           "[tz <IANA>] [n <1..10>] [--json]\n"
           "when: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | "
@@ -73,14 +103,26 @@ def _cmd_schedule(args: Any, context: Any) -> int:
     verb = words[0].lower()
     try:
         if verb in ("list", "status"):
-            return _schedule_list(args, context)
+            if verb == "status" and len(words) > 1:
+                return _schedule_explain(args, context, words[1:])
+            return _schedule_list(args, context, words[1:])
+        if verb in ("explain", "why"):
+            return _schedule_explain(args, context, words[1:])
+        if verb in ("preview", "next"):
+            return _schedule_preview(args, context, words[1:])
+        if verb in ("update", "edit"):
+            return _schedule_update(args, context, words[1:])
+        if verb in ("pause", "resume"):
+            return _schedule_pause_resume(context, words[1:], verb)
+        if verb == "revive":
+            return _schedule_revive(context, words[1:])
         if verb == "health":
             return _schedule_health(args, context)
         if verb == "runs":
             return _schedule_runs(args, context, words[1:])
         if verb == "add":
             return _schedule_add(context, words[1:])
-        if verb in ("rm", "remove"):
+        if verb in ("rm", "remove", "cancel"):
             return _schedule_remove(context, words[1:])
         if verb in ("enable", "disable"):
             return _schedule_enable(context, words[1:], enabled=(verb == "enable"))
@@ -142,35 +184,137 @@ def _as_json(args: Any) -> bool:
     return bool(getattr(args, "json", False))
 
 
-def _schedule_list(args: Any, context: Any) -> int:
-    sched = _scheduler(context)
-    jobs = sched.list_jobs()
+def _schedule_list(args: Any, context: Any, words: list[str] | None = None) -> int:
+    from ...agents.scheduler_surfaces import parse_list_args, render_list
+
+    try:
+        opts = parse_list_args(words or [])
+    except ValueError as exc:
+        print(f"schedule list: {exc}", file=sys.stderr)
+        return 2
+    result = _scheduler(context).list_page(**opts)
     if _as_json(args):
-        print(json.dumps(jobs, indent=2, default=str))
+        print(json.dumps(result, indent=2, default=str))
         return 0
-    if not jobs:
+    if not result["total"]:
         print("no scheduled jobs — nm schedule add <name> <when> message <text>")
         return 0
-    print("scheduled jobs:")
-    for job in jobs[:15]:
-        state = "on " if job["enabled"] else "off"
-        nxt = job.get("next_run_iso") or ("past" if job["kind"] == "at" else "—")
-        marker = " [routine]" if job.get("routine") else ""
-        print(f"  [{state}] {job['name']} — {job['kind']} {job['spec']} "
-              f"(next: {nxt}){marker}")
-        if job.get("last_result"):
-            from ...agents.job_reports import summarize_last_result
+    print(render_list(result, prefix="nm schedule"))
+    return 0
 
-            print(f"        last: "
-                  f"{summarize_last_result(job, with_mark=False)}")
+
+def _schedule_explain(args: Any, context: Any, rest: list[str]) -> int:
+    if not rest:
+        print("usage: nm schedule explain <name-or-id>", file=sys.stderr)
+        return 2
+    from ...agents.scheduler_surfaces import render_explain
+    from ...core.errors import AmbiguousRef
+
+    try:
+        data = _scheduler(context).explain(" ".join(rest))
+    except (LookupError, AmbiguousRef) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if _as_json(args):
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(render_explain(data, prefix="nm schedule"))
+    return 0
+
+
+def _schedule_preview(args: Any, context: Any, rest: list[str]) -> int:
+    n = 5
+    if rest and rest[-1].isdigit() and len(rest) > 1:
+        n, rest = int(rest[-1]), rest[:-1]
+    if not rest:
+        print("usage: nm schedule preview <name-or-id> [n]", file=sys.stderr)
+        return 2
+    from ...agents.scheduler_surfaces import render_preview
+    from ...core.errors import AmbiguousRef
+
+    try:
+        data = _scheduler(context).preview(" ".join(rest), n)
+    except (LookupError, AmbiguousRef, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if _as_json(args):
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(render_preview(data, prefix="nm schedule"))
+    return 0
+
+
+def _schedule_update(args: Any, context: Any, rest: list[str]) -> int:
+    from ...agents.scheduler_surfaces import parse_update_args
+    from ...core.errors import AmbiguousRef
+
+    try:
+        ref, fields = parse_update_args(rest)
+        job = _scheduler(context).update_job(ref, **fields)
+    except (LookupError, AmbiguousRef, ValueError) as exc:
+        print(f"schedule update: {exc}", file=sys.stderr)
+        return 1
+    if _as_json(args):
+        print(json.dumps(job, indent=2, default=str))
+        return 0
+    print(f"{job['name']} updated ({', '.join(sorted(fields))}) — "
+          f"{job['kind']} {job['spec']} (next {job.get('next_run_iso') or '—'}).")
+    print(f"  `nm schedule explain {job['name']}`")
+    return 0
+
+
+def _schedule_pause_resume(context: Any, rest: list[str], verb: str) -> int:
+    enable_missed = None
+    if rest and rest[-1].lower() in {"recompute", "fire_now", "missed_policy"} \
+            and len(rest) > 1:
+        enable_missed, rest = rest[-1].lower(), rest[:-1]
+    if not rest:
+        print(f"usage: nm schedule {verb} <name-or-id>", file=sys.stderr)
+        return 2
+    from ...core.errors import AmbiguousRef
+
+    sched = _scheduler(context)
+    try:
+        job = (sched.pause(" ".join(rest)) if verb == "pause"
+               else sched.resume(" ".join(rest), enable_missed=enable_missed))
+    except (LookupError, AmbiguousRef, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"{job['name']} {'paused' if verb == 'pause' else 'resumed'} "
+          f"(next {job.get('next_run_iso') or '—'}).")
+    return 0
+
+
+def _schedule_revive(context: Any, rest: list[str]) -> int:
+    when = "recompute"
+    if rest and rest[-1].lower() in {"now", "recompute"} and len(rest) > 1:
+        when, rest = rest[-1].lower(), rest[:-1]
+    if not rest:
+        print("usage: nm schedule revive <name-or-id|dead> [now]",
+              file=sys.stderr)
+        return 2
+    from ...core.errors import AmbiguousRef
+
+    sched = _scheduler(context)
+    ref = " ".join(rest)
+    if ref.lower() in {"dead", "dead-lettered", "dead_letters"}:
+        print(f"revived {sched.revive_dead_letters()} dead-lettered "
+              "notification(s) — redelivery sweep will retry them.")
+        return 0
+    try:
+        job = sched.revive(ref, when=when)
+    except (LookupError, AmbiguousRef, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(f"{job['name']} revived — enabled, claim/retry cleared "
+          f"(next {job.get('next_run_iso') or '—'}).")
     return 0
 
 
 def _schedule_health(args: Any, context: Any) -> int:
     """``nm schedule health`` — scheduler + delivery health snapshot."""
-    sched = _scheduler(context)
     try:
-        h = sched.health()
+        h = _scheduler(context).health()
     except Exception as exc:  # noqa: BLE001 - health must never raise
         print(f"scheduler health check failed: {exc}", file=sys.stderr)
         return 1
@@ -182,7 +326,16 @@ def _schedule_health(args: Any, context: Any) -> int:
         "running" if h.get("running") else "not-started")
     print(f"  tick loop: {loop_state} (every {h.get('tick_seconds', '?')}s)")
     age = h.get("last_tick_age_s")
-    print("  last tick:", f"{age}s ago" if age is not None else "never")
+    print("  last tick (this process):",
+          f"{age}s ago" if age is not None else "never")
+    hb = h.get("daemon_heartbeat") or {}
+    if hb.get("last_tick_at"):
+        print(f"  daemon heartbeat: {hb.get('age_s')}s ago "
+              f"(pid {hb.get('pid')}, "
+              f"{'alive' if hb.get('alive') else 'STALE — no live runtime'})")
+    else:
+        print("  daemon heartbeat: none recorded — no runtime has "
+              "ticked against this DB yet")
     jobs = h.get("jobs") or {}
     print(f"  jobs: {jobs.get('total', 0)} total, {jobs.get('enabled', 0)} "
           f"enabled, {jobs.get('due_now', 0)} due now")
@@ -209,6 +362,17 @@ def _schedule_health(args: Any, context: Any) -> int:
         print(f"  ⚠️ {reason}")
     for note in h.get("notes") or []:
         print(f"  ℹ️ {note}")
+    for label, key in (("❌ failing", "failing"), ("⏰ overdue", "overdue"),
+                       ("💀 dead", "dead_jobs")):
+        for job in h.get(key) or []:
+            print(f"  {label}: {job['name']}")
+    for name in h.get("stuck_claims") or []:
+        print(f"  🔒 stuck claim: {name}")
+    from ...agents.scheduler_surfaces import health_fix_commands
+
+    print("copyable fix commands:")
+    for cmd in health_fix_commands(h, prefix="nm schedule"):
+        print(f"  `{cmd}`")
     return 0
 
 
@@ -221,8 +385,9 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
               "  e.g. nm schedule add goodnight 22:00 message goodnight",
               file=sys.stderr)
         return 2
-    name = parts[0]
-    rest = parts[1:]
+    from ...agents.scheduler_surfaces import parse_add_name
+
+    name, rest = parse_add_name(parts)
     payload_kind = ""
     split_at = -1
     for i, tok in enumerate(rest):
@@ -354,9 +519,8 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
                   file=sys.stderr)
             return 2
         payload = {"command": " ".join(payload_parts)}
-    sched = _scheduler(context)
     try:
-        job = sched.add(name, spec, payload_kind, payload,
+        job = _facade(context).add_agent_job(name, spec, payload_kind, payload,
                         timezone=timezone, depends_on=depends_on,
                         depends_policy=depends_policy,
                         max_retries=max_retries, retry_delay=retry_delay,
@@ -372,6 +536,9 @@ def _schedule_add(context: Any, parts: list[str]) -> int:
     marker = " [routine]" if routine else ""
     print(f"scheduled {job['name']} — {job['kind']} ({spec}) — "
           f"next {when}{marker}")
+    note = _scheduler(context).disabled_note()
+    if note:
+        print(note)
     return 0
 
 
@@ -382,10 +549,13 @@ def _schedule_runs(args: Any, context: Any, rest: list[str]) -> int:
         return 2
     from ...core.errors import AmbiguousRef
 
+    limit = 15
+    if rest and rest[-1].isdigit() and len(rest) > 1:
+        limit, rest = int(rest[-1]), rest[:-1]
     ref = " ".join(rest)
     sched = _scheduler(context)
     try:
-        runs = sched.recent_runs(ref, limit=15)
+        runs = sched.recent_runs(ref, limit=limit)
     except AmbiguousRef as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -472,14 +642,29 @@ def _schedule_routine(context: Any, rest: list[str]) -> int:
 
 def _schedule_run(context: Any, rest: list[str]) -> int:
     if not rest:
-        print("usage: nm schedule run <name-or-id>", file=sys.stderr)
+        print("usage: nm schedule run <name-or-id> [consume]", file=sys.stderr)
         return 2
     from ...core.errors import AmbiguousRef
 
     ref = " ".join(rest)
-    sched = _scheduler(context)
+    consume = bool(rest) and rest[-1].lower() == "consume"
+    if consume and len(rest) > 1:
+        # Only treat trailing "consume" as the option when the
+        # remaining ref resolves; a job literally named "... consume"
+        # still wins.
+        sched_probe = _scheduler(context)
+        try:
+            sched_probe._find(" ".join(rest[:-1]))
+            ref = " ".join(rest[:-1])
+        except Exception:  # noqa: BLE001
+            consume = False
+    elif consume:
+        print("usage: nm schedule run <name-or-id> [consume] [consume]",
+              file=sys.stderr)
+        return 2
+    facade = _facade(context)
     try:
-        outcome = sched.run_now(ref)
+        outcome = facade.run_agent_job(ref, consume=consume)
     except (LookupError, AmbiguousRef) as exc:
         print(str(exc), file=sys.stderr)
         return 1

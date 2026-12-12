@@ -30,7 +30,6 @@ audit log and never posts anywhere.
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import hashlib
 import json
@@ -40,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...scheduler.ensure import ensure_job
 from .failures import record_failure
 
 #: The backup file format. A file whose manifest carries another
@@ -790,20 +790,7 @@ def ensure_group_backup_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == BACKUP_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(BACKUP_JOB, spec, "tool",
+        return ensure_job(scheduler, BACKUP_JOB, spec, "tool",
                              {"tool": BACKUP_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

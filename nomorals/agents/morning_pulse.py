@@ -35,7 +35,9 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
 from ..llm.brain import brain_for
+from ..scheduler.ensure import ensure_job, remove_job_by_name
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -149,6 +151,7 @@ def _pulse_due_today(context: Any) -> float:
     timezone math is unavailable).  Never raises."""
     try:
         from datetime import datetime
+
         from ..core.tz import safe_zoneinfo
         tz = safe_zoneinfo(pulse_timezone(context))
         hh, mm = (pulse_time(context).split(":") + ["0"])[:2]
@@ -234,31 +237,12 @@ def ensure_pulse_job(context: Any) -> dict[str, Any]:
     sched = Scheduler(context)
     want = pulse_time(context)
     tz = pulse_timezone(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == PULSE_JOB_NAME]
-    except Exception as exc:  # noqa: BLE001 — scheduler table may not exist yet
-        record_failure("morning_pulse.ensure_pulse_job.list_jobs", exc)
-        have = []
-    if have:
-        job0 = have[0]
-        same_policies = all(
-            job0.get(k) == v for k, v in PULSE_POLICIES.items())
-        if _pulse_spec_matches(job0.get("spec") or "", want) and same_policies:
-            return {"name": PULSE_JOB_NAME, "already_scheduled": True,
-                    "job_id": job0.get("id")}
-    for j in have:  # stale time or policies → replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("morning_pulse.ensure_pulse_job.remove", exc)
-            pass
-    job = sched.add(PULSE_JOB_NAME, f"daily {want}", "tool",
+    job = ensure_job(sched, PULSE_JOB_NAME, f"daily {want}", "tool",
                     {"tool": "pulse", "args": {"action": "run"}},
                     timezone=tz, **PULSE_POLICIES)
     _log.info("scheduled morning-pulse job: %s (daily %s %s)",
               PULSE_JOB_NAME, want, tz)
-    return {"name": PULSE_JOB_NAME, "scheduled": True,
+    return {"name": PULSE_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 
@@ -391,9 +375,10 @@ def _compose_briefing_doc(context: Any) -> tuple[str, Any]:
     see :func:`mark_briefing_digest_folded`) against exactly the
     sections that were composed, budgets applied.
     """
-    from .morning_briefing import BriefingComposer
     from datetime import datetime
+
     from ..core.tz import safe_zoneinfo
+    from .morning_briefing import BriefingComposer
 
     composer = BriefingComposer()
     tz = safe_zoneinfo(pulse_timezone(context))
@@ -791,10 +776,10 @@ def _deliver_audio(context: Any, audio_path: str) -> bool:
     if not audio_path or not os.path.isfile(audio_path):
         return False
     try:
+        from ..partner.chat_modes import proactive_allowed
         from ..social.chat.base import ChatRef, MediaRef
         from ..social.chat.gateway import resolve_owner_targets
         from ..social.chat.voice_transport import send_voice_note
-        from ..partner.chat_modes import proactive_allowed
         from .notifier import resolve_gateway
         gateway = resolve_gateway(context)
         if gateway is None:
@@ -1586,6 +1571,7 @@ def _today_remainder(context: Any) -> str:
     """Scheduler jobs still due today.  Never raises."""
     try:
         from datetime import datetime
+
         from ..core.tz import safe_zoneinfo
         from .scheduler import Scheduler
         sched = Scheduler(context)
@@ -2051,6 +2037,7 @@ def run_slot(context: Any, slot: str = "morning") -> dict[str, Any]:
 def _slot_due_today(context: Any, slot: str) -> float:
     try:
         from datetime import datetime
+
         from ..core.tz import safe_zoneinfo
         prefs = _slot_prefs(context, slot)
         tz = safe_zoneinfo(str(prefs.get("timezone") or PULSE_TIMEZONE))
@@ -2074,9 +2061,7 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
         # enabled=False → make sure no stale job lingers
         try:
             sched = Scheduler(context)
-            for j in sched.list_jobs():
-                if j.get("name") == spec["job_name"]:
-                    sched.remove(j["id"])
+            remove_job_by_name(sched, spec["job_name"])
         except Exception as exc:  # noqa: BLE001
             record_failure("morning_pulse.ensure_slot_job.disable_remove", exc)
             pass
@@ -2087,31 +2072,13 @@ def ensure_slot_job(context: Any, slot: str = "morning") -> dict[str, Any]:
     sched = Scheduler(context)
     want = slot_time(context, slot)
     tz = str(_slot_prefs(context, slot).get("timezone") or PULSE_TIMEZONE)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == spec["job_name"]]
-    except Exception as exc:  # noqa: BLE001
-        record_failure("morning_pulse.ensure_slot_job.list_jobs", exc)
-        have = []
-    if have:
-        job0 = have[0]
-        same = all(job0.get(k) == v for k, v in PULSE_POLICIES.items())
-        if _pulse_spec_matches(job0.get("spec") or "", want) and same:
-            return {"name": spec["job_name"], "already_scheduled": True,
-                    "job_id": job0.get("id")}
-    for j in have:
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("morning_pulse.ensure_slot_job.remove", exc)
-            pass
-    job = sched.add(spec["job_name"], f"daily {want}", "tool",
+    job = ensure_job(sched, spec["job_name"], f"daily {want}", "tool",
                     {"tool": "pulse",
                      "args": {"action": "run", "slot": slot}},
                     timezone=tz, **PULSE_POLICIES)
     _log.info("scheduled %s job: %s (daily %s %s)",
               slot, spec["job_name"], want, tz)
-    return {"name": spec["job_name"], "scheduled": True,
+    return {"name": spec["job_name"], "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

@@ -26,10 +26,11 @@ module decides what the owner sees.
 
 from __future__ import annotations
 
-import contextlib
 import re
 import time
 from typing import Any
+
+from ...scheduler.ensure import ensure_job
 
 __all__ = [
     "GroupPolicy",
@@ -96,10 +97,8 @@ def classify_message(text: str, *, me: str = "") -> dict[str, bool]:
     mentioned = False
     if me:
         name = me.strip().lstrip("@").lower()
-        if name:
-            if f"@{name}" in t.lower():
-                mentioned = True
-            elif re.search(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", t.lower()):
+        if name:  # noqa: SIM102 - name derivation between the checks
+            if f"@{name}" in t.lower() or re.search(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", t.lower()):
                 mentioned = True
     decision = any(rx.search(t) for rx in _DECISION_RES)
     resolved = any(rx.search(t) for rx in _RESOLVED_RES)
@@ -401,20 +400,7 @@ def ensure_group_digest_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == DIGEST_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(DIGEST_JOB, spec, "tool",
+        return ensure_job(scheduler, DIGEST_JOB, spec, "tool",
                              {"tool": DIGEST_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

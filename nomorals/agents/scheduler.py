@@ -118,14 +118,27 @@ from ..core.progress import (
 )
 from ..core.progress import (
     describe_for as _describe_progress_for,
+)
+from ..core.progress import (
     register_worker as _register_progress_worker,
+)
+from ..core.progress import (
     snapshot_for as _snapshot_progress_for,
+)
+from ..core.progress import (
     unregister_worker as _unregister_progress_worker,
 )
+from ..scheduler.ensure import USER_PRESERVED_FIELDS, canonical_spec, specs_equivalent
 from ..scheduler.recurrence import (
     CronSpec,
+)
+from ..scheduler.recurrence import (
     cron_matches as _rec_cron_matches,
+)
+from ..scheduler.recurrence import (
     next_cron as _rec_next_cron,
+)
+from ..scheduler.recurrence import (
     parse_rrule as _rec_parse_rrule,
 )
 from .autonomy_ledger import record_ledger
@@ -136,6 +149,9 @@ _log = get_logger(__name__)
 
 __all__ = [
     "Scheduler",
+    "canonical_spec",
+    "specs_equivalent",
+    "ensure_persona_jobs",
     "parse_schedule_spec",
     "parse_relative",
     "HEAVY_WEIGHT_THRESHOLD",
@@ -143,6 +159,11 @@ __all__ = [
     "OVERLAP_POLICIES",
     "BACKOFF_STRATEGIES",
     "DEPENDS_POLICIES",
+    "ALERT_POLICIES",
+    "REREGISTER_POLICIES",
+    "ENABLE_MISSED_POLICIES",
+    "BLACKOUT_ONESHOT_POLICIES",
+    "DST_GAP_POLICIES",
 ]
 
 # ── execution policies (per-job data) ────────────────────────────────────────
@@ -177,7 +198,41 @@ DEFAULT_TOOL_GRANT_MODE = "minimal"
 
 #: A firing claim goes stale after this long without a heartbeat
 #: (H-25): a dead driver's claim can then be stolen by the next tick.
+#: Default only — ``Scheduler(claim_stale_after_s=...)`` /
+#: ``NM_SCHEDULER_CLAIM_STALE_S`` override it.
 FIRING_CLAIM_STALE_AFTER_S = 300.0
+
+#: Failure-alert policies (per job, ``alert_on``): ``exhaustion``
+#: (default — page once when retries are exhausted, or on the failure
+#: itself when no retry will run), ``first`` (page on the first
+#: failure of a streak), ``every`` (page every failure), ``never``.
+ALERT_POLICIES = frozenset({"exhaustion", "first", "every", "never"})
+#: What re-registering an identical job does to its policies.
+REREGISTER_POLICIES = frozenset({"update", "keep", "error"})
+#: What enabling a job whose next_run is stale does.
+ENABLE_MISSED_POLICIES = frozenset({"recompute", "fire_now", "missed_policy"})
+#: What a one-shot landing on a blackout day does.
+BLACKOUT_ONESHOT_POLICIES = frozenset({"defer", "disable"})
+#: Daily wall time inside a DST spring-forward gap.
+DST_GAP_POLICIES = frozenset({"skip", "shift_forward"})
+
+
+def _env_float(name: str, default: float) -> float:
+    """Float config from the environment, ``default`` when unset/bad."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError:
+        _log.warning("scheduler: bad %s=%r — using %s", name, raw, default)
+        return float(default)
+
+
+def _canonical_json(value: Any) -> str:
+    """Canonical JSON (sorted keys) for dedupe identity + storage."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      default=str)
 
 
 #: Words the schedule surfaces (chat ``/schedule``, ``nm schedule``)
@@ -274,16 +329,20 @@ def _backoff_delay(
     max_s: float = 3600.0,
     jitter: float = 0.25,
     rng: random.Random | None = None,
+    min_delay_s: float = 1.0,
 ) -> float:
     """Native retry-delay computation for one attempt (1-based).
 
     ``constant`` → base every time; ``linear`` → base × attempt;
     ``exponential`` → base × 2^(attempt-1).  The result is capped at
     ``max_s`` and perturbed by ±``jitter`` fractionally so a fleet of
-    failed jobs does not retry in lockstep.  Never raises; floors at 1s.
+    failed jobs does not retry in lockstep.  Never raises; floors at
+    ``min_delay_s`` (default 1s, 0 = no floor).
+    ``max_s <= 0`` means no cap (unlimited).
     """
     strategy = (strategy or "exponential").strip().lower()
-    base = max(1.0, float(base_delay or 1.0))
+    floor = max(0.0, float(min_delay_s or 0.0))
+    base = max(floor, float(base_delay or floor or 0.0))
     attempt = max(1, int(attempt or 1))
     if strategy == "constant":
         delay = base
@@ -294,13 +353,14 @@ def _backoff_delay(
             _log.warning("unknown backoff strategy %r — using exponential",
                          strategy)
         delay = base * (2.0 ** (attempt - 1))
-    delay = min(delay, max(1.0, float(max_s or 1.0)))
+    if max_s and float(max_s) > 0:
+        delay = min(delay, float(max_s))
     jitter = min(0.9, max(0.0, float(jitter or 0.0)))
     if jitter > 0:
         r = rng if rng is not None else random
         factor = 1.0 + (r.random() * 2.0 - 1.0) * jitter
         delay = delay * max(0.1, factor)
-    return max(1.0, delay)
+    return max(floor, delay)
 
 
 class ProgressReporter:
@@ -469,7 +529,7 @@ _CRON_RE = re.compile(
 _TZ_RE = re.compile(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*$")
 
 
-def parse_schedule_spec(spec: str) -> tuple[str, Any]:
+def parse_schedule_spec(spec: str, *, min_interval_s: float | None = None) -> tuple[str, Any]:
     """Parse a schedule spec → (kind, detail).
 
     kind: ``at`` (detail = unix ts) | ``every`` (detail = seconds) |
@@ -493,11 +553,14 @@ def parse_schedule_spec(spec: str) -> tuple[str, Any]:
         ts = _parse_timestamp(s[3:].strip())
         return "at", ts
     if lowered.startswith("every "):
-        return "every", _parse_interval(s[6:].strip())
+        return "every", _parse_interval(s[6:].strip(), min_interval_s)
     if lowered.startswith("daily "):
         return "daily", _parse_daily_spec(s[6:].strip())
     if lowered.startswith("cron "):
         return "cron", _parse_cron(s[5:].strip())
+    if lowered in ("@daily", "@hourly", "@weekly", "@monthly",
+                   "@yearly", "@annually", "@midnight"):
+        return "cron", _parse_cron(s)
     if lowered.startswith("rrule "):
         return "rrule", _parse_rrule_spec(s[6:].strip())
     # bare forms: "22:00" → daily, "30m" → every, ISO timestamp → at,
@@ -509,7 +572,7 @@ def parse_schedule_spec(spec: str) -> tuple[str, Any]:
     if len(parts) == 2 and _TIME_RE.match(parts[0]) and _TZ_RE.match(parts[1]):
         return "daily", _parse_daily_spec(s)
     if _INTERVAL_RE.match(s):
-        return "every", _parse_interval(s)
+        return "every", _parse_interval(s, min_interval_s)
     if _CRON_RE.match(s):
         try:
             return "cron", _parse_cron(s)
@@ -553,7 +616,36 @@ def parse_relative(text: str) -> float:
 
 
 def _parse_timestamp(text: str) -> float:
+    """Parse an ``at`` timestamp.
+
+    Accepts naive local forms, ISO forms carrying a UTC offset
+    (``2026-09-12T09:00+02:00`` / ``...Z``), and a trailing IANA zone
+    name (``2026-09-12 09:00 America/New_York``) — the wall time is
+    then read in that zone.  An unknown zone raises by name.
+    """
     text = text.strip()
+    parts = text.rsplit(None, 1)
+    if len(parts) == 2 and _TZ_RE.match(parts[1]) and "/" in parts[1]:
+        try:
+            tz = ZoneInfo(parts[1])
+        except ZoneInfoNotFoundError:
+            raise ValueError(f"unknown timezone {parts[1]!r}; expected an "
+                             "IANA name like 'Africa/Lagos'") from None
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+                    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(parts[0], fmt).replace(
+                    tzinfo=tz).timestamp()
+            except ValueError:
+                continue
+        raise ValueError(f"could not parse a time from {text!r}")
+    iso = text[:-1] + "+00:00" if text.upper().endswith("Z") else text
+    try:
+        parsed_iso = datetime.fromisoformat(iso)
+    except ValueError:
+        parsed_iso = None
+    if parsed_iso is not None and parsed_iso.tzinfo is not None:
+        return parsed_iso.timestamp()
     for fmt in (
         "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%d %H:%M", "%Y-%m-%d", "%m/%d/%Y %H:%M", "%m/%d/%Y",
@@ -568,7 +660,7 @@ def _parse_timestamp(text: str) -> float:
     raise ValueError(f"could not parse a time from {text!r}")
 
 
-def _parse_interval(text: str) -> float:
+def _parse_interval(text: str, min_interval_s: float | None = None) -> float:
     match = _INTERVAL_RE.match(text)
     if not match:
         raise ValueError(f"could not parse an interval from {text!r}")
@@ -577,8 +669,14 @@ def _parse_interval(text: str) -> float:
     if unit not in _UNIT_SECONDS:
         raise ValueError(f"unknown interval unit {unit!r}")
     seconds = value * _UNIT_SECONDS[unit]
-    if seconds < 10:
-        raise ValueError("intervals must be at least 10 seconds")
+    floor = (_env_float("NM_SCHEDULER_MIN_INTERVAL_S", 10.0)
+             if min_interval_s is None else float(min_interval_s))
+    if seconds <= 0:
+        raise ValueError("interval must be positive")
+    if floor > 0 and seconds < floor:
+        raise ValueError(
+            f"intervals must be at least {floor:g} seconds "
+            "(NM_SCHEDULER_MIN_INTERVAL_S / min_interval_s=0 lifts this)")
     return seconds
 
 
@@ -611,7 +709,7 @@ def _parse_daily_spec(text: str) -> str:
     try:
         ZoneInfo(tz)
     except ZoneInfoNotFoundError:
-        raise ValueError(f"unknown timezone {tz!r}; expected an IANA name like 'Africa/Lagos'")
+        raise ValueError(f"unknown timezone {tz!r}; expected an IANA name like 'Africa/Lagos'") from None
     return f"{hhmm} {tz}"
 
 
@@ -623,40 +721,89 @@ def _split_daily_detail(detail: str) -> tuple[str, str]:
     return hhmm, tz
 
 
-def _next_daily(hhmm: str, now: datetime, timezone: str = "") -> float:
-    """Next wall-clock ``HH:MM`` at/after ``now``.
+def _wall_instants(day, hour: int, minute: int, tz) -> list[datetime]:
+    """Real instants whose wall time in ``tz`` is day@hour:minute.
+
+    Empty inside a spring-forward gap, two inside a fall-back
+    overlap (fold 0 then fold 1) — same semantics as the cron engine.
+    """
+    naive = datetime(day.year, day.month, day.day, hour, minute)
+    if tz is None:
+        return [naive]
+    out: list[datetime] = []
+    seen: set[float] = set()
+    for fold in (0, 1):
+        cand = naive.replace(tzinfo=tz, fold=fold)
+        ts = cand.timestamp()
+        if ts in seen:
+            continue
+        back = datetime.fromtimestamp(ts, tz)
+        if (back.year, back.month, back.day, back.hour, back.minute) != \
+                (day.year, day.month, day.day, hour, minute):
+            continue
+        seen.add(ts)
+        out.append(cand)
+    return out
+
+
+def _next_daily(hhmm: str, now: datetime, timezone: str = "",
+                dst_gap: str = "skip") -> float:
+    """Next wall-clock ``HH:MM`` strictly after ``now``.
 
     ``hhmm`` may itself carry a trailing IANA timezone
     (``"22:00 America/New_York"``); the explicit ``timezone`` argument
     wins when both are given.  An empty timezone means server-local.
+    An unknown zone raises by name (never a silent local fall-back).
+
+    DST, consistent with cron: a wall time inside the spring-forward
+    gap is skipped to the next day (``dst_gap="skip"``, default) or
+    shifted forward past the gap (``"shift_forward"`` — 02:30 on a
+    02:00→03:00 day fires 03:30); a wall time inside the fall-back
+    overlap fires at its first occurrence, and a pivot already
+    between the two occurrences does not re-fire inside the repeated
+    hour (the next firing is tomorrow's).
     """
-    # detail may embed the tz: "22:00 America/New_York"
     embedded_hhmm, embedded_tz = _split_daily_detail(hhmm)
     tz_name = (timezone or "").strip() or embedded_tz
-    if tz_name:
-        try:
-            tz = ZoneInfo(tz_name)
-        except ZoneInfoNotFoundError:
-            _log.warning("scheduler: unknown timezone %r, using local", tz_name)
-            tz = None
-        if tz is not None:
-            # do the wall-clock math in the target zone
-            now_tz = now.astimezone(tz)
-            hour, minute = (int(x) for x in embedded_hhmm.split(":"))
-            candidate = now_tz.replace(hour=hour, minute=minute,
-                                       second=0, microsecond=0)
-            if candidate <= now_tz:
-                candidate += timedelta(days=1)
-            return candidate.timestamp()
     hour, minute = (int(x) for x in embedded_hhmm.split(":"))
-    candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate <= now:
-        candidate += timedelta(days=1)
-    return candidate.timestamp()
-
+    if not tz_name:
+        candidate = now.replace(hour=hour, minute=minute, second=0,
+                                microsecond=0)
+        if candidate <= now:
+            candidate += timedelta(days=1)
+        return candidate.timestamp()
+    try:
+        tz = ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        raise ValueError(f"unknown timezone {tz_name!r}; expected an "
+                         "IANA name like 'Africa/Lagos'") from None
+    now_tz = now.astimezone(tz) if now.tzinfo is not None else \
+        now.replace(tzinfo=tz)
+    now_ts = now_tz.timestamp()
+    day = now_tz.date()
+    for offset in range(370):
+        d = day + timedelta(days=offset)
+        instants = _wall_instants(d, hour, minute, tz)
+        if not instants:
+            # Spring-forward gap: this wall time never occurs today.
+            if dst_gap == "shift_forward":
+                # The instant the wall clock would have shown it:
+                # fold=0 arithmetic lands past the gap (02:30 EST
+                # arithmetic = 03:30 EDT).
+                shifted = datetime(d.year, d.month, d.day, hour,
+                                   minute, tzinfo=tz, fold=0)
+                if shifted.timestamp() > now_ts:
+                    return shifted.timestamp()
+            continue
+        # Overlap: first occurrence only — if the pivot is already
+        # past it (inside the repeated hour), today is done.
+        if instants[0].timestamp() > now_ts:
+            return instants[0].timestamp()
+    raise ValueError(f"daily {hhmm!r} yields no occurrence in a year")
 
 def _rrule_next(spec: str, dtstart_ts: float, after_ts: float,
-                timezone: str = "") -> float | None:
+                timezone: str = "", month_end: str = "clamp",
+                ) -> float | None:
     """Next RRULE occurrence strictly after ``after_ts`` (unix ts).
 
     The series is anchored at ``dtstart_ts`` (the job's creation time);
@@ -668,11 +815,11 @@ def _rrule_next(spec: str, dtstart_ts: float, after_ts: float,
         try:
             tz = ZoneInfo(timezone.strip())
         except ZoneInfoNotFoundError:
-            _log.warning("scheduler: unknown timezone %r, using local",
-                         timezone)
+            raise ValueError(f"unknown timezone {timezone!r}; expected "
+                             "an IANA name like 'Africa/Lagos'") from None
     dtstart = datetime.fromtimestamp(dtstart_ts, tz=tz)
     after = datetime.fromtimestamp(after_ts, tz=tz)
-    rule = _rec_parse_rrule(spec, dtstart)
+    rule = _rec_parse_rrule(spec, dtstart, month_end=month_end)
     nxt = rule.after(after)
     return nxt.timestamp() if nxt is not None else None
 
@@ -696,7 +843,7 @@ def _parse_blackout_dates(raw: Any) -> list[str]:
                 parsed = json.loads(text)
                 items = parsed if isinstance(parsed, list) else [parsed]
             except (ValueError, TypeError):
-                raise ValueError(f"bad blackout_dates JSON: {raw!r}")
+                raise ValueError(f"bad blackout_dates JSON: {raw!r}") from None
         else:
             items = [p.strip() for p in text.split(",")]
     elif isinstance(raw, (list, tuple)):
@@ -713,7 +860,7 @@ def _parse_blackout_dates(raw: Any) -> list[str]:
         try:
             datetime.strptime(day, "%Y-%m-%d")
         except ValueError:
-            raise ValueError(f"not a real date: {day!r}")
+            raise ValueError(f"not a real date: {day!r}") from None
         out.append(day)
     return sorted(set(out))
 
@@ -818,6 +965,14 @@ def _profile_name(context: Any) -> str:
     return "workstation"
 
 
+def _payload_field(row: dict[str, Any], key: str) -> Any:
+    try:
+        payload = json.loads(row.get("payload") or "{}")
+    except (ValueError, TypeError):
+        return None
+    return payload.get(key) if isinstance(payload, dict) else None
+
+
 class Scheduler:
     """Owns the schedule_jobs table and the tick loop.
 
@@ -838,16 +993,56 @@ class Scheduler:
     def __init__(self, context: Any, *, gateway: Any = None,
                  tick_seconds: float = 20.0, max_concurrent: int | None = None,
                  wall_seconds: float = 300.0,
-                 redeliver_interval: float = 120.0,
+                 redeliver_interval: float | None = None,
                  resources: Any = None,
-                 missed_grace_s: float = MISSED_GRACE_SECONDS,
-                 run_history_limit: int = 200,
-                 tool_grant_mode: str = DEFAULT_TOOL_GRANT_MODE,
-                 mission_runner: Any = None) -> None:
+                 missed_grace_s: float | None = None,
+                 run_history_limit: int | None = None,
+                 tool_grant_mode: str | None = None,
+                 enabled: bool | None = None,
+                 mission_runner: Any = None,
+                 claim_stale_after_s: float | None = None,
+                 detached_cap: int | None = None,
+                 result_limit: int | None = None,
+                 min_tick_s: float | None = None,
+                 min_wall_s: float | None = None,
+                 min_interval_s: float | None = None,
+                 retry_delay_floor_s: float | None = None,
+                 max_interval_s: float | None = None) -> None:
+        # Every cap/floor below is configurable (kwarg, else
+        # NM_SCHEDULER_* env, else the historical default).  0 means
+        # unlimited / no floor where that is meaningful — no hard cap
+        # limits user work by default: detached jobs and stored
+        # results/history are bounded only when configured so.
+        self.claim_stale_after_s = max(0.0, float(
+            claim_stale_after_s if claim_stale_after_s is not None
+            else _env_float("NM_SCHEDULER_CLAIM_STALE_S",
+                            FIRING_CLAIM_STALE_AFTER_S)))
+        self.detached_cap = max(0, int(
+            detached_cap if detached_cap is not None
+            else _env_float("NM_SCHEDULER_DETACHED_CAP", 0)))
+        self.result_limit = max(0, int(
+            result_limit if result_limit is not None
+            else _env_float("NM_SCHEDULER_RESULT_LIMIT", 2000)))
+        self.min_tick_s = max(0.0, float(
+            min_tick_s if min_tick_s is not None
+            else _env_float("NM_SCHEDULER_MIN_TICK_S", 5.0)))
+        self.min_wall_s = max(0.0, float(
+            min_wall_s if min_wall_s is not None
+            else _env_float("NM_SCHEDULER_MIN_WALL_S", 10.0)))
+        self.min_interval_s = max(0.0, float(
+            min_interval_s if min_interval_s is not None
+            else _env_float("NM_SCHEDULER_MIN_INTERVAL_S", 10.0)))
+        self.retry_delay_floor_s = max(0.0, float(
+            retry_delay_floor_s if retry_delay_floor_s is not None
+            else _env_float("NM_SCHEDULER_RETRY_DELAY_FLOOR_S", 10.0)))
+        #: set_interval ceiling; 0 (default) = unlimited.
+        self.max_interval_s = max(0.0, float(
+            max_interval_s if max_interval_s is not None
+            else _env_float("NM_SCHEDULER_MAX_INTERVAL_S", 0.0)))
         self.context = context
         self.db = getattr(context, "db", None)
         self.notifier = Notifier(context, gateway=gateway)
-        self.tick_seconds = max(5.0, float(tick_seconds))
+        self.tick_seconds = max(self.min_tick_s, float(tick_seconds))
         # Profile-gated parallelism instead of designing down: the phone
         # (termux) runs one job at a time; bigger machines keep the default.
         # An explicit max_concurrent always wins.
@@ -856,33 +1051,75 @@ class Scheduler:
         self.max_concurrent = max(1, int(max_concurrent))
         #: Default per-execution wall-clock cap (seconds).  Enforced for
         #: real in _execute — a job may override it with run_timeout_s.
-        self.wall_seconds = max(10.0, float(wall_seconds))
+        self.wall_seconds = max(self.min_wall_s, float(wall_seconds))
         #: how often the tick loop sweeps the notification redelivery
         #: queue (throttled: one sweep per interval, not per tick).
-        self.redeliver_interval = max(15.0, float(redeliver_interval))
+        self.redeliver_interval = max(0.0, float(
+            redeliver_interval if redeliver_interval is not None
+            else _env_float("NM_SCHEDULER_REDELIVER_S", 120.0)))
         #: Optional resource advisor (duck-typed: consult() -> dict with
         #: ok/throttled/reasons).  Injected by L7 entry points; heavy jobs
         #: defer (never drop) while it reports pressure.
         self._resources = resources
         #: Grace window: a job this late is merely late, not missed.
-        self.missed_grace_s = max(0.0, float(missed_grace_s))
+        self.missed_grace_s = max(0.0, float(
+            missed_grace_s if missed_grace_s is not None
+            else _env_float("NM_SCHEDULER_MISSED_GRACE_S",
+                            MISSED_GRACE_SECONDS)))
         #: Per-job run-history retention: schedule_runs keeps this many
         #: rows per job (K8s successfulJobsHistoryLimit, but per job).
-        self.run_history_limit = max(1, int(run_history_limit or 200))
-        self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
-                                if str(tool_grant_mode or "minimal").strip().lower()
-                                in SCHEDULER_GRANT_MODES else "minimal")
-        #: Optional MissionRunner for the tick-time watchdog (H-25):
-        #: when set, each tick runs ``health()`` + ``self_heal()`` on
-        #: stuck missions. None = no mission watchdog on this tick.
-        self.mission_runner = mission_runner
-        #: Consecutive tick-query failures + whether the owner was
-        #: alerted about them (H-25: transient vs fatal, re-queue/alert).
-        self._tick_query_failures = 0
-        self._tick_query_alerted = False
-        self.tool_grant_mode = (str(tool_grant_mode or "minimal").strip().lower()
-                                if str(tool_grant_mode or "minimal").strip().lower()
-                                in SCHEDULER_GRANT_MODES else "minimal")
+        #: 0 = unlimited history (never pruned).
+        self.run_history_limit = max(0, int(
+            run_history_limit if run_history_limit is not None
+            else _env_float("NM_SCHEDULER_RUN_HISTORY_LIMIT", 200)))
+        # tool_grant_mode / enabled resolution: ctor kwarg > env
+        # (NM_SCHEDULER_TOOL_GRANT_MODE / NM_SCHEDULER_ENABLED) >
+        # settings.scheduler.* > default (minimal / enabled).  The
+        # grant mode used to be constructor-only, so no config could
+        # ever reach it; the enabled switch likewise only gated the
+        # runtime's start() call, invisibly to health/surfaces.
+        _sched_cfg = getattr(getattr(context, "settings", None),
+                             "scheduler", None)
+        _grant = tool_grant_mode
+        if _grant is None:
+            _grant = (os.environ.get("NM_SCHEDULER_TOOL_GRANT_MODE")
+                      or getattr(_sched_cfg, "tool_grant_mode", None)
+                      or DEFAULT_TOOL_GRANT_MODE)
+        _grant = str(_grant).strip().lower()
+        if _grant not in SCHEDULER_GRANT_MODES:
+            _log.warning("scheduler: bad tool_grant_mode %r — using "
+                         "'minimal'", _grant)
+            _grant = "minimal"
+        self.tool_grant_mode = _grant
+        if enabled is None:
+            _env_enabled = (os.environ.get("NM_SCHEDULER_ENABLED")
+                            or "").strip().lower()
+            if _env_enabled in ("0", "false", "no", "off"):
+                enabled = False
+            elif _env_enabled in ("1", "true", "yes", "on"):
+                enabled = True
+            else:
+                enabled = getattr(_sched_cfg, "enabled", True)
+        self.enabled = bool(enabled)
+        if not self.enabled:
+            _log.warning(
+                "scheduler DISABLED (scheduler.enabled=0 / "
+                "NM_SCHEDULER_ENABLED=0): jobs register and list "
+                "normally but NOTHING will fire until it is "
+                "re-enabled and the runtime restarted")
+        _interval_hours = getattr(_sched_cfg, "interval_hours", None)
+        if _interval_hours is not None:
+            try:
+                if float(_interval_hours) != 6.0:
+                    _log.info(
+                        "scheduler.interval_hours=%s drives the "
+                        "improvement tick cadence (formerly dead; "
+                        "autonomy.interval_hours drives the cognitive "
+                        "loop)", _interval_hours)
+            except (TypeError, ValueError):
+                _log.warning("scheduler.interval_hours=%r is not a "
+                             "number — improvement tick uses 6h",
+                             _interval_hours)
         #: Optional MissionRunner for the tick-time watchdog (H-25):
         #: when set, each tick runs ``health()`` + ``self_heal()`` on
         #: stuck missions. None = no mission watchdog on this tick.
@@ -895,12 +1132,33 @@ class Scheduler:
         self._ensure_routine_column()
         self._ensure_run_status_column()
         self._ensure_claim_column()
+        self._ensure_policy_columns()
+        # Crash evidence: attempts left 'running' by a dead process
+        # are marked interrupted, never silently lost.
+        self._recover_interrupted_attempts()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._running_jobs = 0
         self._lock = threading.Lock()
-        #: job ids with a run in flight right now (overlap policies).
-        self._active: set[str] = set()
+        #: job id -> runs in flight right now (overlap policies;
+        #: a count, so concurrent firings of one job are visible).
+        self._active: dict[str, int] = {}
+        #: detached runs in flight (counted/visible; cap configurable,
+        #: default unlimited).
+        self._detached_active = 0
+        #: loop generation: stop()/start() bump it so a zombie loop
+        #: from a previous start can never double-tick.
+        self._generation = 0
+        self._stopping = False
+        #: (job_id, dependency_id) pairs already alerted as deleted.
+        self._dep_alerted: set[tuple[str, str]] = set()
+        #: jobs whose firing is queued behind an active run
+        #: (overlap_policy=queue): a queued firing must not decay
+        #: into a missed firing while it waits.
+        self._queued_firings: set[str] = set()
+        #: per-execution failure/guard state (thread-local: pool
+        #: workers must never read each other's classification).
+        self._run_local = threading.local()
         #: Abandoned workers, by job id — daemon threads a timed-out
         #: run left behind (2026-11-11 scheduler incident: repeated
         #: timeouts silently piled them up while each kept holding
@@ -926,14 +1184,14 @@ class Scheduler:
         #: + outstanding abandoned count), for the failure alert's
         #: reason line.  Set only by _run_payload_guarded on a
         #: timeout; _execute reads it right after the call.
-        self._last_guard_timeout: dict[str, Any] | None = None
+        self._run_local.guard_timeout = None
         #: Classification of the most recent guarded-run failure
         #: (``{"retryable": bool, "category": str}``), for the
         #: classified retry in _execute. Set only by
         #: _run_payload_guarded on a failure; _execute reads it right
         #: after the call. A declared failure is never retryable; a
         #: timeout always is.
-        self._last_run_failure: dict[str, Any] | None = None
+        self._run_local.run_failure = None
         #: job id -> consecutive deferrals under resource pressure.
         self._deferrals: dict[str, int] = {}
         #: jitter source for backoff (seedable in tests).
@@ -943,6 +1201,135 @@ class Scheduler:
         self._last_tick_at: float | None = None
         self._last_redeliver_at = 0.0
         self._tick_errors = 0
+        self._last_tick_error_at: float | None = None
+
+    # ── per-execution state (thread-local, never shared) ─────────────
+    @property
+    def _last_run_failure(self) -> dict[str, Any] | None:
+        local = self.__dict__.get("_run_local")
+        if local is None:
+            local = threading.local()
+            self.__dict__["_run_local"] = local
+        return getattr(local, "run_failure", None)
+
+    @_last_run_failure.setter
+    def _last_run_failure(self, value: dict[str, Any] | None) -> None:
+        local = self.__dict__.get("_run_local")
+        if local is None:
+            local = threading.local()
+            self.__dict__["_run_local"] = local
+        local.run_failure = value
+
+    @property
+    def _last_guard_timeout(self) -> dict[str, Any] | None:
+        local = self.__dict__.get("_run_local")
+        if local is None:
+            local = threading.local()
+            self.__dict__["_run_local"] = local
+        return getattr(local, "guard_timeout", None)
+
+    @_last_guard_timeout.setter
+    def _last_guard_timeout(self, value: dict[str, Any] | None) -> None:
+        local = self.__dict__.get("_run_local")
+        if local is None:
+            local = threading.local()
+            self.__dict__["_run_local"] = local
+        local.guard_timeout = value
+
+    def _active_inc(self, job_id: str) -> None:
+        with self._lock:
+            if isinstance(self._active, set):  # test doubles
+                self._active.add(job_id)
+            else:
+                self._active[job_id] = self._active.get(job_id, 0) + 1
+
+    def _active_dec(self, job_id: str) -> None:
+        with self._lock:
+            if isinstance(self._active, set):
+                self._active.discard(job_id)
+            elif self._active.get(job_id, 0) <= 1:
+                self._active.pop(job_id, None)
+            else:
+                self._active[job_id] -= 1
+
+    def _truncate_result(self, text: Any) -> str:
+        """Stored-result truncation; ``result_limit=0`` = unlimited."""
+        out = str(text or "")
+        limit = int(getattr(self, "result_limit", 2000) or 0)
+        return out[:limit] if limit > 0 else out
+
+    #: Columns added after the original migrations.  Migration v96
+    #: carries them properly; this lazy path stays harmless for
+    #: databases that predate it (or were built by hand in tests).
+    _POLICY_COLUMNS = {
+        "schedule_jobs": {
+            "alert_on": "TEXT NOT NULL DEFAULT 'exhaustion'",
+            "retry_floor": "INTEGER NOT NULL DEFAULT 0",
+            "detached_retry": "INTEGER NOT NULL DEFAULT 1",
+            "depends_freshness_s": "REAL NOT NULL DEFAULT 0",
+            "enable_missed": "TEXT NOT NULL DEFAULT 'recompute'",
+            "blackout_oneshot": "TEXT NOT NULL DEFAULT 'defer'",
+            "dst_gap": "TEXT NOT NULL DEFAULT 'skip'",
+            "rrule_month_end": "TEXT NOT NULL DEFAULT 'clamp'",
+        },
+        "schedule_runs": {
+            "scheduled_for": "REAL NOT NULL DEFAULT 0",
+            "idempotency_key": "TEXT NOT NULL DEFAULT ''",
+        },
+    }
+
+    def _ensure_policy_columns(self) -> None:
+        if self.db is None:
+            return
+        for table, columns in self._POLICY_COLUMNS.items():
+            for column, decl in columns.items():
+                try:
+                    self.db.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+                except Exception as exc:  # noqa: BLE001
+                    if "duplicate column" not in str(exc).lower():
+                        _log.debug("scheduler %s.%s ensure failed: %s",
+                                   table, column, exc)
+        try:
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_enabled_next "
+                "ON schedule_jobs(enabled, next_run)")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_dedupe "
+                "ON schedule_jobs(name, kind, spec, payload_kind, "
+                "timezone, enabled)")
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("scheduler index ensure failed: %s", exc)
+
+    def _recover_interrupted_attempts(self) -> int:
+        """Mark stale ``running`` attempts interrupted (crash evidence).
+
+        An attempt row is written at execution start; if the process
+        died mid-run the row stays ``running``.  On construction,
+        rows older than the claim-stale window are marked
+        ``interrupted`` — visible in history/health, and excluded
+        from dependency gates — instead of silently vanishing.
+        Returns how many were recovered.  Never raises.
+        """
+        if self.db is None:
+            return 0
+        stale = float(getattr(self, "claim_stale_after_s",
+                              FIRING_CLAIM_STALE_AFTER_S) or 0.0)
+        cutoff = time.time() - stale if stale > 0 else time.time()
+        try:
+            with self.db.transaction():
+                cur = self.db.execute(
+                    "UPDATE schedule_runs SET status = 'interrupted', "
+                    "ok = 0, finished_at = ?, result = CASE WHEN "
+                    "result = '' THEN 'interrupted: process died "
+                    "mid-run (attempt left running)' ELSE result END "
+                    "WHERE status = 'running' AND started_at < ?",
+                    (time.time(), cutoff))
+            return int(getattr(cur, "rowcount", 0) or 0)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("scheduler interrupted-attempt recovery "
+                       "failed: %s", exc)
+            return 0
 
     def _ensure_blackout_column(self) -> None:
         """Lazily add ``schedule_jobs.blackout_dates`` on older databases.
@@ -1053,7 +1440,12 @@ class Scheduler:
         ``"minimal"`` (default): exactly the tool's declared
         capability, looked up live in the registry — a named, minimal
         grant, never ``all()``. Unknown / capability-less / ``"owner"``
-        tools get ``CapabilitySet.none()`` (deny-closed). ``"all"``:
+        / ``"none"`` tools get ``CapabilitySet.none()`` (deny-closed).
+        A declared capability outside ``Capability.ALL`` (``finance``,
+        ``network``, … — tools extend the namespace, see
+        ``core/policy.py``) is still granted exactly: gating it to
+        ``none()`` would make every scheduled finance job fail at
+        fire time with "actor lacks 'finance'". ``"all"``:
         the legacy full grant, only when explicitly configured.
         NOTE: a capability-less tool is ungated inside the registry
         itself (``registry.py`` checks only ``if spec.capability``) —
@@ -1074,7 +1466,7 @@ class Scheduler:
                 except Exception:  # noqa: BLE001 - lookup failure is deny-closed
                     spec = None
         cap = str(getattr(spec, "capability", "") or "").strip() if spec is not None else ""
-        if cap and cap in Capability.ALL:
+        if cap and cap not in ("owner", "none"):
             return CapabilitySet.of(cap)
         return CapabilitySet.none()
 
@@ -1131,45 +1523,82 @@ class Scheduler:
         return out
 
     # ── atomic firing claim (H-25) ───────────────────────────────────────
-    def _claim_job(self, job_id: str, *, now: float | None = None) -> str | None:
+    def _claim_job(self, job_id: str, *, now: float | None = None,
+                   concurrent: bool = False) -> str | None:
         """Atomically claim ``job_id`` for this tick's firing.
 
         ``UPDATE ... WHERE firing_claim IS NULL OR '' OR stale`` — two
         processes (CLI + bot, two bot workers) cannot both claim the
-        same firing. Returns the claim token, or None when another
-        (live) driver holds the claim. A claim whose timestamp is
-        older than ``FIRING_CLAIM_STALE_AFTER_S`` is stolen. Returns
-        the token also when the DB cannot report rowcount (test
-        doubles) — the claim is then best-effort, never a crash.
+        same firing.  Returns the claim token, or None when another
+        (live) driver holds the claim.  A claim whose timestamp is
+        older than ``claim_stale_after_s`` (configurable, default
+        300s; 0 = never stale) may be stolen.
+
+        Fail CLOSED: a claim-acquisition error returns None (no
+        token, no execution) — the old fail-open path let a broken
+        claim column double-fire every job.  ``concurrent=True``
+        (overlap_policy=concurrent) never blocks: when another
+        firing holds the claim this firing proceeds under a
+        synthetic ``concurrent:`` token that owns no row state, so
+        its completion cannot overwrite the claim holder's schedule
+        (the schedule was already advanced at claim time).
         """
         if self.db is None:
             return new_id("claim")
         token = new_id("claim")
         at = now if now is not None else time.time()
         claim = f"{token}:{at:.3f}"
+        stale = float(getattr(self, "claim_stale_after_s",
+                              FIRING_CLAIM_STALE_AFTER_S) or 0.0)
         try:
-            cur = self.db.execute(
-                "UPDATE schedule_jobs SET firing_claim = ? WHERE id = ? "
-                "AND (firing_claim IS NULL OR firing_claim = '' OR "
-                "CAST(substr(firing_claim, instr(firing_claim, ':') + 1) "
-                "AS REAL) < ?)",
-                (claim, job_id, at - FIRING_CLAIM_STALE_AFTER_S))
-        except Exception as exc:  # noqa: BLE001 - claim is best-effort on odd DBs
-            _log.debug("scheduler claim failed for %s: %s", job_id, exc)
-            return token
+            if stale > 0:
+                cur = self.db.execute(
+                    "UPDATE schedule_jobs SET firing_claim = ? "
+                    "WHERE id = ? AND (firing_claim IS NULL OR "
+                    "firing_claim = '' OR CAST(substr(firing_claim, "
+                    "instr(firing_claim, ':') + 1) AS REAL) < ?)",
+                    (claim, job_id, at - stale))
+            else:
+                cur = self.db.execute(
+                    "UPDATE schedule_jobs SET firing_claim = ? "
+                    "WHERE id = ? AND (firing_claim IS NULL OR "
+                    "firing_claim = '')",
+                    (claim, job_id))
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            _log.warning("scheduler claim failed for %s (%s) — "
+                         "failing closed, firing skipped", job_id, exc)
+            record_failure("scheduler.claim", exc)
+            return f"concurrent:{token}" if concurrent else None
         try:
             rowcount = int(getattr(cur, "rowcount", 1))
         except (TypeError, ValueError):
-            return token
+            rowcount = 1
         if rowcount == 1:
             return token
-        if rowcount == 0:
-            return None
-        return token
+        if concurrent:
+            return f"concurrent:{token}"
+        return None
+
+    def _renew_claim(self, job_id: str, token: str | None) -> bool:
+        """Lease renewal: restamp our claim so a long guarded run
+        (> claim_stale_after_s) is not stolen mid-flight.  Only the
+        holder can renew (fenced by token).  Never raises."""
+        if self.db is None or not token or token.startswith("concurrent:"):
+            return False
+        try:
+            cur = self.db.execute(
+                "UPDATE schedule_jobs SET firing_claim = ? WHERE id = ? "
+                "AND firing_claim LIKE ?",
+                (f"{token}:{time.time():.3f}", job_id, f"{token}:%"))
+            return int(getattr(cur, "rowcount", 0) or 0) == 1
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("scheduler claim renewal failed for %s: %s",
+                       job_id, exc)
+            return False
 
     def _release_claim(self, job_id: str, token: str | None) -> None:
         """Release a firing claim — only if it is still ours."""
-        if self.db is None or not token:
+        if self.db is None or not token or token.startswith("concurrent:"):
             return
         try:
             self.db.execute(
@@ -1203,13 +1632,13 @@ class Scheduler:
         consecutive failures the owner is alerted once (until a clean
         tick resets the streak).
         """
-        self._tick_errors += 1
-        self._tick_query_failures += 1
+        self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+        self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
         kind = self._classify_tick_error(exc)
         record_failure("scheduler.tick_query", exc)
         _log.error("scheduler tick query failed (%s, streak %d): %s",
                    kind, self._tick_query_failures, exc)
-        if self._tick_query_failures >= 3 and not self._tick_query_alerted:
+        if self._tick_query_failures >= 3 and not getattr(self, "_tick_query_alerted", False):
             self._tick_query_alerted = True
             try:
                 self.notifier.publish(
@@ -1355,10 +1784,20 @@ class Scheduler:
         detached: bool = False,
         progress_unit: str = "",
         progress_total: float = 0.0,
+        alert_on: str = "exhaustion",
+        retry_floor: int = 0,
+        detached_retry: bool = True,
+        depends_freshness_s: float = 0.0,
+        enable_missed: str = "recompute",
+        blackout_oneshot: str = "defer",
+        dst_gap: str = "skip",
+        rrule_month_end: str = "clamp",
+        on_reregister: str = "update",
     ) -> dict[str, Any]:
         if self.db is None:
             raise RuntimeError("scheduler needs a database context")
-        kind, detail = parse_schedule_spec(spec)
+        kind, detail = parse_schedule_spec(
+            spec, min_interval_s=getattr(self, "min_interval_s", None))
         if payload_kind not in {"message", "tool", "command"}:
             raise ValueError("payload_kind must be message, tool, or command")
         if payload_kind == "message" and not str(payload.get("text") or "").strip():
@@ -1381,13 +1820,51 @@ class Scheduler:
                 f"depends_policy must be one of {sorted(DEPENDS_POLICIES)}, "
                 f"got {depends_policy!r}")
         max_retries = max(0, int(max_retries))
-        retry_delay = max(10.0, float(retry_delay))
+        retry_delay = max(
+            float(getattr(self, "retry_delay_floor_s", 10.0) or 0.0),
+            float(retry_delay))
+        alert_on = (alert_on or "exhaustion").strip().lower()
+        if alert_on not in ALERT_POLICIES:
+            raise ValueError(
+                f"alert_on must be one of {sorted(ALERT_POLICIES)}, "
+                f"got {alert_on!r}")
+        retry_floor = max(0, int(retry_floor or 0))
+        depends_freshness_s = max(0.0, float(depends_freshness_s or 0.0))
+        enable_missed = (enable_missed or "recompute").strip().lower()
+        if enable_missed not in ENABLE_MISSED_POLICIES:
+            raise ValueError(
+                f"enable_missed must be one of "
+                f"{sorted(ENABLE_MISSED_POLICIES)}, got {enable_missed!r}")
+        blackout_oneshot = (blackout_oneshot or "defer").strip().lower()
+        if blackout_oneshot not in BLACKOUT_ONESHOT_POLICIES:
+            raise ValueError(
+                f"blackout_oneshot must be one of "
+                f"{sorted(BLACKOUT_ONESHOT_POLICIES)}, "
+                f"got {blackout_oneshot!r}")
+        dst_gap = (dst_gap or "skip").strip().lower()
+        if dst_gap not in DST_GAP_POLICIES:
+            raise ValueError(
+                f"dst_gap must be one of {sorted(DST_GAP_POLICIES)}, "
+                f"got {dst_gap!r}")
+        rrule_month_end = (rrule_month_end or "clamp").strip().lower()
+        if rrule_month_end not in ("clamp", "skip"):
+            raise ValueError(
+                f"rrule_month_end must be 'clamp' or 'skip', "
+                f"got {rrule_month_end!r}")
+        on_reregister = (on_reregister or "update").strip().lower()
+        if on_reregister not in REREGISTER_POLICIES:
+            raise ValueError(
+                f"on_reregister must be one of "
+                f"{sorted(REREGISTER_POLICIES)}, got {on_reregister!r}")
         backoff = (backoff or "exponential").strip().lower()
         if backoff not in BACKOFF_STRATEGIES:
             raise ValueError(
                 f"backoff must be one of {sorted(BACKOFF_STRATEGIES)}, "
                 f"got {backoff!r}")
-        backoff_max_s = max(60.0, float(backoff_max_s or 3600.0))
+        # 0 = no backoff cap (unlimited); negative is nonsense.
+        backoff_max_s = float(backoff_max_s or 0.0)
+        if backoff_max_s < 0:
+            raise ValueError("backoff_max_s must be >= 0 (0 = no cap)")
         backoff_jitter = min(0.9, max(0.0, float(backoff_jitter or 0.0)))
         missed_fire_policy = (missed_fire_policy or "fire_now").strip().lower()
         if missed_fire_policy not in MISSED_FIRE_POLICIES:
@@ -1414,7 +1891,7 @@ class Scheduler:
             try:
                 ZoneInfo(timezone)
             except ZoneInfoNotFoundError:
-                raise ValueError(f"unknown timezone: {timezone!r}")
+                raise ValueError(f"unknown timezone: {timezone!r}") from None
         elif kind == "daily":
             # spec like "daily 22:00 America/New_York" embeds the tz in detail
             _, embedded_tz = _split_daily_detail(str(detail))
@@ -1422,7 +1899,9 @@ class Scheduler:
         now = time.time()
         if kind == "at" and detail <= now:
             raise ValueError("one-shot time is in the past")
-        next_run = self._initial_next_run(kind, detail, now, timezone)
+        next_run = self._initial_next_run(
+            kind, detail, now, timezone, dst_gap=dst_gap,
+            rrule_month_end=rrule_month_end)
         if next_run is None:
             raise ValueError("schedule yields no future occurrences")
         if start_jitter_s > 0 and kind != "at":
@@ -1432,43 +1911,92 @@ class Scheduler:
         job_id = new_id()
         # store the detail; for daily keep "HH:MM [tz]" so the tz survives
         if kind == "every":
-            spec_str = str(int(detail))
+            # Preserve fractional intervals (10.5s stays 10.5, not 10).
+            spec_str = (f"{float(detail):.10f}".rstrip("0").rstrip(".")
+                        if float(detail) % 1 else str(int(detail)))
         elif kind == "daily" and timezone and " " not in str(detail):
             spec_str = f"{detail} {timezone}"
         else:
             spec_str = str(detail)
         # Idempotency guard: an exact replay — same name, kind, spec,
-        # payload and timezone as an enabled job already in the table —
-        # returns that job instead of inserting a duplicate.  The
-        # ensure_* registrars promise "idempotent by name", but their
-        # existence check is a separate query: when it fails (or two
-        # contexts share one db) an unconditional insert used to mint a
-        # second copy of the very same job.  Distinct jobs that merely
-        # share a name (different spec or payload) are untouched.
+        # payload (canonical JSON, so key order never mints a
+        # duplicate) and timezone as an enabled job — returns that
+        # job instead of inserting a duplicate.  ``on_reregister``
+        # decides what happens to the policies: ``update`` (default:
+        # the registrar's current policies take effect — a job
+        # registered months ago must not keep stale policies
+        # forever), ``keep`` (first registration wins), or ``error``.
+        # Distinct jobs that merely share a name are untouched.
+        # Check-then-insert runs in one transaction.
         job_name = (name or "").strip() or "job"
-        existing = self.db.query_one(
-            "SELECT * FROM schedule_jobs WHERE name = ? AND kind = ? "
-            "AND spec = ? AND payload_kind = ? AND payload = ? "
-            "AND timezone = ? AND enabled = 1",
-            (job_name, kind, spec_str, payload_kind, json.dumps(payload),
-             timezone))
-        if existing:
-            return {"id": existing["id"], "name": job_name, "kind": kind,
-                    "next_run": existing["next_run"], "deduped": True}
+        canonical_payload = _canonical_json(payload)
+        policy_values = (
+            canonical_payload, timezone, json.dumps(canonical_deps),
+            depends_policy, max_retries, retry_delay, backoff,
+            backoff_max_s, backoff_jitter, missed_fire_policy,
+            overlap_policy, run_timeout_s, 1 if heavy else 0,
+            float(weight or 0.0), json.dumps(blackout),
+            1 if routine_flag else 0, 1 if detached else 0,
+            str(progress_unit or "").strip(),
+            max(0.0, float(progress_total or 0.0)),
+            alert_on, retry_floor, 1 if detached_retry else 0,
+            depends_freshness_s, enable_missed, blackout_oneshot,
+            dst_gap, rrule_month_end)
         with self.db.transaction():
+            candidates = self.db.query(
+                "SELECT * FROM schedule_jobs WHERE name = ? AND kind = ? "
+                "AND spec = ? AND payload_kind = ? AND timezone = ? "
+                "AND enabled = 1",
+                (job_name, kind, spec_str, payload_kind, timezone))
+            existing = None
+            for cand in candidates or []:
+                try:
+                    cand_payload = json.loads(cand.get("payload") or "{}")
+                except (ValueError, TypeError):
+                    continue
+                if _canonical_json(cand_payload) == canonical_payload:
+                    existing = cand
+                    break
+            if existing:
+                if on_reregister == "error":
+                    raise ValueError(
+                        f"job {job_name!r} already registered "
+                        f"({existing['id']})")
+                if on_reregister == "update":
+                    self.db.execute(
+                        "UPDATE schedule_jobs SET payload = ?, "
+                        "timezone = ?, depends_on = ?, "
+                        "depends_policy = ?, max_retries = ?, "
+                        "retry_delay = ?, backoff = ?, "
+                        "backoff_max_s = ?, backoff_jitter = ?, "
+                        "missed_fire_policy = ?, overlap_policy = ?, "
+                        "run_timeout_s = ?, heavy = ?, weight = ?, "
+                        "blackout_dates = ?, routine = ?, detached = ?, "
+                        "progress_unit = ?, progress_total = ?, "
+                        "alert_on = ?, retry_floor = ?, "
+                        "detached_retry = ?, depends_freshness_s = ?, "
+                        "enable_missed = ?, blackout_oneshot = ?, "
+                        "dst_gap = ?, rrule_month_end = ?, "
+                        "updated_at = ? WHERE id = ?",
+                        (*policy_values, now, existing["id"]))
+                return {"id": existing["id"], "name": job_name,
+                        "kind": kind, "next_run": existing["next_run"],
+                        "deduped": True,
+                        "updated": on_reregister == "update"}
             self.db.execute(
                 "INSERT INTO schedule_jobs (id, name, kind, spec, payload_kind, payload, "
                 "enabled, next_run, last_run, last_result, created_at, updated_at, "
                 "timezone, depends_on, depends_policy, max_retries, retry_delay, "
                 "retry_count, backoff, backoff_max_s, backoff_jitter, "
                 "missed_fire_policy, overlap_policy, run_timeout_s, heavy, weight, "
-                "blackout_dates, routine, detached, progress_unit, progress_total) "
+                "blackout_dates, routine, detached, progress_unit, progress_total, "
+                "alert_on, retry_floor, detached_retry, depends_freshness_s, "
+                "enable_missed, blackout_oneshot, dst_gap, rrule_month_end) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, "
-                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    job_id, (name or "").strip() or "job", kind,
-                    spec_str,
-                    payload_kind, json.dumps(payload),
+                    job_id, job_name, kind, spec_str,
+                    payload_kind, canonical_payload,
                     next_run, now, now,
                     timezone, json.dumps(canonical_deps), depends_policy,
                     max_retries, retry_delay,
@@ -1480,6 +2008,10 @@ class Scheduler:
                     1 if detached else 0,
                     str(progress_unit or "").strip(),
                     max(0.0, float(progress_total or 0.0)),
+                    alert_on, retry_floor,
+                    1 if detached_retry else 0, depends_freshness_s,
+                    enable_missed, blackout_oneshot, dst_gap,
+                    rrule_month_end,
                 ),
             )
         self._ledger("schedule", job_id,
@@ -1488,6 +2020,262 @@ class Scheduler:
                                "payload_kind": payload_kind})
         return {"id": job_id, "name": (name or "").strip() or "job", "kind": kind,
                 "next_run": next_run}
+
+    # ── canonical registrar upsert ───────────────────────────────────
+    #: Policy fields ensure_job accepts (mirrors add()'s kwargs).
+    _ENSURE_POLICIES = frozenset({
+        "timezone", "depends_on", "depends_policy", "max_retries",
+        "retry_delay", "backoff", "backoff_max_s", "backoff_jitter",
+        "missed_fire_policy", "overlap_policy", "run_timeout_s",
+        "heavy", "weight", "blackout_dates", "start_jitter_s",
+        "routine", "detached", "progress_unit", "progress_total",
+        "alert_on", "retry_floor", "detached_retry",
+        "depends_freshness_s", "enable_missed", "blackout_oneshot",
+        "dst_gap", "rrule_month_end", "enabled"})
+
+    def ensure_job(self, name: str, spec: str, payload_kind: str,
+                   payload: dict[str, Any], *,
+                   owned_fields: Any = None,
+                   preserve_fields: Any = None,
+                   **policies: Any) -> dict[str, Any]:
+        """Upsert a registrar job by name — the canonical boot seam.
+
+        Returns ``{id, name, kind, next_run, status, changed,
+        already_scheduled, enabled}`` with status
+        ``created|updated|unchanged``.
+
+        Semantics (the registrar-churn root fix):
+
+        * Spec equivalence is canonical (kind+detail+tz parsed on
+          both sides), so ``every 5m`` == stored ``300`` ==
+          formatted ``every 300s``; ``daily 09:00`` == ``09:00``;
+          ``0 3 * * *`` == ``cron 0 3 * * *``.  An unchanged spec
+          never touches ``next_run`` phase, ``last_run``/history or
+          ``retry_count``.
+        * A changed spec/payload/policy updates the SAME row in
+          place (id + run history survive); a spec change recomputes
+          ``next_run`` on the new grid.
+        * User state survives: ``enabled`` (a disabled job stays
+          disabled across boots), ``routine``, ``blackout_dates``
+          and ``overlap_policy`` edits are preserved unless the
+          registrar explicitly owns them via ``owned_fields``.
+          Policies passed but not owned apply only at creation.
+          ``preserve_fields`` subtracts from ownership.
+        * Duplicate names: the row whose payload tool matches (else
+          the earliest) is the registrar's row; distinct same-name
+          jobs are untouched.
+        """
+        if self.db is None:
+            raise RuntimeError("scheduler needs a database context")
+        unknown = sorted(set(policies) - self._ENSURE_POLICIES)
+        if unknown:
+            raise ValueError(
+                f"unknown ensure_job policie(s): {', '.join(unknown)}")
+        job_name = (name or "").strip() or "job"
+        kind, detail = parse_schedule_spec(
+            spec, min_interval_s=getattr(self, "min_interval_s", None))
+        timezone = str(policies.get("timezone") or "").strip()
+        if timezone:
+            try:
+                ZoneInfo(timezone)
+            except ZoneInfoNotFoundError:
+                raise ValueError(f"unknown timezone: {timezone!r}") from None
+        elif kind == "daily":
+            _, timezone = _split_daily_detail(str(detail))
+        want = canonical_spec(spec, timezone=timezone)
+        with self.db.transaction():
+            rows = self.db.query(
+                "SELECT * FROM schedule_jobs WHERE name = ? "
+                "ORDER BY created_at ASC", (job_name,)) or []
+            row = None
+            for cand in rows:
+                try:
+                    cand_payload = json.loads(cand.get("payload") or "{}")
+                except (ValueError, TypeError):
+                    cand_payload = {}
+                if (cand.get("payload_kind") == payload_kind
+                        and _canonical_json(cand_payload)
+                        == _canonical_json(payload)):
+                    row = cand
+                    break
+            if row is None and rows:
+                # Prefer a same-tool row (payload args may have
+                # drifted in code); else the earliest row.
+                want_tool = str((payload or {}).get("tool") or "")
+                for cand in rows:
+                    try:
+                        cand_payload = json.loads(
+                            cand.get("payload") or "{}")
+                    except (ValueError, TypeError):
+                        continue
+                    if want_tool and str(
+                            cand_payload.get("tool") or "") == want_tool:
+                        row = cand
+                        break
+                if row is None:
+                    row = rows[0]
+            if row is None:
+                create_policies = {
+                    k: v for k, v in policies.items() if k != "enabled"}
+                job = self.add(job_name, spec, payload_kind, payload,
+                               **create_policies)
+                if policies.get("enabled") is False:
+                    self.set_enabled(job["id"], enabled=False)
+                return {**job, "status": "created", "changed": [],
+                        "already_scheduled": False, "scheduled": True,
+                        "enabled": policies.get("enabled") is not False}
+            # Ownership: spec+payload always; passed policies except
+            # user-preserved ones, unless explicitly owned/preserved.
+            if owned_fields is not None:
+                owned = set(owned_fields)
+            else:
+                owned = set(policies) - set(USER_PRESERVED_FIELDS)
+            owned -= set(preserve_fields or ())
+            sets: dict[str, Any] = {}
+            changed: list[str] = []
+            have = canonical_spec(
+                row.get("spec"), kind=str(row.get("kind") or ""),
+                timezone=str(row.get("timezone") or ""))
+            spec_changed = have != want
+            if spec_changed:
+                now = time.time()
+                if kind == "at" and float(detail) <= now:
+                    raise ValueError("one-shot time is in the past")
+                nxt = self._initial_next_run(
+                    kind, detail, now, timezone,
+                    dst_gap=str(policies.get(
+                        "dst_gap", row.get("dst_gap") or "skip")),
+                    rrule_month_end=str(policies.get(
+                        "rrule_month_end",
+                        row.get("rrule_month_end") or "clamp")))
+                if nxt is None:
+                    raise ValueError(
+                        "schedule yields no future occurrences")
+                if kind == "every":
+                    spec_str = (f"{float(detail):.10f}".rstrip("0")
+                                .rstrip(".") if float(detail) % 1
+                                else str(int(detail)))
+                elif kind == "daily" and timezone \
+                        and " " not in str(detail):
+                    spec_str = f"{detail} {timezone}"
+                else:
+                    spec_str = str(detail)
+                sets.update(kind=kind, spec=spec_str, next_run=nxt,
+                            retry_count=0)
+                changed.append("spec")
+            if ("timezone" in owned or spec_changed) and \
+                    str(row.get("timezone") or "") != timezone:
+                sets["timezone"] = timezone
+                if "timezone" not in changed:
+                    changed.append("timezone")
+            try:
+                cur_payload = json.loads(row.get("payload") or "{}")
+            except (ValueError, TypeError):
+                cur_payload = {}
+            if (row.get("payload_kind") != payload_kind
+                    or _canonical_json(cur_payload)
+                    != _canonical_json(payload)):
+                sets["payload_kind"] = payload_kind
+                sets["payload"] = _canonical_json(payload)
+                changed.append("payload")
+            for key in sorted(owned & set(policies)):
+                if key in ("timezone", "start_jitter_s"):
+                    continue
+                value = self._ensure_policy_value(key, policies[key])
+                cur = row.get(key)
+                if not self._ensure_values_equal(key, cur, value):
+                    sets[key] = value
+                    changed.append(key)
+            if not sets:
+                return {"id": row["id"], "name": job_name,
+                        "kind": row.get("kind"),
+                        "next_run": row.get("next_run"),
+                        "status": "unchanged", "changed": [],
+                        "already_scheduled": True, "scheduled": False,
+                        "enabled": bool(row.get("enabled"))}
+            sets["updated_at"] = time.time()
+            cols = ", ".join(f"{k} = ?" for k in sets)
+            self.db.execute(
+                f"UPDATE schedule_jobs SET {cols} WHERE id = ?",
+                (*sets.values(), row["id"]))
+            fresh = self._find(row["id"]) or row
+            return {"id": row["id"], "name": job_name,
+                    "kind": fresh.get("kind"),
+                    "next_run": fresh.get("next_run"),
+                    "status": "updated", "changed": changed,
+                    "already_scheduled": True, "scheduled": False,
+                    "enabled": bool(fresh.get("enabled"))}
+
+    def _ensure_policy_value(self, key: str, value: Any) -> Any:
+        """Normalize a policy to its stored column value (validated
+        the same way add()/update_job validate)."""
+        enum_fields = {
+            "depends_policy": DEPENDS_POLICIES,
+            "backoff": BACKOFF_STRATEGIES,
+            "missed_fire_policy": MISSED_FIRE_POLICIES,
+            "overlap_policy": OVERLAP_POLICIES,
+            "alert_on": ALERT_POLICIES,
+            "enable_missed": ENABLE_MISSED_POLICIES,
+            "blackout_oneshot": BLACKOUT_ONESHOT_POLICIES,
+            "dst_gap": DST_GAP_POLICIES,
+            "rrule_month_end": frozenset({"clamp", "skip"}),
+        }
+        if key in enum_fields:
+            v = str(value or "").strip().lower()
+            if v not in enum_fields[key]:
+                raise ValueError(
+                    f"{key} must be one of {sorted(enum_fields[key])}, "
+                    f"got {value!r}")
+            return v
+        if key in ("heavy", "routine", "detached", "detached_retry",
+                   "enabled"):
+            return 1 if value else 0
+        if key in ("max_retries", "retry_floor"):
+            return max(0, int(value))
+        if key in ("retry_delay", "backoff_max_s", "backoff_jitter",
+                   "run_timeout_s", "weight", "depends_freshness_s",
+                   "progress_total"):
+            v = float(value or 0.0)
+            if v < 0:
+                raise ValueError(f"{key} must be >= 0 (0 = unlimited/off)")
+            if key == "retry_delay":
+                v = max(float(getattr(self, "retry_delay_floor_s", 0.0)
+                              or 0.0), v)
+            if key == "backoff_jitter":
+                v = min(0.9, v)
+            return v
+        if key == "blackout_dates":
+            return json.dumps(_parse_blackout_dates(value))
+        if key == "depends_on":
+            deps = []
+            for dep in _parse_depends(value):
+                dep_row = self._find(dep)
+                if dep_row is None:
+                    raise ValueError(f"depends_on: no job {dep!r}")
+                deps.append(dep_row["id"])
+            return json.dumps(deps)
+        if key == "progress_unit":
+            return str(value or "").strip()
+        return value
+
+    @staticmethod
+    def _ensure_values_equal(key: str, cur: Any, value: Any) -> bool:
+        if key in ("blackout_dates", "depends_on"):
+            try:
+                cur_list = json.loads(cur or "[]")
+            except (ValueError, TypeError):
+                cur_list = []
+            try:
+                want_list = json.loads(value or "[]")
+            except (ValueError, TypeError):
+                want_list = []
+            return list(cur_list) == list(want_list)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                return float(cur or 0) == float(value)
+            except (TypeError, ValueError):
+                return False
+        return str(cur or "") == str(value or "")
 
     def list_jobs(self, *, include_disabled: bool = True) -> list[dict[str, Any]]:
         if self.db is None:
@@ -1503,7 +2291,24 @@ class Scheduler:
         for row in rows:
             if not include_disabled and not row.get("enabled"):
                 continue
-            jobs.append(self._format_job(row))
+            try:
+                jobs.append(self._format_job(row))
+            except Exception as exc:  # noqa: BLE001 - one corrupt row
+                # (e.g. an unparseable every spec) must not crash the
+                # whole listing; surface it as a broken row instead.
+                record_failure("scheduler.list_jobs_row", exc)
+                jobs.append({
+                    "id": row.get("id"), "name": row.get("name", ""),
+                    "kind": row.get("kind", ""),
+                    "spec": str(row.get("spec") or ""),
+                    "payload_kind": row.get("payload_kind", ""),
+                    "enabled": bool(row.get("enabled")),
+                    "next_run": row.get("next_run"),
+                    "next_run_iso": None,
+                    "last_run": row.get("last_run"),
+                    "last_result": f"corrupt job row: {exc}",
+                    "corrupt": True,
+                })
         return jobs
 
     def remove(self, ref: str) -> bool:
@@ -1525,23 +2330,70 @@ class Scheduler:
         row = self._find(ref)
         if row is None or row.get("kind") != "every":
             return None
-        seconds = min(48 * 3600.0, max(10.0, float(seconds)))
+        seconds = float(seconds)
+        floor = float(getattr(self, "min_interval_s", 10.0) or 0.0)
+        ceiling = float(getattr(self, "max_interval_s", 0.0) or 0.0)
+        if seconds <= 0 or (floor > 0 and seconds < floor):
+            raise ValueError(
+                f"interval must be at least {floor:g} seconds "
+                "(min_interval_s=0 lifts this)")
+        if ceiling > 0:
+            seconds = min(ceiling, seconds)
         now = time.time()
+        spec_str = (f"{seconds:.10f}".rstrip("0").rstrip(".")
+                    if seconds % 1 else str(int(seconds)))
         with self.db.transaction():
             self.db.execute(
                 "UPDATE schedule_jobs SET spec=?, next_run=?, updated_at=? "
                 "WHERE id=?",
-                (str(int(seconds)), now + seconds, now, row["id"]))
+                (spec_str, now + seconds, now, row["id"]))
         return self._find(ref)
 
-    def set_enabled(self, ref: str, enabled: bool) -> dict[str, Any]:
+    def set_enabled(self, ref: str, enabled: bool,
+                    enable_missed: str | None = None) -> dict[str, Any]:
+        """Enable/disable a job.
+
+        Enabling a job whose ``next_run`` is stale (or missing)
+        follows ``enable_missed`` (per-call, else the job's stored
+        policy, default ``recompute``): ``recompute`` lands the next
+        firing on the schedule's future grid instead of firing
+        immediately for a long-past slot; ``fire_now`` makes it due
+        now; ``missed_policy`` leaves the stale time so the tick's
+        missed-fire policy decides.  A one-shot already in the past
+        under ``recompute`` stays due (it has no future grid) unless
+        blackout deferral applies at tick time.
+        """
         row = self._find(ref)
         if not row:
             raise LookupError(f"no job {ref!r}")
+        now = time.time()
+        next_run = row.get("next_run")
+        if enabled:
+            policy = (enable_missed or row.get("enable_missed")
+                      or "recompute").strip().lower()
+            if policy not in ENABLE_MISSED_POLICIES:
+                raise ValueError(
+                    f"enable_missed must be one of "
+                    f"{sorted(ENABLE_MISSED_POLICIES)}, got {policy!r}")
+            stale = next_run is None or float(next_run or 0) <= now
+            if stale and policy == "fire_now":
+                next_run = now
+            elif stale and policy == "recompute" \
+                    and row.get("kind") != "at":
+                try:
+                    recomputed, still = self._next_after_run(row, now)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure("scheduler.enable_recompute", exc)
+                    recomputed, still = None, True
+                if recomputed is not None:
+                    next_run = recomputed
+                elif not still:
+                    next_run = None
         with self.db.transaction():
             self.db.execute(
-                "UPDATE schedule_jobs SET enabled = ?, updated_at = ? WHERE id = ?",
-                (1 if enabled else 0, time.time(), row["id"]),
+                "UPDATE schedule_jobs SET enabled = ?, next_run = ?, "
+                "updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, next_run, now, row["id"]),
             )
         return self._format_job(self._find(ref))
 
@@ -1611,6 +2463,389 @@ class Scheduler:
             )
         return self._format_job(self._find(ref))
 
+    # ── surfaces: pagination / explain / preview / update / revive ──
+    def get_job(self, ref: str) -> dict[str, Any] | None:
+        row = self._find(ref)
+        return self._format_job(row) if row else None
+
+    def list_page(self, *, page: int = 1, per_page: int = 15,
+                  filter_text: str = "", state: str = "all") -> dict[str, Any]:
+        """One page of jobs + totals. ``per_page=0`` = all (unlimited,
+        user-configurable page size; no hard cap). ``state``:
+        all|enabled|disabled|failed|overdue|routine|heavy.
+        ``filter_text`` matches name/kind/spec/payload_kind/id."""
+        jobs = self.list_jobs()
+        now = time.time()
+        state = (state or "all").strip().lower()
+        if state not in {"all", "enabled", "disabled", "failed",
+                         "overdue", "routine", "heavy"}:
+            raise ValueError(f"unknown list state {state!r} — want "
+                             "all|enabled|disabled|failed|overdue|routine|heavy")
+        def _keep(j: dict[str, Any]) -> bool:
+            if state == "enabled" and not j.get("enabled"):
+                return False
+            if state == "disabled" and j.get("enabled"):
+                return False
+            if state == "failed" and not (
+                    str(j.get("last_result") or "").startswith("job failed")
+                    or j.get("retry_count")):
+                return False
+            if state == "overdue" and not (
+                    j.get("enabled") and j.get("next_run")
+                    and float(j["next_run"]) <= now):
+                return False
+            if state == "routine" and not j.get("routine"):
+                return False
+            if state == "heavy" and not j.get("heavy"):
+                return False
+            if filter_text:
+                hay = " ".join(str(j.get(k) or "") for k in
+                               ("name", "kind", "spec", "payload_kind", "id"))
+                if filter_text.lower() not in hay.lower():
+                    return False
+            return True
+        matched = [j for j in jobs if _keep(j)]
+        total, matched_n = len(jobs), len(matched)
+        per_page = int(per_page)
+        if per_page < 0:
+            raise ValueError("per_page must be >= 0 (0 = all)")
+        if per_page == 0:
+            return {"jobs": matched, "total": total, "matched": matched_n,
+                    "page": 1, "pages": 1, "per_page": 0,
+                    "filter": filter_text, "state": state}
+        pages = max(1, -(-matched_n // per_page))
+        page = min(max(1, int(page)), pages)
+        start = (page - 1) * per_page
+        return {"jobs": matched[start:start + per_page], "total": total,
+                "matched": matched_n, "page": page, "pages": pages,
+                "per_page": per_page, "filter": filter_text, "state": state}
+
+    def pause(self, ref: str) -> dict[str, Any]:
+        """Pause = disable while preserving next_run, so resume can
+        honour the stored enable_missed policy. Distinct verb from
+        disable (same stored state today; pause/resume is the
+        temporary-stop pair, enable/disable the on/off pair)."""
+        return self.set_enabled(ref, enabled=False)
+
+    def resume(self, ref: str,
+               enable_missed: str | None = None) -> dict[str, Any]:
+        return self.set_enabled(ref, enabled=True,
+                                enable_missed=enable_missed)
+
+    def update_job(self, ref: str, **fields: Any) -> dict[str, Any]:
+        """Edit a job's policies (and optionally its spec) in place.
+
+        Every policy ``add()`` accepts is editable here; unknown
+        fields and invalid policy values are refused by name, nothing
+        is silently dropped. ``spec`` re-parses and recomputes
+        next_run on the new grid."""
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        if not fields:
+            raise ValueError("update needs at least one field")
+        enum_fields = {
+            "depends_policy": DEPENDS_POLICIES, "backoff": BACKOFF_STRATEGIES,
+            "missed_fire_policy": MISSED_FIRE_POLICIES,
+            "overlap_policy": OVERLAP_POLICIES, "alert_on": ALERT_POLICIES,
+            "enable_missed": ENABLE_MISSED_POLICIES,
+            "blackout_oneshot": BLACKOUT_ONESHOT_POLICIES,
+            "dst_gap": DST_GAP_POLICIES,
+        }
+        int_fields = {"max_retries", "retry_floor"}
+        float_fields = {"retry_delay", "backoff_max_s", "backoff_jitter",
+                        "run_timeout_s", "weight", "depends_freshness_s"}
+        bool_fields = {"heavy", "routine", "detached", "detached_retry"}
+        # routine authority lives in the payload (routine_authority
+        # reads it there); editable here so chat/CLI update can set
+        # mode/path-scope/ttl without a registrar re-registration.
+        payload_fields = {"routine_mode", "routine_path_scope",
+                          "routine_ttl_s", "routine_max_uses"}
+        allowed = (set(enum_fields) | int_fields | float_fields
+                   | bool_fields | payload_fields
+                   | {"spec", "timezone", "depends_on",
+                      "blackout_dates", "rrule_month_end", "name"})
+        unknown = sorted(set(fields) - allowed)
+        if unknown:
+            raise ValueError(f"unknown update field(s): {', '.join(unknown)} "
+                             f"— editable: {', '.join(sorted(allowed))}")
+        sets: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key in enum_fields:
+                v = str(value or "").strip().lower()
+                if v not in enum_fields[key]:
+                    raise ValueError(f"{key} must be one of "
+                                     f"{sorted(enum_fields[key])}, got {value!r}")
+                sets[key] = v
+            elif key in int_fields:
+                sets[key] = max(0, int(value))
+            elif key in float_fields:
+                v = float(value)
+                if v < 0:
+                    raise ValueError(f"{key} must be >= 0 (0 = unlimited/off)")
+                sets[key] = v
+            elif key in bool_fields:
+                sets[key] = 1 if value else 0
+            elif key == "timezone":
+                tz = str(value or "").strip()
+                if tz:
+                    try:
+                        ZoneInfo(tz)
+                    except ZoneInfoNotFoundError:
+                        raise ValueError(f"unknown timezone: {tz!r}") from None
+                sets[key] = tz
+            elif key == "depends_on":
+                deps = []
+                for dep in _parse_depends(value):
+                    dep_row = self._find(dep)
+                    if dep_row is None:
+                        raise ValueError(f"depends_on: no job {dep!r}")
+                    if dep_row["id"] == row["id"]:
+                        raise ValueError("a job cannot depend on itself")
+                    deps.append(dep_row["id"])
+                sets[key] = json.dumps(deps)
+            elif key == "blackout_dates":
+                sets[key] = json.dumps(_parse_blackout_dates(value))
+            elif key == "rrule_month_end":
+                v = str(value or "").strip().lower()
+                if v not in ("clamp", "skip"):
+                    raise ValueError("rrule_month_end must be 'clamp' or 'skip'")
+                sets[key] = v
+            elif key in payload_fields:
+                try:
+                    payload = json.loads(row.get("payload") or "{}")
+                except (ValueError, TypeError):
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                payload = dict(sets.get("_payload") or payload)
+                if key == "routine_mode":
+                    mode = str(value or "").strip().lower()
+                    if mode and mode not in (
+                            "scoped", "allowlist", "token", "confirm",
+                            "unlimited"):
+                        raise ValueError(
+                            "routine_mode must be scoped|allowlist|"
+                            f"token|confirm|unlimited, got {value!r}")
+                    if mode:
+                        payload[key] = mode
+                    else:
+                        payload.pop(key, None)
+                elif key == "routine_path_scope":
+                    if isinstance(value, str):
+                        scope = [s.strip() for s in value.split(",")
+                                 if s.strip()]
+                    else:
+                        scope = [str(s) for s in (value or [])]
+                    if scope:
+                        payload[key] = scope
+                    else:
+                        payload.pop(key, None)
+                else:  # routine_ttl_s / routine_max_uses; 0 = unlimited
+                    num = float(value or 0)
+                    if num < 0:
+                        raise ValueError(f"{key} must be >= 0 "
+                                         "(0 = unlimited)")
+                    if num:
+                        payload[key] = (int(num)
+                                        if key == "routine_max_uses"
+                                        else num)
+                    else:
+                        payload.pop(key, None)
+                sets["_payload"] = payload
+            elif key == "name":
+                name = str(value or "").strip()
+                if not name:
+                    raise ValueError("name must not be empty")
+                sets[key] = name
+            elif key == "spec":
+                kind, detail = parse_schedule_spec(
+                    str(value), min_interval_s=getattr(self, "min_interval_s", None))
+                tz = sets.get("timezone", str(row.get("timezone") or ""))
+                now = time.time()
+                if kind == "at" and float(detail) <= now:
+                    raise ValueError("one-shot time is in the past")
+                nxt = self._initial_next_run(kind, detail, now, tz)
+                if nxt is None:
+                    raise ValueError("schedule yields no future occurrences")
+                if kind == "every":
+                    spec_str = (f"{float(detail):.10f}".rstrip("0").rstrip(".")
+                                if float(detail) % 1 else str(int(detail)))
+                elif kind == "daily" and tz and " " not in str(detail):
+                    spec_str = f"{detail} {tz}"
+                else:
+                    spec_str = str(detail)
+                sets.update(kind=kind, spec=spec_str, next_run=nxt,
+                            retry_count=0)
+        if "_payload" in sets:
+            sets["payload"] = _canonical_json(sets.pop("_payload"))
+        sets["updated_at"] = time.time()
+        cols = ", ".join(f"{k} = ?" for k in sets)
+        with self.db.transaction():
+            self.db.execute(f"UPDATE schedule_jobs SET {cols} WHERE id = ?",
+                            (*sets.values(), row["id"]))
+        return self._format_job(self._find(row["id"]))
+
+    def revive(self, ref: str, *, when: str = "recompute") -> dict[str, Any]:
+        """Revive a dead/stuck job: clear firing claim + retry count,
+        re-enable, and land next_run per ``when`` (recompute = next
+        grid slot, now = due immediately; a past one-shot revives to
+        now under both — it has no future grid)."""
+        when = (when or "recompute").strip().lower()
+        if when not in {"recompute", "now"}:
+            raise ValueError("when must be 'recompute' or 'now'")
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        now = time.time()
+        if when == "now" or row.get("kind") == "at":
+            next_run: float | None = now
+        else:
+            next_run, still = self._next_after_run(row, now)
+            if not still or next_run is None:
+                next_run = now
+            next_run = self._next_non_blackout(row, next_run)
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE schedule_jobs SET enabled = 1, next_run = ?, "
+                "retry_count = 0, firing_claim = NULL, updated_at = ? "
+                "WHERE id = ?", (next_run, now, row["id"]))
+        return self._format_job(self._find(row["id"]))
+
+    def revive_dead_letters(self, limit: int = 0) -> int:
+        """Requeue dead-lettered notifications (0 = all). Delegates
+        to the notifier — the delivery queue's owner."""
+        revive = getattr(self.notifier, "revive_dead_letters", None)
+        return int(revive(limit=limit)) if revive else 0
+
+    def preview(self, ref: str, n: int = 5) -> dict[str, Any]:
+        """Next ``n`` firings (no hard cap — n is the caller's ask),
+        honouring blackout dates. One-shot/exhausted jobs return
+        fewer, honestly."""
+        if int(n) < 1:
+            raise ValueError("preview n must be >= 1")
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        now = time.time()
+        out: list[float] = []
+        probe = dict(row)
+        candidate = row.get("next_run")
+        if candidate is None or float(candidate) <= now:
+            if row.get("kind") == "at":
+                candidate = float(candidate) if candidate else None
+            else:
+                candidate, still = self._next_after_run(probe, now)
+                if not still:
+                    candidate = None
+        while candidate is not None and len(out) < int(n):
+            candidate = self._next_non_blackout(probe, float(candidate))
+            if candidate is None:
+                break
+            out.append(float(candidate))
+            probe["next_run"] = float(candidate)
+            nxt, still = self._next_after_run(probe, float(candidate))
+            candidate = nxt if still else None
+            if candidate is not None and out and candidate <= out[-1]:
+                break
+        return {"job": self._format_job(row), "next": out,
+                "next_iso": [datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
+                             for t in out]}
+
+    def explain(self, ref: str) -> dict[str, Any]:
+        """Why a job is / isn't firing, with copyable fix commands."""
+        row = self._find(ref)
+        if not row:
+            raise LookupError(f"no job {ref!r}")
+        job = self._format_job(row)
+        now = time.time()
+        reasons: list[dict[str, str]] = []
+        fixes: list[str] = []
+        name = job["name"]
+        if not job["enabled"]:
+            reasons.append({"code": "disabled",
+                            "detail": "job is disabled/paused"})
+            fixes.append(f"/schedule resume {name}")
+        nxt = job.get("next_run")
+        if job["enabled"] and not nxt:
+            reasons.append({"code": "no_next_run",
+                            "detail": "enabled but no next firing is stored "
+                                      "(exhausted or corrupt)"})
+            fixes.append(f"/schedule revive {name}")
+        if nxt and float(nxt) <= now and job["enabled"]:
+            overdue = int(now - float(nxt))
+            grace = float(getattr(self, "missed_grace_s", MISSED_GRACE_SECONDS))
+            reasons.append({"code": "overdue" if overdue > grace else "due",
+                            "detail": f"due {overdue}s ago"
+                                      + (" (beyond grace; missed-fire policy "
+                                         f"{job['missed_fire_policy']} decides)"
+                                         if overdue > grace else "")})
+            fixes.append(f"/schedule run {name}")
+        dep = job.get("dependency") or {}
+        if dep.get("blocked"):
+            reasons.append({"code": "dependency",
+                            "detail": str(dep.get("detail") or "blocked")})
+            for _dep_id in dep.get("missing") or []:
+                fixes.append(f"/schedule update {name} depends_on=")
+            fixes.append(f"/schedule explain {name}")
+        if self._is_blackout_day(row, now):
+            reasons.append({"code": "blackout",
+                            "detail": "scheduled date is a blackout date "
+                                      f"({', '.join(job['blackout_dates'])})"})
+            fixes.append(f"/schedule update {name} blackout_dates=")
+        claim = str(row.get("firing_claim") or "")
+        if claim:
+            try:
+                claimed_at = float(claim.rsplit(":", 1)[1])
+                age = int(now - claimed_at)
+            except (ValueError, IndexError):
+                age = -1
+            stale = float(getattr(self, "claim_stale_after_s", 0) or 0)
+            reasons.append({"code": "claim",
+                            "detail": f"firing claim held ({age}s old"
+                                      + (f", stale after {int(stale)}s — "
+                                         "next tick can steal it)"
+                                         if stale and age > stale else ")")})
+            if stale and age > stale:
+                fixes.append(f"/schedule revive {name}")
+        if job.get("retry_count"):
+            reasons.append({"code": "retrying",
+                            "detail": f"retry {job['retry_count']}/"
+                                      f"{job['max_retries']} pending"})
+        if str(job.get("last_result") or "").startswith("job failed"):
+            reasons.append({"code": "last_failed",
+                            "detail": str(job["last_result"])[:200]})
+            fixes.append(f"/schedule runs {name}")
+        if job["id"] in getattr(self, "_active", {}):
+            reasons.append({"code": "running", "detail": "a run is in flight now"})
+        deferred = (getattr(self, "_deferrals", {}) or {}).get(job["id"])
+        if deferred:
+            reasons.append({"code": "deferred",
+                            "detail": f"deferred {deferred}× under resource pressure"})
+        if not getattr(self, "enabled", True):
+            reasons.append({"code": "scheduler_disabled",
+                            "detail": "scheduler.enabled=0 — nothing "
+                                      "fires until re-enabled + restart"})
+            fixes.append("/schedule health")
+        elif not self.running() and not self.daemon_heartbeat()["alive"]:
+            reasons.append({"code": "loop_not_running",
+                            "detail": "tick loop not running here and "
+                                      "no live daemon heartbeat — jobs "
+                                      "fire only when the runtime is up"})
+            fixes.append("/schedule health")
+        if not self.running() and getattr(self, "_started_at", None):
+            reasons.append({"code": "loop_stopped",
+                            "detail": "tick loop died after start — restart runtime"})
+            fixes.append("/schedule health")
+        blocked_codes = {"disabled", "no_next_run", "dependency", "blackout",
+                         "scheduler_disabled"}
+        verdict = ("blocked" if any(r["code"] in blocked_codes for r in reasons)
+                   else "due" if any(r["code"] in {"due", "overdue"} for r in reasons)
+                   else "waiting")
+        return {"job": job, "verdict": verdict, "reasons": reasons,
+                "fixes": list(dict.fromkeys(fixes)),
+                "preview": self.preview(ref, 3)["next_iso"]}
+
     def _find(self, ref: str) -> dict[str, Any] | None:
         """Resolve a job by id, name, or id prefix — never guesses.
 
@@ -1654,7 +2889,9 @@ class Scheduler:
 
     # ── scheduling math ──────────────────────────────────────────────────────
     def _initial_next_run(self, kind: str, detail: Any, now: float,
-                          timezone: str = "") -> float | None:
+                          timezone: str = "", dst_gap: str = "skip",
+                          rrule_month_end: str = "clamp",
+                          ) -> float | None:
         if kind == "at":
             return float(detail)
         if kind == "every":
@@ -1662,8 +2899,10 @@ class Scheduler:
         if kind == "cron":
             return _next_cron(str(detail), datetime.fromtimestamp(now), timezone)
         if kind == "rrule":
-            return _rrule_next(str(detail), now, now, timezone)
-        return _next_daily(str(detail), datetime.fromtimestamp(now), timezone)
+            return _rrule_next(str(detail), now, now, timezone,
+                               month_end=rrule_month_end)
+        return _next_daily(str(detail), datetime.fromtimestamp(now),
+                           timezone, dst_gap=dst_gap)
 
     def _next_after_run(self, row: dict[str, Any], now: float) -> tuple[float | None, bool]:
         """(next_run, still_enabled) after a job fires."""
@@ -1676,59 +2915,181 @@ class Scheduler:
         if kind == "cron":
             return _next_cron(str(row["spec"]), datetime.fromtimestamp(now), tz), True
         if kind == "rrule":
-            nxt = _rrule_next(str(row["spec"]),
-                              float(row.get("created_at") or now), now, tz)
+            nxt = _rrule_next(
+                str(row["spec"]),
+                float(row.get("created_at") or now), now, tz,
+                month_end=str(row.get("rrule_month_end") or "clamp"))
             # an exhausted RRULE (COUNT/UNTIL) retires the job like a
             # one-shot — it stays in the table, disabled, for the record.
             return (nxt, True) if nxt is not None else (None, False)
-        return _next_daily(str(row["spec"]), datetime.fromtimestamp(now), tz), True
+        return _next_daily(str(row["spec"]), datetime.fromtimestamp(now),
+                           tz, dst_gap=str(row.get("dst_gap")
+                                           or "skip")), True
+
+    #: Run statuses that count as an actual execution outcome for
+    #: dependency gates.  Dispatch/skip records (detached, skipped,
+    #: missed, suppressed, throttled, running) never open a gate.
+    _DEPENDENCY_STATUSES = ("ran", "failed", "abandoned", "interrupted")
+
+    def _dependency_state(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Dependency gate state: {ok, blocked, missing, detail}.
+
+        Based on each dependency's latest ACTUAL run row
+        (``schedule_runs``), never the ``last_result`` string prefix —
+        a detached dispatch summary or a skipped firing is not a
+        success.  ``depends_freshness_s`` (0 = no window, default)
+        additionally requires that success to be recent.  A deleted
+        dependency is a visible blocked state (``missing``), not a
+        silent forever-wait.
+        """
+        dep_ids = _parse_depends(row.get("depends_on"))
+        if not dep_ids:
+            return {"ok": True, "blocked": False, "missing": [],
+                    "detail": "no dependencies"}
+        if self.db is None:
+            return {"ok": False, "blocked": True, "missing": dep_ids,
+                    "detail": "no database"}
+        policy = str(row.get("depends_policy") or "all_ok").strip().lower()
+        if policy not in DEPENDS_POLICIES:
+            policy = "all_ok"
+        freshness = float(row.get("depends_freshness_s") or 0.0)
+        now = time.time()
+        results: list[tuple[bool, float]] = []
+        missing: list[str] = []
+        for dep_id in dep_ids:
+            dep = self.db.query_one(
+                "SELECT id, name FROM schedule_jobs WHERE id = ?",
+                (dep_id,))
+            if not dep:
+                missing.append(dep_id)
+                results.append((False, 0.0))
+                continue
+            placeholders = ", ".join("?" for _ in self._DEPENDENCY_STATUSES)
+            run = self.db.query_one(
+                "SELECT status, ok, started_at, finished_at "
+                "FROM schedule_runs WHERE job_id = ? AND status IN "
+                f"({placeholders}) ORDER BY started_at DESC, rowid DESC "
+                "LIMIT 1",
+                (dep_id, *self._DEPENDENCY_STATUSES))
+            if not run:
+                # Legacy rows predate the status column: derive from
+                # the ok bit, but only from an actual run row.
+                run = self.db.query_one(
+                    "SELECT status, ok, started_at, finished_at "
+                    "FROM schedule_runs WHERE job_id = ? AND "
+                    "(status IS NULL OR status = '') "
+                    "ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                    (dep_id,))
+            if not run:
+                results.append((False, 0.0))
+                continue
+            status = self._run_status(run)
+            succeeded = status == "ran" and bool(run.get("ok"))
+            finished = float(run.get("finished_at")
+                             or run.get("started_at") or 0.0)
+            if succeeded and freshness > 0 and \
+                    now - finished > freshness:
+                succeeded = False
+            results.append((succeeded, finished))
+        if missing and policy != "any_ok":
+            ok = False
+        elif policy == "any_ok":
+            ok = any(o for o, _ in results)
+        elif policy == "latest_ok":
+            latest = max(results, key=lambda r: r[1]) if results else (False, 0.0)
+            ok = bool(latest[0]) and latest[1] > 0
+        else:
+            ok = all(o for o, _ in results)
+        return {"ok": ok, "blocked": not ok, "missing": missing,
+                "detail": (f"dependency deleted: {', '.join(missing)}"
+                           if missing else
+                           "waiting on dependency success"
+                           if not ok else "dependencies ok")}
 
     def _dependency_ok(self, row: dict[str, Any]) -> bool:
         """True when the job's ``depends_on`` gate is open.
 
-        ``depends_on`` is a list of job ids (a lone id is one entry).
-        ``depends_policy`` decides the gate:
-
-        * ``all_ok`` — every dependency's last run succeeded;
-        * ``any_ok`` — at least one dependency's last run succeeded;
-        * ``latest_ok`` — the most recently-run dependency succeeded.
-
-        A deleted dependency, or one that never ran, keeps the gate shut —
-        the job waits instead of silently running.
+        See :meth:`_dependency_state`.  A deleted dependency alerts
+        the owner ONCE per (job, dependency) pair instead of
+        silently blocking forever.
         """
-        dep_ids = _parse_depends(row.get("depends_on"))
-        if not dep_ids:
-            return True
-        if self.db is None:
-            return False
-        policy = str(row.get("depends_policy") or "all_ok").strip().lower()
-        if policy not in DEPENDS_POLICIES:
-            policy = "all_ok"
-        results: list[tuple[bool, float]] = []  # (succeeded, last_run)
-        for dep_id in dep_ids:
-            dep = self.db.query_one(
-                "SELECT last_result, last_run FROM schedule_jobs WHERE id = ?",
-                (dep_id,))
-            if not dep:
-                # dependency was deleted — treat as unmet, don't silently run
-                return False
-            last = str(dep.get("last_result") or "")
-            # never ran counts as unmet; only an explicit success opens the gate
-            succeeded = bool(last) and not last.startswith("job failed")
-            try:
-                last_run = float(dep.get("last_run") or 0.0)
-            except (TypeError, ValueError):
-                last_run = 0.0
-            results.append((succeeded, last_run))
-        if policy == "any_ok":
-            return any(ok for ok, _ in results)
-        if policy == "latest_ok":
-            # the most recently executed dependency decides
-            latest = max(results, key=lambda r: r[1])
-            return bool(latest[0]) and latest[1] > 0
-        return all(ok for ok, _ in results)  # all_ok
+        state = self._dependency_state(row)
+        if state["missing"]:
+            alerted = getattr(self, "_dep_alerted", None)
+            if alerted is None:
+                alerted = self._dep_alerted = set()
+            for dep_id in state["missing"]:
+                key = (str(row.get("id") or ""), dep_id)
+                if key in alerted:
+                    continue
+                alerted.add(key)
+                try:
+                    self.notifier.publish(
+                        "schedule",
+                        f"⚠️ scheduled: {row.get('name')}",
+                        f"job {row.get('name')!r} is blocked: its "
+                        f"dependency {dep_id} was deleted, so it can "
+                        "never fire. Remove the dependency or "
+                        "recreate the dependency job.",
+                        output_kind="scheduled",
+                        alert_hints={"failed": True,
+                                     "subject": str(row.get("name")),
+                                     "reason": "dependency deleted"})
+                except Exception:  # noqa: BLE001
+                    _log.debug("dependency-deleted alert failed",
+                               exc_info=True)
+                self._ledger("blocked", str(row.get("id") or ""),
+                             f"{row.get('name')}: dependency "
+                             f"{dep_id} deleted — blocked")
+        return bool(state["ok"])
 
     # ── missed-fire policies ───────────────────────────────────────────────
+
+    def _missed_decision(
+        self,
+        row: dict[str, Any],
+        now: float,
+        *,
+        cutoff: float | None = None,
+        trigger_source: str = "tick",
+    ) -> bool:
+        """Decide a stale firing's fate; True = fire it (via the pool).
+
+        Skip/blackout/ghost outcomes are recorded here; a fire
+        verdict executes NOTHING — the caller dispatches through the
+        same pool/gates as a normal tick firing.
+        """
+        job_id = row["id"]
+        next_run = float(row.get("next_run") or now)
+        lateness = now - next_run
+        if self._is_blackout_day(row, now):
+            self._skip_blackout(row, now)
+            return False
+        policy = str(row.get("missed_fire_policy") or "fire_now").strip().lower()
+        if policy not in MISSED_FIRE_POLICIES:
+            policy = "fire_now"
+        too_stale = cutoff is not None and next_run < cutoff
+        if policy == "fire_now" and not too_stale:
+            if self.abandoned_count(job_id) > 0:
+                self._defer_ghost(row, now,
+                                  trigger_source=trigger_source)
+                return False
+            _log.info("scheduler: job %s (%s) missed its firing by %ds — "
+                      "firing now (missed_fire_policy=fire_now)",
+                      job_id, row.get("name"), int(lateness))
+            return True
+        self._advance_past_missed(row, now, policy)
+        reason = (f"skipped: firing missed by {int(lateness)}s "
+                  f"(missed_fire_policy={policy}"
+                  f"{', too stale to fire' if too_stale else ''})")
+        self._record_run(job_id, now, 0.0, False, reason, 0,
+                         trigger_source, status="skipped",
+                         scheduled_for=next_run)
+        self._ledger("skipped", job_id,
+                     f"{row.get('name')}: {reason}",
+                     metadata={"policy": policy, "lateness_s": int(lateness)})
+        _log.info("scheduler: job %s (%s) %s", job_id, row.get("name"), reason)
+        return False
 
     def _apply_missed_fire(
         self,
@@ -1741,48 +3102,59 @@ class Scheduler:
         """Apply the job's ``missed_fire_policy`` to a stale ``next_run``.
 
         Returns the execution outcome when the policy fired the job
-        (``fire_now``), else None (the schedule was advanced without
-        running).  ``cutoff`` (used by catch-up) degrades ``fire_now`` to
-        ``skip`` for firings older than the bound — a job missed by days
-        is stale, not merely late.
+        (``fire_now``), else None.  ``cutoff`` (catch-up) degrades
+        ``fire_now`` to ``skip`` for firings older than the bound.
+        Tick/catch-up dispatch fire verdicts through the pool
+        themselves; this direct form remains for single-job callers.
         """
-        job_id = row["id"]
-        next_run = float(row.get("next_run") or now)
-        lateness = now - next_run
-        if self._is_blackout_day(row, now):
-            self._skip_blackout(row, now)
-            return None
-        policy = str(row.get("missed_fire_policy") or "fire_now").strip().lower()
-        if policy not in MISSED_FIRE_POLICIES:
-            policy = "fire_now"
-        too_stale = cutoff is not None and next_run < cutoff
-        if policy == "fire_now" and not too_stale:
-            # Ghost gate (2026-12-04): this path calls _execute
-            # directly and never passes the tick's overlap check — a
-            # stale next_run would fire a second worker beside a live
-            # ghost. Defer instead; the re-check fires soon after the
-            # ghost dies.
-            if self.abandoned_count(job_id) > 0:
-                self._defer_ghost(row, now,
-                                  trigger_source=trigger_source)
-                return None
-            # coalesce: one run now, no matter how many periods were missed
-            _log.info("scheduler: job %s (%s) missed its firing by %ds — "
-                      "firing now (missed_fire_policy=fire_now)",
-                      job_id, row.get("name"), int(lateness))
+        if self._missed_decision(row, now, cutoff=cutoff,
+                                 trigger_source=trigger_source):
             return self._execute(row, trigger_source=trigger_source)
-        # skip / next_only / stale fire_now: advance without executing
-        self._advance_past_missed(row, now, policy)
-        reason = (f"skipped: firing missed by {int(lateness)}s "
-                  f"(missed_fire_policy={policy}"
-                  f"{', too stale to fire' if too_stale else ''})")
-        self._record_run(job_id, now, 0.0, False, reason, 0,
-                         trigger_source, status="skipped")
-        self._ledger("skipped", job_id,
-                     f"{row.get('name')}: {reason}",
-                     metadata={"policy": policy, "lateness_s": int(lateness)})
-        _log.info("scheduler: job %s (%s) %s", job_id, row.get("name"), reason)
         return None
+
+    def _dispatch_pool(self, rows: list[dict[str, Any]],
+                       trigger_source: str = "tick",
+                       ) -> list[dict[str, Any]]:
+        """Execute rows through the bounded pool (max_concurrent).
+
+        The one dispatch path for tick, missed-fire and catch-up
+        executions alike.  Outcomes in dispatch order; a crashing
+        job is a tick error, never a crashed dispatch.  In-memory
+        DBs run inline (per-connection SQLite).
+        """
+        results: list[dict[str, Any]] = []
+        if not rows:
+            return results
+        if self.db is not None and getattr(self.db, "is_memory", False):
+            for row in rows:
+                try:
+                    results.append(self._execute(
+                        row, trigger_source=trigger_source))
+                except Exception:  # noqa: BLE001
+                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                    _log.exception("scheduler job crashed: %s",
+                                   row.get("id"))
+            return results
+        with self._lock:
+            self._running_jobs += len(rows)
+        try:
+            with ThreadPoolExecutor(
+                    max_workers=self.max_concurrent,
+                    thread_name_prefix="sched-job") as pool:
+                futures = [pool.submit(self._execute, row,
+                                       trigger_source=trigger_source)
+                           for row in rows]
+                for row, fut in zip(rows, futures):
+                    try:
+                        results.append(fut.result())
+                    except Exception:  # noqa: BLE001
+                        self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                        _log.exception("scheduler job crashed: %s",
+                                       row.get("id"))
+        finally:
+            with self._lock:
+                self._running_jobs -= len(rows)
+        return results
 
     def _advance_past_missed(self, row: dict[str, Any], now: float,
                              policy: str) -> None:
@@ -1806,7 +3178,7 @@ class Scheduler:
             next_run: float | None = None
             still_enabled = False
         elif kind == "every":
-            interval = max(10.0, float(row["spec"] or 10.0))
+            interval = max(0.001, float(row["spec"] or 10.0))
             missed = float(row.get("next_run") or now)
             # First grid point strictly after now, anchored at the
             # missed firing — arithmetic, not a loop: a job missed by
@@ -1823,15 +3195,20 @@ class Scheduler:
             still_enabled = True
         elif kind == "rrule":
             tz = str(row.get("timezone") or "")
-            nxt = _rrule_next(str(row["spec"]),
-                              float(row.get("created_at") or now), now, tz)
+            nxt = _rrule_next(
+                str(row["spec"]),
+                float(row.get("created_at") or now), now, tz,
+                month_end=str(row.get("rrule_month_end") or "clamp"))
             next_run, still_enabled = ((nxt, True) if nxt is not None
                                        else (None, False))
         else:  # daily
             tz = str(row.get("timezone") or "")
-            next_run = _next_daily(str(row["spec"]),
-                                   datetime.fromtimestamp(now), tz)
+            next_run = _next_daily(
+                str(row["spec"]), datetime.fromtimestamp(now), tz,
+                dst_gap=str(row.get("dst_gap") or "skip"))
             still_enabled = True
+        if still_enabled and next_run is not None:
+            next_run = self._next_non_blackout(row, next_run)
         with self.db.transaction():
             self.db.execute(
                 "UPDATE schedule_jobs SET next_run = ?, enabled = ?, "
@@ -1839,31 +3216,83 @@ class Scheduler:
                 (next_run, 1 if still_enabled else 0, time.time(), row["id"]),
             )
 
-    def _is_blackout_day(self, row: dict[str, Any], now: float) -> bool:
-        """True when ``now`` falls on one of the job's blackout dates.
-
-        Evaluated in the job's timezone (Quartz exclusion-calendar
-        semantics): a due firing on a blackout day is skipped without
-        running — the schedule advances, the skip is journaled.
-        """
+    def _blackout_dates(self, row: dict[str, Any]) -> set[str]:
         try:
             dates = json.loads(row.get("blackout_dates") or "[]")
         except (ValueError, TypeError):
-            return False
+            return set()
+        return {str(d) for d in dates} if isinstance(dates, list) else set()
+
+    def _date_in_job_tz(self, row: dict[str, Any], ts: float) -> str:
+        tz_name = str(row.get("timezone") or "").strip()
+        tz = None
+        if tz_name:
+            try:
+                tz = ZoneInfo(tz_name)
+            except ZoneInfoNotFoundError:
+                tz = None
+        return datetime.fromtimestamp(ts, tz=tz).strftime("%Y-%m-%d")
+
+    def _is_blackout_day(self, row: dict[str, Any], now: float,
+                         scheduled_for: float | None = None) -> bool:
+        """True when the firing's SCHEDULED date is a blackout date.
+
+        Evaluated against ``scheduled_for`` (default: the row's
+        ``next_run``, else ``now``) in the job's timezone — a firing
+        scheduled for a blackout day but ticked after midnight is
+        still a blackout firing, and one scheduled before a blackout
+        day but ticked late is not.
+        """
+        dates = self._blackout_dates(row)
         if not dates:
             return False
-        tz_name = str(row.get("timezone") or "").strip()
-        try:
-            tz = ZoneInfo(tz_name) if tz_name else None
-        except ZoneInfoNotFoundError:
-            tz = None
-        today = datetime.fromtimestamp(now, tz=tz).strftime("%Y-%m-%d")
-        return today in {str(d) for d in dates}
+        when = scheduled_for
+        if when is None:
+            when = row.get("next_run") or now
+        return self._date_in_job_tz(row, float(when)) in dates
+
+    def _next_non_blackout(self, row: dict[str, Any],
+                           candidate: float | None) -> float | None:
+        """Advance ``candidate`` until it lands off every blackout day."""
+        dates = self._blackout_dates(row)
+        if candidate is None or not dates:
+            return candidate
+        probe = dict(row)
+        guard = 0
+        while candidate is not None and \
+                self._date_in_job_tz(row, candidate) in dates and \
+                guard < 3660:
+            probe["next_run"] = candidate
+            nxt, still = self._next_after_run(probe, candidate)
+            if nxt is None or nxt <= candidate:
+                # One-shot / exhausted: defer a day at a time.
+                nxt = candidate + 86400.0
+            candidate = nxt
+            guard += 1
+        return candidate
 
     def _skip_blackout(self, row: dict[str, Any], now: float) -> None:
-        """Advance past a blackout-day firing without executing."""
+        """Advance past a blackout-day firing without executing.
+
+        The next firing never lands on the same (or another)
+        blackout day.  A one-shot defers to the next non-blackout
+        day (``blackout_oneshot="defer"``, default) instead of being
+        silently disabled; ``"disable"`` keeps the old retire.
+        """
         job_id = row["id"]
-        next_run, still_enabled = self._next_after_run(row, now)
+        if row.get("kind") == "at":
+            policy = str(row.get("blackout_oneshot")
+                         or "defer").strip().lower()
+            if policy == "defer":
+                base = float(row.get("next_run") or now)
+                next_run = self._next_non_blackout(row, base + 86400.0)
+                still_enabled = True
+            else:
+                next_run, still_enabled = None, False
+        else:
+            next_run, still_enabled = self._next_after_run(row, now)
+            if still_enabled:
+                next_run = self._next_non_blackout(row, next_run)
         with self.db.transaction():
             self.db.execute(
                 "UPDATE schedule_jobs SET next_run = ?, enabled = ?, "
@@ -1872,9 +3301,11 @@ class Scheduler:
             )
         reason = "skipped: blackout date (exclusion calendar)"
         self._record_run(job_id, now, 0.0, False, reason, 0, "tick",
-                         status="skipped")
+                         status="skipped",
+                         scheduled_for=float(row.get("next_run") or now))
         self._ledger("skipped", job_id, f"{row.get('name')}: {reason}")
-        _log.info("scheduler: job %s (%s) %s", job_id, row.get("name"), reason)
+        _log.info("scheduler: job %s (%s) %s", job_id, row.get("name"),
+                  reason)
 
     def catch_up_on_startup(self, *, max_age_hours: float = 24.0) -> list[dict[str, Any]]:
         """Run jobs whose ``next_run`` passed while the bot was down.
@@ -1898,24 +3329,36 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.catch_up_query", exc)
             return []
-        results = []
+        # Decisions first (skip/blackout/ghost recorded), then every
+        # fire verdict dispatches through the same bounded pool and
+        # overlap gate as a tick — catch-up is not a serial bypass.
+        fire_rows: list[dict[str, Any]] = []
         for row in rows:
             row = dict(row)
             if not self._dependency_ok(row):
                 continue
-            if self._is_blackout_day(row, now):
-                self._skip_blackout(row, now)
-                continue
-            # every due job goes through its missed-fire policy — a merely
-            # late job with the default fire_now policy simply fires, which
-            # is the historical catch-up contract.
             try:
-                outcome = self._apply_missed_fire(
-                    row, now, cutoff=cutoff, trigger_source="catchup")
-                if outcome is not None:
-                    results.append(outcome)
+                if self._missed_decision(
+                        row, now, cutoff=cutoff,
+                        trigger_source="catchup"):
+                    with self._lock:
+                        overlapping = row["id"] in self._active
+                    policy = str(row.get("overlap_policy")
+                                 or "concurrent").strip().lower()
+                    if overlapping and policy == "skip":
+                        self._skip_overlap(row, now)
+                        continue
+                    if overlapping and policy == "queue":
+                        self._queued_firings.add(row["id"])
+                        continue
+                    fire_rows.append(row)
             except Exception:  # noqa: BLE001
-                _log.exception("scheduler catch-up crashed: %s", row.get("id"))
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                _log.exception("scheduler catch-up crashed: %s",
+                               row.get("id"))
+        results = self._dispatch_pool(fire_rows, "catchup")
+        for row in fire_rows:
+            self._prune_runs(row["id"])
         return results
 
     # ── execution ────────────────────────────────────────────────────────────
@@ -1941,6 +3384,7 @@ class Scheduler:
             return []
         self._last_tick_at = time.time()
         now = self._last_tick_at
+        self._persist_heartbeat(now)
         _tick_start_errors = self._tick_errors
         try:
             due = self.db.query(
@@ -1978,19 +3422,22 @@ class Scheduler:
                 # exclusion calendar: skip without running, advance
                 self._skip_blackout(row, now)
                 continue
-            # missed firing?  the job's own policy decides (fire/skip/advance)
+            # Missed firing?  The job's own policy decides — but a
+            # firing queued behind an active run (overlap=queue)
+            # never decays into a missed firing while it waits, and
+            # a fire verdict falls through to the SAME overlap /
+            # pressure gates and pool as an on-time firing.
             lateness = now - float(row.get("next_run") or now)
-            if lateness > self.missed_grace_s:
+            if lateness > self.missed_grace_s and \
+                    job_id not in getattr(self, "_queued_firings", set()):
                 try:
-                    outcome = self._apply_missed_fire(row, now)
-                    if outcome is not None:
-                        results.append(outcome)
-                        ran_job_ids.add(job_id)
+                    if not self._missed_decision(row, now):
+                        continue
                 except Exception:  # noqa: BLE001
-                    self._tick_errors += 1
+                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
                     _log.exception("scheduler missed-fire handling crashed: %s",
                                    job_id)
-                continue
+                    continue
             # overlap: a previous run of THIS job is still executing —
             # or was abandoned while still alive.  An abandoned worker
             # is a live thread, not a finished run: _execute drops the
@@ -2025,7 +3472,12 @@ class Scheduler:
                                 "(overlap_policy=skip)"))
                     continue
                 if policy == "queue":
-                    # leave it for the next tick rather than dropping it
+                    # Leave it for the next tick rather than dropping
+                    # it — and mark it queued so the wait cannot
+                    # decay it into a missed firing.
+                    if not hasattr(self, "_queued_firings"):
+                        self._queued_firings = set()
+                    self._queued_firings.add(job_id)
                     continue
                 # concurrent: fall through and run alongside the active one
             # resource pressure: heavy jobs defer (never drop) this tick
@@ -2043,44 +3495,13 @@ class Scheduler:
                                  f"pressure (#{n})",
                                  metadata={"reasons": pressure_reasons})
                 continue
+            if hasattr(self, "_queued_firings"):
+                self._queued_firings.discard(job_id)
             runnable.append(row)
         if runnable:
-            # the pool IS the max_concurrent bound: at most this many run
-            # at once, the rest queue inside the pool; the tick waits for
-            # all of them so the outcomes contract is unchanged.
-            if self.db.is_memory:
-                # SQLite :memory: databases are per-connection — a worker
-                # thread would see an empty database.  In-memory DBs only
-                # exist in tests/CLI; production always uses a file DB.
-                # Run inline (serial) instead of dispatching.
-                for row in runnable:
-                    try:
-                        results.append(self._execute(row))
-                        ran_job_ids.add(row["id"])
-                    except Exception:  # noqa: BLE001 - one job must not kill the tick
-                        self._tick_errors += 1
-                        _log.exception("scheduler job crashed: %s",
-                                       row.get("id"))
-            else:
-                with self._lock:
-                    self._running_jobs += len(runnable)
-                try:
-                    with ThreadPoolExecutor(
-                            max_workers=self.max_concurrent,
-                            thread_name_prefix="sched-job") as pool:
-                        futures = [pool.submit(self._execute, row)
-                                   for row in runnable]
-                        for row, fut in zip(runnable, futures):
-                            try:
-                                results.append(fut.result())
-                                ran_job_ids.add(row["id"])
-                            except Exception:  # noqa: BLE001 - one job must not kill the tick
-                                self._tick_errors += 1
-                                _log.exception("scheduler job crashed: %s",
-                                               row.get("id"))
-                finally:
-                    with self._lock:
-                        self._running_jobs -= len(runnable)
+            outcomes = self._dispatch_pool(runnable, "tick")
+            results.extend(outcomes)
+            ran_job_ids.update(row["id"] for row in runnable)
         for job_id in ran_job_ids:
             self._prune_runs(job_id)
         self._maybe_redeliver()
@@ -2088,6 +3509,8 @@ class Scheduler:
         self._tick_mission_watchdog()
         # Error-budget heartbeat: a clean tick is success; any job crash
         # or tick-level error is failure. Feeds real scheduler ratios.
+        if self._tick_errors != _tick_start_errors:
+            self._last_tick_error_at = time.time()
         try:
             from ..core.error_system import heartbeat
             heartbeat("scheduler", self._tick_errors == _tick_start_errors)
@@ -2190,36 +3613,119 @@ class Scheduler:
 
     def _record_run(self, job_id: str, started: float, seconds: float,
                     ok: bool, result: str, retry_attempt: int,
-                    trigger_source: str, status: str = "") -> None:
+                    trigger_source: str, status: str = "",
+                    scheduled_for: float | None = None,
+                    idempotency_key: str = "") -> str | None:
         """Land one row in ``schedule_runs`` — the durable per-execution
         history.  Best-effort: a broken history table must never break a
-        job's bookkeeping.
+        job's bookkeeping.  Returns the run row id (or None).
 
         ``status`` is the firing's true state (AA-67): derived as
         ran/failed from ``ok`` for real executions; non-executions
         pass skipped/missed explicitly, and a non-run status can
         never be journaled as ok — the guard forces ok off, so the
-        success bit only ever describes a run that happened."""
+        success bit only ever describes a run that happened.
+        """
         status = (status or "").strip().lower()
         if status in self._NON_RUN_STATUSES:
             ok = False
         elif not status:
             status = "ran" if ok else "failed"
+        run_id = new_id("run")
         try:
             with self.db.transaction():
                 self.db.execute(
                     """INSERT INTO schedule_runs
                        (id, job_id, started_at, finished_at, seconds, ok,
-                        status, result, retry_attempt, trigger_source)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (new_id("run"), job_id, started, started + seconds,
+                        status, result, retry_attempt, trigger_source,
+                        scheduled_for, idempotency_key)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (run_id, job_id, started, started + seconds,
                      seconds, 1 if ok else 0, status,
-                     (result or "")[:2000],
-                     int(retry_attempt or 0), trigger_source),
+                     self._truncate_result(result),
+                     int(retry_attempt or 0), trigger_source,
+                     float(scheduled_for or 0.0), idempotency_key or ""),
                 )
+            return run_id
         except Exception:  # noqa: BLE001
-            _log.debug("schedule_runs record failed for %s", job_id,
-                       exc_info=True)
+            # Older DB without the new columns: fall back to the
+            # original column set rather than losing the record.
+            try:
+                with self.db.transaction():
+                    self.db.execute(
+                        """INSERT INTO schedule_runs
+                           (id, job_id, started_at, finished_at, seconds,
+                            ok, status, result, retry_attempt,
+                            trigger_source)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (run_id, job_id, started, started + seconds,
+                         seconds, 1 if ok else 0, status,
+                         self._truncate_result(result),
+                         int(retry_attempt or 0), trigger_source),
+                    )
+                return run_id
+            except Exception:  # noqa: BLE001
+                _log.debug("schedule_runs record failed for %s", job_id,
+                           exc_info=True)
+                return None
+
+    def _begin_attempt(self, job_id: str, started: float,
+                       scheduled_for: float | None,
+                       retry_attempt: int, trigger_source: str,
+                       ) -> tuple[str | None, str]:
+        """Persist the attempt BEFORE execution (status=running).
+
+        A crash mid-run leaves this row as evidence; startup
+        recovery marks it ``interrupted``.  Returns
+        ``(run_id, idempotency_key)`` — the key is stable for this
+        firing+attempt and is handed to payloads that declare they
+        accept it (tool args ``_idempotency_key``, command env
+        ``NM_IDEMPOTENCY_KEY``) and stored on the row / job info.
+        """
+        key = f"{job_id}:{float(scheduled_for or started):.3f}:" \
+              f"{int(retry_attempt or 0)}"
+        run_id = self._record_run(
+            job_id, started, 0.0, False, "", retry_attempt,
+            trigger_source, status="running",
+            scheduled_for=scheduled_for, idempotency_key=key)
+        return run_id, key
+
+    def _finish_attempt(self, run_id: str | None, job_id: str,
+                        started: float, seconds: float, ok: bool,
+                        result: str, retry_attempt: int,
+                        trigger_source: str, status: str = "",
+                        scheduled_for: float | None = None,
+                        idempotency_key: str = "") -> None:
+        """Complete the attempt row written by :meth:`_begin_attempt`.
+
+        Falls back to inserting a fresh row when the attempt row
+        could not be written at start (broken history table then,
+        healed now) — one execution, one row, either way.
+        """
+        status = (status or "").strip().lower()
+        if status in self._NON_RUN_STATUSES:
+            ok = False
+        elif not status:
+            status = "ran" if ok else "failed"
+        if run_id:
+            try:
+                with self.db.transaction():
+                    cur = self.db.execute(
+                        "UPDATE schedule_runs SET finished_at = ?, "
+                        "seconds = ?, ok = ?, status = ?, result = ?, "
+                        "retry_attempt = ? WHERE id = ?",
+                        (started + seconds, seconds, 1 if ok else 0,
+                         status, self._truncate_result(result),
+                         int(retry_attempt or 0), run_id))
+                if int(getattr(cur, "rowcount", 1) or 0) == 1:
+                    return
+            except Exception:  # noqa: BLE001
+                _log.debug("schedule_runs attempt finish failed for "
+                           "%s", job_id, exc_info=True)
+        self._record_run(job_id, started, seconds, ok, result,
+                         retry_attempt, trigger_source, status=status,
+                         scheduled_for=scheduled_for,
+                         idempotency_key=idempotency_key)
 
     def _prune_runs(self, job_id: str) -> None:
         """Trim ``schedule_runs`` to the newest ``run_history_limit`` rows.
@@ -2228,8 +3734,8 @@ class Scheduler:
         uptime must not grow the history table forever.  Best-effort —
         pruning must never break a job's bookkeeping.
         """
-        if self.db is None:
-            return
+        if self.db is None or not getattr(self, "run_history_limit", 200):
+            return  # 0 = unlimited history
         try:
             with self.db.transaction():
                 self.db.execute(
@@ -2248,8 +3754,8 @@ class Scheduler:
         ``ref`` limits pruning to one job (id/name/prefix); None prunes
         every job with history.
         """
-        if self.db is None:
-            return 0
+        if self.db is None or not getattr(self, "run_history_limit", 200):
+            return 0  # 0 = unlimited history
         job_ids: list[str]
         if ref:
             row = self._find(ref)
@@ -2282,11 +3788,18 @@ class Scheduler:
         if row is None or self.db is None:
             return []
         try:
-            rows = self.db.query(
-                "SELECT * FROM schedule_runs WHERE job_id = ? "
-                "ORDER BY started_at DESC LIMIT ?",
-                (row["id"], max(1, int(limit))),
-            )
+            if limit and int(limit) > 0:
+                rows = self.db.query(
+                    "SELECT * FROM schedule_runs WHERE job_id = ? "
+                    "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                    (row["id"], int(limit)),
+                )
+            else:  # limit <= 0: full history, no cap
+                rows = self.db.query(
+                    "SELECT * FROM schedule_runs WHERE job_id = ? "
+                    "ORDER BY started_at DESC, rowid DESC",
+                    (row["id"],),
+                )
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.recent_runs", exc)
             return []
@@ -2305,6 +3818,8 @@ class Scheduler:
                 "result": (r.get("result") or "")[:300],
                 "retry_attempt": int(r.get("retry_attempt") or 0),
                 "trigger_source": r.get("trigger_source") or "",
+                "scheduled_for": r.get("scheduled_for") or None,
+                "idempotency_key": r.get("idempotency_key") or "",
             })
         return out
 
@@ -2329,11 +3844,20 @@ class Scheduler:
                       redelivered)
         return redelivered
 
-    def run_now(self, ref: str) -> dict[str, Any]:
+    def run_now(self, ref: str, *, consume: bool = False,
+                ) -> dict[str, Any]:
+        """Run a job now.  By default the schedule is NOT consumed:
+        a one-shot stays armed and a recurring job keeps its
+        next_run (Quartz ``triggerJob`` semantics, matching the
+        user engine).  ``consume=True`` preserves the old behaviour
+        (advance/disable as if the firing had happened on schedule).
+        A failure with retries configured schedules its retry
+        either way."""
         row = self._find(ref)
         if not row:
             raise LookupError(f"no job {ref!r}")
-        return self._execute(dict(row), trigger_source="manual")
+        return self._execute(dict(row), trigger_source="manual",
+                             consume=consume)
 
     def _classify_run_failure(self, exc: BaseException) -> dict[str, Any]:
         """Classify a guarded-run failure for the retry decision.
@@ -2394,6 +3918,36 @@ class Scheduler:
         box: dict[str, Any] = {}
         try:
             payload = json.loads(row.get("payload") or "{}")
+            # Idempotency key delivery, only where the payload shape
+            # declares it accepts one: tool args carrying an
+            # ``_idempotency_key`` placeholder (or payload
+            # ``"idempotency": true``), command env
+            # ``NM_IDEMPOTENCY_KEY`` / ``{idempotency_key}``
+            # placeholder.  Existing payloads are never mutated
+            # into a shape their handler would reject.
+            idem = str(row.get("_idempotency_key") or "")
+            if idem and isinstance(payload, dict):
+                if row["payload_kind"] == "tool":
+                    args = payload.get("args")
+                    if isinstance(args, dict) and (
+                            "_idempotency_key" in args
+                            or payload.get("idempotency")):
+                        payload = {**payload, "args": {
+                            **args, "_idempotency_key": idem}}
+                elif row["payload_kind"] == "command":
+                    env = dict(payload.get("env") or {})
+                    env.setdefault("NM_IDEMPOTENCY_KEY", idem)
+                    env.setdefault("NM_JOB_ID", str(row.get("id") or ""))
+                    if row.get("_scheduled_for"):
+                        env.setdefault(
+                            "NM_SCHEDULED_FOR",
+                            f"{float(row['_scheduled_for']):.3f}")
+                    payload = {**payload, "env": env}
+                    if "{idempotency_key}" in str(
+                            payload.get("command") or ""):
+                        payload["command"] = str(
+                            payload["command"]).replace(
+                                "{idempotency_key}", idem)
             if row["payload_kind"] == "message":
                 box["result"] = self._run_message(payload)
             elif row["payload_kind"] == "tool":
@@ -2544,6 +4098,14 @@ class Scheduler:
                 # call owned the whole wall or was merely where the
                 # thread happened to be when the wall hit.
                 deadline = time.monotonic() + float(timeout_s)
+                # Lease renewal: a long guarded run restamps its
+                # firing claim well inside the stale window, so it
+                # is never stolen mid-flight.
+                _claim_token = row.get("_claim_token")
+                _stale = float(getattr(self, "claim_stale_after_s",
+                                       FIRING_CLAIM_STALE_AFTER_S) or 0.0)
+                _renew_every = (_stale / 3.0) if _stale > 0 else 0.0
+                _last_renew = time.monotonic()
                 last_stack = ""
                 samples: Counter[str] = Counter()
                 # Observed progress, not aliveness, not self-report
@@ -2567,6 +4129,11 @@ class Scheduler:
                     worker.join(min(self._WATCHDOG_SLICE_S, remaining))
                     if not worker.is_alive():
                         break
+                    if _renew_every and _claim_token and \
+                            time.monotonic() - _last_renew >= _renew_every:
+                        _last_renew = time.monotonic()
+                        self._renew_claim(str(row.get("id") or ""),
+                                          _claim_token)
                     snap = _snapshot_progress_for(worker.ident or 0)
                     if snap is not None:
                         units = snap["units"]
@@ -2895,6 +4462,7 @@ class Scheduler:
 
     def abandoned_count(self, job_id: str) -> int:
         """Live abandoned workers outstanding for this job (pruned)."""
+        self._ensure_payload_gate()
         with self._lock:
             entries = [e for e in self._abandoned.get(str(job_id), [])
                        if e.get("thread") is not None
@@ -2903,6 +4471,7 @@ class Scheduler:
             return len(entries)
 
     def total_abandoned_count(self) -> int:
+        self._ensure_payload_gate()
         """Live abandoned workers outstanding across ALL jobs (pruned).
 
         The per-job ghost gate cannot see the pile-up: ten jobs timing
@@ -2913,6 +4482,22 @@ class Scheduler:
         for job_id in list(self._abandoned.keys()):
             total += self.abandoned_count(job_id)
         return total
+
+    def _ensure_payload_gate(self) -> None:
+        # Stub schedulers (Scheduler.__new__ in tests) may lack these.
+        if not hasattr(self, "_payload_start_lock"):
+            self._payload_start_lock = threading.Lock()
+        if not hasattr(self, "_payload_in_flight"):
+            self._payload_in_flight = 0
+        if not hasattr(self, "_max_total_abandoned"):
+            self._max_total_abandoned = max(
+                1, int(getattr(self, "max_concurrent", 2) or 2))
+        if not hasattr(self, "_abandoned"):
+            self._abandoned = {}
+        if not hasattr(self, "_lock"):
+            self._lock = threading.Lock()
+        if not hasattr(self, "max_concurrent"):
+            self.max_concurrent = 2
 
     def _reserve_payload_slot(self) -> str | None:
         """Reserve one payload-thread slot, or return why it cannot.
@@ -2926,6 +4511,7 @@ class Scheduler:
         this lock, and the only other taker is the release — so the
         lock can never deadlock against the join.
         """
+        self._ensure_payload_gate()
         with self._payload_start_lock:
             if self._payload_in_flight >= self.max_concurrent:
                 return ("payload thread bound reached "
@@ -2948,8 +4534,9 @@ class Scheduler:
 
     def _release_payload_slot(self) -> None:
         """Release a payload-thread slot reserved by the start gate."""
+        self._ensure_payload_gate()
         with self._payload_start_lock:
-            self._payload_in_flight -= 1
+            self._payload_in_flight = max(0, self._payload_in_flight - 1)
 
     def abandoned_workers(self, job_id: str) -> list[dict[str, Any]]:
         """Live abandoned-worker records for this job (pruned)."""
@@ -2960,24 +4547,79 @@ class Scheduler:
             self._abandoned[str(job_id)] = entries
             return [dict(e) for e in entries]
 
+    def _effective_max_retries(self, row: dict[str, Any],
+                               failure: dict[str, Any] | None) -> int:
+        """Retries this failure earns.
+
+        The configured ``max_retries`` is honoured exactly — in
+        particular ``max_retries=0`` means no retries, even for a
+        classified-transient failure (the old advisory floor of 1
+        overrode the owner's configuration).  A job that wants the
+        floor sets ``retry_floor`` explicitly.  A failure KNOWN to
+        be non-retryable (declared/validation/configuration) earns
+        none regardless.
+        """
+        max_retries = int(row.get("max_retries") or 0)
+        retryable = (failure or {}).get("retryable")
+        if retryable is False:
+            return 0
+        if retryable is True:
+            return max(max_retries, int(row.get("retry_floor") or 0))
+        return max_retries
+
+    def _should_alert_failure(self, row: dict[str, Any], *,
+                              will_retry: bool, prev_failed: bool,
+                              prev_retry_pending: bool,
+                              declared: bool) -> bool:
+        """Failure paging per the job's ``alert_on`` policy.
+
+        Default ``exhaustion``: a failure with a retry pending does
+        not page; the failure that exhausts retries DOES — even
+        though the previous (suppressed) failure makes
+        ``prev_failed`` true.  That was the audit bug: first failure
+        suppressed for the retry, exhausted retry suppressed as
+        "still failing", owner never paged.  A job that keeps
+        failing firing after firing with no retries pages once
+        (transition), preserving ``max_retries=0`` behaviour.
+        """
+        if declared and self._is_routine(row):
+            return False  # routine job's own report; see _execute_claimed
+        policy = str(row.get("alert_on") or "exhaustion").strip().lower()
+        if policy == "never":
+            return False
+        if policy == "every":
+            return True
+        if policy == "first":
+            return not prev_failed
+        # exhaustion
+        if will_retry:
+            return False
+        return (not prev_failed) or prev_retry_pending
+
     def _execute_detached(self, row: dict[str, Any], started: float,
-                          trigger_source: str) -> dict[str, Any]:
+                          trigger_source: str, *,
+                          attempt: tuple[str | None, str] | None = None,
+                          advanced: bool = False,
+                          consume: bool = True) -> dict[str, Any]:
         """Dispatch a detached job off the tick loop; return at once.
 
         A job that declares ``detached`` has work going through no
         instrumented organ (a raw blocking library call): it is
         silent, indistinguishable from stuck from the outside, so it
         never runs on the tick's worker and is never abandoned for
-        being slow.  The payload runs on its own daemon thread — not
-        counted against the tick's ``max_concurrent`` budget, not
-        subject to the abandoned-worker cap, not joined.  The tick
-        records the dispatch (status ``detached``) and advances the
-        schedule; the completion callback records the real outcome
-        when the job finishes.
+        being slow.  The tick records the dispatch (status
+        ``detached`` — NOT a success, and dependency gates ignore
+        it) and advances the schedule; the completion callback
+        records the real outcome, applies retries/alerts, and only
+        then opens dependency gates.  Detached runs are counted
+        (health) and bounded only by the configurable
+        ``detached_cap`` (default unlimited).
         """
         job_id = row["id"]
         job_name = row["name"]
         now = started
+        run_id, idem_key = attempt or (None, "")
+        scheduled_for = row.get("next_run")
 
         def _detached_target() -> None:
             try:
@@ -2995,25 +4637,134 @@ class Scheduler:
                 box = self._run_payload(row)
             finally:
                 _unregister_progress_worker(threading.get_ident())
-            self._finish_detached(row, started, box, trigger_source)
+            self._finish_detached(row, started, box, trigger_source,
+                                  attempt=attempt, consume=consume)
 
+        summary = ("job dispatched detached; running off the tick loop "
+                   "(never abandoned for being slow)")
+        self._record_run(job_id, started, 0.0, False, summary, 0,
+                         trigger_source, status="detached",
+                         scheduled_for=scheduled_for,
+                         idempotency_key=idem_key)
+        if attempt is None:
+            # Attempt evidence written after the dispatch record so
+            # run history reads detached -> outcome (the attempt row
+            # is what completion finishes).  Still before the payload
+            # runs: a crash mid-detached leaves it 'running' for
+            # startup recovery to mark interrupted.
+            attempt = self._begin_attempt(
+                job_id, started, scheduled_for,
+                int(row.get("retry_count") or 0), trigger_source)
+            run_id, idem_key = attempt
+            row["_idempotency_key"] = idem_key
+            row["_scheduled_for"] = scheduled_for
         thread = threading.Thread(
             target=_detached_target, daemon=True,
             name=f"sched-detached-{str(job_name)[:24]}-"
                  f"{str(job_id)[:8]}")
-        thread.start()
-        next_run, still_enabled = self._next_after_run(row, now)
-        summary = ("job dispatched detached; running off the tick loop "
-                   "(never abandoned for being slow)")
+        with self._lock:
+            self._detached_active = getattr(self, "_detached_active", 0) + 1
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            # Thread starvation at dispatch: clean up _active and the
+            # detached count (the old code leaked the job in _active
+            # forever, wedging its overlap gate), record the failed
+            # attempt, and schedule per retry policy.
+            with self._lock:
+                self._detached_active = max(
+                    0, getattr(self, "_detached_active", 1) - 1)
+            self._active_dec(job_id)
+            summary = (f"job failed: cannot start detached thread "
+                       f"(thread starvation — {exc})")
+            # Retry/advance like any failure: never leave next_run
+            # in the past to hot-loop the tick.
+            retry_count = int(row.get("retry_count") or 0)
+            effective_max = self._effective_max_retries(
+                row, {"kind": "thread_starved", "retryable": True})
+            will_retry = bool(
+                int(row.get("detached_retry", 1) or 0)
+                and retry_count < effective_max)
+            if will_retry:
+                retry_count += 1
+                delay = _backoff_delay(
+                    str(row.get("backoff") or "exponential"),
+                    max(float(getattr(self, "retry_delay_floor_s", 10.0)
+                              or 0.0),
+                        float(row.get("retry_delay") or 60)),
+                    retry_count,
+                    max_s=float(row.get("backoff_max_s") or 0.0),
+                    jitter=min(0.9, max(0.0, float(
+                        row.get("backoff_jitter") or 0.0))),
+                    rng=self._rng, min_delay_s=0.0)
+                next_run = time.time() + delay
+                summary = (f"{summary} (retry {retry_count}/"
+                           f"{effective_max} in {int(delay)}s)")
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE schedule_jobs SET next_run = ?, "
+                        "enabled = 1, retry_count = ?, last_run = ?, "
+                        "last_result = ?, updated_at = ? WHERE id = ?",
+                        (next_run, retry_count, now,
+                         self._truncate_result(summary), time.time(),
+                         job_id))
+            elif advanced or not consume:
+                retry_count = 0
+                current = self._find(job_id) or {}
+                next_run = current.get("next_run", row.get("next_run"))
+            else:
+                retry_count = 0
+                next_run, still_enabled = self._next_after_run(row, now)
+                next_run = self._next_non_blackout(row, next_run) \
+                    if still_enabled else next_run
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE schedule_jobs SET next_run = ?, "
+                        "enabled = ?, retry_count = 0, last_run = ?, "
+                        "last_result = ?, updated_at = ? WHERE id = ?",
+                        (next_run, 1 if still_enabled else 0, now,
+                         self._truncate_result(summary), time.time(),
+                         job_id))
+            self._finish_attempt(
+                run_id, job_id, started, 0.0, False, summary,
+                retry_count, trigger_source, status="failed",
+                scheduled_for=scheduled_for, idempotency_key=idem_key)
+            _log.warning("scheduler: detached dispatch failed for %s: %s",
+                         job_id, exc)
+            return {
+                "id": job_id, "name": job_name, "ok": False,
+                "result": self._truncate_result(summary), "seconds": 0.0,
+                "next_run": next_run, "will_retry": will_retry,
+                "retry_count": retry_count,
+                "timed_out": False, "silent": False,
+                "trigger_source": trigger_source, "detached": True,
+                "idempotency_key": idem_key,
+            }
+        if advanced or not consume:
+            current = self._find(job_id) or {}
+            next_run = current.get("next_run", row.get("next_run"))
+            still_enabled = bool(current.get("enabled", True))
+        else:
+            next_run, still_enabled = self._next_after_run(row, now)
+            next_run = self._next_non_blackout(row, next_run) \
+                if still_enabled else next_run
+        # Dispatch is not an outcome: last_result is NOT overwritten
+        # with the dispatch summary (dependency gates and health
+        # must not read it as success).  last_run stamps the
+        # dispatch so completion can fence its last_result update.
         with self.db.transaction():
-            self.db.execute(
-                "UPDATE schedule_jobs SET last_run = ?, last_result = ?, "
-                "next_run = ?, enabled = ?, updated_at = ? WHERE id = ?",
-                (now, summary[:2000], next_run,
-                 1 if still_enabled else 0, time.time(), row["id"]),
-            )
-        self._record_run(job_id, started, 0.0, True, summary, 0,
-                         trigger_source, status="detached")
+            if advanced or not consume:
+                self.db.execute(
+                    "UPDATE schedule_jobs SET last_run = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (now, time.time(), job_id))
+            else:
+                self.db.execute(
+                    "UPDATE schedule_jobs SET last_run = ?, "
+                    "next_run = ?, enabled = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (now, next_run, 1 if still_enabled else 0,
+                     time.time(), job_id))
         self._ledger("run", job_id,
                      f"{job_name}: {summary[:160]}",
                      cost_seconds=0.0, ok=True,
@@ -3023,60 +4774,102 @@ class Scheduler:
                                "payload_kind": row.get("payload_kind"),
                                "trigger_source": trigger_source,
                                "detached": True})
-        self._emit_bus("scheduler.job.finished", {
+        self._emit_bus("scheduler.job.dispatched", {
             "job_id": job_id, "name": job_name, "kind": row.get("kind"),
-            "ok": True, "seconds": 0.0, "will_retry": False,
-            "retry_count": 0, "timed_out": False,
-            "trigger_source": trigger_source,
-            "detached": True,
+            "trigger_source": trigger_source, "detached": True,
         })
         return {
             "id": job_id, "name": job_name, "ok": True,
-            "result": summary[:2000], "seconds": 0.0,
+            "result": self._truncate_result(summary), "seconds": 0.0,
             "next_run": next_run, "will_retry": False,
-            "retry_count": 0, "timed_out": False,
+            "retry_count": int(row.get("retry_count") or 0),
+            "timed_out": False,
             "silent": False,
             "trigger_source": trigger_source,
             "detached": True,
+            "idempotency_key": idem_key,
         }
 
     def _finish_detached(self, row: dict[str, Any], started: float,
                          box: dict[str, Any],
-                         trigger_source: str) -> None:
+                         trigger_source: str, *,
+                         attempt: tuple[str | None, str] | None = None,
+                         consume: bool = True) -> None:
         """Record a detached job's real outcome when it finishes.
 
-        Runs on the detached thread.  The run row is append-only
-        (the durable history); ``last_result`` is updated only when
-        no newer dispatch has happened since this one, so a detached
-        job outliving its own interval never clobbers a newer
-        dispatch's record.  A detached failure pages like any
-        failure — the dispatch recorded no outcome, so this is the
-        job's only failure report.  Never raises: a broken completion
-        record must not kill the thread.
+        Runs on the detached thread.  Retries apply exactly as for
+        guarded runs (``detached_retry`` can opt out); alerting
+        follows ``alert_on``.  ``last_result`` is updated only when
+        no newer dispatch has happened since this one.  Never
+        raises: a broken completion record must not kill the thread.
         """
+        run_id, idem_key = attempt or (None, "")
         try:
             job_id = row["id"]
             job_name = row["name"]
-            seconds = round(time.time() - started, 2)
+            completed = time.time()
+            seconds = round(completed - started, 2)
+            declared = False
             if "error" in box:
                 ok = False
                 summary = f"job failed: {box['error']}"
                 status = "failed"
+                declared = isinstance(box["error"], _DeclaredFailure)
+                failure = self._classify_run_failure(box["error"])
             else:
                 ok = True
                 summary = str(box.get("result") or "")
                 status = "ran"
-            current = self._find(row["id"])
-            if current is not None and \
-                    float(current.get("last_run") or 0.0) == started:
+                failure = {}
+            current = self._find(job_id)
+            prev_result = str((current or {}).get("last_result") or "")
+            prev_failed = prev_result.startswith("job failed") \
+                or prev_result.startswith("job abandoned")
+            prev_retry_pending = "(retry " in prev_result
+            retry_count = int((current or row).get("retry_count") or 0)
+            effective_max = self._effective_max_retries(row, failure)
+            detached_retry = bool(int(row.get("detached_retry", 1) or 0)) \
+                if row.get("detached_retry") is not None else True
+            will_retry = bool(not ok and detached_retry
+                              and retry_count < effective_max)
+            if will_retry:
+                retry_count += 1
+                delay = _backoff_delay(
+                    str(row.get("backoff") or "exponential"),
+                    max(float(getattr(self, "retry_delay_floor_s", 10.0)
+                              or 0.0),
+                        float(row.get("retry_delay") or 60)),
+                    retry_count,
+                    max_s=float(row.get("backoff_max_s") or 0.0),
+                    jitter=min(0.9, max(0.0, float(
+                        row.get("backoff_jitter") or 0.0))),
+                    rng=self._rng, min_delay_s=0.0)
+                summary = (f"{summary} (retry {retry_count}/"
+                           f"{effective_max} in {int(delay)}s)")
                 with self.db.transaction():
                     self.db.execute(
-                        "UPDATE schedule_jobs SET last_result = ? "
-                        "WHERE id = ?",
-                        (summary[:2000], job_id),
-                    )
-            self._record_run(job_id, started, seconds, ok, summary, 0,
-                             trigger_source, status=status)
+                        "UPDATE schedule_jobs SET next_run = ?, "
+                        "enabled = 1, retry_count = ?, last_result = ?, "
+                        "updated_at = ? WHERE id = ?",
+                        (completed + delay, retry_count,
+                         self._truncate_result(summary), time.time(),
+                         job_id))
+            else:
+                if ok or not will_retry:
+                    retry_count = 0  # success / exhaustion resets
+                if current is not None and \
+                        float(current.get("last_run") or 0.0) == started:
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE schedule_jobs SET last_result = ?, "
+                            "retry_count = ? WHERE id = ?",
+                            (self._truncate_result(summary), retry_count,
+                             job_id))
+            self._finish_attempt(
+                run_id, job_id, started, seconds, ok, summary,
+                retry_count if will_retry else 0, trigger_source,
+                status=status, scheduled_for=row.get("next_run"),
+                idempotency_key=idem_key)
             self._ledger("run", job_id,
                          f"{job_name}: {summary[:160]}",
                          cost_seconds=seconds, ok=ok,
@@ -3084,49 +4877,71 @@ class Scheduler:
                          metadata={"kind": row.get("kind"),
                                    "payload_kind": row.get("payload_kind"),
                                    "trigger_source": trigger_source,
-                                   "detached": True})
+                                   "detached": True,
+                                   "will_retry": will_retry})
             self._emit_bus("scheduler.job.finished", {
                 "job_id": job_id, "name": job_name, "kind": row.get("kind"),
-                "ok": ok, "seconds": seconds, "will_retry": False,
-                "retry_count": 0, "timed_out": False,
+                "ok": ok, "seconds": seconds, "will_retry": will_retry,
+                "retry_count": retry_count, "timed_out": False,
                 "trigger_source": trigger_source,
                 "detached": True,
             })
+            alert = False
             if not ok:
+                alert = self._should_alert_failure(
+                    row, will_retry=will_retry, prev_failed=prev_failed,
+                    prev_retry_pending=prev_retry_pending,
+                    declared=declared)
+            elif not self._is_routine(row) and \
+                    row.get("payload_kind") != "message" and \
+                    not box.get("silent"):
+                alert = True
+            if alert:
                 try:
                     from .job_reports import failure_doc
 
                     self.notifier.publish(
-                        "schedule", f"❌ scheduled: {job_name}", "",
-                        doc=failure_doc(job_name, summary),
+                        "schedule",
+                        f"{'✅' if ok else '❌'} scheduled: {job_name}",
+                        "" if not ok else summary[:2000],
+                        doc=failure_doc(job_name, summary) if not ok else None,
                         output_kind="scheduled",
-                        output_meta={"job": job_name, "ok": False,
+                        output_meta={"job": job_name, "ok": ok,
                                      "attempt": f"run:{started:.6f}"},
-                        alert_hints={"failed": True, "subject": job_name,
-                                     "reason": summary[:500]},
+                        alert_hints=({"failed": True, "subject": job_name,
+                                      "reason": summary[:500]}
+                                     if not ok else None),
                     )
-                except Exception:  # noqa: BLE001 - the alert never breaks completion
+                except Exception:  # noqa: BLE001 - alert never breaks completion
                     record_failure("scheduler.detached_notify",
                                    RuntimeError("detached alert failed"))
         except Exception:  # noqa: BLE001 - completion never raises
             _log.debug("detached completion failed for %s", row.get("id"),
                        exc_info=True)
         finally:
-            # The detached job leaves _active only when it finishes —
-            # the overlap gate saw it as running the whole time.
             with self._lock:
-                self._active.discard(row.get("id", ""))
+                self._detached_active = max(
+                    0, getattr(self, "_detached_active", 1) - 1)
+            self._active_dec(row.get("id", ""))
 
     def _execute(self, row: dict[str, Any], *,
-                 trigger_source: str = "tick") -> dict[str, Any]:
+                 trigger_source: str = "tick",
+                 consume: bool | None = None) -> dict[str, Any]:
         started = time.time()
         now = started
         job_id = row["id"]
         job_name = row["name"]
+        if consume is None:
+            # Manual runs do not consume the schedule by default
+            # (Quartz triggerJob semantics, matching the user
+            # engine's run_now); tick/catch-up firings do.
+            consume = trigger_source != "manual"
+        concurrent = str(row.get("overlap_policy")
+                         or "concurrent").strip().lower() == "concurrent"
         # H-25 atomic claim: a second process that already claimed
-        # this firing makes this execution a no-op (not a duplicate).
-        # run_now() also flows through here, so manual runs claim too.
-        _claim = self._claim_job(job_id, now=now)
+        # this firing makes this execution a no-op (not a duplicate),
+        # unless the job's overlap policy is concurrent.
+        _claim = self._claim_job(job_id, now=now, concurrent=concurrent)
         if _claim is None:
             _log.warning("scheduler: job %s already claimed by another "
                          "driver — skipping this firing", job_id)
@@ -3136,143 +4951,256 @@ class Scheduler:
                     "will_retry": False, "retry_count": 0,
                     "timed_out": False, "silent": False,
                     "trigger_source": trigger_source}
+        advanced_next: float | None = None
+        advanced = False
+        if concurrent and consume:
+            # Advance the schedule AT CLAIM TIME so the next firing
+            # can become due (and run concurrently) while this one
+            # is still executing.  CAS on the snapshot next_run so
+            # two concurrent firings cannot both advance the same
+            # slot, and a reschedule in between is not clobbered.
+            try:
+                nxt, still = self._next_after_run(row, now)
+                if still:
+                    nxt = self._next_non_blackout(row, nxt)
+                with self.db.transaction():
+                    cur = self.db.execute(
+                        "UPDATE schedule_jobs SET next_run = ?, "
+                        "enabled = ?, updated_at = ? WHERE id = ? "
+                        "AND next_run IS ?",
+                        (nxt, 1 if still else 0, time.time(), job_id,
+                         row.get("next_run")))
+                if int(getattr(cur, "rowcount", 1) or 0) == 1:
+                    advanced, advanced_next = True, nxt
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.concurrent_advance", exc)
         try:
-            return self._execute_claimed(row, trigger_source=trigger_source,
-                                         _claim=_claim, started=started)
+            return self._execute_claimed(
+                row, trigger_source=trigger_source, _claim=_claim,
+                started=started, consume=consume, advanced=advanced,
+                advanced_next=advanced_next)
         finally:
             self._release_claim(job_id, _claim)
 
     def _execute_claimed(self, row: dict[str, Any], *,
                          trigger_source: str = "tick",
                          _claim: str | None = None,
-                         started: float | None = None) -> dict[str, Any]:
+                         started: float | None = None,
+                         consume: bool = True,
+                         advanced: bool = False,
+                         advanced_next: float | None = None,
+                         ) -> dict[str, Any]:
         started = time.time() if started is None else started
-        now = started
         job_id = row["id"]
         job_name = row["name"]
-        # a real run clears any pressure-deferral streak
+        scheduled_for = row.get("next_run")
         self._deferrals.pop(job_id, None)
         self._emit_bus("scheduler.job.started", {
             "job_id": job_id, "name": job_name, "kind": row.get("kind"),
             "payload_kind": row.get("payload_kind"),
             "trigger_source": trigger_source,
         })
-        with self._lock:
-            self._active.add(job_id)
+        exec_row = dict(row)
+        exec_row["_claim_token"] = _claim
+        exec_row["_scheduled_for"] = scheduled_for
+        self._active_inc(job_id)
         _detached = False
         try:
-            # Detached (owner 2026-12-09): a job whose work goes
-            # through no instrumented organ is silent — it runs off
-            # the tick loop on its own thread, never on the tick's
-            # worker, never abandoned for being slow.  It stays in
-            # _active until its completion callback finishes it, so
-            # the overlap gate sees it — the finally below must not
-            # discard it at dispatch.
             if row.get("detached"):
+                cap = int(getattr(self, "detached_cap", 0) or 0)
+                with self._lock:
+                    active_detached = getattr(self, "_detached_active", 0)
+                if cap > 0 and active_detached >= cap:
+                    # Configured cap reached: defer, never drop.
+                    delay = max(1.0, float(row.get("retry_delay") or 60))
+                    summary = (f"deferred: detached cap reached "
+                               f"({active_detached}/{cap}); retry in "
+                               f"{int(delay)}s")
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE schedule_jobs SET next_run = ?, "
+                            "enabled = 1, updated_at = ? WHERE id = ?",
+                            (time.time() + delay, time.time(), job_id))
+                    _run_id, _idem = self._begin_attempt(
+                        job_id, started, scheduled_for,
+                        int(row.get("retry_count") or 0), trigger_source)
+                    self._finish_attempt(
+                        _run_id, job_id, started, 0.0, False, summary, 0,
+                        trigger_source, status="skipped",
+                        scheduled_for=scheduled_for,
+                        idempotency_key=_idem)
+                    return {"id": job_id, "name": job_name, "ok": False,
+                            "result": summary, "seconds": 0.0,
+                            "next_run": time.time() + delay,
+                            "will_retry": True,
+                            "retry_count": int(row.get("retry_count") or 0),
+                            "timed_out": False, "silent": False,
+                            "trigger_source": trigger_source,
+                            "detached": True,
+                            "idempotency_key": _idem}
                 _detached = True
-                return self._execute_detached(row, started,
-                                              trigger_source)
-            # the per-job cap wins; 0 falls back to the scheduler default
-            timeout_s = float(row.get("run_timeout_s") or 0.0) or self.wall_seconds
-            # Fresh watchdog detail for this run only: a stale timeout
-            # from an earlier run must never name this run's failure.
+                return self._execute_detached(
+                    exec_row, started, trigger_source, attempt=None,
+                    advanced=advanced, consume=consume)
+            # Persisted attempt: evidence exists before the payload runs.
+            attempt = self._begin_attempt(
+                job_id, started, scheduled_for,
+                int(row.get("retry_count") or 0), trigger_source)
+            run_id, idem_key = attempt
+            exec_row["_idempotency_key"] = idem_key
+            timeout_s = float(row.get("run_timeout_s") or 0.0) \
+                or self.wall_seconds
             self._last_guard_timeout = None
             ok, summary, timed_out, declared, report_doc, \
-                silent_reason = self._run_payload_guarded(row, timeout_s)
+                silent_reason = self._run_payload_guarded(exec_row,
+                                                         timeout_s)
         finally:
             if not _detached:
-                with self._lock:
-                    self._active.discard(job_id)
+                self._active_dec(job_id)
+        completed = time.time()
+        seconds = round(completed - started, 2)
         # -- retry policy -------------------------------------------------
-        # On failure, if retries remain, schedule the retry with the job's
-        # backoff strategy (constant | linear | exponential, capped,
-        # jittered) instead of reporting the failure.  retry_count tracks
-        # consecutive failures; it resets on success.
-        #
-        # Classified retry (reliability sweep): the failure's own
-        # classification decides, not the configured count alone. A
-        # retryable failure (database locked, timeout, rate limit,
-        # network) earns at least one retry even when the job never
-        # configured one — a transient blip must not kill a daily job
-        # until tomorrow. A non-retryable failure (code bug, validation,
-        # declared failure) earns none, however max_retries is set:
-        # retrying it only re-runs a doomed job. An UNKNOWN failure
-        # (no verdict from the classifier) keeps the old policy
-        # exactly: retry up to the configured max, no floor.
+        # Configured max_retries is honoured exactly (0 = none);
+        # retry_floor is the explicit opt-in floor for classified-
+        # transient failures; known-non-retryable earns none.
         max_retries = int(row.get("max_retries") or 0)
-        retry_delay = max(10.0, float(row.get("retry_delay") or 60))
+        retry_delay = max(
+            float(getattr(self, "retry_delay_floor_s", 10.0) or 0.0),
+            float(row.get("retry_delay") or 60))
         backoff = str(row.get("backoff") or "exponential")
-        backoff_max_s = max(60.0, float(row.get("backoff_max_s") or 3600.0))
+        backoff_max_s = float(row.get("backoff_max_s") or 0.0)
         backoff_jitter = min(0.9, max(0.0, float(row.get("backoff_jitter") or 0.0)))
         retry_count = int(row.get("retry_count") or 0)
+        attempts = retry_count + (0 if ok else 1)
+        failure = getattr(self, "_last_run_failure", None) or {}
+        effective_max = self._effective_max_retries(row, failure)
         will_retry = False
-        if not ok:
-            _failure = getattr(self, "_last_run_failure", None) or {}
-            _retryable = _failure.get("retryable")
-            if _retryable is True:
-                effective_max = max(max_retries, 1)
-            elif _retryable is False:
-                effective_max = 0
-            else:
-                effective_max = max_retries
-        else:
-            effective_max = max_retries
         if not ok and retry_count < effective_max:
             will_retry = True
             retry_count += 1
             delay = _backoff_delay(backoff, retry_delay, retry_count,
                                   max_s=backoff_max_s, jitter=backoff_jitter,
-                                  rng=self._rng)
-            next_run = now + delay
+                                  rng=self._rng, min_delay_s=0.0)
+            # Retry delay is measured from COMPLETION, not start.
+            next_run = completed + delay
             still_enabled = True
-            # mark the in-flight retry in the result so the owner sees it
             summary = (f"{summary} (retry {retry_count}/{effective_max} "
                        f"in {int(delay)}s, {backoff} backoff)")
+        elif advanced:
+            # Schedule already advanced at claim time; completion
+            # must not overwrite the next firing's slot.  A retry
+            # (handled above) may pull it earlier, never later.
+            retry_count = 0
+            next_run = advanced_next
+            still_enabled = next_run is not None
+        elif not consume:
+            # Manual run: schedule untouched (retry above is the
+            # one exception — a failed manual run with retries
+            # configured schedules its retry).
+            retry_count = 0
+            current = self._find(job_id) or {}
+            next_run = current.get("next_run", row.get("next_run"))
+            still_enabled = bool(current.get("enabled", True))
         else:
-            if ok:
-                retry_count = 0  # success resets the streak
-            next_run, still_enabled = self._next_after_run(row, now)
-        # transition-only failure alerts: a job that keeps failing pages
-        # ONCE (on the first failure of the streak), not on every run.
-        # The previous result is read before the row is updated.  An
-        # abandoned previous run counts as a bad previous run too —
-        # the owner was already told the job was abandoned, so the
-        # next abandonment does not page again.
+            retry_count = 0  # success or exhaustion resets the streak
+            next_run, still_enabled = self._next_after_run(row, completed)
+            if still_enabled:
+                next_run = self._next_non_blackout(row, next_run)
+        if will_retry and advanced and advanced_next is not None:
+            next_run = min(next_run, advanced_next)
         prev_result = str(row.get("last_result") or "")
         prev_failed = prev_result.startswith("job failed") \
             or prev_result.startswith("job abandoned")
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE schedule_jobs SET last_run = ?, last_result = ?, next_run = ?, "
-                "enabled = ?, retry_count = ?, updated_at = ? WHERE id = ?",
-                (now, summary[:2000], next_run, 1 if still_enabled else 0,
-                 retry_count, time.time(), row["id"]),
-            )
-        seconds = round(time.time() - started, 2)
-        # durable per-execution history + unified autonomy ledger.
-        # Honest status (owner 2026-12-09): an abandoned run records
-        # status "abandoned", never "failed" — the job didn't fail,
-        # the system gave up on it.  FAILED means the job's own
-        # logic failed (a payload that raises records failed).
-        self._record_run(job_id, started, seconds, ok, summary,
-                         retry_count if will_retry else 0, trigger_source,
-                         status="abandoned" if timed_out else "")
+        prev_retry_pending = "(retry " in prev_result
+        # Completion UPDATE, fenced by the firing claim: a stale
+        # claimant (claim stolen after the stale window, job
+        # disabled/rescheduled meanwhile) cannot overwrite the
+        # winner or resurrect the job.  Concurrent firings under a
+        # synthetic token update only outcome fields, CAS-guarded
+        # on the advanced slot for retry pull-in.
+        fenced_out = False
+        try:
+            with self.db.transaction():
+                if _claim and not _claim.startswith("concurrent:"):
+                    if advanced or not consume:
+                        cur = self.db.execute(
+                            "UPDATE schedule_jobs SET last_run = ?, "
+                            "last_result = ?, retry_count = ?, "
+                            "updated_at = ? WHERE id = ? AND "
+                            "firing_claim LIKE ?",
+                            (started, self._truncate_result(summary),
+                             retry_count, time.time(), job_id,
+                             f"{_claim}:%"))
+                        if will_retry:
+                            self.db.execute(
+                                "UPDATE schedule_jobs SET next_run = ?, "
+                                "enabled = 1 WHERE id = ? AND "
+                                "firing_claim LIKE ? AND "
+                                "(next_run IS NULL OR next_run > ?)",
+                                (next_run, job_id, f"{_claim}:%",
+                                 next_run))
+                    else:
+                        cur = self.db.execute(
+                            "UPDATE schedule_jobs SET last_run = ?, "
+                            "last_result = ?, next_run = ?, "
+                            "enabled = ?, retry_count = ?, "
+                            "updated_at = ? WHERE id = ? AND "
+                            "firing_claim LIKE ?",
+                            (started, self._truncate_result(summary),
+                             next_run, 1 if still_enabled else 0,
+                             retry_count, time.time(), job_id,
+                             f"{_claim}:%"))
+                    fenced_out = int(getattr(cur, "rowcount", 1) or 0) == 0
+                elif _claim and _claim.startswith("concurrent:"):
+                    cur = self.db.execute(
+                        "UPDATE schedule_jobs SET last_run = ?, "
+                        "last_result = ?, retry_count = ?, "
+                        "updated_at = ? WHERE id = ? AND "
+                        "last_run IS NOT ?",
+                        (started, self._truncate_result(summary),
+                         retry_count, time.time(), job_id, started))
+                    if will_retry:
+                        self.db.execute(
+                            "UPDATE schedule_jobs SET next_run = ?, "
+                            "enabled = 1 WHERE id = ? AND "
+                            "(next_run IS NULL OR next_run > ?)",
+                            (next_run, job_id, next_run))
+                else:
+                    self.db.execute(
+                        "UPDATE schedule_jobs SET last_run = ?, "
+                        "last_result = ?, next_run = ?, enabled = ?, "
+                        "retry_count = ?, updated_at = ? WHERE id = ?",
+                        (started, self._truncate_result(summary),
+                         next_run, 1 if still_enabled else 0,
+                         retry_count, time.time(), job_id))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.execute_completion", exc)
+            _log.exception("scheduler completion update failed: %s",
+                           job_id)
+        if fenced_out:
+            _log.warning("scheduler: job %s completion fenced out — "
+                         "claim was stolen; winner's state stands",
+                         job_id)
+            current = self._find(job_id) or {}
+            next_run = current.get("next_run", next_run)
+        self._finish_attempt(
+            run_id, job_id, started, seconds, ok, summary,
+            retry_count if will_retry else 0, trigger_source,
+            status="abandoned" if timed_out else "",
+            scheduled_for=scheduled_for, idempotency_key=idem_key)
         learned = ""
         if will_retry:
             learned = (f"failed; retry {retry_count}/{effective_max} scheduled "
                        f"({backoff} backoff)")
-        elif not ok and not will_retry and max_retries:
-            _failure = getattr(self, "_last_run_failure", None) or {}
-            if _failure.get("retryable") is False:
+        elif not ok and max_retries:
+            if failure.get("retryable") is False:
                 learned = ("not retried — failure is not retryable "
-                           f"({_failure.get('category') or 'unknown'})")
+                           f"({failure.get('category') or 'unknown'})")
             else:
                 learned = "retries exhausted - owner alerted"
         elif timed_out:
             learned = "run timed out; worker abandoned"
         elif ok and silent_reason:
-            # Scheduled silence (owner law, 2026-11-05): the run DID
-            # execute and records ok — the journal is its only trace.
             learned = (f"quiet run — {silent_reason}; "
                        "journaled, not posted")
         self._ledger("run", job_id,
@@ -3283,70 +5211,37 @@ class Scheduler:
                                "trigger_source": trigger_source,
                                "will_retry": will_retry,
                                "timed_out": timed_out,
+                               "fenced_out": fenced_out,
                                "silent": bool(ok and silent_reason)})
         self._emit_bus("scheduler.job.finished", {
             "job_id": job_id, "name": job_name, "kind": row.get("kind"),
             "ok": ok, "seconds": seconds, "will_retry": will_retry,
             "retry_count": retry_count, "timed_out": timed_out,
             "trigger_source": trigger_source,
+            "fenced_out": fenced_out,
         })
-        # alert the owner - durable + multi-channel via the notifier.
-        # Failures alert on the failure transition only (a stuck job must
-        # not page every run). Successes notify too, except for routine
-        # jobs (the job's own ``routine`` flag — quiet bookkeeping whose
-        # successes would spam).  Message payloads are the exception the
-        # other way round: the message itself was already delivered to
-        # the owner's DM by _run_message - a second "job ran" alert
-        # would double-send.
+        # Alerting: failures per alert_on (exhaustion pages — see
+        # _should_alert_failure); successes except routine/message/
+        # silent.  A fenced-out completion never pages (the winner
+        # owns the report).
         alert = True
-        if will_retry:
-            alert = False  # retry pending - don't page until retries exhaust
-        if not ok and prev_failed:
-            alert = False  # still failing - the owner already knows
+        if fenced_out:
+            alert = False
+        elif not ok:
+            alert = self._should_alert_failure(
+                row, will_retry=will_retry, prev_failed=prev_failed,
+                prev_retry_pending=prev_retry_pending,
+                declared=declared)
         if ok and self._is_routine(row):
-            alert = False  # routine job succeeded - silent
-        if not ok and declared and self._is_routine(row):
-            # A routine job's value-declared failure is the job's own
-            # report, and routine systems publish their own events (the
-            # immune sampler's errors are the canonical case: its tool
-            # already notified, with specifics).  The run still
-            # RECORDS failed — bookkeeping tells the truth — but the
-            # generic alert must not double-page what the system
-            # itself reported.  Machinery failures of routine jobs
-            # have no other reporter and still page (unchanged).
             alert = False
         if ok and row.get("payload_kind") == "message":
-            alert = False  # the message itself already went out
+            alert = False
         if ok and silent_reason:
-            alert = False  # scheduled silence: nothing to report
+            alert = False
         if alert:
-            # Doc 15's semantic dedupe keys a job-class candidate on
-            # its attempt: with none, every failure episode of this
-            # job would collapse into one identity and a job that
-            # recovered and failed again would never page again.
-            # The execution's start stamp IS the episode's attempt —
-            # failure alerts fire once per episode, on its first run.
             alert_meta = {"job": job_name, "ok": ok,
                           "attempt": f"run:{started:.6f}"}
             try:
-                # The alert is the job's own report, and the job is
-                # passed through so the push gets ADAPTIVE buttons
-                # about that job (Recall / Jobs / Re-run), never the
-                # stale Retry/Expand/Next from an old command.
-                # Formatting F3: a tool run's report is a presentation
-                # Doc (see _run_tool_report / job_reports) and a
-                # failure's report is an error Doc carrying the
-                # failure text — the Notifier renders either per
-                # platform and stores its canonical body.  Formatting
-                # F7: command payloads publish Docs the same way
-                # (see _run_command_report); only residual string
-                # results take the legacy path below: the summary
-                # string cut at a line boundary, never mid-line.
-                # ``last_result`` keeps the stored string form in
-                # every branch.  A failure publish is classified for
-                # the alert policy (Pass 7 completion): a failed job
-                # is a failure-to-resolve event and pages as one,
-                # its subject the job's name.
                 title = f"{'✅' if ok else '❌'} scheduled: {job_name}"
                 if report_doc is not None:
                     self.notifier.publish(
@@ -3355,9 +5250,7 @@ class Scheduler:
                         output_meta=alert_meta,
                     )
                 elif not ok:
-                    from .job_reports import (chat_failure_line,
-                                              command_failure_doc,
-                                              failure_doc)
+                    from .job_reports import chat_failure_line, command_failure_doc, failure_doc
 
                     _fail_doc = failure_doc(job_name, summary)
                     if row.get("payload_kind") == "command":
@@ -3365,23 +5258,11 @@ class Scheduler:
                             _cmd = str((json.loads(
                                 row.get("payload") or "{}") or {}
                             ).get("command") or "")
-                        except Exception:  # noqa: BLE001 - name is a bonus
+                        except Exception:  # noqa: BLE001
                             _cmd = ""
                         if _cmd:
                             _fail_doc = command_failure_doc(
                                 job_name, _cmd, summary)
-                    # The alert names the ONE failure mode that
-                    # actually happened (2026-11-11 scheduler
-                    # incident: the policy line used to list three
-                    # possible modes without saying which) — and it
-                    # names it SHORT.  The old reason was the stored
-                    # summary's first line, capped at 500 chars: for
-                    # a timeout that line is one giant sampled stack
-                    # chain, so the policy line arrived in the DM as
-                    # a second wall of Windows paths (2026-11-19
-                    # screenshots).  The short line carries the same
-                    # facts — the stuck call, the abandoned count —
-                    # and the full text stays in the run record.
                     _reason = chat_failure_line(summary)
                     self.notifier.publish(
                         "schedule", title, "",
@@ -3406,11 +5287,15 @@ class Scheduler:
                 _log.debug("scheduler notification failed")
         return {
             "id": job_id, "name": job_name, "ok": ok,
-            "result": summary[:2000], "seconds": seconds,
+            "result": self._truncate_result(summary),
+            "seconds": seconds,
             "next_run": next_run, "will_retry": will_retry,
-            "retry_count": retry_count, "timed_out": timed_out,
+            "retry_count": retry_count, "attempts": attempts,
+            "timed_out": timed_out,
             "silent": bool(ok and silent_reason),
             "trigger_source": trigger_source,
+            "fenced_out": fenced_out,
+            "idempotency_key": idem_key,
         }
 
     def _run_message(self, payload: dict[str, Any]) -> str:
@@ -3590,10 +5475,14 @@ class Scheduler:
         _authority = self.routine_authority(
             job_name, "shell_run", payload, routine=routine,
             args={"command": command})
+        _env = payload.get("env")
+        _call_kw: dict[str, Any] = {}
+        if isinstance(_env, dict) and _env:
+            _call_kw["env"] = {str(k): str(v) for k, v in _env.items()}
         outcome = tools.call(
             "shell_run", command=command,
             capabilities=self.grant_for_command(),
-            **_authority,
+            **_authority, **_call_kw,
         )
         if not outcome.ok:
             raise RuntimeError(f"command failed: {getattr(outcome.error, 'message', outcome.error)}")
@@ -3634,31 +5523,107 @@ class Scheduler:
     # ── loop ─────────────────────────────────────────────────────────────────
     def start(self, *, catch_up: bool = True,
               catch_up_max_age_hours: float = 24.0) -> bool:
-        if self._thread is not None and self._thread.is_alive():
+        """Start the tick loop.  Catch-up runs IN the loop thread:
+        boot never blocks indefinitely on missed jobs.  Each start
+        bumps the loop generation; a zombie loop from a previous
+        start (stop timed out while a tick was wedged) sees a stale
+        generation and exits instead of double-ticking."""
+        if not getattr(self, "enabled", True):
+            _log.warning("scheduler start() refused: scheduler is "
+                         "DISABLED (scheduler.enabled=0) — jobs will "
+                         "not fire")
             return False
-        if catch_up:
-            try:
-                caught = self.catch_up_on_startup(
-                    max_age_hours=catch_up_max_age_hours)
-                if caught:
-                    _log.info("scheduler caught up %d missed job(s)", len(caught))
-            except Exception:  # noqa: BLE001
-                _log.exception("scheduler catch-up failed")
+        if self._thread is not None and self._thread.is_alive() \
+                and not getattr(self, "_stopping", False):
+            return False
+        self._generation = getattr(self, "_generation", 0) + 1
+        generation = self._generation
+        self._stopping = False
         self._stop.clear()
         self._started_at = time.time()
-        self._thread = threading.Thread(target=self._loop, name="scheduler", daemon=True)
+        self._thread = threading.Thread(
+            target=self._loop, args=(generation, catch_up,
+                                     catch_up_max_age_hours),
+            name="scheduler", daemon=True)
         self._thread.start()
         _log.info("scheduler started (tick %.0fs)", self.tick_seconds)
         return True
 
-    def stop(self) -> None:
+    def stop(self, timeout: float | None = None) -> None:
+        """Stop the loop: mark stopping + bump generation first (so
+        the loop exits after its current tick even if the bounded
+        join times out), then wait bounded."""
+        self._stopping = True
+        self._generation = getattr(self, "_generation", 0) + 1
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=self.tick_seconds + 5)
-            self._thread = None
+            self._thread.join(
+                timeout=self.tick_seconds + 5 if timeout is None
+                else max(0.0, float(timeout)))
+            if not self._thread.is_alive():
+                self._thread = None
 
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return self._thread is not None and self._thread.is_alive() \
+            and not getattr(self, "_stopping", False)
+
+    def _persist_heartbeat(self, now: float) -> None:
+        """Persist last-tick so OTHER processes (CLI health) can tell
+        a live daemon from a dead one.  Best-effort, never raises."""
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS scheduler_meta "
+                "(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+            self.db.execute(
+                "INSERT INTO scheduler_meta (key, value) VALUES "
+                "('last_tick_at', ?), ('last_tick_pid', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (repr(float(now)), str(os.getpid())))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.persist_heartbeat", exc)
+
+    def daemon_heartbeat(self) -> dict[str, Any]:
+        """Last tick persisted by any process sharing this DB."""
+        out: dict[str, Any] = {"last_tick_at": None, "age_s": None,
+                               "pid": None, "alive": False}
+        if self.db is None:
+            return out
+        try:
+            rows = self.db.query(
+                "SELECT key, value FROM scheduler_meta WHERE key IN "
+                "('last_tick_at', 'last_tick_pid')") or []
+        except Exception:  # noqa: BLE001 - table may not exist yet
+            return out
+        vals = {r.get("key"): r.get("value") for r in rows}
+        try:
+            ts = float(vals.get("last_tick_at") or 0) or None
+        except (TypeError, ValueError):
+            ts = None
+        out["last_tick_at"] = ts
+        out["pid"] = vals.get("last_tick_pid")
+        if ts:
+            age = max(0.0, time.time() - ts)
+            out["age_s"] = round(age, 1)
+            out["alive"] = age <= max(3 * self.tick_seconds,
+                                      self.tick_seconds + 120.0)
+        return out
+
+    def disabled_note(self) -> str:
+        """Owner-visible warning when jobs cannot fire, else ''."""
+        if not getattr(self, "enabled", True):
+            return ("⚠️ scheduler is DISABLED (scheduler.enabled=0): "
+                    "jobs register/list but nothing fires until it is "
+                    "re-enabled and the runtime restarted")
+        if not self.running():
+            hb = self.daemon_heartbeat()
+            if hb["alive"]:
+                return ""
+            return ("⚠️ scheduler tick loop is not running in this "
+                    "process and no live daemon heartbeat was seen — "
+                    "jobs will not fire until the runtime is up")
+        return ""
 
     # ── health ───────────────────────────────────────────────────────────────
     def health(self) -> dict[str, Any]:
@@ -3695,12 +5660,18 @@ class Scheduler:
         try:
             alive = self.running()
             out["running"] = alive
+            out["enabled"] = bool(getattr(self, "enabled", True))
+            out["tool_grant_mode"] = getattr(
+                self, "tool_grant_mode", "minimal")
+            out["daemon_heartbeat"] = self.daemon_heartbeat()
             # loop state: running | not-started (this instance never spun
             # the thread — CLI/test contexts) | stopped (start() was
             # called but the thread died — a real degradation).
-            out["loop_state"] = ("running" if alive
-                                 else ("stopped" if self._started_at
-                                       else "not-started"))
+            out["loop_state"] = (
+                "disabled" if not out["enabled"]
+                else "running" if alive
+                else ("stopped" if self._started_at
+                      else "not-started"))
             if self._last_tick_at:
                 out["last_tick_age_s"] = round(time.time() - self._last_tick_at, 1)
             jobs = self.list_jobs()
@@ -3709,8 +5680,9 @@ class Scheduler:
             out["jobs"] = {
                 "total": len(jobs),
                 "enabled": len(enabled),
-                "due_now": sum(1 for j in enabled
-                               if (j.get("next_run") or 0) <= now),
+                "due_now": sum(
+                    1 for j in enabled
+                    if j.get("next_run") and 0 < float(j["next_run"]) <= now),
             }
             upcoming = sorted(
                 (j for j in enabled if j.get("next_run")),
@@ -3791,9 +5763,30 @@ class Scheduler:
                 reasons.append("tick loop died after start() — jobs only "
                                "fire on manual /schedule run; restart the "
                                "runtime")
+            if out["loop_state"] == "disabled":
+                reasons.append(
+                    "scheduler DISABLED (scheduler.enabled=0 / "
+                    "NM_SCHEDULER_ENABLED=0) — jobs register and list "
+                    "but nothing fires; re-enable and restart")
             if out["loop_state"] == "not-started":
-                out["notes"].append("tick loop not started in this process — "
-                                    "automatic firing needs the live runtime")
+                hb = out.get("daemon_heartbeat") or {}
+                if hb.get("alive"):
+                    out["notes"].append(
+                        "tick loop not started in THIS process, but a "
+                        f"daemon heartbeat {hb.get('age_s')}s ago "
+                        f"(pid {hb.get('pid')}) shows the live runtime "
+                        "is ticking — jobs fire there")
+                elif hb.get("last_tick_at"):
+                    out["notes"].append(
+                        "tick loop not started in this process and the "
+                        f"last daemon heartbeat is {hb.get('age_s')}s "
+                        "old — no live runtime is ticking; jobs will "
+                        "not fire until it starts")
+                else:
+                    out["notes"].append(
+                        "tick loop not started in this process and no "
+                        "daemon heartbeat has ever been recorded — "
+                        "automatic firing needs the live runtime")
             if out["delivery"]["queue"]["dead"]:
                 reasons.append(
                     f"{out['delivery']['queue']['dead']} notification(s) "
@@ -3804,6 +5797,106 @@ class Scheduler:
                 reasons.append(
                     f"{out['delivery']['queue']['retryable']} notification(s) "
                     "stuck retrying with no live channel and no fallback")
+            # Truthful verdict: tick errors, a stale tick, overdue
+            # jobs, abandoned workers and stuck claims all degrade.
+            try:
+                if getattr(self, "_tick_query_failures", 0):
+                    reasons.append(
+                        f"tick query failing "
+                        f"({self._tick_query_failures} consecutive)")
+                last_err = getattr(self, "_last_tick_error_at", None)
+                if last_err and now - last_err <= max(
+                        2 * self.tick_seconds, 60.0):
+                    reasons.append("recent tick error "
+                                   f"({int(now - last_err)}s ago)")
+                if out["loop_state"] == "running" \
+                        and out["last_tick_age_s"] is not None \
+                        and out["last_tick_age_s"] > max(
+                            3 * self.tick_seconds, self.tick_seconds + 60):
+                    reasons.append(
+                        f"tick loop stale: last tick "
+                        f"{out['last_tick_age_s']}s ago")
+                grace = float(getattr(self, "missed_grace_s",
+                                      MISSED_GRACE_SECONDS))
+                overdue = []
+                for j in enabled:
+                    nr = j.get("next_run")
+                    if not nr or float(nr) >= now - grace:
+                        continue
+                    if j["id"] in getattr(self, "_active", {}):
+                        continue
+                    if j.get("depends_on"):
+                        row = self._find(j["id"])
+                        if row is not None and not \
+                                self._dependency_state(row)["ok"]:
+                            continue  # legitimately blocked
+                    overdue.append({"name": j.get("name"),
+                                    "overdue_s": int(now - float(nr))})
+                out["overdue"] = overdue
+                if overdue:
+                    reasons.append(
+                        f"{len(overdue)} job(s) overdue beyond the "
+                        f"{int(grace)}s grace window")
+                abandoned = self.total_abandoned_count()
+                out["abandoned"] = abandoned
+                if abandoned:
+                    reasons.append(
+                        f"{abandoned} abandoned worker(s) still alive")
+                out["detached"] = {
+                    "active": int(getattr(self, "_detached_active", 0)),
+                    "cap": int(getattr(self, "detached_cap", 0) or 0),
+                }
+                stuck_claims = []
+                if self.db is not None:
+                    stale_s = float(getattr(
+                        self, "claim_stale_after_s",
+                        FIRING_CLAIM_STALE_AFTER_S) or 0.0)
+                    for r in self.db.query(
+                            "SELECT id, name, firing_claim FROM "
+                            "schedule_jobs WHERE firing_claim IS NOT "
+                            "NULL AND firing_claim != ''"):
+                        try:
+                            claimed_at = float(
+                                str(r["firing_claim"]).rsplit(":", 1)[1])
+                        except (ValueError, IndexError):
+                            stuck_claims.append(r.get("name"))
+                            continue
+                        if stale_s > 0 and now - claimed_at > stale_s \
+                                and r["id"] not in getattr(
+                                    self, "_active", {}):
+                            stuck_claims.append(r.get("name"))
+                out["stuck_claims"] = stuck_claims
+                if stuck_claims:
+                    reasons.append(
+                        f"{len(stuck_claims)} stuck firing claim(s): "
+                        + ", ".join(str(x) for x in stuck_claims[:5]))
+                if self.db is not None:
+                    row = self.db.query_one(
+                        "SELECT COUNT(*) AS n FROM schedule_runs "
+                        "WHERE status = 'interrupted' AND "
+                        "started_at > ?", (now - 86400,))
+                    out["interrupted_24h"] = int((row or {}).get("n") or 0)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.health_verdict", exc)
+                reasons.append(f"health verdict probe failed: {exc}")
+            out["failing"] = [
+                {"name": j.get("name"), "id": j.get("id"),
+                 "retry_count": j.get("retry_count", 0),
+                 "last_result": str(j.get("last_result") or "")[:160]}
+                for j in jobs
+                if str(j.get("last_result") or "").startswith("job failed")
+                or j.get("retry_count")]
+            out["dead_jobs"] = [
+                {"name": j.get("name"), "id": j.get("id"),
+                 "kind": j.get("kind")}
+                for j in jobs
+                if (j.get("enabled") and not j.get("next_run"))
+                or (not j.get("enabled") and j.get("kind") == "at"
+                    and j.get("next_run")
+                    and float(j["next_run"]) <= now
+                    and str(j.get("last_result") or "").startswith("job failed"))]
+            if out["failing"]:
+                reasons.append(f"{len(out['failing'])} job(s) failing/retrying")
             out["ok"] = not reasons
         except Exception as exc:  # noqa: BLE001 - health must never raise
             out["ok"] = False
@@ -3832,19 +5925,38 @@ class Scheduler:
             record_failure("scheduler.live_owner_channels", exc)
             return []
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, generation: int | None = None,
+              catch_up: bool = False,
+              catch_up_max_age_hours: float = 24.0) -> None:
+        if generation is None:
+            generation = getattr(self, "_generation", 0)
+        if catch_up and generation == getattr(self, "_generation", 0):
+            try:
+                caught = self.catch_up_on_startup(
+                    max_age_hours=catch_up_max_age_hours)
+                if caught:
+                    _log.info("scheduler caught up %d missed job(s)",
+                              len(caught))
+            except Exception:  # noqa: BLE001
+                _log.exception("scheduler catch-up failed")
+        while not self._stop.is_set() \
+                and generation == getattr(self, "_generation", 0):
             try:
                 self.tick()
             except Exception:  # noqa: BLE001 - the loop must outlive any tick bug
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                self._last_tick_error_at = time.time()
                 _log.exception("scheduler tick crashed")
             self._stop.wait(self.tick_seconds)
 
     # ── formatting ───────────────────────────────────────────────────────────
     def _format_job(self, row: dict[str, Any]) -> dict[str, Any]:
         spec = row.get("spec", "")
-        if row.get("kind") == "every":
-            spec = f"every {int(float(spec))}s" if spec else spec
+        if row.get("kind") == "every" and spec:
+            value = float(spec)  # corrupt spec raises; list_jobs guards
+            label = (f"{value:.10f}".rstrip("0").rstrip(".")
+                     if value % 1 else str(int(value)))
+            spec = f"every {label}s"
         elif row.get("kind") == "cron":
             spec = f"cron {spec}" if spec else spec
         elif row.get("kind") == "rrule":
@@ -3888,6 +6000,30 @@ class Scheduler:
             "weight": float(row.get("weight") or 0.0),
             "blackout_dates": blackout,
             "routine": self._is_routine(row),
+            "detached": bool(int(row.get("detached") or 0)),
+            "alert_on": str(row.get("alert_on") or "exhaustion"),
+            "retry_floor": int(row.get("retry_floor") or 0),
+            "detached_retry": bool(int(row.get("detached_retry", 1)
+                                       or 0))
+            if row.get("detached_retry") is not None else True,
+            "depends_freshness_s": float(
+                row.get("depends_freshness_s") or 0.0),
+            "enable_missed": str(row.get("enable_missed")
+                                 or "recompute"),
+            "blackout_oneshot": str(row.get("blackout_oneshot")
+                                    or "defer"),
+            "dst_gap": str(row.get("dst_gap") or "skip"),
+            "rrule_month_end": str(row.get("rrule_month_end")
+                                   or "clamp"),
+            "routine_mode": _payload_field(row, "routine_mode"),
+            "routine_path_scope": _payload_field(
+                row, "routine_path_scope") or [],
+            "routine_ttl_s": _payload_field(row, "routine_ttl_s"),
+            "routine_max_uses": _payload_field(row, "routine_max_uses"),
+            "dependency": (self._dependency_state(row)
+                           if _parse_depends(row.get("depends_on"))
+                           else {"ok": True, "blocked": False,
+                                 "missing": [], "detail": "none"}),
         }
 
 
@@ -3909,17 +6045,13 @@ def ensure_persona_jobs(context: Any) -> dict[str, Any]:
             (PERSONA_CURATE_JOB, "daily 04:00", "curate")):
         try:
             sched = Scheduler(context)
-            have = [j for j in sched.list_jobs() if j.get("name") == name]
-        except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-            have = []
-        if have:
-            out[name] = {"already_scheduled": True}
-            continue
-        try:
-            job = sched.add(name, spec, "tool",
-                            {"tool": "memory",
-                             "args": {"action": action}})
-            out[name] = {"scheduled": True, "job_id": job.get("id")}
+            job = sched.ensure_job(name, spec, "tool",
+                                   {"tool": "memory",
+                                    "args": {"action": action}})
+            out[name] = {
+                "scheduled": job.get("status") == "created",
+                "already_scheduled": job.get("status") != "created",
+                "status": job.get("status"), "job_id": job.get("id")}
             _log.info("scheduled persona job: %s", name)
         except Exception as exc:  # noqa: BLE001
             out[name] = {"error": str(exc)}

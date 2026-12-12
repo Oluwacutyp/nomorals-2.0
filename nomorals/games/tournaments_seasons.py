@@ -32,17 +32,18 @@ Only stdlib + ``nomorals.core``. No owner-data imports.
 from __future__ import annotations
 
 import calendar
-import contextlib
 import json
 import random
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 _log = get_logger(__name__)
 
@@ -69,7 +70,7 @@ ASYNC_GAMES = ("murder_mystery", "scavenger_hunt", "election")
 def quarter_of(ts: float | None = None) -> tuple[int, int]:
     """(year, quarter) for a unix timestamp (UTC)."""
     dt = datetime.fromtimestamp(ts if ts is not None else time.time(),
-                                tz=timezone.utc)
+                                tz=UTC)
     return dt.year, (dt.month - 1) // 3 + 1
 
 
@@ -145,7 +146,7 @@ class SeasonLeaderboard:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "SeasonLeaderboard":
+    def from_dict(cls, d: dict[str, Any]) -> SeasonLeaderboard:
         return cls(season_id=str(d["season_id"]), group_id=str(d["group_id"]),
                    points={str(k): int(v) for k, v in d.get("points", {}).items()},
                    wins={str(k): int(v) for k, v in d.get("wins", {}).items()},
@@ -551,14 +552,7 @@ def ensure_season_tick_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == SEASON_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                with contextlib.suppress(Exception):
-                    scheduler.remove(_job_field(job, "id"))
-                break
-        return scheduler.add(SEASON_JOB, spec, "tool",
+        return ensure_job(scheduler, SEASON_JOB, spec, "tool",
                              {"tool": SEASON_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort
@@ -597,7 +591,7 @@ class AsyncGameState:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "AsyncGameState":
+    def from_dict(cls, d: dict[str, Any]) -> AsyncGameState:
         return cls(id=str(d["id"]), game=str(d["game"]),
                    group_id=str(d["group_id"]), players=list(d.get("players", [])),
                    phase=str(d["phase"]), state=dict(d.get("state", {})),
@@ -689,7 +683,7 @@ class MurderMysteryGame:
             created_ts=time.time(), updated_ts=time.time())
 
     @classmethod
-    def from_state(cls, state: AsyncGameState) -> "MurderMysteryGame":
+    def from_state(cls, state: AsyncGameState) -> MurderMysteryGame:
         """Rehydrate a stored game without re-picking the culprit."""
         obj = cls.__new__(cls)
         obj.state = state
@@ -772,7 +766,7 @@ class ScavengerHuntGame:
             created_ts=time.time(), updated_ts=time.time())
 
     @classmethod
-    def from_state(cls, state: AsyncGameState) -> "ScavengerHuntGame":
+    def from_state(cls, state: AsyncGameState) -> ScavengerHuntGame:
         """Rehydrate a stored hunt without resetting finds."""
         obj = cls.__new__(cls)
         obj.state = state
@@ -833,7 +827,7 @@ class ElectionGame:
             created_ts=time.time(), updated_ts=time.time())
 
     @classmethod
-    def from_state(cls, state: AsyncGameState) -> "ElectionGame":
+    def from_state(cls, state: AsyncGameState) -> ElectionGame:
         """Rehydrate a stored election without resetting votes."""
         obj = cls.__new__(cls)
         obj.state = state

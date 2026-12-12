@@ -24,11 +24,12 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any
 
-from .contracts import DISCLAIMER, information_only_check
 from ..core.logging_setup import get_logger
+from .contracts import DISCLAIMER
 
 __all__ = [
     "DISCLAIMER",
@@ -57,6 +58,8 @@ _log = get_logger(__name__)
 #: Scheduler action + cron for the daily regulatory scan.
 REGCHECK_ACTION = "regulatory_check"
 REGCHECK_CRON = "0 7 * * *"  # 07:00 daily, before the morning briefing
+REGCHECK_JOB = "regulatory watch"
+REGCHECK_TICK_TOOL = "__regulatory_check_tick__"
 
 _DEFAULT_DB = os.path.join(
     os.path.expanduser("~"), ".nomorals", "legal", "regulatory.db"
@@ -174,9 +177,7 @@ REGULATORY_CALENDAR: tuple[tuple[int, int, str, str], ...] = (
 
 #: Words that mark an item as needing the owner's attention *today*.
 _URGENT_WORDS = frozenset(
-    "prohibit prohibit(s) prohibited ban banned suspend suspended revoke "
-    "revoked penalty penalties fine fines enforcement immediate immediately "
-    "take effect sanction sanctions freeze frozen deadline".split()
+    ["prohibit", "prohibit(s)", "prohibited", "ban", "banned", "suspend", "suspended", "revoke", "revoked", "penalty", "penalties", "fine", "fines", "enforcement", "immediate", "immediately", "take", "effect", "sanction", "sanctions", "freeze", "frozen", "deadline"]
 )
 
 
@@ -228,7 +229,7 @@ class RegulatoryItem:
         return h.hexdigest()[:16]
 
 
-def item_from_dict(d: dict) -> Optional[RegulatoryItem]:
+def item_from_dict(d: dict) -> RegulatoryItem | None:
     """Build an item from a fetcher's dict. Returns None on bad input —
     a broken source can never break the watch."""
     try:
@@ -564,7 +565,7 @@ class RegulatoryWatch:
     # ── watch management ──────────────────────────────────────────
 
     def watch(self, regulator: str,
-              topics: list[str] | None = None) -> Optional[RegWatch]:
+              topics: list[str] | None = None) -> RegWatch | None:
         """Add a watch. Returns None (never raises) on a bad regulator."""
         reg = _norm_reg(regulator)
         if reg not in REGULATORS:
@@ -635,7 +636,7 @@ class RegulatoryWatch:
     # ── check ─────────────────────────────────────────────────────
 
     def check(self, *,
-              fetcher: Optional[Callable[[str], list[dict]]] = None,
+              fetcher: Callable[[str], list[dict]] | None = None,
               profile: dict | None = None,
               now: float | None = None) -> list[RegulatoryItem]:
         """Run one scan across all watches. Returns new, relevant items.
@@ -905,9 +906,9 @@ def alert_text(item: RegulatoryItem, *,
 
 def check_all(store: RegulatoryWatch | None = None,
               *,
-              fetcher: Optional[Callable[[str], list[dict]]] = None,
+              fetcher: Callable[[str], list[dict]] | None = None,
               profile: dict | None = None,
-              sender: Optional[Callable[[str], Any]] = None) -> list[str]:
+              sender: Callable[[str], Any] | None = None) -> list[str]:
     """Host entry point: run one regulatory scan, send alerts, return them.
 
     Urgent items go out immediately; normal items are bundled. Never
@@ -928,9 +929,36 @@ def check_all(store: RegulatoryWatch | None = None,
         return []
 
 
+def run_regulatory_check_once(context: Any = None, *,
+                              sender: Any = None) -> dict[str, Any]:
+    """One regulatory scan. The live fetcher seam is
+    ``context.regulatory_fetcher`` / ``context.extras[...]``; without
+    one the scan honestly no-ops (watches still tracked)."""
+    fetcher = getattr(context, "regulatory_fetcher", None)
+    if fetcher is None:
+        extras = getattr(context, "extras", None) or {}
+        if isinstance(extras, dict):
+            fetcher = extras.get("regulatory_fetcher")
+    alerts = check_all(fetcher=fetcher)
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts),
+            "fetcher_configured": fetcher is not None}
+
+
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily regulatory cron. Idempotent-ish."""
+    """Register the daily regulatory cron on the canonical agent
+    scheduler (boot-wired); async path kept for that stack."""
     try:
+        from ..scheduler.ensure import ensure_job, is_canonical_scheduler
+
+        if is_canonical_scheduler(scheduler):
+            ensure_job(scheduler, REGCHECK_JOB,
+                       f"cron {REGCHECK_CRON}", "tool",
+                       {"tool": REGCHECK_TICK_TOOL, "args": {}},
+                       routine=True)
+            return True
         import asyncio
 
         async def _ensure() -> bool:

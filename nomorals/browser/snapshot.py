@@ -47,6 +47,7 @@ from typing import Any
 
 from ..core.ids import ulid_now
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 _log = get_logger(__name__)
 
@@ -681,23 +682,7 @@ def ensure_snapshot_prune_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != SNAPSHOT_PRUNE_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             SNAPSHOT_PRUNE_JOB, spec, "tool",
             {"tool": "__snapshot_prune_tick__", "args": {}}, routine=True)
     except Exception:  # noqa: BLE001 - job registration is best effort

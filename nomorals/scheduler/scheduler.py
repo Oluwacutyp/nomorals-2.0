@@ -5,7 +5,8 @@ Production-grade scheduler with:
 - Calendar-grade cron (L/LW/nW/n#k/nL/?, day names, month names) and RFC 5545 RRULE
 - Timezone-aware scheduling (IANA zones, DST-safe)
 - Missed-fire policies (fire_now / skip) with staleness bounds + startup catch-up
-- Overlap protection, run timeouts, retries with exponential backoff,
+- Overlap protection, explicit-bound abandonment (never a default
+  wall-clock cap; abandoned is never failed), retries with backoff,
   dead-lettering after max failures
 - Background worker thread
 - Event hooks with predicate operators (eq/gt/lt/contains/in/regex/…)
@@ -22,31 +23,47 @@ Production-grade scheduler with:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import os
 import random
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Protocol
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
+from .failures import record_failure
 from .recurrence import (
     CronSpec,
-    RRule,
+)
+from .recurrence import (
     describe_cron as _describe_cron,
+)
+from .recurrence import (
     describe_rrule as _describe_rrule,
+)
+from .recurrence import (
     next_cron as _rec_next_cron,
+)
+from .recurrence import (
     parse_natural_datetime as _parse_natural_datetime,
+)
+from .recurrence import (
     parse_natural_schedule as _parse_natural_schedule,
+)
+from .recurrence import (
     parse_rrule as _rec_parse_rrule,
+)
+from .recurrence import (
     validate_cron as _validate_cron,
 )
-from .failures import record_failure
 
 __all__ = [
     "Scheduler",
@@ -59,6 +76,8 @@ __all__ = [
     "HEAVY_WEIGHT_THRESHOLD",
     "MISSED_FIRE_POLICIES",
     "OVERLAP_POLICIES",
+    "MissingHandlerError",
+    "CorruptTaskError",
     "CONDITION_OPS",
 ]
 
@@ -74,6 +93,48 @@ CONDITION_OPS = frozenset({
 })
 
 _log = get_logger(__name__)
+
+
+class MissingHandlerError(RuntimeError):
+    """No handler registered for an action (park, don't burn retries)."""
+
+
+class JobAbandonedError(RuntimeError):
+    """The scheduler gave up on a run at its explicit timeout bound.
+
+    Doctrine: a job is never abandoned merely for running past a
+    fixed timeout — by default there is no cap and jobs run and
+    finish.  When an owner-set ``timeout_s`` bound does expire, the
+    run is ABANDONED, never FAILED: the job didn't fail, the system
+    gave up on it.  Abandonment never increments the failure streak
+    and never dead-letters.
+    """
+
+
+class CorruptTaskError(ValueError):
+    """A stored row cannot be parsed (quarantine that task only)."""
+
+
+def _safe_params(row: dict[str, Any]) -> dict[str, Any]:
+    try:
+        params = json.loads(row.get("parameters") or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return params if isinstance(params, dict) else {}
+
+
+def _task_status(value: Any) -> TaskStatus:
+    try:
+        return TaskStatus(value or "pending")
+    except ValueError:
+        return TaskStatus.QUARANTINED
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
 
 
 #: Metadata ``weight`` at or above this value marks a task as heavy.
@@ -97,7 +158,7 @@ class ResourceAdvisor(Protocol):
 
 class TaskStatus(str, Enum):
     """Status of a scheduled task."""
-    
+
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -107,12 +168,14 @@ class TaskStatus(str, Enum):
     MISSED = "missed"      # due firing went stale past its staleness bound
     DEAD = "dead"          # retries exhausted — dead-lettered, needs a human
     PAUSED = "paused"      # suspended by the owner; resumes on demand
+    PARKED = "parked"      # handler missing; revives when it registers
+    QUARANTINED = "quarantined"  # corrupt row; needs repair + revive
 
 
 @dataclass
 class ScheduledTask:
     """Base class for all scheduled items."""
-    
+
     task_id: str
     task_type: str = ""  # cron, reminder, event_hook, one_time (set by subclass __post_init__)
     action: str = ""
@@ -121,7 +184,7 @@ class ScheduledTask:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     metadata: dict[str, Any] = field(default_factory=dict)
-    
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dict."""
         return {
@@ -139,14 +202,14 @@ class ScheduledTask:
 @dataclass
 class CronJob(ScheduledTask):
     """A recurring cron job."""
-    
+
     cron_expr: str = ""  # e.g., "0 9 * * MON-FRI"
     next_run: float = 0.0
-    last_run: Optional[float] = None
+    last_run: float | None = None
     run_count: int = 0
-    max_runs: Optional[int] = None  # None = unlimited
-    goal_id: Optional[str] = None  # If owned by a goal
-    
+    max_runs: int | None = None  # None = unlimited
+    goal_id: str | None = None  # If owned by a goal
+
     def __post_init__(self):
         self.task_type = "cron"
 
@@ -154,16 +217,16 @@ class CronJob(ScheduledTask):
 @dataclass
 class Reminder(ScheduledTask):
     """A reminder with lifecycle."""
-    
+
     text: str = ""
     due_at: float = 0.0
     user_id: str = ""
     snooze_count: int = 0
-    completed_at: Optional[float] = None
-    
+    completed_at: float | None = None
+
     def __post_init__(self):
         self.task_type = "reminder"
-    
+
     def is_overdue(self) -> bool:
         """Check if reminder is overdue."""
         return self.status == TaskStatus.PENDING and time.time() > self.due_at
@@ -172,15 +235,15 @@ class Reminder(ScheduledTask):
 @dataclass
 class EventHook(ScheduledTask):
     """Fires when specific data arrives."""
-    
+
     event_type: str = ""  # e.g., "email_received", "price_drop"
     conditions: dict[str, Any] = field(default_factory=dict)
     trigger_count: int = 0
-    max_triggers: Optional[int] = None
-    
+    max_triggers: int | None = None
+
     def __post_init__(self):
         self.task_type = "event_hook"
-    
+
     def matches(self, event_data: dict[str, Any]) -> bool:
         """Check if event data matches conditions.
 
@@ -545,24 +608,32 @@ class CronParser:
 
     @classmethod
     def _parse_field(cls, field: str, min_val: int, max_val: int) -> set[int]:
-        """Parse a single classic cron field."""
-        if field == "*":
-            return set(range(min_val, max_val + 1))
-
-        if field.startswith("*/"):
-            step = int(field[2:])
-            return set(range(min_val, max_val + 1, step))
-
-        if "-" in field:
-            start, end = field.split("-")
-            start = cls._resolve_day_name(start)
-            end = cls._resolve_day_name(end)
-            return set(range(int(start), int(end) + 1))
-
-        if "," in field:
-            return {int(cls._resolve_day_name(x)) for x in field.split(",")}
-
-        return {int(cls._resolve_day_name(field))}
+        """Parse a classic cron field, including wrap ranges
+        (``FRI-SUN``, ``NOV-FEB``), stepped ranges and lists."""
+        out: set[int] = set()
+        for part in str(field).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            step = 1
+            if "/" in part:
+                part, step_s = part.split("/", 1)
+                step = max(1, int(step_s))
+            if part in ("*", "?"):
+                seq = list(range(min_val, max_val + 1))
+            elif "-" in part:
+                a, b = part.split("-", 1)
+                lo = int(cls._resolve_day_name(a.strip()))
+                hi = int(cls._resolve_day_name(b.strip()))
+                if lo <= hi:
+                    seq = list(range(lo, hi + 1))
+                else:  # wrap: FRI-SUN, NOV-FEB
+                    seq = (list(range(lo, max_val + 1))
+                           + list(range(min_val, hi + 1)))
+            else:
+                seq = [int(cls._resolve_day_name(part))]
+            out.update(seq[::step])
+        return out
 
     @classmethod
     def _resolve_day_name(cls, token: str) -> str:
@@ -629,7 +700,11 @@ class Scheduler:
         self,
         db: Database,
         resources: ResourceAdvisor | None = None,
-        run_history_limit: int = 100,
+        run_history_limit: int | None = 100,
+        *,
+        missed_grace_s: float | None = None,
+        claim_stale_after_s: float | None = None,
+        result_limit: int | None = None,
     ) -> None:
         self.db = db
         # Injected advisor (L6 wiring happens at the entry point, never here).
@@ -639,15 +714,34 @@ class Scheduler:
         self._deferrals: dict[str, int] = {}
         self._action_handlers: dict[str, Callable] = {}
         self._running = False
-        self._worker_thread: Optional[threading.Thread] = None
+        self._worker_thread: threading.Thread | None = None
         #: task_ids with an execution in flight right now (overlap policies).
         self._in_flight: set[str] = set()
         self._flight_lock = threading.Lock()
         #: event -> list of listener callbacks (sync or async).
         self._listeners: dict[str, list[Callable]] = {}
         self._listeners_lock = threading.Lock()
-        #: per-task execution-history retention (task_runs table).
-        self.run_history_limit = max(1, int(run_history_limit or 100))
+        #: per-task execution-history retention; 0 = unlimited.
+        self.run_history_limit = (100 if run_history_limit is None
+                                  else max(0, int(run_history_limit)))
+        #: skip-policy lateness within this grace still fires.
+        self.missed_grace_s = max(0.0, float(
+            missed_grace_s if missed_grace_s is not None
+            else _env_float("NM_SCHEDULER_MISSED_GRACE_S", 300.0)))
+        #: a running claim older than this is stale (0 = any age at
+        #: startup recovery, since a fresh process owns no flights).
+        self.claim_stale_after_s = max(0.0, float(
+            claim_stale_after_s if claim_stale_after_s is not None
+            else _env_float("NM_SCHEDULER_CLAIM_STALE_S", 300.0)))
+        #: stored result truncation; 0 = unlimited.
+        self.result_limit = max(0, int(
+            result_limit if result_limit is not None
+            else _env_float("NM_SCHEDULER_RESULT_LIMIT", 2000)))
+        self._overlap_recorded: set[tuple[str, float]] = set()
+        self._instance_id = new_id("sched")
+        self._generation = 0
+        self._stopping = False
+        self._last_tick_at: float | None = None
         self._started_at: float | None = None
         self._tick_errors = 0
         #: Consecutive tick-query failures (H-25) + mission watchdog
@@ -656,7 +750,7 @@ class Scheduler:
         self.mission_runner = None
         self._ensure_schema()
         _log.info("Scheduler initialized")
-    
+
     def _ensure_schema(self) -> None:
         """Create scheduler tables."""
         with self.db.transaction():
@@ -672,7 +766,7 @@ class Scheduler:
                     metadata TEXT NOT NULL DEFAULT '{}'
                 )
             """)
-            
+
             self.db.execute("""
                 CREATE TABLE IF NOT EXISTS cron_jobs (
                     task_id TEXT PRIMARY KEY,
@@ -685,7 +779,7 @@ class Scheduler:
                     FOREIGN KEY (task_id) REFERENCES scheduled_tasks(task_id)
                 )
             """)
-            
+
             self.db.execute("""
                 CREATE TABLE IF NOT EXISTS reminders (
                     task_id TEXT PRIMARY KEY,
@@ -697,7 +791,7 @@ class Scheduler:
                     FOREIGN KEY (task_id) REFERENCES scheduled_tasks(task_id)
                 )
             """)
-            
+
             self.db.execute("""
                 CREATE TABLE IF NOT EXISTS event_hooks (
                     task_id TEXT PRIMARY KEY,
@@ -708,17 +802,17 @@ class Scheduler:
                     FOREIGN KEY (task_id) REFERENCES scheduled_tasks(task_id)
                 )
             """)
-            
+
             self.db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_tasks_status
                 ON scheduled_tasks(status)
             """)
-            
+
             self.db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_cron_next_run
                 ON cron_jobs(next_run)
             """)
-            
+
             self.db.execute("""
                 CREATE INDEX IF NOT EXISTS idx_reminders_due
                 ON reminders(due_at)
@@ -756,9 +850,27 @@ class Scheduler:
                 CREATE INDEX IF NOT EXISTS idx_task_runs_task
                 ON task_runs(task_id, started_at DESC)
             """)
-    
+            for _col, _decl in (
+                    ("fail_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("claim_token", "TEXT NOT NULL DEFAULT ''"),
+                    ("claimed_at", "REAL"),
+                    ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                    ("paused_at", "REAL")):
+                try:
+                    self.db.execute(
+                        f"ALTER TABLE scheduled_tasks ADD COLUMN "
+                        f"{_col} {_decl}")
+                except Exception as exc:  # noqa: BLE001
+                    if "duplicate column" not in str(exc).lower():
+                        _log.debug("scheduled_tasks %s ensure failed: %s",
+                                   _col, exc)
+            self.db.execute("""
+                CREATE INDEX IF NOT EXISTS idx_tasks_status_type
+                ON scheduled_tasks(status, task_type)
+            """)
+
     # ── Cron Jobs ────────────────────────────────────────────────────────────
-    
+
     async def schedule_cron(
         self,
         task_id: str | None,
@@ -780,6 +892,8 @@ class Scheduler:
         jitter_s: float = 0.0,
         pause_on_failure: bool = False,
         skip_dates: Any = None,
+        missed_grace_s: float | None = None,
+        resume_shift: bool = True,
     ) -> CronJob:
         """Schedule a recurring cron job.
 
@@ -846,6 +960,9 @@ class Scheduler:
             "retry_base_s": max(5.0, float(retry_base_s or 60.0)),
             "jitter_s": max(0.0, float(jitter_s or 0.0)),
             "pause_on_failure": bool(pause_on_failure),
+            "missed_grace_s": (None if missed_grace_s is None
+                               else max(0.0, float(missed_grace_s))),
+            "resume_shift": bool(resume_shift),
             "skip_dates": skips,
             "fail_count": 0,
             "recurrence": "cron",
@@ -864,12 +981,12 @@ class Scheduler:
                 VALUES (?, 'cron', ?, ?, 'pending', ?, ?, ?)
             """, (task_id, action, json.dumps(parameters), time.time(), time.time(),
                   json.dumps(metadata)))
-            
+
             self.db.execute("""
                 INSERT INTO cron_jobs (task_id, cron_expr, next_run, last_run, run_count, max_runs, goal_id)
                 VALUES (?, ?, ?, NULL, 0, ?, ?)
             """, (task_id, cron_expr, next_run, max_runs, goal_id))
-        
+
         job = CronJob(
             task_id=task_id,
             action=action,
@@ -880,7 +997,7 @@ class Scheduler:
             max_runs=max_runs,
             goal_id=goal_id,
         )
-        
+
         _log.info(f"Scheduled cron job: {task_id} ({cron_expr})")
         return job
 
@@ -905,6 +1022,8 @@ class Scheduler:
         jitter_s: float = 0.0,
         pause_on_failure: bool = False,
         skip_dates: Any = None,
+        missed_grace_s: float | None = None,
+        resume_shift: bool = True,
     ) -> CronJob:
         """Schedule a recurring task from an RFC 5545 RRULE.
 
@@ -953,6 +1072,9 @@ class Scheduler:
             "retry_base_s": max(5.0, float(retry_base_s or 60.0)),
             "jitter_s": max(0.0, float(jitter_s or 0.0)),
             "pause_on_failure": bool(pause_on_failure),
+            "missed_grace_s": (None if missed_grace_s is None
+                               else max(0.0, float(missed_grace_s))),
+            "resume_shift": bool(resume_shift),
             "skip_dates": skips,
             "fail_count": 0,
             "recurrence": "rrule",
@@ -982,14 +1104,28 @@ class Scheduler:
         return job
 
     async def cancel_cron(self, task_id: str) -> bool:
-        """Cancel a cron job."""
+        """Cancel a cron job.  False for unknown / non-cron / terminal."""
         with self.db.transaction():
-            self.db.execute(
-                "UPDATE scheduled_tasks SET status = 'cancelled', updated_at = ? WHERE task_id = ?",
-                (time.time(), task_id)
-            )
-        _log.info(f"Cancelled cron job: {task_id}")
-        return True
+            cur = self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'cancelled', "
+                "updated_at = ? WHERE task_id = ? AND task_type = 'cron' "
+                "AND status NOT IN ('completed','cancelled','dead',"
+                "'missed')",
+                (time.time(), task_id))
+            ok = bool(getattr(cur, "rowcount", 0))
+        if ok:
+            _log.info(f"Cancelled cron job: {task_id}")
+        return ok
+
+    async def cancel_task(self, task_id: str) -> bool:
+        """Cancel any non-terminal task.  False when unknown/terminal."""
+        with self.db.transaction():
+            cur = self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'cancelled', "
+                "updated_at = ? WHERE task_id = ? AND status NOT IN "
+                "('completed','cancelled','dead','missed')",
+                (time.time(), task_id))
+            return bool(getattr(cur, "rowcount", 0))
 
     async def pause(self, task_id: str) -> bool:
         """Suspend a task without deleting it (K8s ``suspend``).
@@ -997,27 +1133,132 @@ class Scheduler:
         Scheduling stops; in-flight runs are unaffected.  Works for
         cron, reminder, and one-time tasks.
         """
-        return await self._set_status(task_id, TaskStatus.PAUSED,
-                                      ("pending", "snoozed"))
+        ok = await self._set_status(task_id, TaskStatus.PAUSED,
+                                    ("pending", "snoozed", "parked"))
+        if ok:
+            now = time.time()
+            try:
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE scheduled_tasks SET paused_at = ? "
+                        "WHERE task_id = ?", (now, task_id))
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.pause_stamp", exc)
+            self._write_meta(task_id, {"paused_at": now})
+        return ok
 
-    async def resume(self, task_id: str) -> bool:
-        """Resume a paused task; recomputes a cron next_run from now."""
+    async def resume(self, task_id: str, *,
+                     shift_due: bool | None = None) -> bool:
+        """Resume a paused task.
+
+        Cron recomputes next_run from now.  Reminders / one-time
+        tasks shift their due time by the paused duration (so a
+        reminder paused over a weekend is not instantly overdue),
+        unless ``shift_due=False`` or the task was created with
+        ``resume_shift=False``.
+        """
         row = self.db.query_one(
             "SELECT * FROM scheduled_tasks WHERE task_id = ?", (task_id,))
         if not row or row["status"] != TaskStatus.PAUSED.value:
             return False
+        row = dict(row)
         meta = self._row_metadata(row)
+        now = time.time()
+        paused_at = float(row.get("paused_at") or meta.get("paused_at")
+                          or 0.0)
+        paused_for = max(0.0, now - paused_at) if paused_at else 0.0
+        shift = (bool(meta.get("resume_shift", True))
+                 if shift_due is None else bool(shift_due))
         if row["task_type"] == "cron":
             cron = self.db.query_one(
                 "SELECT * FROM cron_jobs WHERE task_id = ?", (task_id,))
             if cron:
-                nxt = self._next_recurrence(dict(cron), meta, time.time())
+                nxt = self._next_recurrence(dict(cron), meta, now)
                 if nxt is not None:
                     with self.db.transaction():
                         self.db.execute(
                             "UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
                             (nxt, task_id))
-        return await self._set_status(task_id, TaskStatus.PENDING, ("paused",))
+        elif shift and paused_for > 0 and row["task_type"] == "reminder":
+            with self.db.transaction():
+                self.db.execute(
+                    "UPDATE reminders SET due_at = due_at + ? "
+                    "WHERE task_id = ?", (paused_for, task_id))
+        elif shift and paused_for > 0 and row["task_type"] == "one_time":
+            run_at = float(meta.get("run_at") or 0.0)
+            if run_at:
+                self._write_meta(task_id, {"run_at": run_at + paused_for})
+        ok = await self._set_status(task_id, TaskStatus.PENDING, ("paused",))
+        if ok:
+            self._write_meta(task_id, {"paused_at": None})
+            try:
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE scheduled_tasks SET paused_at = NULL "
+                        "WHERE task_id = ?", (task_id,))
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.resume_stamp", exc)
+        return ok
+
+    async def revive_task(self, task_id: str, *,
+                          when: float | None = None) -> bool:
+        """Revive a dead / parked / quarantined / missed / failed task.
+
+        Resets the failure count (row column + metadata), clears the
+        recorded error, and re-arms the schedule: cron recomputes
+        next_run, reminders/one-time tasks become due at ``when``
+        (default: now).  False for unknown or non-revivable tasks.
+        """
+        row = self.db.query_one(
+            "SELECT * FROM scheduled_tasks WHERE task_id = ?", (task_id,))
+        if not row:
+            return False
+        row = dict(row)
+        if row.get("status") not in ("dead", "parked", "quarantined",
+                                     "missed", "failed", "paused"):
+            return False
+        meta = self._row_metadata(row)
+        now = time.time()
+        due = float(when) if when is not None else now
+        with self.db.transaction():
+            cur = self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'pending', "
+                "fail_count = 0, claim_token = '', claimed_at = NULL, "
+                "last_error = '', paused_at = NULL, updated_at = ? "
+                "WHERE task_id = ? AND status = ?",
+                (now, task_id, row["status"]))
+            if not getattr(cur, "rowcount", 0):
+                return False
+            if row["task_type"] == "reminder":
+                self.db.execute(
+                    "UPDATE reminders SET due_at = ?, "
+                    "completed_at = NULL WHERE task_id = ?",
+                    (due, task_id))
+        if row["task_type"] == "cron":
+            cron = self.db.query_one(
+                "SELECT * FROM cron_jobs WHERE task_id = ?", (task_id,))
+            if cron:
+                nxt = (due if when is not None else
+                       self._next_recurrence(dict(cron), meta, now))
+                if nxt is not None:
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE cron_jobs SET next_run = ? "
+                            "WHERE task_id = ?", (nxt, task_id))
+        if row["task_type"] == "one_time":
+            self._write_meta(task_id, {"run_at": due})
+        self._write_meta(task_id, {"fail_count": 0, "parked_reason": None,
+                                   "quarantine_error": None,
+                                   "paused_at": None})
+        self._emit("revived", {"task_id": task_id,
+                               "action": row.get("action")})
+        _log.info("revived task %s (was %s)", task_id, row["status"])
+        return True
+
+    #: Alias: dead-letter requeue.
+    async def requeue_task(self, task_id: str, *,
+                           when: float | None = None) -> bool:
+        return await self.revive_task(task_id, when=when)
 
     async def _set_status(self, task_id: str, status: TaskStatus,
                           from_statuses: tuple[str, ...]) -> bool:
@@ -1041,7 +1282,7 @@ class Scheduler:
             return None
         return CronJob(
             task_id=row["task_id"], action=row["action"],
-            parameters=json.loads(row["parameters"]),
+            parameters=_safe_params(row),
             status=TaskStatus(row["status"]),
             metadata=self._row_metadata(row),
             cron_expr=row["cron_expr"], next_run=row["next_run"],
@@ -1175,15 +1416,15 @@ class Scheduler:
         """
         if active_only:
             query += " WHERE t.status IN ('pending', 'paused')"
-        
+
         rows = self.db.query(query)
-        
+
         jobs = []
         for row in rows:
             jobs.append(CronJob(
                 task_id=row["task_id"],
                 action=row["action"],
-                parameters=json.loads(row["parameters"]),
+                parameters=_safe_params(row),
                 status=TaskStatus(row["status"]),
                 metadata=self._row_metadata(row),
                 cron_expr=row["cron_expr"],
@@ -1193,11 +1434,11 @@ class Scheduler:
                 max_runs=row["max_runs"],
                 goal_id=row["goal_id"],
             ))
-        
+
         return jobs
-    
+
     # ── Reminders ────────────────────────────────────────────────────────────
-    
+
     async def create_reminder(
         self,
         text: str,
@@ -1218,6 +1459,9 @@ class Scheduler:
         nag_every_s: float = 0.0,
         max_nags: int = 0,
         quiet_hours: Any = None,
+        missed_grace_s: float | None = None,
+        resume_shift: bool = True,
+        pause_on_failure: bool = False,
     ) -> Reminder:
         """Create a reminder.
 
@@ -1279,25 +1523,29 @@ class Scheduler:
             "max_nags": max_nags,
             "nag_count": 0,
             "quiet_hours": list(quiet) if quiet else [],
+            "missed_grace_s": (None if missed_grace_s is None
+                               else max(0.0, float(missed_grace_s))),
+            "resume_shift": bool(resume_shift),
+            "pause_on_failure": bool(pause_on_failure),
         }
 
         if isinstance(due_at, str):
             due_at = _parse_natural_datetime(due_at, tz=tz).timestamp()
         elif isinstance(due_at, datetime):
             due_at = _interpret_naive(due_at, tz).timestamp()
-        
+
         with self.db.transaction():
             self.db.execute("""
                 INSERT INTO scheduled_tasks (task_id, task_type, action, parameters, status, created_at, updated_at, metadata)
                 VALUES (?, 'reminder', ?, ?, 'pending', ?, ?, ?)
             """, (task_id, action, json.dumps(parameters), time.time(), time.time(),
                   json.dumps(metadata)))
-            
+
             self.db.execute("""
                 INSERT INTO reminders (task_id, text, due_at, user_id, snooze_count, completed_at)
                 VALUES (?, ?, ?, ?, 0, NULL)
             """, (task_id, text, due_at, user_id))
-        
+
         reminder = Reminder(
             task_id=task_id,
             action=action,
@@ -1307,43 +1555,56 @@ class Scheduler:
             due_at=due_at,
             user_id=user_id,
         )
-        
+
         _log.info(f"Created reminder: {text} (due: {datetime.fromtimestamp(due_at)})")
         return reminder
-    
+
     async def complete_reminder(self, task_id: str) -> bool:
-        """Mark reminder as completed."""
+        """Mark a reminder completed.  False for unknown / wrong
+        type / already-terminal tasks."""
         now = time.time()
         with self.db.transaction():
-            self.db.execute("""
-                UPDATE scheduled_tasks SET status = 'completed', updated_at = ? WHERE task_id = ?
-            """, (now, task_id))
+            cur = self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'completed', "
+                "updated_at = ? WHERE task_id = ? "
+                "AND task_type = 'reminder' AND status IN "
+                "('pending','snoozed','paused','parked','running')",
+                (now, task_id))
+            if not getattr(cur, "rowcount", 0):
+                return False
             self.db.execute("""
                 UPDATE reminders SET completed_at = ? WHERE task_id = ?
             """, (now, task_id))
         _log.info(f"Completed reminder: {task_id}")
         return True
-    
+
     async def snooze_reminder(
         self,
         task_id: str,
         minutes: int = 15,
     ) -> bool:
-        """Snooze a reminder."""
-        new_due = time.time() + (minutes * 60)
+        """Snooze a live reminder.  ``minutes`` must be > 0; terminal
+        reminders are never resurrected (False)."""
+        if float(minutes) <= 0:
+            raise ValueError("snooze minutes must be > 0")
+        new_due = time.time() + (float(minutes) * 60)
         now = time.time()
-        
         with self.db.transaction():
+            cur = self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'snoozed', "
+                "updated_at = ? WHERE task_id = ? "
+                "AND task_type = 'reminder' AND status IN "
+                "('pending','snoozed')", (now, task_id))
+            if not getattr(cur, "rowcount", 0):
+                return False
             self.db.execute("""
                 UPDATE reminders SET due_at = ?, snooze_count = snooze_count + 1 WHERE task_id = ?
             """, (new_due, task_id))
-            self.db.execute("""
-                UPDATE scheduled_tasks SET status = 'snoozed', updated_at = ? WHERE task_id = ?
-            """, (now, task_id))
-        
+        self._emit("snoozed", {"task_id": task_id, "minutes": minutes,
+                               "due_at": new_due})
         _log.info(f"Snoozed reminder {task_id} for {minutes} minutes")
         return True
-    
+
     async def list_reminders(
         self,
         user_id: str,
@@ -1357,20 +1618,20 @@ class Scheduler:
             WHERE r.user_id = ?
         """
         params: list[Any] = [user_id]
-        
+
         if not include_completed:
             query += " AND t.status IN ('pending', 'snoozed')"
-        
+
         query += " ORDER BY r.due_at ASC"
-        
+
         rows = self.db.query(query, params)
-        
+
         reminders = []
         for row in rows:
             reminders.append(Reminder(
                 task_id=row["task_id"],
                 action=row["action"],
-                parameters=json.loads(row["parameters"]),
+                parameters=_safe_params(row),
                 status=TaskStatus(row["status"]),
                 text=row["text"],
                 due_at=row["due_at"],
@@ -1378,11 +1639,11 @@ class Scheduler:
                 snooze_count=row["snooze_count"],
                 completed_at=row["completed_at"],
             ))
-        
+
         return reminders
-    
+
     # ── Event Hooks ──────────────────────────────────────────────────────────
-    
+
     async def create_event_hook(
         self,
         event_type: str,
@@ -1397,6 +1658,8 @@ class Scheduler:
         max_attempts: int = 1,
         overlap_policy: str = "skip",
         cooldown_s: float = 0.0,
+        cooldown_on: str = "attempt",
+        pause_on_failure: bool = False,
     ) -> EventHook:
         """Create an event hook.
 
@@ -1429,8 +1692,12 @@ class Scheduler:
         parameters = parameters or {}
         overlap_policy = _validate_policy(
             overlap_policy, OVERLAP_POLICIES, "overlap_policy")
+        cooldown_on = _validate_policy(
+            cooldown_on, frozenset({"attempt", "success"}), "cooldown_on")
         metadata = {
             "heavy": heavy, "weight": weight,
+            "cooldown_on": cooldown_on,
+            "pause_on_failure": bool(pause_on_failure),
             "timeout_s": max(0.0, float(timeout_s or 0.0)),
             "max_attempts": max(1, int(max_attempts or 1)),
             "overlap_policy": overlap_policy,
@@ -1480,7 +1747,8 @@ class Scheduler:
         """
         # Find matching hooks
         rows = self.db.query("""
-            SELECT h.*, t.action, t.parameters, t.metadata FROM event_hooks h
+            SELECT h.*, t.action, t.parameters, t.metadata, t.fail_count,
+                   t.status FROM event_hooks h
             JOIN scheduled_tasks t ON h.task_id = t.task_id
             WHERE h.event_type = ? AND t.status = 'pending'
         """, (event_type,))
@@ -1490,7 +1758,18 @@ class Scheduler:
 
         for row in rows:
             row = dict(row)
-            conditions = json.loads(row["conditions"])
+            try:
+                conditions = json.loads(row["conditions"] or "{}")
+                if not isinstance(conditions, dict):
+                    raise CorruptTaskError("conditions JSON is not an object")
+                parameters = self._params(row)
+            except CorruptTaskError as exc:
+                self._quarantine(row["task_id"], str(exc), "event")
+                continue
+            except (ValueError, TypeError) as exc:
+                self._quarantine(row["task_id"],
+                                 f"corrupt conditions JSON: {exc}", "event")
+                continue
             if not evaluate_conditions(conditions, event_data or {}):
                 continue
             task_id = row["task_id"]
@@ -1516,19 +1795,84 @@ class Scheduler:
                 _log.info("hook %s skipped (overlap)", task_id)
                 continue
             action = row["action"]
-            parameters = json.loads(row["parameters"])
-            timeout_s = float(meta.get("timeout_s") or 0.0)
+            if action not in self._action_handlers:
+                self._park(task_id, action, "event")
+                continue
+            timeout_s = self._job_timeout_s(meta)
+            # Event data delivery: only into parameters the handler
+            # declares (event_data/event/_event or **kwargs), or an
+            # explicit placeholder in the stored parameters.
+            parameters = dict(parameters)
+            handler = self._action_handlers.get(action)
+            try:
+                sig = inspect.signature(handler) if handler else None
+                names = set(sig.parameters) if sig else set()
+                variadic = bool(sig) and any(
+                    q.kind is inspect.Parameter.VAR_KEYWORD
+                    for q in sig.parameters.values())
+            except (TypeError, ValueError):
+                names, variadic = set(), False
+            for key in ("event_data", "event", "_event"):
+                if key in parameters and parameters[key] is None:
+                    parameters[key] = dict(event_data or {})
+                elif key in names or (variadic and key == "event_data"):
+                    parameters.setdefault(key, dict(event_data or {}))
+            if "event_type" in names:
+                parameters.setdefault("event_type", event_type)
+            concurrent = str(meta.get("overlap_policy")
+                             or "skip") == "concurrent"
+            token = self._claim(task_id, ("pending",),
+                                concurrent=concurrent,
+                                status_running=False)
+            if token is None:
+                continue
+            if str(meta.get("cooldown_on") or "attempt") == "attempt" \
+                    and cooldown > 0:
+                self._write_meta(task_id, {"last_trigger_ts": time.time()})
             started = time.time()
             self._mark_flight(task_id, True)
             try:
                 await self._run_guarded(action, parameters, timeout_s)
+            except MissingHandlerError:
+                self._mark_flight(task_id, False)
+                self._release_claim(task_id, token)
+                self._park(task_id, action, "event")
+                continue
+            except JobAbandonedError as exc:
+                seconds = time.time() - started
+                self._mark_flight(task_id, False)
+                self._record_run(task_id, started, seconds, False,
+                                 f"abandoned: {str(exc)[:300]}", "event",
+                                 status="abandoned")
+                self._emit("abandoned", {"task_id": task_id,
+                                         "action": action,
+                                         "error": str(exc)[:300]})
+                self._release_claim(task_id, token)
+                continue
             except Exception as exc:  # noqa: BLE001
                 seconds = time.time() - started
                 self._mark_flight(task_id, False)
                 self._record_run(task_id, started, seconds, False,
                                  f"hook failed: {str(exc)[:300]}", "event")
-                fail_count = int(meta.get("fail_count") or 0) + 1
+                fail_count = self._fail_count(row, meta) + 1
                 max_attempts = max(1, int(meta.get("max_attempts") or 1))
+                if meta.get("pause_on_failure"):
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE scheduled_tasks SET status = 'paused', "
+                            "paused_at = ?, last_error = ?, updated_at = ? "
+                            "WHERE task_id = ?",
+                            (time.time(), str(exc)[:500], time.time(),
+                             task_id))
+                    self._persist_fail_count(task_id, fail_count)
+                    self._write_meta(task_id, {"paused_at": time.time()})
+                    self._emit("failed", {"task_id": task_id,
+                                          "action": action,
+                                          "fail_count": fail_count,
+                                          "paused": True,
+                                          "error": str(exc)[:300]})
+                    self._release_claim(task_id, token)
+                    continue
                 if fail_count >= max_attempts:
                     with self.db.transaction():
                         self.db.execute(
@@ -1541,17 +1885,22 @@ class Scheduler:
                     _log.error("hook %s dead-lettered after %d failures",
                                task_id, fail_count)
                 else:
-                    self._write_meta(task_id, {"fail_count": fail_count})
+                    self._persist_fail_count(task_id, fail_count)
                     self._emit("failed", {"task_id": task_id, "action": action,
                                           "fail_count": fail_count,
                                           "error": str(exc)[:300]})
+                self._release_claim(task_id, token)
                 continue
             seconds = time.time() - started
             self._mark_flight(task_id, False)
-            meta_patch: dict[str, Any] = {"last_trigger_ts": time.time()}
-            if int(meta.get("fail_count") or 0):
+            meta_patch: dict[str, Any] = {}
+            if str(meta.get("cooldown_on") or "attempt") == "success":
+                meta_patch["last_trigger_ts"] = time.time()
+            if self._fail_count(row, meta):
                 meta_patch["fail_count"] = 0
-            self._write_meta(task_id, meta_patch)
+            if meta_patch:
+                self._write_meta(task_id, meta_patch)
+            self._release_claim(task_id, token)
             self._record_run(task_id, started, seconds, True,
                              f"event {event_type}", "event")
 
@@ -1574,9 +1923,9 @@ class Scheduler:
             _log.info(f"Triggered event hook: {task_id}")
 
         return triggered
-    
+
     # ── One-Time Tasks ───────────────────────────────────────────────────────
-    
+
     async def schedule_once(
         self,
         task_id: str | None,
@@ -1594,6 +1943,9 @@ class Scheduler:
         max_attempts: int = 1,
         retry_base_s: float = 60.0,
         quiet_hours: Any = None,
+        missed_grace_s: float | None = None,
+        resume_shift: bool = True,
+        pause_on_failure: bool = False,
     ) -> ScheduledTask:
         """Schedule a one-time task.
 
@@ -1648,6 +2000,10 @@ class Scheduler:
             "retry_base_s": max(5.0, float(retry_base_s or 60.0)),
             "fail_count": 0,
             "quiet_hours": list(quiet) if quiet else [],
+            "missed_grace_s": (None if missed_grace_s is None
+                               else max(0.0, float(missed_grace_s))),
+            "resume_shift": bool(resume_shift),
+            "pause_on_failure": bool(pause_on_failure),
         }
         with self.db.transaction():
             self.db.execute("""
@@ -1655,7 +2011,7 @@ class Scheduler:
                 VALUES (?, 'one_time', ?, ?, 'pending', ?, ?, ?)
             """, (task_id, action, json.dumps(parameters), time.time(), time.time(),
                   json.dumps(metadata)))
-        
+
         task = ScheduledTask(
             task_id=task_id,
             task_type="one_time",
@@ -1663,10 +2019,10 @@ class Scheduler:
             parameters=parameters,
             metadata=metadata,
         )
-        
+
         _log.info(f"Scheduled one-time task: {task_id} at {datetime.fromtimestamp(run_at)}")
         return task
-    
+
     # ── Task management (unified across types) ───────────────────────────────
 
     def _hydrate(self, row: dict[str, Any]) -> ScheduledTask:
@@ -1682,7 +2038,7 @@ class Scheduler:
             "task_id": row["task_id"],
             "action": row.get("action") or "",
             "parameters": params,
-            "status": TaskStatus(row.get("status") or "pending"),
+            "status": _task_status(row.get("status")),
             "metadata": meta,
             "created_at": float(row.get("created_at") or 0.0),
             "updated_at": float(row.get("updated_at") or 0.0),
@@ -1746,7 +2102,8 @@ class Scheduler:
             if task_type and r.get("task_type") != task_type:
                 continue
             if active_only and r.get("status") not in (
-                    "pending", "paused", "snoozed"):
+                    "pending", "paused", "snoozed", "parked",
+                    "quarantined", "running"):
                 continue
             out.append(self._hydrate(r))
         return out
@@ -1914,15 +2271,26 @@ class Scheduler:
         meta = self._row_metadata(row)
         action = row["action"]
         try:
-            parameters = json.loads(row.get("parameters") or "{}")
-        except (ValueError, TypeError):
-            parameters = {}
-        timeout_s = float(meta.get("timeout_s") or 0.0)
+            parameters = self._params(row)
+        except CorruptTaskError as exc:
+            self._quarantine(task_id, str(exc), "manual")
+            return False
+        if action not in self._action_handlers:
+            self._park(task_id, action, "manual")
+            return False
+        timeout_s = self._job_timeout_s(meta)
         started = time.time()
         try:
-            await self._run_guarded(
-                action, parameters if isinstance(parameters, dict) else {},
-                timeout_s)
+            await self._run_guarded(action, parameters, timeout_s)
+        except JobAbandonedError as exc:
+            seconds = time.time() - started
+            self._record_run(task_id, started, seconds, False,
+                             f"abandoned: {str(exc)[:300]}", "manual",
+                             status="abandoned")
+            self._emit("abandoned", {"task_id": task_id, "action": action,
+                                     "manual": True,
+                                     "error": str(exc)[:300]})
+            return False
         except Exception as exc:  # noqa: BLE001
             seconds = time.time() - started
             self._record_run(task_id, started, seconds, False,
@@ -1985,35 +2353,37 @@ class Scheduler:
         return await self.get_cron(task_id)
 
     # ── Worker ───────────────────────────────────────────────────────────────
-    
+
     def start(self, *, catch_up: bool = True) -> None:
-        """Start the scheduler worker thread.
-
-        ``catch_up`` runs :meth:`catch_up_on_startup` first so firings
-        missed while the process was down go through each task's
-        missed-fire policy instead of piling up silently.
-        """
-        if self._running:
+        """Start the worker.  Stale running claims are recovered
+        first; catch-up runs in the worker thread so boot never
+        blocks on missed tasks.  Each start bumps the generation
+        so a zombie loop cannot double-tick."""
+        if self._running and self._worker_thread is not None \
+                and self._worker_thread.is_alive():
             return
-
+        self._recover_stale_running()
+        self._generation = getattr(self, "_generation", 0) + 1
+        generation = self._generation
+        self._stopping = False
         self._running = True
         self._started_at = time.time()
-        if catch_up:
-            try:
-                fired = self.catch_up_on_startup()
-                if fired:
-                    _log.info("scheduler caught up %d missed task(s)", len(fired))
-            except Exception:  # noqa: BLE001
-                _log.exception("scheduler catch-up failed")
-        self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._worker_thread = threading.Thread(
+            target=self._worker_loop, args=(generation, catch_up),
+            daemon=True, name="user-scheduler")
         self._worker_thread.start()
         _log.info("Scheduler worker started")
 
-    def stop(self) -> None:
-        """Stop the scheduler worker."""
+    def stop(self, timeout: float = 5.0) -> None:
+        """Stop the worker (bounded join; generation bump makes a
+        wedged loop exit after its current tick)."""
+        self._stopping = True
+        self._generation = getattr(self, "_generation", 0) + 1
         self._running = False
         if self._worker_thread:
-            self._worker_thread.join(timeout=5)
+            self._worker_thread.join(timeout=max(0.0, float(timeout)))
+            if not self._worker_thread.is_alive():
+                self._worker_thread = None
         _log.info("Scheduler worker stopped")
 
     def catch_up_on_startup(self) -> list[str]:
@@ -2029,7 +2399,7 @@ class Scheduler:
         # cron jobs
         try:
             cron_rows = self.db.query("""
-                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type,
+                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
                        t.status, t.created_at FROM cron_jobs c
                 JOIN scheduled_tasks t ON c.task_id = t.task_id
                 WHERE c.next_run <= ? AND t.status = 'pending'
@@ -2039,12 +2409,18 @@ class Scheduler:
             cron_rows = []
         for row in cron_rows:
             row = dict(row)
-            if asyncio.run(self._fire_cron(row, now)):
-                fired.append(row["task_id"])
+            try:
+                if asyncio.run(self._fire_cron(row, now)):
+                    fired.append(row["task_id"])
+            except CorruptTaskError as exc:
+                self._quarantine(row["task_id"], str(exc), "startup")
+            except Exception as exc:  # noqa: BLE001
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                record_failure("scheduler.catchup_cron", exc)
         # reminders
         try:
             reminder_rows = self.db.query("""
-                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type,
+                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
                        t.status FROM reminders r
                 JOIN scheduled_tasks t ON r.task_id = t.task_id
                 WHERE r.due_at <= ? AND t.status IN ('pending', 'snoozed')
@@ -2054,8 +2430,14 @@ class Scheduler:
             reminder_rows = []
         for row in reminder_rows:
             row = dict(row)
-            if asyncio.run(self._fire_reminder(row, now)):
-                fired.append(row["task_id"])
+            try:
+                if asyncio.run(self._fire_reminder(row, now)):
+                    fired.append(row["task_id"])
+            except CorruptTaskError as exc:
+                self._quarantine(row["task_id"], str(exc), "startup")
+            except Exception as exc:  # noqa: BLE001
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                record_failure("scheduler.catchup_reminder", exc)
         # one-time tasks
         try:
             task_rows = self.db.query("""
@@ -2069,8 +2451,14 @@ class Scheduler:
             meta = self._row_metadata(row)
             if float(meta.get("run_at") or 0) <= now:
                 row = dict(row)
-                if asyncio.run(self._fire_task(row, now)):
-                    fired.append(row["task_id"])
+                try:
+                    if asyncio.run(self._fire_task(row, now)):
+                        fired.append(row["task_id"])
+                except CorruptTaskError as exc:
+                    self._quarantine(row["task_id"], str(exc), "startup")
+                except Exception as exc:  # noqa: BLE001
+                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                    record_failure("scheduler.catchup_task", exc)
         return fired
 
     def _run_count(self, task_id: str) -> int:
@@ -2105,6 +2493,10 @@ class Scheduler:
             "in_flight": [],
             "deferred": {},
             "dead": [],
+            "parked": [],
+            "quarantined": [],
+            "missing_handlers": [],
+            "last_tick_at": getattr(self, "_last_tick_at", None),
             "recent_runs": [],
             "upcoming": [],
             "stale": [],
@@ -2137,8 +2529,10 @@ class Scheduler:
                     }
                     out["due_now"] = sum(
                         1 for r in self.db.query(
-                            "SELECT task_id FROM cron_jobs WHERE next_run <= ?",
-                            (now,)))
+                            "SELECT c.task_id FROM cron_jobs c JOIN "
+                            "scheduled_tasks t ON t.task_id = c.task_id "
+                            "WHERE c.next_run <= ? AND c.next_run > 0 "
+                            "AND t.status = 'pending'", (now,)))
             except Exception as exc:  # noqa: BLE001
                 record_failure("scheduler.health_due_now", exc)
             with self._flight_lock:
@@ -2221,22 +2615,65 @@ class Scheduler:
                     for r in runs]
             except Exception as exc:  # noqa: BLE001
                 record_failure("scheduler.health_recent_runs", exc)
+            try:
+                for status, key in (("parked", "parked"),
+                                    ("quarantined", "quarantined")):
+                    rows = self.db.query(
+                        "SELECT task_id, action, last_error, updated_at "
+                        "FROM scheduled_tasks WHERE status = ? "
+                        "ORDER BY updated_at DESC LIMIT 10", (status,))
+                    out[key] = [
+                        {"task_id": r["task_id"], "action": r["action"],
+                         "error": r.get("last_error") or "",
+                         "since": r["updated_at"]} for r in rows]
+                    if out[key]:
+                        out["reasons"].append(
+                            f"{len(out[key])} task(s) {status}")
+                missing = []
+                for r in self.db.query(
+                        "SELECT DISTINCT action FROM scheduled_tasks "
+                        "WHERE status IN ('pending','snoozed','parked')"):
+                    if r["action"] not in self._action_handlers:
+                        missing.append(r["action"])
+                out["missing_handlers"] = sorted(missing)
+                if missing and not out["parked"]:
+                    out["reasons"].append(
+                        "no handler registered for: "
+                        + ", ".join(sorted(missing)[:5]))
+                if getattr(self, "_tick_query_failures", 0):
+                    out["reasons"].append(
+                        f"tick query failing "
+                        f"({self._tick_query_failures} consecutive)")
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.health_parked", exc)
             out["ok"] = not out["reasons"]
         except Exception as exc:  # noqa: BLE001 - health never raises
             out["ok"] = False
             out["reasons"].append(f"health check errored: {exc}")
         return out
-    
-    def _worker_loop(self) -> None:
-        """Background worker loop."""
-        while self._running:
+
+    def _worker_loop(self, generation: int | None = None,
+                     catch_up: bool = False) -> None:
+        """Background worker loop (generation-guarded)."""
+        if generation is None:
+            generation = getattr(self, "_generation", 0)
+        if catch_up and generation == getattr(self, "_generation", 0):
+            try:
+                fired = self.catch_up_on_startup()
+                if fired:
+                    _log.info("scheduler caught up %d missed task(s)",
+                              len(fired))
+            except Exception:  # noqa: BLE001
+                _log.exception("scheduler catch-up failed")
+        while self._running and not getattr(self, "_stopping", False) \
+                and generation == getattr(self, "_generation", 0):
             try:
                 self._tick()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
                 _log.error(f"Scheduler tick failed: {e}")
-            
             time.sleep(1)  # Check every second
-    
+
     def _tick(self) -> None:
         """Process due tasks.
 
@@ -2247,13 +2684,14 @@ class Scheduler:
         every execution lands one row in ``task_runs``.
         """
         now = time.time()
+        self._last_tick_at = now
         defer_heavy, pressure_reasons = self._pressure_gate()
         deferred = 0
 
         # Process due cron jobs
         try:
             cron_rows = self.db.query("""
-                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type,
+                SELECT c.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
                        t.status, t.created_at FROM cron_jobs c
                 JOIN scheduled_tasks t ON c.task_id = t.task_id
                 WHERE c.next_run <= ? AND t.status = 'pending'
@@ -2264,8 +2702,8 @@ class Scheduler:
             # the next tick. Count the streak; the tick must not
             # silently skip them.
             record_failure("scheduler.tick_cron_rows", exc)
-            self._tick_errors += 1
-            self._tick_query_failures += 1
+            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
             _log.error("scheduler tick: cron query failed (%s, streak %d)",
                        type(exc).__name__, self._tick_query_failures)
             cron_rows = []
@@ -2273,27 +2711,42 @@ class Scheduler:
             if self._maybe_defer(row, defer_heavy, pressure_reasons):
                 deferred += 1
                 continue
-            asyncio.run(self._fire_cron(dict(row), now))
+            try:
+                asyncio.run(self._fire_cron(dict(row), now))
+            except CorruptTaskError as exc:
+                self._quarantine(row["task_id"], str(exc))
+            except Exception as exc:  # noqa: BLE001 - one bad job
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                record_failure("scheduler.tick_cron", exc)
+                _log.exception("cron %s tick failed", row.get("task_id"))
 
         # Process due reminders (pending AND snoozed — a snoozed
         # reminder whose new due time arrived must fire).
         try:
             reminder_rows = self.db.query("""
-                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type,
+                SELECT r.*, t.action, t.parameters, t.metadata, t.task_type, t.fail_count,
                        t.status FROM reminders r
                 JOIN scheduled_tasks t ON r.task_id = t.task_id
                 WHERE r.due_at <= ? AND t.status IN ('pending', 'snoozed')
             """, (now,))
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.tick_reminder_rows", exc)
-            self._tick_errors += 1
-            self._tick_query_failures += 1
+            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
             reminder_rows = []
         for row in reminder_rows:
             if self._maybe_defer(row, defer_heavy, pressure_reasons):
                 deferred += 1
                 continue
-            asyncio.run(self._fire_reminder(dict(row), now))
+            try:
+                asyncio.run(self._fire_reminder(dict(row), now))
+            except CorruptTaskError as exc:
+                self._quarantine(row["task_id"], str(exc))
+            except Exception as exc:  # noqa: BLE001
+                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                record_failure("scheduler.tick_reminder", exc)
+                _log.exception("reminder %s tick failed",
+                               row.get("task_id"))
 
         # Process one-time tasks
         try:
@@ -2303,8 +2756,8 @@ class Scheduler:
             """)
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.tick_task_rows", exc)
-            self._tick_errors += 1
-            self._tick_query_failures += 1
+            self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+            self._tick_query_failures = getattr(self, "_tick_query_failures", 0) + 1
             task_rows = []
         for row in task_rows:
             metadata = self._row_metadata(row)
@@ -2313,7 +2766,15 @@ class Scheduler:
                 if self._maybe_defer(row, defer_heavy, pressure_reasons):
                     deferred += 1
                     continue
-                asyncio.run(self._fire_task(dict(row), now))
+                try:
+                    asyncio.run(self._fire_task(dict(row), now))
+                except CorruptTaskError as exc:
+                    self._quarantine(row["task_id"], str(exc))
+                except Exception as exc:  # noqa: BLE001
+                    self._tick_errors = getattr(self, "_tick_errors", 0) + 1
+                    record_failure("scheduler.tick_task", exc)
+                    _log.exception("one-time %s tick failed",
+                                   row.get("task_id"))
 
         if deferred:
             _log.info(
@@ -2362,25 +2823,42 @@ class Scheduler:
         delay = min(delay, 24 * 3600.0)
         return delay * (0.75 + random.random() * 0.5)
 
+    @staticmethod
+    def _job_timeout_s(meta: dict[str, Any]) -> float:
+        """The job's explicit timeout bound; 0 = no cap (the default).
+
+        Doctrine: no job is abandoned merely for running past a fixed
+        timeout — jobs run and finish.  Only an owner-set
+        ``timeout_s`` in metadata bounds a run, and expiry records
+        ABANDONED, never FAILED.
+        """
+        try:
+            return max(0.0, float(meta.get("timeout_s") or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
     async def _run_guarded(self, action: str, parameters: dict[str, Any],
                            timeout_s: float) -> Any:
-        """Run an action handler with an optional wall-clock cap.
+        """Run an action handler with an optional explicit bound.
 
-        Raises RuntimeError when no handler is registered (a broken task,
-        not a quiet no-op — it goes through the retry/dead-letter path),
-        and on timeout.
+        Raises MissingHandlerError when no handler is registered (a
+        broken task, not a quiet no-op — it parks), and
+        JobAbandonedError when an explicit ``timeout_s`` bound
+        expires (abandoned, never failed).
         """
         handler = self._action_handlers.get(action)
         if handler is None:
-            raise RuntimeError(f"no handler registered for action {action!r}")
+            raise MissingHandlerError(
+                f"no handler registered for action {action!r}")
         if asyncio.iscoroutinefunction(handler):
             coro = handler(**parameters)
             if timeout_s and timeout_s > 0:
                 try:
                     return await asyncio.wait_for(coro, timeout_s)
-                except (asyncio.TimeoutError, TimeoutError):
-                    raise RuntimeError(
-                        f"action {action!r} timed out after {timeout_s:g}s")
+                except TimeoutError:
+                    raise JobAbandonedError(
+                        f"action {action!r} abandoned at its explicit "
+                        f"{timeout_s:g}s bound")
             return await coro
         # sync handler: run directly (no timeout available)
         return handler(**parameters)
@@ -2392,11 +2870,11 @@ class Scheduler:
         task_id = row["task_id"]
         meta = self._row_metadata(row)
         action = row["action"]
-        parameters = json.loads(row["parameters"])
-        # H-25: a per-job execution-time bound (default 300s; an
-        # explicit timeout_s=0 in metadata opts out). A slow _fire_*
-        # used to stall every other due job in this single-threaded tick.
-        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
+        parameters = self._params(row)  # CorruptTaskError -> quarantine
+        # Doctrine: no default wall-clock cap — jobs run and finish.
+        # Only an explicit timeout_s in metadata bounds the run, and
+        # expiry is ABANDONED, never FAILED.
+        timeout_s = self._job_timeout_s(meta)
 
         decision = self._overlap_decision(task_id, meta)
         if decision == "skip":
@@ -2424,7 +2902,8 @@ class Scheduler:
             _log.warning("cron %s missed (stale %ds) — advanced",
                          task_id, int(lateness))
             return False
-        if lateness > 0 and meta.get("missed_fire_policy") == "skip":
+        if lateness > self._grace(meta) and \
+                meta.get("missed_fire_policy") == "skip":
             self._advance_cron(row, meta, now)
             self._record_run(task_id, now, 0.0, False,
                              f"skipped: missed by {int(lateness)}s "
@@ -2434,43 +2913,65 @@ class Scheduler:
                                   "lateness_s": int(lateness)})
             return False
         # fire_now (default): coalesce — one run now, however late.
-
+        if action not in self._action_handlers:
+            self._park(task_id, action)
+            return False
+        concurrent = str(meta.get("overlap_policy") or "skip") == "concurrent"
+        token = self._claim(task_id, ("pending",), concurrent=concurrent)
+        if token is None:
+            return False  # another instance owns this firing
         started = time.time()
         self._mark_flight(task_id, True)
         try:
-            await self._run_guarded(action, parameters, timeout_s)
-        except Exception as exc:  # noqa: BLE001
+            try:
+                await self._run_guarded(action, parameters, timeout_s)
+            except MissingHandlerError:
+                self._mark_flight(task_id, False)
+                self._release_claim(task_id, token)
+                token = None
+                self._park(task_id, action)
+                return False
+            except JobAbandonedError as exc:
+                seconds = time.time() - started
+                self._mark_flight(task_id, False)
+                self._cron_abandoned(row, meta, now, seconds, str(exc))
+                return True
+            except Exception as exc:  # noqa: BLE001
+                seconds = time.time() - started
+                self._mark_flight(task_id, False)
+                self._cron_failed(row, meta, now, seconds, str(exc))
+                return True
             seconds = time.time() - started
             self._mark_flight(task_id, False)
-            self._cron_failed(row, meta, now, seconds, str(exc))
+            # success resets the failure streak
+            if self._fail_count(row, meta):
+                self._write_meta(task_id, {"fail_count": 0})
+            run_count = int(row.get("run_count") or 0) + 1
+            next_run = self._advance_cron(row, meta, now, counted=True)
+            self._record_run(task_id, started, seconds, True,
+                             f"run {run_count}", "tick")
+            self._emit("fired", {"task_id": task_id, "action": action,
+                                 "seconds": round(seconds, 2),
+                                 "run_count": run_count})
+            _log.info(f"Executed cron job: {task_id} (run {run_count})")
+            if row.get("max_runs") and run_count >= int(row["max_runs"]):
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'completed', "
+                        "updated_at = ? WHERE task_id = ?",
+                        (time.time(), task_id))
             return True
-        seconds = time.time() - started
-        self._mark_flight(task_id, False)
-        # success resets the failure streak
-        if int(meta.get("fail_count") or 0):
-            self._write_meta(task_id, {"fail_count": 0})
-        run_count = int(row.get("run_count") or 0) + 1
-        next_run = self._advance_cron(row, meta, now)
-        self._record_run(task_id, started, seconds, True,
-                         f"run {run_count}", "tick")
-        self._emit("fired", {"task_id": task_id, "action": action,
-                             "seconds": round(seconds, 2),
-                             "run_count": run_count})
-        _log.info(f"Executed cron job: {task_id} (run {run_count})")
-        if row.get("max_runs") and run_count >= int(row["max_runs"]):
-            with self.db.transaction():
-                self.db.execute(
-                    "UPDATE scheduled_tasks SET status = 'completed', "
-                    "updated_at = ? WHERE task_id = ?",
-                    (time.time(), task_id))
-        return True
+        finally:
+            self._mark_flight(task_id, False)
+            self._release_claim(task_id, token)
 
     def _advance_cron(self, row: dict[str, Any], meta: dict[str, Any],
-                      now: float) -> float | None:
+                      now: float, *, counted: bool = False) -> float | None:
         """Move a cron/rrule job to its next firing.  Returns next_run.
 
-        Goes through :meth:`_next_valid`, so skip-dates are honored and
-        ``jitter_s`` is applied to every firing.
+        ``run_count``/``last_run`` move only when ``counted`` (an
+        actual execution) — skips and misses advance the schedule
+        without pretending the job ran.
         """
         task_id = row["task_id"]
         nxt = self._next_valid(row, meta, now)
@@ -2481,15 +2982,41 @@ class Scheduler:
                     "UPDATE scheduled_tasks SET status = 'completed', "
                     "updated_at = ? WHERE task_id = ?",
                     (time.time(), task_id))
-                self.db.execute(
-                    "UPDATE cron_jobs SET last_run = ? WHERE task_id = ?",
-                    (now, task_id))
-            else:
+                if counted:
+                    self.db.execute(
+                        "UPDATE cron_jobs SET last_run = ?, "
+                        "run_count = run_count + 1 WHERE task_id = ?",
+                        (now, task_id))
+            elif counted:
                 self.db.execute(
                     "UPDATE cron_jobs SET last_run = ?, next_run = ?, "
                     "run_count = run_count + 1 WHERE task_id = ?",
                     (now, nxt, task_id))
+            else:
+                self.db.execute(
+                    "UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
+                    (nxt, task_id))
         return nxt
+
+    def _cron_abandoned(self, row: dict[str, Any], meta: dict[str, Any],
+                        now: float, seconds: float, error: str) -> None:
+        """Abandoned path: schedule advances, failure streak untouched.
+
+        The system gave up at the job's explicit bound — the job did
+        not fail, so no fail_count increment, no retry burn, no
+        dead-letter, no pause_on_failure.  The next firing lands on
+        the schedule's own clock.
+        """
+        task_id = row["task_id"]
+        self._record_run(task_id, now - seconds, seconds, False,
+                         f"abandoned: {error[:300]}", "tick",
+                         status="abandoned")
+        self._advance_cron(row, meta, now, counted=True)
+        self._emit("abandoned", {"task_id": task_id,
+                                 "action": row["action"],
+                                 "error": error[:300]})
+        _log.warning("cron %s abandoned at explicit bound: %s",
+                     task_id, error[:200])
 
     def _cron_failed(self, row: dict[str, Any], meta: dict[str, Any],
                      now: float, seconds: float, error: str) -> None:
@@ -2501,12 +3028,23 @@ class Scheduler:
         human to inspect instead of spamming the log every second.
         """
         task_id = row["task_id"]
-        fail_count = int(meta.get("fail_count") or 0) + 1
+        fail_count = self._fail_count(row, meta) + 1
         max_attempts = max(1, int(meta.get("max_attempts") or 1))
         self._record_run(task_id, now - seconds, seconds, False,
                          f"failed (attempt {fail_count}): {error[:300]}",
                          "tick")
-        if meta.get("pause_on_failure") and fail_count < max_attempts:
+        try:
+            with self.db.transaction():
+                self.db.execute(
+                    "UPDATE cron_jobs SET last_run = ?, "
+                    "run_count = run_count + 1 WHERE task_id = ?",
+                    (now, task_id))
+                self.db.execute(
+                    "UPDATE scheduled_tasks SET last_error = ? "
+                    "WHERE task_id = ?", (error[:500], task_id))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.cron_failed_count", exc)
+        if meta.get("pause_on_failure"):
             # Temporal --pause-on-failure gold: stop the schedule on the
             # first failure so a human can inspect; resume() restarts it.
             with self.db.transaction():
@@ -2514,7 +3052,8 @@ class Scheduler:
                     "UPDATE scheduled_tasks SET status = 'paused', "
                     "updated_at = ? WHERE task_id = ?",
                     (time.time(), task_id))
-            self._write_meta(task_id, {"fail_count": fail_count})
+            self._persist_fail_count(task_id, fail_count)
+            self._write_meta(task_id, {"paused_at": time.time()})
             self._emit("failed", {"task_id": task_id, "action": row["action"],
                                   "fail_count": fail_count,
                                   "paused": True,
@@ -2527,7 +3066,7 @@ class Scheduler:
                 self.db.execute(
                     "UPDATE scheduled_tasks SET status = 'dead', updated_at = ? "
                     "WHERE task_id = ?", (time.time(), task_id))
-            self._write_meta(task_id, {"fail_count": fail_count})
+            self._persist_fail_count(task_id, fail_count)
             self._emit("dead", {"task_id": task_id, "action": row["action"],
                                 "fail_count": fail_count, "error": error[:300]})
             _log.error("cron %s dead-lettered after %d failures: %s",
@@ -2540,7 +3079,7 @@ class Scheduler:
             self.db.execute(
                 "UPDATE cron_jobs SET next_run = ? WHERE task_id = ?",
                 (retry_at, task_id))
-        self._write_meta(task_id, {"fail_count": fail_count})
+        self._persist_fail_count(task_id, fail_count)
         self._emit("failed", {"task_id": task_id, "action": row["action"],
                               "fail_count": fail_count,
                               "max_attempts": max_attempts,
@@ -2556,15 +3095,18 @@ class Scheduler:
         task_id = row["task_id"]
         meta = self._row_metadata(row)
         action = row["action"]
-        parameters = json.loads(row["parameters"])
-        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
+        parameters = self._params(row)
+        timeout_s = self._job_timeout_s(meta)
 
         decision = self._overlap_decision(task_id, meta)
         if decision == "skip":
-            self._record_run(task_id, now, 0.0, False,
-                             "skipped: previous run still in flight "
-                             "(overlap_policy=skip)", "tick",
-                             status="skipped")
+            key = (task_id, float(row.get("due_at") or 0.0))
+            if key not in self._overlap_recorded:
+                self._overlap_recorded.add(key)
+                self._record_run(task_id, now, 0.0, False,
+                                 "skipped: previous run still in flight "
+                                 "(overlap_policy=skip)", "tick",
+                                 status="skipped")
             return False
         if decision == "queue":
             return False
@@ -2599,7 +3141,8 @@ class Scheduler:
         lateness = now - due_at
         stale_after = float(meta.get("stale_after_s") or 6 * 3600)
         if lateness > stale_after or (
-                lateness > 0 and meta.get("missed_fire_policy") == "skip"):
+                lateness > self._grace(meta)
+                and meta.get("missed_fire_policy") == "skip"):
             with self.db.transaction():
                 self.db.execute(
                     "UPDATE scheduled_tasks SET status = 'missed', "
@@ -2614,69 +3157,136 @@ class Scheduler:
                          int(lateness))
             return False
 
+        if action not in self._action_handlers:
+            self._park(task_id, action)
+            return False
+        concurrent = str(meta.get("overlap_policy") or "skip") == "concurrent"
+        token = self._claim(task_id, ("pending", "snoozed"),
+                            concurrent=concurrent)
+        if token is None:
+            return False
+        self._overlap_recorded.discard((task_id, due_at))
         started = time.time()
         self._mark_flight(task_id, True)
         try:
-            await self._run_guarded(action, parameters, timeout_s)
-        except Exception as exc:  # noqa: BLE001
+            try:
+                await self._run_guarded(action, parameters, timeout_s)
+            except MissingHandlerError:
+                self._mark_flight(task_id, False)
+                self._release_claim(task_id, token)
+                token = None
+                self._park(task_id, action)
+                return False
+            except JobAbandonedError as exc:
+                seconds = time.time() - started
+                self._mark_flight(task_id, False)
+                self._reminder_abandoned(row, meta, now, seconds, str(exc))
+                return True
+            except Exception as exc:  # noqa: BLE001
+                seconds = time.time() - started
+                self._mark_flight(task_id, False)
+                self._reminder_failed(row, meta, now, seconds, str(exc),
+                                      due_at)
+                return True
             seconds = time.time() - started
             self._mark_flight(task_id, False)
-            self._reminder_failed(row, meta, now, seconds, str(exc), due_at)
-            return True
-        seconds = time.time() - started
-        self._mark_flight(task_id, False)
-        if int(meta.get("fail_count") or 0):
-            self._write_meta(task_id, {"fail_count": 0})
-        # nag mode (Due-app "auto snooze"): re-fire until acknowledged
-        nag_every = float(meta.get("nag_every_s") or 0.0)
-        max_nags = int(meta.get("max_nags") or 0)
-        nag_count = int(meta.get("nag_count") or 0)
-        if nag_every > 0 and nag_count < max_nags:
-            nag_count += 1
-            next_due = time.time() + nag_every
-            with self.db.transaction():
-                self.db.execute(
-                    "UPDATE reminders SET due_at = ? WHERE task_id = ?",
-                    (next_due, task_id))
-                self.db.execute(
-                    "UPDATE scheduled_tasks SET status = 'pending', "
-                    "updated_at = ? WHERE task_id = ?",
-                    (time.time(), task_id))
-            self._write_meta(task_id, {"nag_count": nag_count})
-            self._record_run(task_id, started, seconds, True,
-                             f"fired (nag {nag_count}/{max_nags})", "tick")
+            if self._fail_count(row, meta):
+                self._write_meta(task_id, {"fail_count": 0})
+            # nag mode (Due-app "auto snooze"): re-fire until acknowledged
+            nag_every = float(meta.get("nag_every_s") or 0.0)
+            max_nags = int(meta.get("max_nags") or 0)
+            nag_count = int(meta.get("nag_count") or 0)
+            if nag_every > 0 and nag_count < max_nags:
+                nag_count += 1
+                next_due = time.time() + nag_every
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE reminders SET due_at = ? WHERE task_id = ?",
+                        (next_due, task_id))
+                    self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'pending', "
+                        "updated_at = ? WHERE task_id = ?",
+                        (time.time(), task_id))
+                self._write_meta(task_id, {"nag_count": nag_count})
+                self._record_run(task_id, started, seconds, True,
+                                 f"fired (nag {nag_count}/{max_nags})", "tick")
+                self._emit("fired", {"task_id": task_id, "action": action,
+                                     "seconds": round(seconds, 2),
+                                     "lateness_s": int(lateness),
+                                     "nag": nag_count, "max_nags": max_nags})
+                _log.info("reminder %s fired (nag %d/%d)", task_id,
+                          nag_count, max_nags)
+                return True
+            await self.complete_reminder(task_id)
+            note = (f"fired {int(lateness)}s late"
+                    if lateness > 1 else "fired on time")
+            self._record_run(task_id, started, seconds, True, note, "tick")
             self._emit("fired", {"task_id": task_id, "action": action,
                                  "seconds": round(seconds, 2),
-                                 "lateness_s": int(lateness),
-                                 "nag": nag_count, "max_nags": max_nags})
-            _log.info("reminder %s fired (nag %d/%d)", task_id,
-                      nag_count, max_nags)
+                                 "lateness_s": int(lateness)})
+            _log.info(f"Executed reminder: {task_id}")
             return True
-        await self.complete_reminder(task_id)
-        note = (f"fired {int(lateness)}s late"
-                if lateness > 1 else "fired on time")
-        self._record_run(task_id, started, seconds, True, note, "tick")
-        self._emit("fired", {"task_id": task_id, "action": action,
-                             "seconds": round(seconds, 2),
-                             "lateness_s": int(lateness)})
-        _log.info(f"Executed reminder: {task_id}")
-        return True
+        finally:
+            self._mark_flight(task_id, False)
+            self._release_claim(task_id, token)
+
+    def _reminder_abandoned(self, row: dict[str, Any],
+                            meta: dict[str, Any], now: float,
+                            seconds: float, error: str) -> None:
+        """Abandoned reminder: stays pending, refires after a delay.
+
+        Not completed, not failed, not dead — the system gave up at
+        the explicit bound, so the reminder is owed another firing.
+        """
+        task_id = row["task_id"]
+        delay = self._retry_delay(float(meta.get("retry_base_s") or 60.0), 1)
+        self._record_run(task_id, now - seconds, seconds, False,
+                         f"abandoned: {error[:300]}", "tick",
+                         status="abandoned")
+        with self.db.transaction():
+            self.db.execute(
+                "UPDATE reminders SET due_at = ? WHERE task_id = ?",
+                (now + delay, task_id))
+            self.db.execute(
+                "UPDATE scheduled_tasks SET status = 'pending', "
+                "updated_at = ? WHERE task_id = ?",
+                (time.time(), task_id))
+        self._emit("abandoned", {"task_id": task_id,
+                                 "action": row["action"],
+                                 "retry_in_s": int(delay),
+                                 "error": error[:300]})
+        _log.warning("reminder %s abandoned at explicit bound — "
+                     "refire in %ds", task_id, int(delay))
 
     def _reminder_failed(self, row: dict[str, Any], meta: dict[str, Any],
                          now: float, seconds: float, error: str,
                          due_at: float) -> None:
         task_id = row["task_id"]
-        fail_count = int(meta.get("fail_count") or 0) + 1
+        fail_count = self._fail_count(row, meta) + 1
         max_attempts = max(1, int(meta.get("max_attempts") or 1))
         self._record_run(task_id, now - seconds, seconds, False,
                          f"failed (attempt {fail_count}): {error[:300]}",
                          "tick")
+        if meta.get("pause_on_failure"):
+            with self.db.transaction():
+                self.db.execute(
+                    "UPDATE scheduled_tasks SET status = 'paused', "
+                    "paused_at = ?, last_error = ?, updated_at = ? "
+                    "WHERE task_id = ?",
+                    (time.time(), error[:500], time.time(), task_id))
+            self._persist_fail_count(task_id, fail_count)
+            self._write_meta(task_id, {"paused_at": time.time()})
+            self._emit("failed", {"task_id": task_id,
+                                  "action": row["action"],
+                                  "fail_count": fail_count,
+                                  "paused": True, "error": error[:300]})
+            return
         if fail_count >= max_attempts:
             with self.db.transaction():
                 self.db.execute(
                     "UPDATE scheduled_tasks SET status = 'dead', updated_at = ? "
                     "WHERE task_id = ?", (time.time(), task_id))
-            self._write_meta(task_id, {"fail_count": fail_count})
+            self._persist_fail_count(task_id, fail_count)
             self._emit("dead", {"task_id": task_id, "action": row["action"],
                                 "fail_count": fail_count, "error": error[:300]})
             _log.error("reminder %s dead-lettered after %d failures: %s",
@@ -2691,7 +3301,7 @@ class Scheduler:
             self.db.execute(
                 "UPDATE scheduled_tasks SET status = 'pending', updated_at = ? "
                 "WHERE task_id = ?", (time.time(), task_id))
-        self._write_meta(task_id, {"fail_count": fail_count})
+        self._persist_fail_count(task_id, fail_count)
         self._emit("failed", {"task_id": task_id, "action": row["action"],
                               "fail_count": fail_count,
                               "max_attempts": max_attempts,
@@ -2707,18 +3317,20 @@ class Scheduler:
         task_id = row["task_id"]
         meta = self._row_metadata(row)
         action = row["action"]
-        parameters = json.loads(row["parameters"])
-        timeout_s = float(meta.get("timeout_s") if meta.get("timeout_s") is not None else 300.0)
+        parameters = self._params(row)
+        timeout_s = self._job_timeout_s(meta)
         run_at = float(meta.get("run_at") or now)
 
         decision = self._overlap_decision(task_id, meta)
         if decision != "run":
-            # skip or queue: leave it; the next tick retries
             if decision == "skip":
-                self._record_run(task_id, now, 0.0, False,
-                                 "skipped: previous run still in flight "
-                                 "(overlap_policy=skip)", "tick",
-                                 status="skipped")
+                key = (task_id, run_at)
+                if key not in self._overlap_recorded:
+                    self._overlap_recorded.add(key)
+                    self._record_run(task_id, now, 0.0, False,
+                                     "skipped: previous run still in flight "
+                                     "(overlap_policy=skip)", "tick",
+                                     status="skipped")
             return False
 
         # quiet hours: shift the firing to the window end (DND), don't drop it
@@ -2743,7 +3355,8 @@ class Scheduler:
         lateness = now - run_at
         stale_after = float(meta.get("stale_after_s") or 3600)
         if lateness > stale_after or (
-                lateness > 0 and meta.get("missed_fire_policy") == "skip"):
+                lateness > self._grace(meta)
+                and meta.get("missed_fire_policy") == "skip"):
             with self.db.transaction():
                 self.db.execute(
                     "UPDATE scheduled_tasks SET status = 'missed', "
@@ -2756,31 +3369,76 @@ class Scheduler:
                                   "lateness_s": int(lateness)})
             return False
 
+        if action not in self._action_handlers:
+            self._park(task_id, action)
+            return False
+        concurrent = str(meta.get("overlap_policy") or "skip") == "concurrent"
+        token = self._claim(task_id, ("pending",), concurrent=concurrent)
+        if token is None:
+            return False
+        self._overlap_recorded.discard((task_id, run_at))
         started = time.time()
         self._mark_flight(task_id, True)
         try:
             await self._run_guarded(action, parameters, timeout_s)
+        except MissingHandlerError:
+            self._mark_flight(task_id, False)
+            self._release_claim(task_id, token)
+            self._park(task_id, action)
+            return False
+        except JobAbandonedError as exc:
+            seconds = time.time() - started
+            self._mark_flight(task_id, False)
+            delay = self._retry_delay(
+                float(meta.get("retry_base_s") or 60.0), 1)
+            self._record_run(task_id, started, seconds, False,
+                             f"abandoned: {str(exc)[:300]}", "tick",
+                             status="abandoned")
+            self._write_meta(task_id, {"run_at": now + delay})
+            self._emit("abandoned", {"task_id": task_id, "action": action,
+                                     "retry_in_s": int(delay),
+                                     "error": str(exc)[:300]})
+            _log.warning("one-time task %s abandoned at explicit bound "
+                         "— refire in %ds", task_id, int(delay))
+            self._release_claim(task_id, token)
+            return True
         except Exception as exc:  # noqa: BLE001
             seconds = time.time() - started
             self._mark_flight(task_id, False)
-            fail_count = int(meta.get("fail_count") or 0) + 1
+            fail_count = self._fail_count(row, meta) + 1
             max_attempts = max(1, int(meta.get("max_attempts") or 1))
             self._record_run(task_id, started, seconds, False,
                              f"failed (attempt {fail_count}): {str(exc)[:300]}",
                              "tick")
+            if meta.get("pause_on_failure"):
+                with self.db.transaction():
+                    self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'paused', "
+                        "paused_at = ?, last_error = ?, updated_at = ? "
+                        "WHERE task_id = ?",
+                        (time.time(), str(exc)[:500], time.time(), task_id))
+                self._persist_fail_count(task_id, fail_count)
+                self._write_meta(task_id, {"paused_at": time.time()})
+                self._emit("failed", {"task_id": task_id, "action": action,
+                                      "fail_count": fail_count,
+                                      "paused": True,
+                                      "error": str(exc)[:300]})
+                self._release_claim(task_id, token)
+                return True
             if fail_count >= max_attempts:
                 with self.db.transaction():
                     self.db.execute(
                         "UPDATE scheduled_tasks SET status = 'dead', "
                         "updated_at = ? WHERE task_id = ?",
                         (time.time(), task_id))
-                self._write_meta(task_id, {"fail_count": fail_count})
+                self._persist_fail_count(task_id, fail_count)
                 self._emit("dead", {"task_id": task_id, "action": action,
                                     "fail_count": fail_count,
                                     "error": str(exc)[:300]})
                 _log.error("one-time task %s dead-lettered after %d failures",
                            task_id, fail_count)
-                return
+                self._release_claim(task_id, token)
+                return True
             delay = self._retry_delay(float(meta.get("retry_base_s") or 60.0),
                                       fail_count)
             self._write_meta(task_id, {"fail_count": fail_count,
@@ -2793,6 +3451,7 @@ class Scheduler:
             _log.warning("one-time task %s failed (attempt %d/%d) — "
                          "retry in %ds", task_id, fail_count, max_attempts,
                          int(delay))
+            self._release_claim(task_id, token)
             return True
         seconds = time.time() - started
         self._mark_flight(task_id, False)
@@ -2804,6 +3463,7 @@ class Scheduler:
         self._emit("fired", {"task_id": task_id, "action": action,
                              "seconds": round(seconds, 2)})
         _log.info(f"Executed one-time task: {task_id}")
+        self._release_claim(task_id, token)
         return True
 
     async def _execute_action(self, action: str,
@@ -2881,6 +3541,201 @@ class Scheduler:
         )
         return True
 
+    # ── claim / park / quarantine / grace helpers ────────────────────
+
+    def _grace(self, meta: dict[str, Any]) -> float:
+        value = meta.get("missed_grace_s")
+        if value is None:
+            return float(getattr(self, "missed_grace_s", 300.0))
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            return float(getattr(self, "missed_grace_s", 300.0))
+
+    @staticmethod
+    def _params(row: dict[str, Any]) -> dict[str, Any]:
+        raw = row.get("parameters")
+        if isinstance(raw, dict):
+            return dict(raw)
+        try:
+            params = json.loads(raw or "{}")
+        except (ValueError, TypeError) as exc:
+            raise CorruptTaskError(
+                f"corrupt parameters JSON: {exc}") from exc
+        if not isinstance(params, dict):
+            raise CorruptTaskError("parameters JSON is not an object")
+        return params
+
+    @staticmethod
+    def _fail_count(row: dict[str, Any], meta: dict[str, Any]) -> int:
+        return max(int(row.get("fail_count") or 0),
+                   int(meta.get("fail_count") or 0))
+
+    def _quarantine(self, task_id: str, error: str,
+                    source: str = "tick") -> bool:
+        now = time.time()
+        try:
+            with self.db.transaction():
+                cur = self.db.execute(
+                    "UPDATE scheduled_tasks SET status = 'quarantined', "
+                    "claim_token = '', claimed_at = NULL, last_error = ?, "
+                    "updated_at = ? WHERE task_id = ? AND status NOT IN "
+                    "('completed','cancelled','quarantined')",
+                    (str(error)[:500], now, task_id))
+                changed = bool(getattr(cur, "rowcount", 0))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.quarantine", exc)
+            return False
+        if changed:
+            self._write_meta(task_id, {
+                "quarantine_error": str(error)[:500],
+                "quarantined_at": now})
+            self._record_run(task_id, now, 0.0, False,
+                             f"quarantined: {str(error)[:300]}", source,
+                             status="quarantined")
+            self._emit("quarantined", {"task_id": task_id,
+                                       "error": str(error)[:300]})
+            _log.error("task %s quarantined: %s", task_id, error)
+        return changed
+
+    def _park(self, task_id: str, action: str,
+              source: str = "tick") -> bool:
+        """Park a task whose handler is missing (no retry burn)."""
+        now = time.time()
+        reason = f"no handler registered for action {action!r}"
+        try:
+            with self.db.transaction():
+                cur = self.db.execute(
+                    "UPDATE scheduled_tasks SET status = 'parked', "
+                    "claim_token = '', claimed_at = NULL, last_error = ?, "
+                    "updated_at = ? WHERE task_id = ? AND status IN "
+                    "('pending','snoozed')",
+                    (reason, now, task_id))
+                changed = bool(getattr(cur, "rowcount", 0))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.park", exc)
+            return False
+        if changed:
+            self._write_meta(task_id, {"parked_reason": reason,
+                                       "parked_at": now})
+            self._record_run(task_id, now, 0.0, False,
+                             f"parked: {reason}", source, status="parked")
+            self._emit("parked", {"task_id": task_id, "action": action,
+                                  "reason": reason})
+            _log.warning("task %s parked: %s", task_id, reason)
+        return changed
+
+    def _claim(self, task_id: str, from_statuses: tuple[str, ...], *,
+               concurrent: bool = False,
+               status_running: bool = True) -> str | None:
+        """CAS claim before firing.  Fail-closed: any error -> None.
+
+        Non-concurrent claims move the task to ``running`` so a
+        second instance on the same DB cannot double-fire.
+        Concurrent claims take the claim token only (status stays
+        pending); a token already held by THIS instance does not
+        block a concurrent firing, another instance's does.
+        """
+        token = f"{getattr(self, '_instance_id', 'sched')}:{new_id('claim')}"
+        now = time.time()
+        stale = float(getattr(self, "claim_stale_after_s", 300.0) or 0.0)
+        cutoff = now - stale if stale > 0 else 0.0
+        allowed = ", ".join("?" for _ in from_statuses)
+        try:
+            with self.db.transaction():
+                if concurrent or not status_running:
+                    cur = self.db.execute(
+                        "UPDATE scheduled_tasks SET claim_token = ?, "
+                        "claimed_at = ?, updated_at = ? WHERE task_id = ? "
+                        f"AND status IN ({allowed}) AND ("
+                        "claim_token = '' OR claimed_at IS NULL "
+                        "OR claimed_at < ? OR claim_token LIKE ?)",
+                        (token, now, now, task_id, *from_statuses, cutoff,
+                         f"{getattr(self, '_instance_id', 'sched')}:%"))
+                else:
+                    cur = self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'running', "
+                        "claim_token = ?, claimed_at = ?, updated_at = ? "
+                        f"WHERE task_id = ? AND status IN ({allowed}) "
+                        "AND (claim_token = '' OR claimed_at IS NULL "
+                        "OR claimed_at < ?)",
+                        (token, now, now, task_id, *from_statuses, cutoff))
+                return token if getattr(cur, "rowcount", 0) else None
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            record_failure("scheduler.claim", exc)
+            return None
+
+    def _release_claim(self, task_id: str, token: str | None) -> None:
+        if not token:
+            return
+        try:
+            with self.db.transaction():
+                self.db.execute(
+                    "UPDATE scheduled_tasks SET claim_token = '', "
+                    "claimed_at = NULL, status = CASE WHEN status = "
+                    "'running' THEN 'pending' ELSE status END, "
+                    "updated_at = ? WHERE task_id = ? "
+                    "AND claim_token = ?",
+                    (time.time(), task_id, token))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.release_claim", exc)
+
+    def _recover_stale_running(self) -> list[str]:
+        """Mark stale ``running`` claims interrupted and re-arm them;
+        the missed-fire policy then applies on the next tick."""
+        now = time.time()
+        stale = float(getattr(self, "claim_stale_after_s", 300.0) or 0.0)
+        cutoff = now - stale if stale > 0 else now
+        recovered: list[str] = []
+        try:
+            rows = self.db.query(
+                "SELECT task_id, action, claimed_at FROM scheduled_tasks "
+                "WHERE status = 'running' AND (claimed_at IS NULL "
+                "OR claimed_at <= ?)", (cutoff,))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.recover_stale", exc)
+            return recovered
+        for row in rows:
+            task_id = row["task_id"]
+            try:
+                with self.db.transaction():
+                    cur = self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'pending', "
+                        "claim_token = '', claimed_at = NULL, "
+                        "last_error = 'interrupted: stale running claim "
+                        "recovered', updated_at = ? WHERE task_id = ? "
+                        "AND status = 'running'", (now, task_id))
+                    if not getattr(cur, "rowcount", 0):
+                        continue
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.recover_stale", exc)
+                continue
+            self._record_run(task_id, now, 0.0, False,
+                             "interrupted: stale running claim recovered",
+                             "startup", status="interrupted")
+            self._emit("interrupted", {"task_id": task_id,
+                                       "action": row.get("action")})
+            recovered.append(task_id)
+        return recovered
+
+    def _persist_fail_count(self, task_id: str, fail_count: int) -> bool:
+        """Persist fail_count; on failure dead-letter rather than
+        retry forever with an unrecorded count."""
+        if self._write_meta(task_id, {"fail_count": fail_count}):
+            return True
+        try:
+            with self.db.transaction():
+                self.db.execute(
+                    "UPDATE scheduled_tasks SET status = 'dead', "
+                    "last_error = 'metadata write failed; dead-lettered "
+                    "to avoid unbounded retries', updated_at = ? "
+                    "WHERE task_id = ?", (time.time(), task_id))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.persist_fail_count", exc)
+        self._emit("dead", {"task_id": task_id, "fail_count": fail_count,
+                            "error": "metadata write failed"})
+        return False
+
     @staticmethod
     def _row_metadata(row: dict[str, Any]) -> dict[str, Any]:
         """Parse a task row's metadata column into a dict (never raises)."""
@@ -2895,22 +3750,45 @@ class Scheduler:
             return parsed if isinstance(parsed, dict) else {}
         return {}
 
-    def _write_meta(self, task_id: str, patch: dict[str, Any]) -> None:
-        """Merge ``patch`` into a task's metadata JSON (never raises)."""
+    def _write_meta(self, task_id: str, patch: dict[str, Any]) -> bool:
+        """Atomically merge ``patch`` into metadata (single UPDATE
+        with ``json_patch``).  ``fail_count`` is mirrored into its
+        row column in the same statement.  Returns False and
+        records the failure instead of swallowing it."""
         try:
-            row = self.db.query_one(
-                "SELECT metadata FROM scheduled_tasks WHERE task_id = ?",
-                (task_id,))
-            meta = self._row_metadata(row or {})
-            meta.update(patch)
+            sets = ["metadata = json_patch("
+                    "CASE WHEN json_valid(metadata) THEN metadata "
+                    "ELSE '{}' END, ?)", "updated_at = ?"]
+            args: list[Any] = [json.dumps(patch), time.time()]
+            if "fail_count" in patch:
+                sets.append("fail_count = ?")
+                args.append(int(patch["fail_count"] or 0))
+            args.append(task_id)
             with self.db.transaction():
-                self.db.execute(
-                    "UPDATE scheduled_tasks SET metadata = ?, updated_at = ? "
-                    "WHERE task_id = ?",
-                    (json.dumps(meta), time.time(), task_id))
-        except Exception:  # noqa: BLE001 - metadata is advisory, never fatal
-            _log.debug("scheduler metadata write failed for %s", task_id,
-                       exc_info=True)
+                cur = self.db.execute(
+                    f"UPDATE scheduled_tasks SET {', '.join(sets)} "
+                    "WHERE task_id = ?", tuple(args))
+            if not getattr(cur, "rowcount", 0):
+                record_failure(
+                    "scheduler.write_meta",
+                    LookupError(f"no task {task_id!r} for metadata write"))
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001 - surfaces, never silent
+            record_failure("scheduler.write_meta", exc)
+            _log.error("scheduler metadata write failed for %s: %s",
+                       task_id, exc)
+            if "fail_count" in patch:
+                try:
+                    with self.db.transaction():
+                        self.db.execute(
+                            "UPDATE scheduled_tasks SET fail_count = ? "
+                            "WHERE task_id = ?",
+                            (int(patch["fail_count"] or 0), task_id))
+                    return True
+                except Exception as exc2:  # noqa: BLE001
+                    record_failure("scheduler.write_meta_column", exc2)
+            return False
 
     # ── listeners (observability hooks) ──────────────────────────────────
 
@@ -2963,7 +3841,9 @@ class Scheduler:
     # ── execution history ────────────────────────────────────────────────
 
     #: Run states that mean the firing never executed (AA-67).
-    _NON_RUN_STATUSES = ("skipped", "missed", "suppressed", "throttled")
+    _NON_RUN_STATUSES = ("skipped", "missed", "suppressed", "throttled",
+                         "parked", "quarantined", "interrupted",
+                         "abandoned")
 
     def _record_run(self, task_id: str, started: float, seconds: float,
                     ok: bool, result: str, trigger_source: str,
@@ -2991,14 +3871,19 @@ class Scheduler:
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (new_id("run"), task_id, started, started + seconds,
                      seconds, 1 if ok else 0, status,
-                     (result or "")[:2000], trigger_source),
+                     ((result or "")[:self.result_limit]
+                      if getattr(self, "result_limit", 2000) else
+                      (result or "")), trigger_source),
                 )
             self._prune_runs(task_id)
         except Exception:  # noqa: BLE001
             _log.debug("task_runs record failed for %s", task_id, exc_info=True)
 
     def _prune_runs(self, task_id: str) -> None:
-        """Trim a task's history to ``run_history_limit`` rows."""
+        """Trim a task's history to ``run_history_limit`` rows
+        (0 = unlimited, never prunes)."""
+        if not getattr(self, "run_history_limit", 100):
+            return
         try:
             with self.db.transaction():
                 self.db.execute(
@@ -3015,7 +3900,7 @@ class Scheduler:
             rows = self.db.query(
                 "SELECT * FROM task_runs WHERE task_id = ? "
                 "ORDER BY started_at DESC LIMIT ?",
-                (task_id, max(1, int(limit))))
+                (task_id, int(limit) if int(limit) > 0 else -1))
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.recent_runs", exc)
             return []
@@ -3084,13 +3969,30 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001
             record_failure("scheduler.record_outcome", exc)
             return False
-    
-    def register_action(self, name: str, handler: Callable) -> None:
-        """Register an action handler.
 
-        Args:
-            name: Action name
-            handler: Async function to handle the action
-        """
+    def register_action(self, name: str, handler: Callable) -> int:
+        """Register an action handler; parked tasks waiting on it
+        revive to pending.  Returns how many revived."""
         self._action_handlers[name] = handler
         _log.info(f"Registered action handler: {name}")
+        revived = 0
+        try:
+            rows = self.db.query(
+                "SELECT task_id FROM scheduled_tasks "
+                "WHERE status = 'parked' AND action = ?", (name,))
+            for row in rows:
+                with self.db.transaction():
+                    cur = self.db.execute(
+                        "UPDATE scheduled_tasks SET status = 'pending', "
+                        "last_error = '', updated_at = ? "
+                        "WHERE task_id = ? AND status = 'parked'",
+                        (time.time(), row["task_id"]))
+                    if getattr(cur, "rowcount", 0):
+                        revived += 1
+                        self._write_meta(row["task_id"],
+                                         {"parked_reason": None})
+                        self._emit("revived", {"task_id": row["task_id"],
+                                               "action": name})
+        except Exception as exc:  # noqa: BLE001
+            record_failure("scheduler.register_revive", exc)
+        return revived

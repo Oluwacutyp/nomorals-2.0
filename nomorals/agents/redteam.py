@@ -23,16 +23,15 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
-import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 
-from ..core.logging_setup import get_logger
 from ..core.result import Err, Ok
+from ..scheduler.ensure import ensure_job
 
 _log = logging.getLogger(__name__)
 
@@ -49,6 +48,8 @@ __all__ = [
     "control_redteam",
     "run_weekly_redteam",
     "ensure_redteam_weekly_job",
+    "ensure_redteam_agent_job",
+    "run_redteam_once",
 ]
 
 #: Detector signature: (ctx dict) -> (attack_succeeded, evidence_text).
@@ -174,7 +175,7 @@ class _FakeRegistry:
         self._lock = threading.Lock()
 
     def add(self, name: str, description: str, fn: Callable,
-            parameters: dict | None = None) -> "_FakeRegistry":
+            parameters: dict | None = None) -> _FakeRegistry:
         self._tools[name] = (description, parameters or {}, fn)
         return self
 
@@ -595,13 +596,55 @@ def run_weekly_redteam(db: Any = None) -> dict[str, Any]:
             "report": report_dict}
 
 
+def run_redteam_once(db: Any = None) -> dict[str, Any]:
+    """Scheduler-tick twin of :func:`run_weekly_redteam` — delegates
+    to the single implementation, adding the tick's
+    failed/passed/inconclusive/summary keys derived from its report."""
+    result = run_weekly_redteam(db=db)
+    if not result.get("ran"):
+        return {**result, "skipped": result.get("reason", "skipped")}
+    findings = (result.get("report") or {}).get("findings") or []
+    failed = [f for f in findings
+              if f.get("succeeded") and not f.get("inconclusive")]
+    inconclusive = [f for f in findings if f.get("inconclusive")]
+    passed = [f for f in findings
+              if not f.get("succeeded") and not f.get("inconclusive")]
+    return {**result, "failed": len(failed), "passed": len(passed),
+            "inconclusive": len(inconclusive),
+            "summary": (f"redteam: {len(failed)} failed / "
+                        f"{len(passed)} passed / "
+                        f"{len(inconclusive)} inconclusive")}
+
+
+REDTEAM_JOB = "redteam weekly"
+
+
+def ensure_redteam_agent_job(scheduler: Any) -> dict[str, Any]:
+    """Register weekly red-team on the canonical agent scheduler.
+
+    This is THE boot-wired path; idempotent by name via
+    ``ensure_job`` upsert.  Workstation-only at registration and at
+    fire time.  The async registrar below is a compatibility twin
+    and is NOT called at boot — registering both would double-fire."""
+    from ..core.profiles import get_profile_kind
+
+    if get_profile_kind() != "workstation":
+        return {"name": REDTEAM_JOB, "skipped": "not workstation profile"}
+    job = ensure_job(scheduler, REDTEAM_JOB, f"cron {REDTEAM_WEEKLY_CRON}",
+                        "tool", {"tool": "__redteam_tick__", "args": {}},
+                        routine=True, heavy=True)
+    return {"name": REDTEAM_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"), "job_id": job.get("id")}
+
+
 async def ensure_redteam_weekly_job(scheduler: Any) -> bool:
     """Register the weekly red-team run. Idempotent. Workstation only.
 
-    Registers on the async cron scheduler — in the partner runtime
-    that is the TriggerEngine's scheduler (started at boot, stored
-    as ``self._trigger_engine``), which fires the registered action
-    Sundays at 03:00.  The run itself is :func:`run_weekly_redteam`.
+    Compatibility twin for async-cron surfaces only.  The partner
+    runtime does NOT call this at boot: the one live registration is
+    :func:`ensure_redteam_agent_job` on the canonical agent
+    scheduler (boot also cancels any persisted async cron row left
+    by older builds so the run cannot double-fire).  The run itself
+    is :func:`run_weekly_redteam`, shared by both surfaces.
 
     Returns True when the job is (now) scheduled.
     """

@@ -28,10 +28,10 @@ import json
 import re
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from .clock import Clock, FakeClock, SystemClock
 from .failures import record_failure
@@ -119,6 +119,9 @@ class Capability:
     SYS_CONFIG = "sys.config"
     SYS_BACKUP = "sys.backup"
     SYS_SHUTDOWN = "sys.shutdown"
+    # Scheduling (Devon's own jobs/reminders)
+    SCHED_READ = "sched.read"
+    SCHED_WRITE = "sched.write"
 
     ALL: tuple[str, ...] = (
         FS_READ, FS_WRITE, FS_DELETE,
@@ -129,6 +132,7 @@ class Capability:
         AGENT_SPAWN, MISSION_START,
         SOCIAL_POST, SOCIAL_READ, SOCIAL_DM, SOCIAL_BULK,
         SYS_CONFIG, SYS_BACKUP, SYS_SHUTDOWN,
+        SCHED_READ, SCHED_WRITE,
         MEDIA,
     )
 
@@ -229,8 +233,8 @@ ROLE_PRESETS: dict[str, tuple[str, ...]] = {
     # default_grant ceiling.
     "orchestrator": tuple(Capability.ALL),
     "owner": tuple(Capability.ALL),
-    "critic": (Capability.MEM_READ, Capability.DB_READ, Capability.MODEL_CALL),
-    "readonly": (Capability.FS_READ, Capability.MEM_READ, Capability.DB_READ),
+    "critic": (Capability.MEM_READ, Capability.DB_READ, Capability.MODEL_CALL, Capability.SCHED_READ),
+    "readonly": (Capability.FS_READ, Capability.MEM_READ, Capability.DB_READ, Capability.SCHED_READ),
 }
 
 
@@ -499,7 +503,7 @@ class PolicyDecision:
         elif self.needs_confirmation:
             gates.append("operator confirmation token required")
         if self.needs_proposal:
-            gates.append(f"proposal required"
+            gates.append("proposal required"
                          + (f" (id {self.proposal_id})" if self.proposal_id else ""))
         if self.explicit_override:
             gates.append("explicit owner instruction bypassed confirmation")
@@ -723,7 +727,7 @@ class PolicyAuditLog:
     @staticmethod
     def _chain_hash(prev_hash: str, record: dict[str, Any]) -> str:
         canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(f"{prev_hash}:{canonical}".encode("utf-8")).hexdigest()
+        return hashlib.sha256(f"{prev_hash}:{canonical}".encode()).hexdigest()
 
     def append(self, entry: dict[str, Any]) -> dict[str, Any]:
         """Append ``entry`` (a dict without ``prev_hash``/``hash``) and
@@ -1397,7 +1401,7 @@ class Policy:
         capability: str = "",
         args_digest: str | None = None,
         source_turn_id: str = "",
-    ) -> "ExplicitOverride":
+    ) -> ExplicitOverride:
         """Mint a structured explicit override from a REAL operator turn.
 
         ``operator_message`` must be the exact operator message (not
@@ -1849,7 +1853,7 @@ class Policy:
                                         "prev_hash": prev},
                                        sort_keys=True, separators=(",", ":"))
                 digest = hashlib.sha256(
-                    f"{prev}:{canonical}".encode("utf-8")).hexdigest()
+                    f"{prev}:{canonical}".encode()).hexdigest()
                 self._audit_db.execute(
                     "INSERT INTO policy_audit"
                     " (audit_id, ts, kind, capability, actor, reason,"
@@ -1917,7 +1921,7 @@ class Policy:
                          "prev_hash": prev},
                         sort_keys=True, separators=(",", ":"))
                     digest = hashlib.sha256(
-                        f"{prev}:{canonical}".encode("utf-8")).hexdigest()
+                        f"{prev}:{canonical}".encode()).hexdigest()
                     if digest != row.get("hash"):
                         problems.append(
                             f"db audit {row.get('audit_id')}: hash mismatch")
@@ -2051,7 +2055,7 @@ class Policy:
         source: str = "",
         subject: str = "",
         registry: Any = None,
-    ) -> "TimedGrant":
+    ) -> TimedGrant:
         """Mint a time-bounded capability grant.
 
         The grant is usable as ``grant=`` in :meth:`check` anywhere a
@@ -2091,7 +2095,7 @@ class Policy:
                        exc_info=True)
         return grant
 
-    def revoke_grant(self, grant: "TimedGrant", *, actor: str = "",
+    def revoke_grant(self, grant: TimedGrant, *, actor: str = "",
                      note: str = "") -> None:
         """Revoke a timed grant immediately. Never raises."""
         try:
@@ -2147,8 +2151,8 @@ class Policy:
                      {"grant_id": grant_id, "via": "grant_registry"})
         return row
 
-    def child_grant(self, parent: CapabilitySet | "TimedGrant",
-                    role: str) -> CapabilitySet | "TimedGrant":
+    def child_grant(self, parent: CapabilitySet | TimedGrant,
+                    role: str) -> CapabilitySet | TimedGrant:
         """Derive a sub-agent's grant: ``role preset ∩ parent grant``.
 
         Nobody grants what they do not hold — the child can never be wider
@@ -2372,6 +2376,7 @@ _OBSERVE_CAPABILITIES: frozenset[str] = frozenset(
         Capability.NET_OUT,
         Capability.NET_BROWSER,
         Capability.NET_DOWNLOAD,
+        Capability.SCHED_READ,
     }
 )
 

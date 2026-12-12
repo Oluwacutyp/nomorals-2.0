@@ -296,7 +296,7 @@ def build_loop_context(
                 if rel is not None:
                     facts = rel.get_facts() if hasattr(rel, "get_facts") else {}
                     ctx.owner_mode = bool(
-                        (facts.get("identity_confirmed") if isinstance(facts, dict) else None)
+                        facts.get("identity_confirmed") if isinstance(facts, dict) else None
                     )
             except Exception:  # noqa: BLE001
                 pass
@@ -433,6 +433,13 @@ def _gated_dispatch(mind: Any, intent: Any, *, message: Any,
     )
 
     context = getattr(mind, "context", None)
+    # Deterministic NL reminder: a detected delay creates the job
+    # directly — the brain gate must not turn "remind me in 5
+    # minutes" into a maybe.
+    if getattr(intent, "kind", "") == "schedule":
+        _meta = getattr(intent, "meta", None) or {}
+        if (_meta.get("delay_seconds") or _meta.get("delay_minutes")):
+            return mind._dispatch(intent, chat_key, message)
     kind = intent_command_kind(intent)
     if kind is None:
         return mind._dispatch(intent, chat_key, message)
@@ -526,7 +533,7 @@ def run_loop(
         mind._clear_pending(chat_key)
 
     # 2 — goal inference, 3 — plan, 4 — execute
-    from .coremind import fast_path, Intent
+    from .coremind import Intent, fast_path
     live_game = ctx.live_game
     if live_game is None:
         try:

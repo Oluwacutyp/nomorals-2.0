@@ -48,6 +48,7 @@ from typing import Any
 
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .airports import MAPPING_FILENAME, refreshed_table_path
 from .tracking import COORDS_FILENAME
 
@@ -492,23 +493,7 @@ def ensure_airport_refresh_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in scheduler.list_jobs() or []:
-            if isinstance(job, dict):
-                name, job_spec, job_id = (job.get("name"),
-                                          job.get("spec"),
-                                          job.get("id"))
-            else:
-                name = getattr(job, "name", None)
-                job_spec = getattr(job, "spec", None)
-                job_id = getattr(job, "id", None)
-            if name != AIRPORTS_REFRESH_JOB:
-                continue
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(
+        return ensure_job(scheduler,
             AIRPORTS_REFRESH_JOB, spec, "tool",
             {"tool": AIRPORTS_REFRESH_TOOL, "args": {}}, routine=True)
     except Exception:

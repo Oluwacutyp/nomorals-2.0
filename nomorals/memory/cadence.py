@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job, remove_job_by_name
 from .base import MemoryKind
 
 _log = get_logger(__name__)
@@ -288,11 +289,17 @@ def ensure_consolidation_job(
                     "reason": "no scheduler factory injected"}
         manager = getattr(context, "memory", None)
         interval = interval_seconds(manager) if manager is not None else 3600.0
-        if interval <= 0:
-            return {"name": CONSOLIDATION_JOB_NAME,
-                    "scheduled": False, "reason": "disabled"}
-        spec = f"every {int(interval)}s"
         sched = scheduler_factory(context)
+        if interval <= 0:
+            # Disable-via-config retires the persisted job (and the
+            # legacy duplicate), it does not merely skip registering.
+            removed = remove_job_by_name(sched, CONSOLIDATION_JOB_NAME)
+            removed += remove_job_by_name(
+                sched, LEGACY_CONSOLIDATION_JOB_NAME)
+            return {"name": CONSOLIDATION_JOB_NAME,
+                    "scheduled": False, "reason": "disabled",
+                    "removed": removed}
+        spec = f"every {int(interval)}s"
         try:
             jobs = sched.list_jobs()
         except Exception:  # noqa: BLE001 — scheduler table may not exist yet
@@ -301,24 +308,16 @@ def ensure_consolidation_job(
         if legacy_removed:
             _log.info("removed %d legacy duplicate consolidation job(s)",
                       legacy_removed)
-        have = [j for j in jobs
-                if j.get("name") == CONSOLIDATION_JOB_NAME]
-        if have and have[0].get("spec") == spec:
-            out: dict[str, Any] = {"name": CONSOLIDATION_JOB_NAME,
-                                   "already_scheduled": True,
-                                   "job_id": have[0].get("id")}
-            if legacy_removed:
-                out["legacy_removed"] = legacy_removed
-            return out
-        for job in have:  # stale interval → replace
-            try:
-                sched.remove(job["id"])
-            except Exception:  # noqa: BLE001
-                pass
-        job = sched.add(CONSOLIDATION_JOB_NAME, spec, "tool",
-                        {"tool": "memory", "args": {"action": "consolidate"}})
+        job = ensure_job(sched, CONSOLIDATION_JOB_NAME, spec, "tool",
+                         {"tool": "memory",
+                          "args": {"action": "consolidate"}})
         _log.info("scheduled memory-consolidation job: %s", spec)
-        out = {"name": CONSOLIDATION_JOB_NAME, "scheduled": True,
+        out = {"name": CONSOLIDATION_JOB_NAME,
+               # created or reconciled-in-place both mean this call
+               # (re)scheduled it; unchanged means it already was.
+               "scheduled": job.get("status") in ("created", "updated"),
+               "already_scheduled": job.get("status") == "unchanged",
+               "status": job.get("status"),
                "job_id": job.get("id"), "spec": spec}
         if legacy_removed:
             out["legacy_removed"] = legacy_removed
@@ -514,28 +513,21 @@ def ensure_maintenance_job(
         interval = (maintenance_interval_seconds(manager)
                     if manager is not None else 86400.0)
         if interval <= 0:
+            # Disable-via-config actually retires the persisted job,
+            # not just skips registration.
+            removed = remove_job_by_name(sched, MAINTENANCE_JOB_NAME)
             return {"name": MAINTENANCE_JOB_NAME,
-                    "scheduled": False, "reason": "disabled"}
+                    "scheduled": False, "reason": "disabled",
+                    "removed": removed}
         spec = f"every {int(interval)}s"
-        try:
-            jobs = sched.list_jobs()
-        except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-            jobs = []
-        have = [j for j in jobs
-                if j.get("name") == MAINTENANCE_JOB_NAME]
-        if have and have[0].get("spec") == spec:
-            return {"name": MAINTENANCE_JOB_NAME,
-                    "already_scheduled": True,
-                    "job_id": have[0].get("id")}
-        for job in have:  # stale interval → replace
-            try:
-                sched.remove(job["id"])
-            except Exception:  # noqa: BLE001
-                pass
-        job = sched.add(MAINTENANCE_JOB_NAME, spec, "tool",
-                        {"tool": "memory", "args": {"action": "maintain"}})
+        job = ensure_job(sched, MAINTENANCE_JOB_NAME, spec, "tool",
+                         {"tool": "memory",
+                          "args": {"action": "maintain"}})
         _log.info("scheduled memory-maintenance job: %s", spec)
-        return {"name": MAINTENANCE_JOB_NAME, "scheduled": True,
+        return {"name": MAINTENANCE_JOB_NAME,
+                "scheduled": job.get("status") in ("created", "updated"),
+                "already_scheduled": job.get("status") == "unchanged",
+                "status": job.get("status"),
                 "job_id": job.get("id"), "spec": spec}
     except Exception as exc:  # noqa: BLE001 — optional wiring never breaks boot
         _log.warning("maintenance job not registered: %s", exc)

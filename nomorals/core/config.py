@@ -15,14 +15,14 @@ nothing reaches for ``os.environ`` after construction.
 
 from __future__ import annotations
 
-import logging
 import os
 import sys
 import threading
+from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Mapping, TypeVar
+from typing import Any, TypeVar
 
 from .easyenv import is_secret_name as _is_secret_key
 from .easyenv import mask_secret as _mask
@@ -912,7 +912,7 @@ class AutonomySettings:
     tick_train: bool = True
     reasoning_mode: str = "off"
     reflect_on_completion: bool = True
-    
+
     def __post_init__(self):
         """Validate the autonomy dial before anything consumes it."""
         from nomorals.core.errors import ConfigError
@@ -1208,11 +1208,22 @@ class AudioSettings:
 
 @dataclass
 class SchedulerSettings:
+    """Canonical agent-scheduler knobs (runtime boot). Env overrides:
+    NM_SCHEDULER_TICK_S / NM_SCHEDULER_MAX_CONCURRENT /
+    NM_SCHEDULER_WALL_S win over these at boot; finer floors/caps are
+    NM_SCHEDULER_* env on the Scheduler ctor (docs/SCHEDULER.md)."""
     enabled: bool = True
+    #: Improvement-tick cadence in hours (formerly a dead knob, now
+    #: wired in PartnerRuntime.start; autonomy.interval_hours drives
+    #: the cognitive loop).
     interval_hours: float = 6.0
     tick_seconds: float = 60.0
     max_concurrent: int = 2
     wall_seconds: float = 300.0
+    #: minimal (default, deny-closed named grant) | all (legacy full
+    #: grant, explicit unsafe opt-in). Env NM_SCHEDULER_TOOL_GRANT_MODE
+    #: wins. Was constructor-only — no config could reach it.
+    tool_grant_mode: str = "minimal"
 
 @dataclass
 class NewsSettings:
@@ -1438,7 +1449,7 @@ class Settings:
     evolution: EvolutionSettings = field(default_factory=EvolutionSettings)
     vision: VisionSettings = field(default_factory=VisionSettings)
     router_intelligent: str = "off"
-    
+
     def __post_init__(self):
         """Validate router_intelligent and reasoning_knowledge values."""
         if self.router_intelligent not in ("on", "off"):
@@ -1447,26 +1458,26 @@ class Settings:
         if self.reasoning_knowledge not in ("on", "off"):
             from nomorals.core.errors import ConfigError
             raise ConfigError(f"reasoning_knowledge must be 'on' or 'off', got '{self.reasoning_knowledge}'")
-    runtime: "RuntimeSettings" = field(default_factory=lambda: RuntimeSettings())
-    net: "NetSettings" = field(default_factory=lambda: NetSettings())
-    proxy: "ProxySettings" = field(default_factory=lambda: ProxySettings())
-    news: "NewsSettings" = field(default_factory=lambda: NewsSettings())
-    scheduler: "SchedulerSettings" = field(default_factory=lambda: SchedulerSettings())
-    audio: "AudioSettings" = field(default_factory=lambda: AudioSettings())
-    osint: "OsintSettings" = field(default_factory=lambda: OsintSettings())
-    improvement: "ImprovementSettings" = field(default_factory=lambda: ImprovementSettings())
-    trading: "TradingSettings" = field(default_factory=lambda: TradingSettings())
-    mind: "MindSettings" = field(default_factory=lambda: MindSettings())
-    hub: "HubSettings" = field(default_factory=lambda: HubSettings())
-    takeover: "TakeoverSettings" = field(
+    runtime: RuntimeSettings = field(default_factory=lambda: RuntimeSettings())
+    net: NetSettings = field(default_factory=lambda: NetSettings())
+    proxy: ProxySettings = field(default_factory=lambda: ProxySettings())
+    news: NewsSettings = field(default_factory=lambda: NewsSettings())
+    scheduler: SchedulerSettings = field(default_factory=lambda: SchedulerSettings())
+    audio: AudioSettings = field(default_factory=lambda: AudioSettings())
+    osint: OsintSettings = field(default_factory=lambda: OsintSettings())
+    improvement: ImprovementSettings = field(default_factory=lambda: ImprovementSettings())
+    trading: TradingSettings = field(default_factory=lambda: TradingSettings())
+    mind: MindSettings = field(default_factory=lambda: MindSettings())
+    hub: HubSettings = field(default_factory=lambda: HubSettings())
+    takeover: TakeoverSettings = field(
         default_factory=lambda: TakeoverSettings())
     delegation: DelegationSettings = field(
         default_factory=DelegationSettings)
-    location: "LocationSettings" = field(
+    location: LocationSettings = field(
         default_factory=lambda: LocationSettings())
-    translate: "TranslateSettings" = field(
+    translate: TranslateSettings = field(
         default_factory=lambda: TranslateSettings())
-    web: "WebSettings" = field(default_factory=lambda: WebSettings())
+    web: WebSettings = field(default_factory=lambda: WebSettings())
 
     # -- path helpers --------------------------------------------------------
     @property
@@ -1525,7 +1536,7 @@ class Settings:
     def to_dict(self, *, redact: bool = True) -> dict[str, Any]:
         return _asdict(self, redact=redact)
 
-    def replace(self, **changes: Any) -> "Settings":
+    def replace(self, **changes: Any) -> Settings:
         return replace(self, **changes)
 
     def get(self, dotted: str, default: Any = None) -> Any:
@@ -1539,7 +1550,7 @@ class Settings:
             node = getattr(node, part)
         return node
 
-    def set(self, dotted: str, value: Any) -> "Settings":
+    def set(self, dotted: str, value: Any) -> Settings:
         """Return a NEW Settings with ``dotted`` path set to ``value``.
 
         The value is coerced to the declared field type (strings from the
@@ -1568,7 +1579,7 @@ class Settings:
         _validate(new)
         return new
 
-    def with_overrides(self, **overrides: Any) -> "Settings":
+    def with_overrides(self, **overrides: Any) -> Settings:
         """Return a NEW Settings with several dotted-path overrides applied.
 
         Keys are dotted paths (``llm.timeout=30``); values go through the
@@ -1796,6 +1807,8 @@ _ENV_MAP: dict[str, str] = {
     "NM_CHAT_SMS_AUTH_TOKEN": "chat.sms_auth_token",
     "NM_CHAT_SMS_PUBLIC_URL": "chat.sms_public_url",
     "NM_CHAT_WHATSAPP_OUTBOX_DIR": "chat.whatsapp_outbox_dir",
+    "NM_SCHEDULER_ENABLED": "scheduler.enabled",
+    "NM_SCHEDULER_TOOL_GRANT_MODE": "scheduler.tool_grant_mode",
     "NM_ARENA_ENABLED": "arena.enabled",
     "NM_ARENA_BUILD": "arena.build",
     "NM_ARENA_INTERVAL_HOURS": "arena.interval_hours",
@@ -2102,7 +2115,7 @@ def _coerce(value: str, target: type) -> Any:
     return value
 
 
-@lru_cache(maxsize=None)
+@cache
 def _resolved_types(cls: type) -> dict[str, Any]:
     """Resolve a dataclass's annotations to real objects.
 
@@ -2398,7 +2411,7 @@ _RETIRED_URLS = {
 }
 
 
-def _heal_retired_urls(settings: "Settings") -> None:
+def _heal_retired_urls(settings: Settings) -> None:
     """Rewrite decommissioned endpoints in place (config-hygiene pass)."""
     llm = settings.llm
     raw = (llm.hf_base_url or "").strip().rstrip("/")
@@ -2446,7 +2459,7 @@ def _find_field_type(root: type, dotted: str) -> type | None:
     parts = dotted.split(".")
     current = root
     hints = _resolved_types(current)
-    
+
     for i, part in enumerate(parts):
         # Find the field in current dataclass
         found = False
@@ -2455,11 +2468,11 @@ def _find_field_type(root: type, dotted: str) -> type | None:
                 ftype = hints.get(part)
                 if ftype is None:
                     return None
-                
+
                 # If this is the last part, return the type
                 if i == len(parts) - 1:
                     return ftype
-                
+
                 # Otherwise, descend into the nested dataclass
                 if isinstance(ftype, type) and is_dataclass(ftype):
                     current = ftype
@@ -2468,10 +2481,10 @@ def _find_field_type(root: type, dotted: str) -> type | None:
                     break
                 else:
                     return None  # Not a dataclass, can't descend
-        
+
         if not found:
             return None
-    
+
     return None
 
 
@@ -2484,7 +2497,7 @@ def _validate(settings: Settings) -> None:
         settings.concurrency.threads = max(1, os.cpu_count() or 1)
     problems: list[str] = []
     if settings.storage.synchronous not in {"OFF", "NORMAL", "FULL", "EXTRA"}:
-        problems.append(f"storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
+        problems.append("storage.synchronous must be OFF|NORMAL|FULL|EXTRA")
     if settings.backup.keep < 1:
         problems.append("backup.keep must be >= 1")
     if settings.concurrency.threads < 1:
@@ -2809,7 +2822,7 @@ class ConfigWatcher:
             }
 
     # -- lifecycle ---------------------------------------------------------------
-    def start(self) -> "ConfigWatcher":
+    def start(self) -> ConfigWatcher:
         """Start the watcher thread. Idempotent; primes the baseline first."""
         if self.running:
             return self
@@ -3041,13 +3054,13 @@ def env_var_path(env_var: str) -> str | None:
     # Check explicit map first
     if env_var in _ENV_MAP:
         return _ENV_MAP[env_var]
-    
+
     # Strip NM_ prefix if present
     if env_var.startswith("NM_"):
         remainder = env_var[3:]  # Strip "NM_"
     else:
         remainder = env_var
-    
+
     # Validate against the real settings tree: an NM_FOO_BAR that matches no
     # field must resolve to None (silently-ignored env vars were the bug
     # this guard exists to catch).
@@ -3138,9 +3151,7 @@ def _direct_env_readers() -> dict[str, str]:
             elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
                 for item in node.elts:
                     collect(item, found)
-            elif isinstance(node, ast.Assign):
-                collect(node.value, found)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            elif isinstance(node, ast.Assign) or isinstance(node, ast.AnnAssign) and node.value is not None:
                 collect(node.value, found)
             elif isinstance(node, ast.Compare):
                 collect(node.left, found)
@@ -3224,7 +3235,7 @@ def config_env_status(
 # ``_is_secret_key`` / ``_mask`` are imported at the top of this file.)
 
 
-def redacted_dict(settings: "Settings | None" = None,
+def redacted_dict(settings: Settings | None = None,
                   *, placeholder: str = "***") -> dict[str, Any]:
     """Dump settings to a plain dict with secret values redacted.
 
@@ -3247,7 +3258,7 @@ def redacted_dict(settings: "Settings | None" = None,
     return scrub(data)
 
 
-def validate_settings(settings: "Settings | None" = None) -> list[str]:
+def validate_settings(settings: Settings | None = None) -> list[str]:
     """Structural validation of a Settings tree.
 
     Returns a list of human-readable problems (empty = valid). Checks:

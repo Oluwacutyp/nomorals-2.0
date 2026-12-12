@@ -461,8 +461,8 @@ def _in_quiet_hours_now(context: Any, now: float | None = None) -> bool:
             if tzname:
                 break
     try:
-        from zoneinfo import ZoneInfo
         from datetime import datetime
+        from zoneinfo import ZoneInfo
         tz = ZoneInfo(str(tzname)) if tzname else None
         hour = datetime.now(tz).hour if tz else datetime.now().hour
     except Exception as exc:  # noqa: BLE001 - tz data missing -> wall clock
@@ -1582,10 +1582,8 @@ class Notifier:
                     send_text = text
                     if _okind is not None:
                         try:
-                            from ..social.chat.output_style import (
-                                format_system_output)
-                            from ..social.chat.typography import (
-                                apply_stamp as _apply_stamp)
+                            from ..social.chat.output_style import format_system_output
+                            from ..social.chat.typography import apply_stamp as _apply_stamp
                             send_text = _apply_stamp(
                                 format_system_output(
                                     _okind, title, body or "",
@@ -2235,6 +2233,29 @@ class Notifier:
         except Exception as exc:  # noqa: BLE001 - pre-migration: no delivery_state
             record_failure("notifier.dead_letters", exc)
             return []
+
+    def revive_dead_letters(self, limit: int = 0) -> int:
+        """Requeue dead-lettered rows for redelivery (0 = all).
+
+        Resets retry_count/next_retry_at so the normal redelivery
+        sweep picks them up — same path as any retryable row, no
+        parallel sender. Returns rows revived; never raises."""
+        if self.db is None:
+            return 0
+        try:
+            rows = self.dead_letters(limit=int(limit) if limit else 1000000)
+            now = time.time()
+            with self.db.transaction():
+                for row in rows:
+                    self.db.execute(
+                        "UPDATE notifications SET delivery_state = ?, "
+                        "retry_count = 0, next_retry_at = ? WHERE id = ? "
+                        "AND delivery_state = ?",
+                        (STATE_PENDING, now, row["id"], STATE_DEAD))
+            return len(rows)
+        except Exception as exc:  # noqa: BLE001
+            record_failure("notifier.revive_dead_letters", exc)
+            return 0
 
     def queue_depth(self) -> dict[str, int]:
         """Current undelivered queue depth: ``retryable`` (pending/failed,

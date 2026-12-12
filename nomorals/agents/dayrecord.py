@@ -78,6 +78,7 @@ from typing import Any
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .morning_briefing import _Provider
 
 _log = get_logger(__name__)
@@ -1009,16 +1010,13 @@ def ensure_day_derivation_job(scheduler: Any) -> list[dict[str, Any]]:
     the repo's evening slot hour — firing the ``day`` tool's
     ``evening`` action on the durable scheduler."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if EVENING_JOB in have:
-        return [{"name": EVENING_JOB, "already_scheduled": True}]
     tz_name, _tz = owner_tz()
-    job = scheduler.add(
+    job = ensure_job(scheduler,
         EVENING_JOB, f"daily {EVENING_TIME}", "tool",
         {"tool": "day", "args": {"action": "evening"}},
         timezone=tz_name, missed_fire_policy="fire_now",
         overlap_policy="skip", run_timeout_s=1800, routine=False)
-    out.append({"name": EVENING_JOB, "scheduled": True,
+    out.append({"name": EVENING_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                 "job_id": job.get("id")})
     return out
 

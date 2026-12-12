@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 _log = get_logger(__name__)
 
@@ -71,7 +73,7 @@ class DeviceSession:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "DeviceSession":
+    def from_dict(cls, d: dict[str, Any]) -> DeviceSession:
         return cls(device_id=str(d["device_id"]), kind=str(d.get("kind", "phone")),
                    capabilities=list(d.get("capabilities", [])),
                    last_heartbeat=float(d.get("last_heartbeat", 0)),
@@ -272,7 +274,7 @@ class ScheduledPost:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "ScheduledPost":
+    def from_dict(cls, d: dict[str, Any]) -> ScheduledPost:
         return cls(**{k: d.get(k) for k in
                       ("id", "group_id", "platform", "target", "text", "due_ts",
                        "recurrence_s", "sent", "sent_at", "sent_count")})
@@ -326,7 +328,7 @@ class Sequence:
                 "next_due_ts": self.next_due_ts, "done": self.done}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Sequence":
+    def from_dict(cls, d: dict[str, Any]) -> Sequence:
         return cls(id=str(d["id"]), group_id=str(d["group_id"]),
                    platform=str(d["platform"]), target=str(d["target"]),
                    steps=[SequenceStep(**s) for s in d.get("steps", [])],
@@ -568,10 +570,7 @@ def ensure_orchestration_job(scheduler: Any) -> None:
     idempotent, never raises (a broken registry must not stop boot).
     """
     try:
-        for job in scheduler.list_jobs():
-            if str(job.get("name", "")).strip().lower() == ORCHESTRATION_JOB:
-                return
-        scheduler.add(
+        ensure_job(scheduler,
             ORCHESTRATION_JOB, ORCHESTRATION_JOB_SPEC, "tool",
             {"tool": "__orchestration__", "args": {}}, routine=True)
     except Exception as exc:  # noqa: BLE001 — boot must not fail on this

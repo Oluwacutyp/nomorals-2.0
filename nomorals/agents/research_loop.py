@@ -51,8 +51,8 @@ from typing import Any
 
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from ..storage.kv import KVStore
-from .failures import record_failure
 from .features import feature_enabled
 from .notifier import Notifier, _in_quiet_hours_now
 from .topic_engine import TopicEngine, staleness_eligibility, topic_ages
@@ -726,8 +726,8 @@ class ResearchLoop:
             # it used to read only the proactive queue and always came
             # back empty for these upgrade tickets. /proposals now
             # lists both queues.
-            from .alert_templates import research_loop_doc
             from ..social.chat.present import body_text
+            from .alert_templates import research_loop_doc
 
             doc = research_loop_doc(
                 title=title, briefs=briefs,
@@ -790,24 +790,11 @@ def ensure_research_job(context: Any) -> dict[str, Any]:
 
     sched = Scheduler(context)
     hours = research_hours()
-    want = f"every {int(hours * 3600)}s"
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == RESEARCH_LOOP_JOB]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have and have[0].get("spec") == want:
-        return {"name": RESEARCH_LOOP_JOB, "already_scheduled": True,
-                "job_id": have[0].get("id"), "interval_hours": hours}
-    for j in have:  # stale interval -> replace
-        try:
-            sched.remove(j["id"])
-        except Exception as exc:  # noqa: BLE001
-            record_failure("research_loop.ensure_research_job", exc)
-    job = sched.add(RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
+    f"every {int(hours * 3600)}s"
+    job = ensure_job(sched, RESEARCH_LOOP_JOB, f"every {hours:g}h", "tool",
                     {"tool": "research_loop", "args": {"action": "tick"}})
     _log.info("scheduled research loop job: every %.2gh", hours)
-    return {"name": RESEARCH_LOOP_JOB, "scheduled": True,
+    return {"name": RESEARCH_LOOP_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id"), "interval_hours": hours}
 
 

@@ -25,9 +25,10 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.storeguard import StoreUnreadableError, read_json_file
@@ -101,7 +102,7 @@ class Alert:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Alert":
+    def from_dict(cls, data: dict[str, Any]) -> Alert:
         kwargs = {k: data.get(k) for k in asdict(cls(
             id="", kind="", target="", threshold=0.0)).keys()}
         kwargs["id"] = str(kwargs.get("id") or "")
@@ -531,21 +532,26 @@ def render_alerts(alerts: list[Alert],
 async def ensure_alerts_job(scheduler: Any, context: Any) -> bool:
     """Register the 15-minute alert evaluation job. Idempotent.
 
-    One scheduling path: given the durable scheduler (the partner
-    runtime's ``self._scheduler``) this delegates to
-    :func:`nomorals.finance.jobs.ensure_finance_jobs`, which already
-    registers the ``"finance alerts"`` job (every 15m, tool
-    ``finance_alert`` action ``check`` with delivery) — the same
-    :func:`evaluate_alerts` this module's own run would call.  Given
-    an async cron scheduler it registers the async action below
-    instead (the same evaluation, same Notifier delivery).
+    One live scheduling path at boot: given the canonical agent
+    scheduler this delegates to
+    :func:`nomorals.finance.jobs.ensure_finance_jobs` (``ensure_job``
+    upsert), which already registers the ``"finance alerts"`` job
+    (every 15m, tool ``finance_alert`` action ``check`` with
+    delivery) — the same :func:`evaluate_alerts` this module's own
+    run would call — and reports whether that job is (now)
+    scheduled.  Given an async cron scheduler it registers the
+    async action below instead (same evaluation, same Notifier
+    delivery) as a compatibility twin.
 
     Do NOT register the job on both schedulers in one process: the
     two firings would each evaluate and each notify, double-delivering
-    every repeating alert.  In the partner runtime the durable path
-    (``ensure_finance_jobs``, called at boot) is the one that runs.
+    every repeating alert.  In the partner runtime the canonical
+    path (``ensure_finance_jobs``, called at boot) is the one that
+    runs; this registrar is not boot-called.
     """
-    if hasattr(scheduler, "list_jobs") and hasattr(scheduler, "add"):
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
         from .jobs import FINANCE_ALERTS_JOB, ensure_finance_jobs
 
         try:

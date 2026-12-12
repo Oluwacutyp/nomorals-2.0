@@ -53,6 +53,7 @@ from typing import Any
 
 from ..core.failures import record_failure
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 from .collect import scrub_pii
 from .distillation import (
     DistillationStore,
@@ -607,21 +608,7 @@ def ensure_distill_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name != DISTILL_JOB:
-                continue
-            job_spec = (job.get("spec") if isinstance(job, dict)
-                        else getattr(job, "spec", None))
-            if job_spec == spec:
-                return job
-            with contextlib.suppress(Exception):
-                job_id = (job.get("id") if isinstance(job, dict)
-                          else getattr(job, "id", None))
-                scheduler.remove(job_id)
-            break
-        return scheduler.add(DISTILL_JOB, spec, "tool",
+        return ensure_job(scheduler, DISTILL_JOB, spec, "tool",
                              {"tool": DISTILL_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

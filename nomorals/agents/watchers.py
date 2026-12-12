@@ -45,11 +45,13 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from ..core.ids import new_id, new_short_id
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 __all__ = [
     "Watcher",
@@ -479,7 +481,7 @@ def _semantic_hash(body: bytes) -> tuple[str, bool]:
     extraction failed and the caller should fall back to the raw hash.
     """
     try:
-        from ..tools.browser import parse_html, node_to_markdown
+        from ..tools.browser import node_to_markdown, parse_html
 
         text = body.decode("utf-8", "ignore")
         if not text.strip():
@@ -519,7 +521,6 @@ class UrlKind(_KindChecker):
 
     def check(self, wctx: WatcherContext, watcher: Watcher) -> WatchResult:
         from .monitor import fetch_url_bytes, hash_bytes
-        from ..tools.web import RobotsCache
 
         url = (watcher.target.get("url") or "").strip()
         if not url:
@@ -1330,8 +1331,8 @@ class AlertEngine:
         # (facts as rows, the summary prose complete — no length cut
         # anywhere on this path) under the exact historical kind +
         # title; the audit log below keeps the raw strings.
-        from .alert_templates import watcher_hit_doc
         from ..social.chat.present import body_text
+        from .alert_templates import watcher_hit_doc
 
         doc = watcher_hit_doc(
             title=title, watcher_name=watcher.name,
@@ -1384,8 +1385,8 @@ class AlertEngine:
             watcher.last_check = now
             self.store.save(watcher)
             if watcher.error_streak == _ERROR_NOTICE_STREAK:
-                from .alert_templates import watcher_notice_doc
                 from ..social.chat.present import body_text
+                from .alert_templates import watcher_notice_doc
 
                 _notice_title = f"watcher erroring: {watcher.name}"
                 _notice_body = (
@@ -1425,8 +1426,8 @@ class AlertEngine:
                 notice = (f"⏸ {watcher.name}: flapping "
                           f"({len(flips)} flips in the last hour) — paused. "
                           f"Say `/watcher resume {watcher.id}` to re-enable.")
-                from .alert_templates import watcher_notice_doc
                 from ..social.chat.present import body_text
+                from .alert_templates import watcher_notice_doc
 
                 _notice_doc = watcher_notice_doc(
                     f"watcher paused: {watcher.name}", notice)
@@ -1514,8 +1515,8 @@ class AlertEngine:
         # per watcher, EVERY held line carried.  The old code cut the
         # joined body at [:3500], slicing mid-sentence and dropping
         # the tail silently; the Doc path chunks losslessly instead.
-        from .alert_templates import watcher_digest_doc
         from ..social.chat.present import body_text
+        from .alert_templates import watcher_digest_doc
 
         doc = watcher_digest_doc(len(held), groups)
         res = self.notifier.publish(
@@ -2033,19 +2034,11 @@ def ensure_sweeper_job(context: Any) -> dict[str, Any]:
     from .scheduler import Scheduler
 
     sched = Scheduler(context)
-    try:
-        have = [j for j in sched.list_jobs()
-                if j.get("name") == SWEEPER_JOB_NAME]
-    except Exception:  # noqa: BLE001 — scheduler table may not exist yet
-        have = []
-    if have:
-        return {"name": SWEEPER_JOB_NAME, "already_scheduled": True,
-                "job_id": have[0].get("id")}
-    job = sched.add(SWEEPER_JOB_NAME, "every 1m", "tool",
+    job = ensure_job(sched, SWEEPER_JOB_NAME, "every 1m", "tool",
                     {"tool": "watch", "args": {"action": "sweep"}},
                     routine=True)
     _log.info("scheduled sweeper job: %s", SWEEPER_JOB_NAME)
-    return {"name": SWEEPER_JOB_NAME, "scheduled": True,
+    return {"name": SWEEPER_JOB_NAME, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
             "job_id": job.get("id")}
 
 

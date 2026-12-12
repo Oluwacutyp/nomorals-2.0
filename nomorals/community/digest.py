@@ -32,15 +32,14 @@ vaults, or connectors.
 
 from __future__ import annotations
 
-import calendar
-import contextlib
 import re
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..scheduler.ensure import ensure_job
 
 _log = get_logger(__name__)
 
@@ -274,7 +273,7 @@ class RecurrenceDescriptor:
             parts.append(f"COUNT={self.count}")
         if self.until is not None:
             parts.append(
-                "UNTIL=" + datetime.fromtimestamp(self.until, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                "UNTIL=" + datetime.fromtimestamp(self.until, tz=UTC).strftime("%Y%m%dT%H%M%SZ")
             )
         if self.byday:
             inv = {v: k for k, v in _WEEKDAY.items()}
@@ -328,11 +327,11 @@ def parse_rrule(rrule: str) -> RecurrenceDescriptor:
         raw = kv["UNTIL"]
         try:
             if raw.endswith("Z"):
-                dt = datetime.strptime(raw, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(raw, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
             elif "T" in raw:
-                dt = datetime.strptime(raw, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(raw, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
             else:
-                dt = datetime.strptime(raw, "%Y%m%d").replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(raw, "%Y%m%d").replace(tzinfo=UTC)
             until = dt.timestamp()
         except ValueError as exc:
             raise ValueError(f"bad UNTIL {raw!r}") from exc
@@ -454,7 +453,7 @@ class Ritual:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Ritual":
+    def from_dict(cls, data: dict[str, Any]) -> Ritual:
         known = {f.name for f in cls.__dataclass_fields__.values()}
         return cls(**{k: v for k, v in data.items() if k in known})
 
@@ -468,7 +467,7 @@ class Ritual:
 
 
 def render_ritual(ritual: Ritual, when: datetime | None = None) -> str:
-    when = when or datetime.now(tz=timezone.utc)
+    when = when or datetime.now(tz=UTC)
     text = (ritual.template or ritual.name).format(
         date=when.strftime("%A, %d %B %Y"),
         time=when.strftime("%H:%M"),
@@ -554,7 +553,7 @@ class RitualScheduler:
         return out
 
     def mark_delivered(self, ritual: Ritual, when: datetime | None = None) -> None:
-        ritual.last_delivered = (when or datetime.now(tz=timezone.utc)).timestamp()
+        ritual.last_delivered = (when or datetime.now(tz=UTC)).timestamp()
 
 # ── durable ritual tick (audit gap R2-29) ─────────────────────────────
 
@@ -573,20 +572,7 @@ def ensure_group_ritual_job(scheduler: Any, *,
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == RITUAL_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                with contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(RITUAL_JOB, spec, "tool",
+        return ensure_job(scheduler, RITUAL_JOB, spec, "tool",
                              {"tool": RITUAL_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

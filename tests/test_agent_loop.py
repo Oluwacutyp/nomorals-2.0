@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from nomorals.agents.agent_loop import (
     LoopContext,
     build_loop_context,
-    verify_dispatch,
     run_loop,
+    verify_dispatch,
 )
 
 
@@ -138,7 +138,7 @@ class RunLoopTests(unittest.TestCase):
             def _clear_pending(self, key):
                 pass
 
-            def decide(self, text, live_game=None, allow_model=True):
+            def decide(self, text, live_game=None, allow_model=True, **_kw):
                 return Intent(self._kind, 0.9, route=self._kind)
 
             def _dispatch(self, intent, chat_key, message):
@@ -252,20 +252,20 @@ class DynamicBehaviorTests(unittest.TestCase):
         self.assertEqual(attempts, 2)  # write stays conservative
 
     def test_confidence_bands_crowded(self):
-        from nomorals.agents.coremind import _confidence_bands, Intent
+        from nomorals.agents.coremind import Intent, _confidence_bands
         cands = [Intent("a", 0.9), Intent("b", 0.85),
                  Intent("c", 0.82), Intent("d", 0.81)]
         strong_bar, check_lo = _confidence_bands(cands)
         self.assertEqual(strong_bar, 0.85)  # crowded → higher bar
 
     def test_confidence_bands_tight_race(self):
-        from nomorals.agents.coremind import _confidence_bands, Intent
+        from nomorals.agents.coremind import Intent, _confidence_bands
         cands = [Intent("a", 0.75), Intent("b", 0.72)]
         strong_bar, check_lo = _confidence_bands(cands)
         self.assertEqual(check_lo, 0.4)  # tight race → wider check band
 
     def test_confidence_bands_sparse(self):
-        from nomorals.agents.coremind import _confidence_bands, Intent
+        from nomorals.agents.coremind import Intent, _confidence_bands
         cands = [Intent("a", 0.78)]
         strong_bar, check_lo = _confidence_bands(cands)
         self.assertEqual(strong_bar, 0.75)  # sparse → permissive
@@ -279,32 +279,32 @@ class DepthChainTests(unittest.TestCase):
     """Dialogue depth is a strategy chain, not hardcoded branches."""
 
     def test_chain_reproduces_length_bands(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals
+        from nomorals.agents.agent_loop import DepthSignals, dialogue_depth
         self.assertEqual(dialogue_depth(DepthSignals(text_len=10)), (2, 120))
         self.assertEqual(dialogue_depth(DepthSignals(text_len=400)), (8, 200))
 
     def test_ambiguity_boost_widens(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals
+        from nomorals.agents.agent_loop import DepthSignals, dialogue_depth
         plain = dialogue_depth(DepthSignals(text_len=150))
         boosted = dialogue_depth(DepthSignals(text_len=150, ambiguous=True))
         self.assertGreater(boosted[0], plain[0])
         self.assertGreaterEqual(boosted[1], plain[1])
 
     def test_media_boost_adds_turns(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals
+        from nomorals.agents.agent_loop import DepthSignals, dialogue_depth
         plain = dialogue_depth(DepthSignals(text_len=50))
         media = dialogue_depth(DepthSignals(text_len=50, has_media=True))
         self.assertGreater(media[0], plain[0])
 
     def test_command_narrows(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals
+        from nomorals.agents.agent_loop import DepthSignals, dialogue_depth
         wide = dialogue_depth(DepthSignals(text_len=400))
         narrow = dialogue_depth(DepthSignals(text_len=400, is_command=True))
         self.assertLessEqual(narrow[0], 2)
         self.assertLess(narrow[0], wide[0])
 
     def test_termux_caps(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals
+        from nomorals.agents.agent_loop import DepthSignals, dialogue_depth
         ws = dialogue_depth(DepthSignals(text_len=400, resource_profile="workstation"))
         tx = dialogue_depth(DepthSignals(text_len=400, resource_profile="termux"))
         self.assertLessEqual(tx[0], 4)
@@ -312,7 +312,9 @@ class DepthChainTests(unittest.TestCase):
 
     def test_custom_chain_injection(self):
         from nomorals.agents.agent_loop import (
-            dialogue_depth, DepthSignals, DepthStrategy,
+            DepthSignals,
+            DepthStrategy,
+            dialogue_depth,
         )
 
         class Fixed(DepthStrategy):
@@ -324,7 +326,7 @@ class DepthChainTests(unittest.TestCase):
                                         strategies=[Fixed()]), (7, 77))
 
     def test_chain_never_raises(self):
-        from nomorals.agents.agent_loop import dialogue_depth, DepthSignals, DepthStrategy
+        from nomorals.agents.agent_loop import DepthSignals, DepthStrategy, dialogue_depth
 
         class Boom(DepthStrategy):
             name = "boom"

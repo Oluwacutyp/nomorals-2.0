@@ -37,6 +37,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..scheduler.ensure import ensure_job
+
 _log = logging.getLogger("nomorals.email_triage")
 
 __all__ = [
@@ -54,6 +56,8 @@ __all__ = [
     "check_explicit_send",
     "answer_vendor_query",
     "ensure_email_triage_job",
+    "ensure_email_triage_agent_job",
+    "run_email_triage_once",
     "control_email",
     "EMAIL_DAILY_TASK_ID",
 ]
@@ -187,7 +191,7 @@ class Draft:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Draft":
+    def from_dict(cls, data: dict[str, Any]) -> Draft:
         return cls(
             id=str(data.get("id", "")),
             thread_id=str(data.get("thread_id", "")),
@@ -773,13 +777,45 @@ def run_daily_triage(context: Any, *, gmail: Any = None) -> dict[str, Any]:
             "drafts_queued": len(queue.pending()), "drafts_made": made}
 
 
+def run_email_triage_once(context: Any) -> dict[str, Any]:
+    """Scheduler-tick twin of :func:`run_daily_triage` — delegates to
+    the single implementation, adding the tick's ``drafts``/``skipped``
+    keys.  A disconnected Gmail is a clean skip, not a failure."""
+    result = run_daily_triage(context)
+    if not result.get("gmail_connected"):
+        return {**result, "ok": True,
+                "skipped": "gmail not connected", "drafts": 0}
+    return {**result, "drafts": result.get("drafts_made", 0)}
+
+
+EMAIL_TRIAGE_JOB = "gmail triage"
+
+
+def ensure_email_triage_agent_job(scheduler: Any) -> dict[str, Any]:
+    """Register daily Gmail triage on the canonical agent scheduler.
+
+    This is THE boot-wired path (runtime registrar census): one live
+    registration, idempotent by name via ``ensure_job`` upsert;
+    routine (drafts queue silently, failures still surface).  The
+    async registrar below is a compatibility twin for async-scheduler
+    surfaces and is NOT called at boot — registering both would
+    double-fire the daily run."""
+    job = ensure_job(scheduler, EMAIL_TRIAGE_JOB, f"cron {EMAIL_DAILY_CRON}",
+                        "tool", {"tool": "__email_triage_tick__", "args": {}},
+                        routine=True)
+    return {"name": EMAIL_TRIAGE_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
+            "job_id": job.get("id")}
+
+
 async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
     """Register the daily triage run. Idempotent. Profile-agnostic.
 
-    Registers on the async cron scheduler — in the partner runtime
-    that is the TriggerEngine's scheduler (started at boot, stored
-    as ``self._trigger_engine``), which fires the registered action
-    daily at 08:00.  The run itself is :func:`run_daily_triage`.
+    Compatibility twin for async-cron surfaces only.  The partner
+    runtime does NOT call this at boot: the one live registration is
+    :func:`ensure_email_triage_agent_job` on the canonical agent
+    scheduler (boot also cancels any persisted async cron row left
+    by older builds so the run cannot double-fire).  The run itself
+    is :func:`run_daily_triage`, shared by both surfaces.
     """
     try:
         existing = await scheduler.list_cron_jobs()
@@ -792,8 +828,6 @@ async def ensure_email_triage_job(scheduler: Any, context: Any) -> bool:
 
     async def _daily_run(**params: Any) -> None:
         run_daily_triage(context)
-
-    scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
 
     scheduler.register_action(EMAIL_DAILY_ACTION, _daily_run)
     await scheduler.schedule_cron(

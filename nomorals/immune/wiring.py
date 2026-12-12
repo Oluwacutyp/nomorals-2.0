@@ -88,9 +88,11 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
+from ..scheduler.ensure import ensure_job
 from .antibodies import AntibodyStore
 from .baseline import (
     MIN_SAMPLES,
@@ -345,7 +347,7 @@ def default_journal_path(context: Any = None) -> Path:
 
 # ── persistent store ──────────────────────────────────────────────
 
-def _empty_store() -> Dict[str, Any]:
+def _empty_store() -> dict[str, Any]:
     return {"samples": [], "quarantined": 0,
             "last_tick_at": 0.0, "last_sample_at": 0.0}
 
@@ -362,7 +364,7 @@ class BaselineStore:
     def __init__(self, path: Any) -> None:
         self.path = Path(path)
 
-    def load(self) -> Dict[str, Any]:
+    def load(self) -> dict[str, Any]:
         try:
             raw = self.path.read_text(encoding="utf-8")
         except OSError:
@@ -393,7 +395,7 @@ class BaselineStore:
                 out[key] = 0.0
         return out
 
-    def save(self, *, samples: List[Dict[str, float]], quarantined: int,
+    def save(self, *, samples: list[dict[str, float]], quarantined: int,
              last_tick_at: float, last_sample_at: float) -> None:
         payload = {
             "version": STORE_VERSION,
@@ -421,10 +423,10 @@ class ImmuneMonitor:
     """
 
     def __init__(self, path: Any = None, *,
-                 window: Optional[int] = BASELINE_WINDOW,
-                 enforce_fn: Optional[Callable[[Any], Any]] = None,
-                 collect: Optional[Callable[..., Optional[Dict[str, float]]]] = None,
-                 availability: Optional[Callable[[], Dict[str, Any]]] = None,
+                 window: int | None = BASELINE_WINDOW,
+                 enforce_fn: Callable[[Any], Any] | None = None,
+                 collect: Callable[..., dict[str, float] | None] | None = None,
+                 availability: Callable[[], dict[str, Any]] | None = None,
                  ) -> None:
         self.store = BaselineStore(
             path if path is not None else default_store_path())
@@ -445,17 +447,17 @@ class ImmuneMonitor:
         self._lock = threading.Lock()
         #: The organism fever the gate itself starts on enforcement.
         self.fever = Fever(announce_fn=self._announce)
-        self._fevers: List[Fever] = [self.fever]
+        self._fevers: list[Fever] = [self.fever]
         self._gate_incident = False
         self._fever_started_by_gate = False
-        self.announcements: List[str] = []
+        self.announcements: list[str] = []
         #: Announcements not yet handed to a delivery surface. The
         #: sampler tool drains these once per tick and publishes the
         #: real events; without a drainer they simply wait here (the
         #: full history stays in ``announcements`` / the log).
-        self._pending_announcements: List[str] = []
-        self.receipts: List[Any] = []
-        self.last_enforcement: Optional[Dict[str, Any]] = None
+        self._pending_announcements: list[str] = []
+        self.receipts: list[Any] = []
+        self.last_enforcement: dict[str, Any] | None = None
 
     # ── fevers / incidents ────────────────────────────────────────
 
@@ -469,10 +471,10 @@ class ImmuneMonitor:
             if all(f is not fever for f in self._fevers):
                 self._fevers.append(fever)
 
-    def fever_active(self, now: Optional[float] = None) -> bool:
+    def fever_active(self, now: float | None = None) -> bool:
         return any(f.is_active(now) for f in self._fevers)
 
-    def incident_active(self, now: Optional[float] = None) -> bool:
+    def incident_active(self, now: float | None = None) -> bool:
         """True while samples must quarantine: a fever or the gate."""
         return self._gate_incident or self.fever_active(now)
 
@@ -483,7 +485,7 @@ class ImmuneMonitor:
         del self._pending_announcements[:-_MAX_ANNOUNCEMENTS]
         _log.info("immune: %s", message)
 
-    def drain_announcements(self) -> List[str]:
+    def drain_announcements(self) -> list[str]:
         """Announcements made since the last drain (and clear them).
 
         The delivery handoff for the monitor's news: fever starts,
@@ -496,7 +498,7 @@ class ImmuneMonitor:
             self._pending_announcements.clear()
             return pending
 
-    def _enforce(self, sample: Dict[str, Any]) -> None:
+    def _enforce(self, sample: dict[str, Any]) -> None:
         """The real enforcer handed to the adaptive gate.
 
         Opens the gate incident and starts the bounded organism
@@ -524,7 +526,7 @@ class ImmuneMonitor:
             except Exception:  # noqa: BLE001 - the incident response is
                 _log.exception("immune: injected enforce_fn failed")  # already in place
 
-    def _close_gate_incident(self, now: Optional[float] = None) -> None:
+    def _close_gate_incident(self, now: float | None = None) -> None:
         """Close the gate incident: the runaway population stopped."""
         self._gate_incident = False
         if self._fever_started_by_gate:
@@ -558,12 +560,12 @@ class ImmuneMonitor:
 
     # ── sampling ──────────────────────────────────────────────────
 
-    def collect_sample(self) -> Optional[Dict[str, float]]:
+    def collect_sample(self) -> dict[str, float] | None:
         """One live process sample (None where sampling cannot run)."""
         collect = self._collect or collect_process_sample
         return collect(self.baseline)
 
-    def _probe_sampling(self) -> Dict[str, Any]:
+    def _probe_sampling(self) -> dict[str, Any]:
         """Can this platform produce a process sample at all?
 
         The availability fact (:func:`sampling_availability`, or the
@@ -584,8 +586,8 @@ class ImmuneMonitor:
                               f"no verdict: {avail!r}"}
         return avail
 
-    def tick(self, sample: Optional[Dict[str, Any]] = None, *,
-             now: Optional[float] = None) -> Dict[str, Any]:
+    def tick(self, sample: dict[str, Any] | None = None, *,
+             now: float | None = None) -> dict[str, Any]:
         """One sampler tick — the live decision loop (module docstring).
 
         ``sample`` may be injected (tests, manual probes); by default
@@ -695,9 +697,9 @@ class ImmuneMonitor:
 
     # ── the gate ──────────────────────────────────────────────────
 
-    def _consult_locked(self, sample: Dict[str, Any], *,
+    def _consult_locked(self, sample: dict[str, Any], *,
                         is_system_process: bool,
-                        owner_directed: bool) -> Dict[str, Any]:
+                        owner_directed: bool) -> dict[str, Any]:
         from .baseline import adaptive_consult_then_enforce
 
         result = adaptive_consult_then_enforce(
@@ -714,9 +716,9 @@ class ImmuneMonitor:
             self._close_gate_incident()
         return result
 
-    def consult(self, sample: Dict[str, Any], *,
+    def consult(self, sample: dict[str, Any], *,
                 is_system_process: bool = False,
-                owner_directed: bool = False) -> Dict[str, Any]:
+                owner_directed: bool = False) -> dict[str, Any]:
         """Consult the adaptive gate on ``sample`` (never learns it).
 
         Learning is the sampler's job; this is the decision path —
@@ -731,7 +733,7 @@ class ImmuneMonitor:
 
     # ── status ────────────────────────────────────────────────────
 
-    def status(self, now: Optional[float] = None) -> Dict[str, Any]:
+    def status(self, now: float | None = None) -> dict[str, Any]:
         """The live gate state, for surfaces — every field measured."""
         now = time.time() if now is None else now
         with self._lock:
@@ -780,7 +782,7 @@ def _sample_desc(sample: Any) -> str:
 
 
 def summarize_tick_event(result: Any,
-                         announcements: Any = None) -> Optional[Dict[str, Any]]:
+                         announcements: Any = None) -> dict[str, Any] | None:
     """Compose THE owner notification for one sampler tick, or None.
 
     The reporting contract: a tick is news only when something
@@ -825,8 +827,8 @@ def summarize_tick_event(result: Any,
     if not isinstance(result, dict):
         return None
     notes = [str(a).strip() for a in (announcements or []) if str(a).strip()]
-    context: List[str] = []
-    facts: List[Any] = []
+    context: list[str] = []
+    facts: list[Any] = []
     desc = _sample_desc(result.get("sample"))
     if desc:
         context.append(f"sample: {desc}")
@@ -902,7 +904,7 @@ def summarize_tick_event(result: Any,
 
 # ── shared monitor ────────────────────────────────────────────────
 
-_MONITORS: Dict[str, ImmuneMonitor] = {}
+_MONITORS: dict[str, ImmuneMonitor] = {}
 _MONITORS_LOCK = threading.Lock()
 
 
@@ -1108,7 +1110,7 @@ _INTERVAL_UNITS = {
 }
 
 
-def _interval_seconds(spec: Any) -> Optional[float]:
+def _interval_seconds(spec: Any) -> float | None:
     """``"every 1m"`` / ``"every 60s"`` / ``"60"`` → seconds, else None."""
     s = str(spec or "").strip()
     if re.fullmatch(r"\d+(?:\.\d+)?", s):
@@ -1165,16 +1167,7 @@ def ensure_immune_sampler_job(scheduler: Any, *,
                     scheduler.remove(_job_field(job, "id"))
                 except Exception:  # noqa: BLE001 - legacy cleanup is
                     pass  # best-effort; the new job still registers
-        for job in (scheduler.list_jobs() or []):
-            if _job_field(job, "name") == IMMUNE_SAMPLER_JOB:
-                if _spec_matches(_job_field(job, "spec"), spec):
-                    return job
-                try:
-                    scheduler.remove(_job_field(job, "id"))
-                except Exception:  # noqa: BLE001 - stale job removal
-                    pass
-                break
-        return scheduler.add(IMMUNE_SAMPLER_JOB, spec, "tool",
+        return ensure_job(scheduler, IMMUNE_SAMPLER_JOB, spec, "tool",
                              {"tool": IMMUNE_SAMPLER_TOOL, "args": {}},
                              routine=True)
     except Exception:  # noqa: BLE001 - scheduling is best-effort

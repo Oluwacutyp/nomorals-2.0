@@ -124,13 +124,13 @@ def test_rule4_survey_fails_closed():
 # ── budget / supervisor (H-10) ─────────────────────────────────────────────
 
 def test_budget_default_cost_is_nonzero():
-    from nomorals.agents.base import Budget, DEFAULT_COST_USD
+    from nomorals.agents.base import DEFAULT_COST_USD, Budget
     assert DEFAULT_COST_USD == 10.0
     assert Budget().cost_usd == 10.0
 
 
 def test_charge_llm_response_populates_cost():
-    from nomorals.agents.base import Agent, Budget
+    from nomorals.agents.base import Agent
 
     class _Tiny(Agent):
         def work(self, task_input):  # pragma: no cover - never called
@@ -142,9 +142,9 @@ def test_charge_llm_response_populates_cost():
 
 
 def test_supervisor_deep_reset_and_require_factory():
-    from nomorals.agents.supervisor import Supervisor, _deep_reset_agent
-
     import threading
+
+    from nomorals.agents.supervisor import Supervisor, _deep_reset_agent
     agent = SimpleNamespace(state="running", cancel_event=threading.Event(),
                             result="old", children=["x"])
     agent.cancel_event.set()
@@ -209,11 +209,15 @@ def test_minimal_grant_derived_from_tool():
     specs = {
         "read_file": SimpleNamespace(capability="fs.read"),
         "owner_tool": SimpleNamespace(capability="owner"),
+        "finance_alert": SimpleNamespace(capability="finance"),
         "naked": SimpleNamespace(capability=""),
     }
     sched = Scheduler(_sched_ctx(specs))
     assert sched.grant_for_tool("read_file") == CapabilitySet.of("fs.read")
     assert sched.grant_for_tool("owner_tool") == CapabilitySet.none()
+    # Declared capability outside Capability.ALL: granted exactly,
+    # or scheduled finance jobs die at fire time.
+    assert sched.grant_for_tool("finance_alert") == CapabilitySet.of("finance")
     assert sched.grant_for_tool("naked") == CapabilitySet.none()
     assert sched.grant_for_tool("unregistered") == CapabilitySet.none()
     legacy = Scheduler(_sched_ctx(specs), tool_grant_mode="all")
@@ -270,7 +274,7 @@ def test_tick_runs_mission_watchdog():
 
 
 def test_unified_due_jobs_persists_decisions(tmp_path):
-    from nomorals.scheduler.unified_scheduler import UnifiedScheduler, UnifiedJob
+    from nomorals.scheduler.unified_scheduler import UnifiedJob, UnifiedScheduler
     path = tmp_path / "jobs.json"
     store = UnifiedScheduler(store_path=path, jobs=[
         UnifiedJob(job_id="j1", name="j1", kind="cron",
@@ -285,7 +289,7 @@ def test_unified_due_jobs_persists_decisions(tmp_path):
 
 
 def test_unified_due_jobs_opt_out_does_not_persist(tmp_path):
-    from nomorals.scheduler.unified_scheduler import UnifiedScheduler, UnifiedJob
+    from nomorals.scheduler.unified_scheduler import UnifiedJob, UnifiedScheduler
     path = tmp_path / "jobs.json"
     store = UnifiedScheduler(store_path=path, persist_due_decisions=False,
                              jobs=[UnifiedJob(job_id="j1", name="j1",
@@ -346,10 +350,9 @@ def test_mission_result_surfaces_fallbacks_and_kinds():
 
 
 def test_mission_atomic_claim_second_driver_refused():
-    from nomorals.missions.mission import MissionStore
-    from nomorals.missions.runner import MissionRunner
-    from nomorals.missions.mission import Mission
     from nomorals.core.errors import ValidationError
+    from nomorals.missions.mission import Mission, MissionStore
+    from nomorals.missions.runner import MissionRunner
     db = _db()
     ctx = SimpleNamespace(db=db, settings=SimpleNamespace())
     store = MissionStore(db)
@@ -485,8 +488,7 @@ def test_tui_mode_configurable(monkeypatch):
 
 
 def test_tui_cancel_sets_token_and_help_documents_mode():
-    from nomorals.cmdline.commands.tui import (
-        _dispatch_tui_command, tui_cancel_event)
+    from nomorals.cmdline.commands.tui import _dispatch_tui_command, tui_cancel_event
     state = _TuiState()
     _dispatch_tui_command(_tui_ctx(), state, "/help")
     assert any("mode=partner" in text for _, text in state.said)

@@ -53,10 +53,11 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ..core.ids import new_short_id
 from ..storage import router_telemetry
@@ -801,7 +802,7 @@ def _game_intent(text: str, live_game: str | None) -> Intent | None:
     # viewing intents are safe anywhere in an owner DM — they never launch
     if has_board:
         return Intent("game", 0.9, target=name or "", action="board", route="games",
-                      why=f"leaderboard intent" + (f" for {name}" if name else ""))
+                      why="leaderboard intent" + (f" for {name}" if name else ""))
     if has_econ and not has_play:
         action = "economy"
         target = ""
@@ -1378,7 +1379,7 @@ def _url_intent(text: str) -> tuple[Intent | None, str]:
         return None, ""
     if _RE_DOWNLOAD.search(text):
         return Intent("download", 0.85, target=url, route="media",
-                      why=f"download verb + URL"), url
+                      why="download verb + URL"), url
     if _RE_DRIVE_ACT.search(text):
         return Intent("drive", 0.88, target=url, action="start",
                       route="browser", why="drive verb + URL",
@@ -1496,6 +1497,7 @@ def _schedule_intent(text: str) -> Intent | None:
         return None
     # Extract the delay if present
     delay_mins = 0
+    delay_seconds = 0
     for i in (2, 4):
         num = m.group(i)
         unit = m.group(i + 1) if m.group(i + 1) else ""
@@ -1508,9 +1510,13 @@ def _schedule_intent(text: str) -> Intent | None:
                 except ValueError:
                     continue
             if unit.startswith("hour"):
+                delay_seconds = val * 3600
                 val *= 60
             elif unit.startswith("second"):
+                delay_seconds = val
                 val = max(1, val // 60)
+            else:
+                delay_seconds = val * 60
             delay_mins = val
             break
     target = _clean_topic(text, _RE_SCHEDULE)
@@ -1520,11 +1526,12 @@ def _schedule_intent(text: str) -> Intent | None:
         action="remind",
         route="scheduler",
         why=f"one-time reminder intent (delay ~{delay_mins}min)",
-        meta={"delay_minutes": delay_mins},
+        meta={"delay_minutes": delay_mins,
+              "delay_seconds": delay_seconds},
     )
 
 
-def _confidence_bands(cands: list["Intent"]) -> tuple[float, float]:
+def _confidence_bands(cands: list[Intent]) -> tuple[float, float]:
     """Dynamic confidence thresholds: (strong_bar, check_lo).
 
     The bar for "strong" rises when the field is crowded (many candidates
@@ -1963,8 +1970,8 @@ class CoreMind:
         router = getattr(self.context, "router", None)
         if router is None:
             return None
-        from ..llm.prompts import render_prompt
         from ..llm.base import Message
+        from ..llm.prompts import render_prompt
         prompt = (
             render_prompt("intent_detail", games=", ".join(game_names()))
             + f" Message: {text[:400]}"
@@ -2392,6 +2399,7 @@ class CoreMind:
             "finance_log": self._dispatch_finance_log,
             "finance_summary": self._dispatch_finance_summary,
             "mode": self._dispatch_mode,
+            "schedule": self._dispatch_schedule,
         }.get(intent.kind)
         if fn is None:
             self._job_done(job_id, True, "no route — treated as chat")
@@ -2819,9 +2827,8 @@ class CoreMind:
         if not query:
             return "what should I play? Say “play <song or artist>”."
         try:
-            from ..partner.chat_modes import (
-                feature_disabled_reply as _disabled_reply,
-                is_feature_disabled as _is_disabled)
+            from ..partner.chat_modes import feature_disabled_reply as _disabled_reply
+            from ..partner.chat_modes import is_feature_disabled as _is_disabled
             if _is_disabled(chat_key, "music"):
                 return _disabled_reply("music")
         except Exception as exc:  # noqa: BLE001 - gate is advisory; never eat chat
@@ -2906,8 +2913,7 @@ class CoreMind:
         mgr = getattr(self, "_takeover_manager_inst", None)
         if mgr is None:
             try:
-                from ..browser.takeover import (
-                    TakeoverConfig, TakeoverManager)
+                from ..browser.takeover import TakeoverConfig, TakeoverManager
 
                 settings = self.context.settings
                 mgr = TakeoverManager(
@@ -3453,6 +3459,53 @@ class CoreMind:
         AgentModes().set_modes(chat_key, modes)
         return f"agent modes: {', '.join(sorted(modes))}"
 
+    def _dispatch_schedule(self, intent: Intent, job_id: str,
+                           chat_key: str, message: Any) -> str | None:
+        """NL reminder ("remind me in 5 minutes …") → canonical
+        scheduler message job, deterministically.  The intent's
+        delay was detected but consumed nowhere; now it creates the
+        same ``reminder:`` job the reminder_create tool creates and
+        confirms with the fire time.  No delay (event-based "remind
+        me when X") falls through to conversation honestly."""
+        meta = getattr(intent, "meta", None) or {}
+        delay_s = float(meta.get("delay_seconds")
+                        or (meta.get("delay_minutes") or 0) * 60)
+        if delay_s <= 0:
+            return None
+        text = (intent.target or "").strip()
+        # Strip the delay phrase remnants from the reminder text.
+        text = re.sub(r"^in\s+\S+\s+(seconds?|minutes?|hours?)\b\s*",
+                      "", text, flags=re.I).strip(" .,-—")
+        text = re.sub(r"^(to|about)\s+", "", text, flags=re.I)
+        if not text:
+            text = "your reminder"
+        extras = getattr(self.context, "extras", None) or {}
+        sched = extras.get("scheduler") if isinstance(extras, dict) \
+            else None
+        if sched is None and self.runtime is not None:
+            sched = getattr(self.runtime, "_scheduler", None)
+        if sched is None:
+            from .scheduler import Scheduler
+
+            sched = Scheduler(self.context)
+        import time as _time
+        from datetime import datetime as _dt
+
+        due = _time.time() + delay_s
+        when = _dt.fromtimestamp(due).strftime("%Y-%m-%d %H:%M:%S")
+        job = sched.add(
+            f"reminder: {text[:60]}", f"at {when}", "message",
+            {"text": f"⏰ reminder: {text}", "chat_key": chat_key,
+             "source": "coremind-nl"})
+        note = ""
+        disabled_note = getattr(sched, "disabled_note", None)
+        if callable(disabled_note):
+            note = disabled_note()
+        reply = (f"⏰ reminder set for {_dt.fromtimestamp(due).strftime('%H:%M')} "
+                 f"({int(delay_s // 60)}m{int(delay_s % 60)}s): {text}\n"
+                 f"`/schedule explain {job['name']}`")
+        return reply + (f"\n{note}" if note else "")
+
     def _dispatch_status(self, intent: Intent, job_id: str, chat_key: str,
                          message: Any) -> str:
         return self.status()
@@ -3614,6 +3667,7 @@ class CoreMind:
         install, the reply is the plain-words provision report.
         """
         from pathlib import Path
+
         from ..social.chat.base import MediaRef
 
         said = str(intent.meta.get("text") or intent.target or "").strip()
@@ -3772,10 +3826,8 @@ class CoreMind:
                 # #28: transcript-first edit — transcribe once (cached next
                 # to the video), then cut by timestamps. Video path, not
                 # the image pipeline below.
-                from ..media_edit.captions import (
-                    load_transcript, save_transcript, transcribe_words)
-                from ..media_edit.transcript_edit import (
-                    keep_topic, remove_fillers, remove_silences)
+                from ..media_edit.captions import load_transcript, save_transcript, transcribe_words
+                from ..media_edit.transcript_edit import keep_topic, remove_fillers, remove_silences
                 words = load_transcript(src_paths[0])
                 if not words:
                     words = transcribe_words(src_paths[0])
@@ -3950,7 +4002,10 @@ class CoreMind:
                                   chat_key: str, message: Any) -> str:
         """NL spending summary: "how's my spending?" Read-only."""
         from ..finance.budgets import (
-            BudgetStore, budget_status, finance_paths, month_key,
+            BudgetStore,
+            budget_status,
+            finance_paths,
+            month_key,
         )
         from ..finance.ledger import format_naira
 

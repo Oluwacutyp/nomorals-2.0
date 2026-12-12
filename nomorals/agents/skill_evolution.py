@@ -38,28 +38,29 @@ settings secrets, or anything under ``nomorals/connectors/`` — see
 """
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
-from ..llm.brain import brain_for
 from ..core.diff import (
-    _FilePatch,
-    _apply_parsed_diff,
-    _parse_unified_diff,
     DiffApplyError,
+    _apply_parsed_diff,
+    _FilePatch,
+    _parse_unified_diff,
 )
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
+from ..scheduler.ensure import ensure_job
 from .failure import FailureAnalyzer
-from .skills import SkillLibrary
 from .failures import record_failure
+from .skills import SkillLibrary
 
 _log = get_logger(__name__)
 
@@ -207,7 +208,7 @@ class SkillEditRecord:
         }
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "SkillEditRecord":
+    def from_row(cls, row: dict[str, Any]) -> SkillEditRecord:
         try:
             failures = json.loads(row.get("triggering_failures") or "[]")
         except Exception as exc:  # noqa: BLE001
@@ -1046,18 +1047,13 @@ def ensure_improvement_schedule(context: Any) -> list[dict[str, Any]]:
     out = []
     for name, spec, tool, args, routine in jobs:
         try:
-            existing = context.db.query_one(
-                "SELECT id FROM schedule_jobs WHERE name=? LIMIT 1", (name,))
-        except Exception as exc:  # noqa: BLE001
-            record_failure("skill_evolution.ensure_schedule_query", exc)
-            existing = None
-        if existing:
-            out.append({"name": name, "already_scheduled": True})
-            continue
-        try:
-            job = sched.add(name, spec, "tool", {"tool": tool, "args": args},
-                            routine=routine)
-            out.append({"name": name, "scheduled": True,
+            job = ensure_job(sched, name, spec, "tool",
+                             {"tool": tool, "args": args},
+                             routine=routine)
+            out.append({"name": name,
+                        "scheduled": job.get("status") == "created",
+                        "already_scheduled": job.get("status") != "created",
+                        "status": job.get("status"),
                         "job_id": job.get("id")})
         except Exception as exc:  # noqa: BLE001
             out.append({"name": name, "error": str(exc)[:200]})

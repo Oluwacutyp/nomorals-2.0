@@ -46,8 +46,12 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+from ..scheduler.ensure import ensure_job
 
 _log = logging.getLogger(__name__)
 
@@ -253,7 +257,7 @@ def publish_due_shorts(
     reason}``. Never raises for one bad post — a failure is an
     outcome, recorded in the ledger and on the calendar.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     if pipeline is None:
         from ..media.contentops.pipeline import ShortPipeline
@@ -267,7 +271,7 @@ def publish_due_shorts(
         ledger = PublishLedger()
     if publisher_for is None:
         publisher_for = default_publisher_for
-    moment = now or datetime.now(timezone.utc)
+    moment = now or datetime.now(UTC)
     due = pipeline.calendar.due(moment)[: max(0, int(limit))]
     outcomes: list[dict[str, Any]] = []
     for post in due:
@@ -490,15 +494,12 @@ def ensure_shorts_publisher_job(scheduler: Any) -> list[dict[str, Any]]:
     surface through the calendar, the ledger and /calendar, not
     job alerts — a failed sweep still records as failed."""
     out: list[dict[str, Any]] = []
-    have = {j.get("name") for j in scheduler.list_jobs()}
-    if PUBLISHER_JOB in have:
-        return [{"name": PUBLISHER_JOB, "already_scheduled": True}]
-    job = scheduler.add(
+    job = ensure_job(scheduler,
         PUBLISHER_JOB, "every 30m", "tool",
         {"tool": "shorts_publish", "args": {"action": "run"}},
         missed_fire_policy="skip", overlap_policy="skip",
         run_timeout_s=1800, routine=True)
-    out.append({"name": PUBLISHER_JOB, "scheduled": True,
+    out.append({"name": PUBLISHER_JOB, "scheduled": job.get("status") == "created", "already_scheduled": job.get("status") != "created", "status": job.get("status"),
                 "job_id": job.get("id")})
     return out
 
@@ -516,6 +517,10 @@ def install_shorts_publisher_job(
     the ``install_weekly_content_job`` pattern, for the stacks
     that run the unified scheduler instead of the durable one."""
     kwargs = dict(sweep_kwargs or {})
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        return ensure_shorts_publisher_job(scheduler)
 
     def _fire(**params: Any) -> Any:
         outcomes = publish_due_shorts(**kwargs)

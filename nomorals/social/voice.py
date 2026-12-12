@@ -30,9 +30,10 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from dataclasses import dataclass, field, asdict
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from ..core.logging_setup import get_logger
 
@@ -80,11 +81,7 @@ _EMOJI = re.compile(
 _URL = re.compile(r"https?://\S+")
 
 _STOPWORDS = frozenset(
-    "a an the and or but if then else when at by for with about into of to in "
-    "on is are was were be been being i you he she it we they my your his her "
-    "its our their this that these those as so do does did not no yes just "
-    "very really quite more most some any all can will would should could "
-    "have has had me him us them what which who whom how why where".split()
+    ["a", "an", "the", "and", "or", "but", "if", "then", "else", "when", "at", "by", "for", "with", "about", "into", "of", "to", "in", "on", "is", "are", "was", "were", "be", "been", "being", "i", "you", "he", "she", "it", "we", "they", "my", "your", "his", "her", "its", "our", "their", "this", "that", "these", "those", "as", "so", "do", "does", "did", "not", "no", "yes", "just", "very", "really", "quite", "more", "most", "some", "any", "all", "can", "will", "would", "should", "could", "have", "has", "had", "me", "him", "us", "them", "what", "which", "who", "whom", "how", "why", "where"]
 )
 
 
@@ -117,7 +114,7 @@ class VoiceProfile:
 
     # -- training -----------------------------------------------------------
 
-    def train(self, posts: Sequence[str]) -> "VoiceProfile":
+    def train(self, posts: Sequence[str]) -> VoiceProfile:
         """Learn style signals from past posts. Returns self (chainable)."""
         posts = [p for p in (posts or []) if (p or "").strip()]
         if not posts:
@@ -202,7 +199,7 @@ class VoiceProfile:
         return p
 
     @classmethod
-    def load(cls, path: Path | str | None = None) -> "VoiceProfile":
+    def load(cls, path: Path | str | None = None) -> VoiceProfile:
         p = Path(path) if path else voice_profile_path()
         if not p.is_file():
             return cls()
@@ -216,7 +213,7 @@ class VoiceProfile:
 
     # -- feedback ------------------------------------------------------------
 
-    def feedback(self, note: str, *, facts: Any = None) -> "VoiceProfile":
+    def feedback(self, note: str, *, facts: Any = None) -> VoiceProfile:
         """Fold a correction ("too formal, make it punchier") into the profile.
 
         Nudges the numeric signals toward the requested direction and records
@@ -329,8 +326,7 @@ _CLICHE_OPENERS = (
     "proud to announce", "just dropped",
 )
 _CTA_WORDS = frozenset(
-    "comment reply share retweet repost follow subscribe sign click link "
-    "join try buy download check read watch listen dm message".split()
+    ["comment", "reply", "share", "retweet", "repost", "follow", "subscribe", "sign", "click", "link", "join", "try", "buy", "download", "check", "read", "watch", "listen", "dm", "message"]
 )
 
 
@@ -371,7 +367,7 @@ _STORY = re.compile(
 )
 _LIST = re.compile(r"^\d+\s+", re.IGNORECASE)
 _LIST_WORDS = frozenset(
-    "things ways lessons mistakes tools rules reasons secrets hacks tips".split()
+    ["things", "ways", "lessons", "mistakes", "tools", "rules", "reasons", "secrets", "hacks", "tips"]
 )
 _ANNOUNCE = re.compile(
     r"^(breaking|just|new|announcing|launching|we (just|finally))",
@@ -782,6 +778,61 @@ class EvergreenQueue:
             _log.debug("evergreen mark_posted failed", exc_info=True)
 
 
+EVERGREEN_JOB = "evergreen repost"
+EVERGREEN_TICK_TOOL = "__evergreen_tick__"
+#: Runtime seam set by install_evergreen_job (queue + publish_fn
+#: cannot persist in the job row; the tick reads them here or from
+#: context.extras["evergreen_publish_fn"]).
+_EVERGREEN_RUNTIME: dict[str, Any] = {}
+
+
+def run_evergreen_once(context: Any = None, *,
+                       sender: Any = None) -> dict[str, Any]:
+    """One evergreen sweep: repost due winners per category through
+    the wired publish_fn.  Without a publish_fn the sweep reports
+    what is due and posts nothing (honest no-op, never fake)."""
+    queue = _EVERGREEN_RUNTIME.get("queue") or EvergreenQueue()
+    publish_fn = _EVERGREEN_RUNTIME.get("publish_fn")
+    if publish_fn is None:
+        extras = getattr(context, "extras", None) or {}
+        if isinstance(extras, dict):
+            publish_fn = extras.get("evergreen_publish_fn")
+    categories = _EVERGREEN_RUNTIME.get(
+        "categories") or ("tips", "wins", "questions")
+    due: list[str] = []
+    posted: list[str] = []
+    for cat in categories:
+        for post in queue.next_due(cat, limit=1):
+            due.append(f"{cat}: {post.content[:120]}")
+            if publish_fn is not None:
+                res = publish_fn(post.content, post.category)
+                if hasattr(res, "__await__"):
+                    import asyncio
+
+                    asyncio.run(res)
+                queue.mark_posted(post.id)
+                posted.append(post.id)
+    alerts = ([f"♻️ evergreen reposted {len(posted)} winner(s)"]
+              if posted else [])
+    if sender is not None:
+        for text in alerts:
+            sender(text)
+    return {"ok": True, "alerts": alerts, "count": len(alerts),
+            "due": due, "posted": posted,
+            "publish_configured": publish_fn is not None}
+
+
+def ensure_evergreen_job(scheduler: Any, *,
+                         cron: str = "0 9 * * *") -> dict[str, Any]:
+    """Register the daily evergreen repost job on the canonical
+    agent scheduler (boot-wired)."""
+    from ..scheduler.ensure import ensure_job
+
+    return ensure_job(scheduler, EVERGREEN_JOB, f"cron {cron}",
+                      "tool", {"tool": EVERGREEN_TICK_TOOL,
+                               "args": {}}, routine=True)
+
+
 def install_evergreen_job(
     scheduler: Any,
     queue: EvergreenQueue,
@@ -797,6 +848,13 @@ def install_evergreen_job(
     adapter, drafts.execute_post, …). Follows the ``social.post_draft``
     action pattern from drafts.py.
     """
+    _EVERGREEN_RUNTIME.update(queue=queue, publish_fn=publish_fn,
+                              categories=tuple(categories))
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        return ensure_evergreen_job(scheduler, cron=cron)
+
     async def _fire(**params: Any) -> None:
         for cat in categories:
             for post in queue.next_due(cat, limit=1):
@@ -843,7 +901,7 @@ class AutoPlug:
         self.default_threshold = default_threshold
         self._plugged: set[str] = set()  # post ids already plugged
 
-    def configure_cta(self, cta: str) -> "AutoPlug":
+    def configure_cta(self, cta: str) -> AutoPlug:
         self.cta = (cta or "").strip()
         return self
 

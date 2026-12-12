@@ -20,9 +20,10 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Sequence
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -241,9 +242,8 @@ def _default_research(
 ) -> list[dict[str, Any]]:
     """Run a bounded ResearchJob on the niche. Never raises."""
     try:
-        from ..research.pipeline import (
-            ResearchBudget, ResearchContext, ResearchJob, run_job)
         from ..core.ids import new_id
+        from ..research.pipeline import ResearchBudget, ResearchContext, ResearchJob, run_job
         job = ResearchJob(
             id=new_id("research"),
             topic=f"what's working in {niche} this week",
@@ -882,6 +882,14 @@ def install_weekly_content_job(
     Follows the ``install_evergreen_job`` pattern from voice.py.
     """
     kwargs = dict(pipeline_kwargs or {})
+    from ..scheduler.ensure import is_canonical_scheduler
+
+    if is_canonical_scheduler(scheduler):
+        # Canonical stack: delegate to the live boot registrar
+        # (weekly content tool job, review batch, never auto-posts).
+        from .jobs import ensure_weekly_content_jobs
+
+        return ensure_weekly_content_jobs(scheduler)
 
     def _fire(**params: Any) -> Any:
         result = weekly_content(niche, **kwargs)

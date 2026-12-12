@@ -111,7 +111,7 @@ class GroupPost:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "GroupPost":
+    def from_dict(cls, data: dict[str, Any]) -> GroupPost:
         return cls(
             id=str(data.get("id", "")),
             group_id=str(data.get("group_id", "")),
@@ -145,7 +145,7 @@ class ThemedGroup:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ThemedGroup":
+    def from_dict(cls, data: dict[str, Any]) -> ThemedGroup:
         roles = {str(k): str(v) for k, v in (data.get("roles") or {}).items()
                  if str(v) in _ROLES}
         return cls(
@@ -1187,7 +1187,6 @@ def _control_birthday(store: GroupStore, rest: str, who: str,
     """``/cgroup birthday <group_id> set <member> <MM-DD>`` /
     ``list <group_id>`` (upcoming, 7 days) /
     ``today <group_id>``.  Membership-gated.  Never raises."""
-    from .group_extras import BirthdayStore
 
     usage = ("Usage: /cgroup birthday <group_id> set <member> <MM-DD> · "
              "list <group_id> · today <group_id>")
@@ -1349,7 +1348,7 @@ def _quiet_hours_assess(message: dict[str, Any],
             quiet = (hour >= start_h or hour < end_h) \
                 if start_h > end_h else (start_h <= hour < end_h)
         except (ValueError, IndexError):
-            quiet = 23 <= hour or hour < 7
+            quiet = hour >= 23 or hour < 7
     prio = str(message.get("priority", "")).lower()
     if prio in ("safety", "owner-direct", "urgent"):
         return {"decision": "interrupt", "score": 1.0,
@@ -1725,32 +1724,26 @@ def run_themed_group_digest_tick_once(
 
 def ensure_themed_group_digest_job(scheduler: Any, *,
                                    spec: str = THEMED_DIGEST_SPEC) -> Any:
-    """Register the durable themed-group-digest tick job.
-    Idempotent — mirrors ``ensure_group_ritual_job`` in
-    community/digest.py: an existing job at the requested cadence
-    is returned as-is, a stale one is replaced.  Best-effort:
-    never raises."""
+    """Register the durable tick job via canonical ``ensure_job``
+    upsert: idempotent by name, spec compared canonically (declared
+    ``every 5m`` vs stored ``every 300s`` is the same job — the old
+    naive ``==`` remove+re-added it every boot, destroying disable
+    state and history), stale spec reconciled in place.
+    Best-effort: never raises.  Returns the live job row."""
     if scheduler is None:
         return None
     try:
-        for job in (scheduler.list_jobs() or []):
-            name = (job.get("name") if isinstance(job, dict)
-                    else getattr(job, "name", None))
-            if name == THEMED_DIGEST_JOB:
-                job_spec = (job.get("spec") if isinstance(job, dict)
-                            else getattr(job, "spec", None))
-                if job_spec == spec:
-                    return job
-                import contextlib as _contextlib
+        from ..scheduler.ensure import ensure_job
 
-                with _contextlib.suppress(Exception):
-                    job_id = (job.get("id") if isinstance(job, dict)
-                              else getattr(job, "id", None))
-                    scheduler.remove(job_id)
-                break
-        return scheduler.add(THEMED_DIGEST_JOB, spec, "tool",
-                             {"tool": THEMED_DIGEST_TOOL, "args": {}},
-                             routine=True)
+        result = ensure_job(scheduler, THEMED_DIGEST_JOB, spec, "tool",
+                            {"tool": THEMED_DIGEST_TOOL, "args": {}},
+                            routine=True)
+        for row in (scheduler.list_jobs() or []):
+            name = (row.get("name") if isinstance(row, dict)
+                    else getattr(row, "name", None))
+            if name == THEMED_DIGEST_JOB:
+                return row
+        return result
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None
 
