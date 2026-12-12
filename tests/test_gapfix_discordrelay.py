@@ -246,11 +246,20 @@ class StoreTests(_StoreCase):
         self.assertIsNone(self.store.find_by_issue("acme/widgets", 99))
 
     def test_record_failure_is_durable(self) -> None:
+        # A failure on a FILED ticket records the error but keeps
+        # the state open — flipping to "failed" orphaned it from
+        # sync_all forever. Only a create failure (never filed)
+        # flips state; see test_sync_standalone relay regression.
         out = self._open()
         self.store.record_failure(out["ref"], "github said no")
         got = self.store.get(out["ref"])
         assert got is not None
         self.assertEqual(got.failures[-1]["reason"], "github said no")
+        self.assertEqual(got.state, "open")
+        self.store.record_failure(out["ref"], "create died",
+                                  kind="create")
+        got = self.store.get(out["ref"])
+        assert got is not None
         self.assertEqual(got.state, "failed")
 
 

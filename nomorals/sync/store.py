@@ -39,7 +39,8 @@ _log = get_logger(__name__)
 
 TABLE = "sync_records"
 
-#: Default tombstone grace period: 90 days. Deleting a tombstone is only
+#: Default tombstone grace period: 90 days (configurable via
+#: NM_SYNC_TOMBSTONE_GRACE_DAYS — see sync.config; 0 = eligible now). Deleting a tombstone is only
 #: safe once every peer has pulled it; without coordinated GC the honest
 #: trade is a conservative time-based expiry. A device offline longer than
 #: the grace period can resurrect a GC'd key on its next push — monitor
@@ -505,7 +506,14 @@ class SyncStore:
         # Identical record (e.g., our own push echoed back): no-op.
         if _records_equal(current, rec):
             return False
-        merged = _merge_records(current, rec)
+        # Namespace records merge at namespace granularity, never by
+        # whole-record/field LWW: a namespace's map is one record
+        # field, so field LWW would silently drop the loser's keys.
+        # This is the one place push, pull and the hub all pass
+        # through, so typed merge here fixes every direction.
+        merged = _merge_namespace_records(current, rec)
+        if merged is None:
+            merged = _merge_records(current, rec)
         if _records_equal(current, merged):
             return False
         # The merged record sorts after both inputs.
@@ -778,3 +786,62 @@ def _merge_records(local: SyncRecord, remote: SyncRecord) -> SyncRecord:
         hlc_count=winner.hlc_count,
         clocks=merged_clocks,
     )
+
+
+#: Record-key prefix namespaces persist under (see .ns_store).
+_NS_KEY_PREFIX = "ns:"
+
+#: Namespace value fields whose content decides convergence. The
+#: ``device_id`` stamp inside the value is deliberately excluded:
+#: each side keeps its own stamp, so including it would make two
+#: converged stores ping-pong the record on every sync forever.
+_NS_CONTENT_FIELDS = ("name", "kind", "map", "list", "counter",
+                      "conflicts", "resolutions")
+
+
+def _merge_namespace_records(local: SyncRecord,
+                             remote: SyncRecord) -> SyncRecord | None:
+    """Typed merge for ``ns:<name>`` records, or None to fall through
+    to the generic field merge (not a namespace record, one side
+    deleted, kind/name mismatch, unreadable value — the generic
+    merge's tombstone/LWW rules are the honest answer there).
+
+    Different-key edits compose; same-key forks keep the
+    deterministic winner and record a visible conflict on the
+    namespace (never a silent drop). Returns a record equal to
+    ``local`` when the merge changes nothing, so apply() no-ops.
+    """
+    if local.deleted or remote.deleted:
+        return None
+    if not local.key.startswith(_NS_KEY_PREFIX):
+        return None
+    from .namespaces import Namespace
+
+    try:
+        local_ns = Namespace.from_dict(local.value)
+        remote_ns = Namespace.from_dict(remote.value)
+    except Exception:  # noqa: BLE001 - not a namespace value; generic merge
+        return None
+    if (local_ns.name != remote_ns.name
+            or local_ns.kind != remote_ns.kind
+            or local.key != _NS_KEY_PREFIX + local_ns.name):
+        return None
+    local_ns.merge(remote_ns)
+    merged_value = local_ns.to_dict()
+    # Keep this store's device stamp (see _NS_CONTENT_FIELDS).
+    merged_value["device_id"] = local.value.get(
+        "device_id", merged_value.get("device_id", "local"))
+    if all(merged_value.get(f) == local.value.get(f)
+           for f in _NS_CONTENT_FIELDS):
+        return local
+    base = _merge_records(local, remote)
+    base.value = merged_value
+    base.deleted = False
+    # Stamp the namespace content fields with the newest clock that
+    # touched either side, so a later generic merge (e.g. against a
+    # tombstone) compares honestly.
+    newest = max(_max_field_clock(local), _max_field_clock(remote))
+    for fname in ("map", "list", "counter", "conflicts", "resolutions"):
+        base.clocks[fname] = {"ts": newest[0], "c": newest[1],
+                              "d": newest[2], "tomb": False}
+    return base

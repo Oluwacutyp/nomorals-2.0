@@ -20,15 +20,23 @@ __all__ = [
 ]
 
 TICKET_RELAY_JOB = "ticket relay sync"
+#: Default cadence; NM_RELAY_JOB_SPEC overrides (relay.config).
 TICKET_RELAY_SPEC = "every 1h"
 TICKET_RELAY_TOOL = "__ticket_relay_sync__"
 
 
 def ensure_ticket_relay_job(scheduler: Any, *,
-                            spec: str = TICKET_RELAY_SPEC) -> Any:
-    """Register the durable ticket-relay sync tick job."""
+                            spec: str | None = None) -> Any:
+    """Register the durable ticket-relay sync tick job.
+
+    ``spec`` defaults to ``NM_RELAY_JOB_SPEC`` (``every 1h``).
+    """
     if scheduler is None:
         return None
+    if spec is None:
+        from .config import RelayConfig
+
+        spec = RelayConfig.from_env().job_spec
     try:
         for job in (scheduler.list_jobs() or []):
             name = (job.get("name") if isinstance(job, dict)

@@ -8,21 +8,26 @@ value :meth:`Namespace.to_dict`.  That buys two things for free:
   :class:`AutoSync` loop re-syncs on every namespace write because
   writes go through :meth:`SyncStore.put`, which notifies
   subscribers;
-* ``ns merge`` is the one place where two devices' namespace
-  states are combined at namespace granularity.  It must be: the
-  record layer merges per *top-level field of the record value*,
-  and a namespace's whole ``map`` dict is a single field, so a
-  plain pull would last-write-wins the entire map and silently
-  drop the loser's keys.  The namespace merge (different-field
-  edits compose, same-field forks become visible conflicts) only
-  happens here.
+* namespace states combine at namespace granularity, never by
+  record-field LWW (a namespace's whole ``map`` dict is a single
+  record field, so field LWW would silently drop the loser's
+  keys).  That typed merge happens in two places: ``ns merge``
+  here (explicit, whole-set) and inside
+  :meth:`SyncStore.apply`, so plain push/pull — and the hub, which
+  applies through the same store — merge namespaces correctly in
+  every direction without a separate merge step.
 """
 from __future__ import annotations
 
 import logging
 from typing import Any
 
-from .namespaces import Conflict, Namespace, NamespaceSet
+from .namespaces import (
+    Conflict,
+    Namespace,
+    NamespaceSet,
+    merge_namespaces,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -117,9 +122,12 @@ def merge_peer_namespaces(local_set: NamespaceSet,
     namespace (never silently dropped) and stay visible until an
     owner resolves them.
     """
-    new = local_set.merge(peer_set)
+    new: list[Conflict] = []
     for name in peer_set.names():
-        ns = local_set.get(name)
-        if ns is not None:
-            save_namespace(store, ns)
+        peer_ns = peer_set.get(name)
+        if peer_ns is None:
+            continue
+        local_ns = local_set.get_or_create(name, peer_ns.kind)
+        new.extend(merge_namespaces(local_ns, peer_ns))
+        save_namespace(store, local_ns)
     return new

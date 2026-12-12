@@ -227,17 +227,34 @@ class TicketRelayStore:
                 return
         raise RelayError(f"ticket {link.ref} is not on record")
 
-    def record_failure(self, ref: str, reason: str) -> None:
-        """Note a failed filing/sync on the link, durably.
+    def record_failure(self, ref: str, reason: str, *,
+                       kind: str | None = None) -> None:
+        """Note a failure on the link, durably — never silently.
 
-        The link's state becomes ``failed`` so a later retry knows
-        the last attempt did not land — a failure is never silent.
+        Only a *create* failure flips the state to ``failed``: the
+        ticket was never filed, and a retry must re-file it. A
+        comment/sync/close failure on an already-filed ticket
+        keeps its state (``open`` stays open, so the hourly sync
+        keeps polling it) and merely records the error — flipping
+        it to ``failed`` orphaned live tickets permanently, since
+        ``sync_all`` only touches open ones.
+
+        ``kind`` is ``create|comment|sync|close``; when omitted it
+        is inferred: an unfiled link's failure is a create failure,
+        a filed link's is not.
         """
+        from .config import RelayConfig
+
         link = self.get(ref)
         if link is None:
             return
+        if kind is None:
+            kind = "create" if not link.issue_number else "sync"
         link.failures.append({
-            "at": time.time(), "reason": str(reason)[:500],
+            "at": time.time(),
+            "reason": RelayConfig.from_env().clip_reason(reason),
+            "kind": kind,
         })
-        link.state = "failed"
+        if kind == "create":
+            link.state = "failed"
         self.update(link)

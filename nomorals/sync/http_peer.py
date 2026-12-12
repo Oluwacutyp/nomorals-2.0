@@ -43,11 +43,14 @@ _log = get_logger(__name__)
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_RETRIES = 3
 
-#: Max JSON bytes per push request — mirrors the mesh payload discipline:
-#: records are envelopes, large blobs belong in the artifact store.
+#: Default max JSON bytes per push request — a batching default, not
+#: a cap: pass ``push_max_bytes=0`` (or NM_SYNC_PUSH_MAX_BYTES=0 via
+#: sync.config) for no splitting at all. A single record is never
+#: split, so one huge record rides in its own batch regardless.
 PUSH_MAX_BYTES = 512 * 1024
 
-#: Records per pull page.
+#: Default records per pull page. ``pull_limit=0`` pages until the
+#: hub reports nothing pending (unlimited total).
 PULL_LIMIT = 500
 
 USER_AGENT = "nomorals-sync/1.0"
@@ -78,6 +81,7 @@ class HttpSyncPeer(SyncPeer):
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         pull_limit: int = PULL_LIMIT,
+        push_max_bytes: int = PUSH_MAX_BYTES,
     ) -> None:
         if not base_url or not base_url.strip():
             raise ValueError("base_url is required")
@@ -85,7 +89,9 @@ class HttpSyncPeer(SyncPeer):
         self.token = token or ""
         self.timeout = timeout
         self.retries = max(1, int(retries))
-        self.pull_limit = max(1, int(pull_limit))
+        # 0 = unlimited: no client-side page size / batch split.
+        self.pull_limit = max(0, int(pull_limit))
+        self.push_max_bytes = max(0, int(push_max_bytes))
         self._stats_lock = threading.Lock()
         self._stats: dict[str, Any] = {
             "requests": 0,
@@ -108,6 +114,7 @@ class HttpSyncPeer(SyncPeer):
             "timeout": self.timeout,
             "retries": self.retries,
             "pull_limit": self.pull_limit,
+            "push_max_bytes": self.push_max_bytes,
         }
 
     @property
@@ -222,7 +229,8 @@ class HttpSyncPeer(SyncPeer):
         for rec in records:
             doc = rec.to_dict()
             size = len(json.dumps(doc, default=str))
-            if batch and batch_bytes + size > PUSH_MAX_BYTES:
+            if (batch and self.push_max_bytes
+                    and batch_bytes + size > self.push_max_bytes):
                 applied += self._push_batch(batch)
                 batch, batch_bytes = [], 0
             batch.append(doc)
@@ -246,17 +254,33 @@ class HttpSyncPeer(SyncPeer):
     def _pull(self, cursor: dict[str, Any]) -> list[SyncRecord]:
         out: list[SyncRecord] = []
         while True:
-            params = {**cursor, "limit": self.pull_limit}
+            params = dict(cursor)
+            if self.pull_limit:
+                params["limit"] = self.pull_limit
             data = self._get("/sync/pull", params)
             docs = data.get("records") or []
             out.extend(SyncRecord.from_dict(d) for d in docs)
-            if len(docs) < self.pull_limit:
+            if not docs:
+                break
+            # The hub reports how much is still pending past this
+            # page; trust it over page-size arithmetic (the hub may
+            # clamp our requested limit). Older peers without
+            # ``pending`` fall back to the short-page rule.
+            pending = data.get("pending")
+            if pending is not None:
+                if int(pending) <= 0:
+                    break
+            elif self.pull_limit and len(docs) < self.pull_limit:
                 break
             # Advance the cursor from the last record so pagination makes
             # progress even if the hub ignores `limit` semantics.
             last = docs[-1]
             if "since_seq" in cursor:
-                cursor = {"since_seq": int(last.get("seq") or 0)}
+                advanced = {"since_seq": int(last.get("seq") or 0)}
             else:
-                cursor = {"since_ts": float(last.get("updated_at") or 0.0)}
+                advanced = {
+                    "since_ts": float(last.get("updated_at") or 0.0)}
+            if advanced == cursor:
+                break  # cursor cannot advance; never spin
+            cursor = advanced
         return out
