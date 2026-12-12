@@ -167,6 +167,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "repo": ["rp"],
     "mesh": ["msh"],
     "sync": ["sy"],
+    "ticket": [],
     "failures": ["fail"],
     "stream": ["strm"],
 
@@ -7412,6 +7413,19 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("task", nargs="*", default=[], help="verb and arguments")
     sync.add_argument("--json", action="store_true", help="Output as JSON")
     sync.add_argument("--peer-db", default="", help="peer database path")
+
+    ticket = sub.add_parser("ticket", aliases=CLI_ALIASES["ticket"],
+        help="ticket relay: Discord tickets as GitHub issues, both ways",
+        description=("nm ticket list [--json]\n"
+                     "nm ticket open <owner/repo> | <title> [| <body>]\n"
+                     "nm ticket status <ref>\n"
+                     "nm ticket comment <ref> | <text>\n"
+                     "nm ticket close <ref>\n"
+                     "nm ticket sync [ref]"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ticket.add_argument("task", nargs="*", default=[], help="verb and arguments")
+    ticket.add_argument("--json", action="store_true", help="Output as JSON")
 
     failures = sub.add_parser("failures", aliases=CLI_ALIASES["failures"],
         help="failures ledger: classified read, operator grading, re-fit",

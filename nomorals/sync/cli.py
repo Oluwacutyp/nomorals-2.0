@@ -221,6 +221,10 @@ def _main_ns(session: Any, words: list[str], opts: dict[str, Any],
         kind = flag("--type", rest[1] if len(rest) > 1
                     and not rest[1].startswith("--") else "map")
         out = surface.ns_op(session, "create", name=name, kind=kind)
+        if not out.get("ok") and "already exists as" in str(
+                out.get("error", "")):
+            print(out["error"], file=sys.stderr)
+            return 2
         return _emit(out, as_json,
                      f"namespace {name!r} ({kind}) "
                      + ("already exists" if out.get("already")
@@ -250,7 +254,17 @@ def _main_ns(session: Any, words: list[str], opts: dict[str, Any],
             session, sub, name=name,
             key=rest[1] if need == 3 else "", value=value,
             item_id=flag("--id", ""))
-        return _emit(out, as_json, "ok" if out.get("ok") else "")
+        detail = ""
+        if out.get("ok"):
+            bits = [f"ok {name}"]
+            if sub == "append":
+                bits.append(f"id={flag('--id', '') or out.get('item_id', '')}")
+            if need == 3:
+                bits.append(f"{rest[1]}={json.dumps(value, default=str)}")
+            else:
+                bits.append(json.dumps(value, default=str))
+            detail = " ".join(b for b in bits if b)
+        return _emit(out, as_json, detail)
     if sub == "incr":
         if not name:
             print("usage: nm sync ns incr <name> [amount]",

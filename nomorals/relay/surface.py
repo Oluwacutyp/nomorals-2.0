@@ -255,6 +255,14 @@ def control_ticket(tail: str, *, context: Any, chat: Any = None,
                       ["/ticket list"]), board_btn)
         return render_ticket_message(link)
 
+    if verb == "open":
+        _f = [p.strip() for p in rest.split("|")]
+        if not (_f and "/" in _f[0]) or len(_f) < 2 or not _f[1]:
+            return _message(
+                _card("Ticket",
+                      ["✗ name the repo and title: "
+                       "/ticket open <owner/repo> | <title>"],
+                      ["/ticket list"]), board_btn)
     engine = build_engine(context)
     if engine is None:
         return _message(

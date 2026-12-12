@@ -1563,7 +1563,7 @@ def control_watch(tail: str, context: Any = None, chat: Any = None,
 
 
 def register(registry: Any) -> None:
-    """Brain-tool hook: register the ``watch`` tool (organ pattern).
+    """Brain-tool hook: register the ``saved_watch`` tool (organ pattern).
 
     The old version called ``registry.register(name, fn, description)``
     positionally with an empty capability — the registry's register is
@@ -1576,7 +1576,7 @@ def register(registry: Any) -> None:
     context = getattr(registry, "context", None)
 
     @registry.register(
-        "watch",
+        "saved_watch",
         description=(
             "Persistent match alerts (/watch): saved searches over "
             "property/gig/flight that push the moment a new listing "

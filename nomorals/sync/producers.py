@@ -211,7 +211,9 @@ def publish_from_context(context: Any, store: Any,
     Returns ``{"ok", "producers": {name: report}, "changed"}``.
     A producer that skips (organ absent) does not fail the run.
     """
-    ensure_predefined_namespaces(store, device_id)
+    # NB: predefined namespaces are NOT persisted empty here — an
+    # empty devon:preferences record would ride every push. They
+    # materialise on first real change (save_namespace below).
     nset = load_set(store, device_id)
     reports: dict[str, Any] = {}
     changed_total = 0

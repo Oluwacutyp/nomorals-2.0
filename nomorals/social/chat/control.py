@@ -767,6 +767,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "value": (0, None),       # /value <desc> — DIY valuation: range + confidence band + comparables
     "valuepick": (0, None),   # /valuepick <estimate id> <1,2,4> — refine from picked comparables
     "watch": (0, None),       # /watch 2bed Yaba under 1.5m [for 7|14|28d] | list | stop <id> — persistent match alerts
+    "trigger": (0, None),     # /trigger list|show|add|remove|enable|disable|run|history|status|templates|failures — Devon's automations (owner-only)
+    "sync": (0, None),        # /sync status|keys|get|put|delete|push|pull|both|preview|history|gc|digest|ns|auto — multi-device replication (owner-only)
     "aeo": (0, None),         # /aeo track <brand> [prompts] | report [brand] | briefs [brand] — share-of-answer visibility (owner only)
     "send": (0, None),        # /send campaign <template> to <a,b> [via <provider>] | queue | process | status — self-hosted send layer (owner only)
     "leads": (0, None),       # /leads trigger <post> <keyword> | list | dm <contact> | everyone <post> — comment→DM→lead loop (owner only)
@@ -3863,6 +3865,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/valuepick <estimate id> <comp numbers, e.g. 1,2,4>",
             "example": "/valuepick val_abc123 1,2,4",
             "related": "/value"},
+    "trigger": {"what": "Devon's automations — event-condition-action triggers (schedule/file/price/message/webhook/entity/bus/url/saved-search sources; notify/message/command/mission actions). List, inspect, create from templates or simple forms, enable/disable, fire manually, read history and the failure ledger. Owner only.",
+            "usage": "/trigger list | /trigger show <id> | /trigger add template <name> | /trigger remove <id> | /trigger enable <id> | /trigger disable <id> | /trigger run <id> | /trigger history <id> | /trigger status | /trigger templates | /trigger failures",
+            "example": "/trigger list",
+            "related": "/watch /schedule /registry"},
+    "sync": {"what": "Multi-device replication — HLC-ordered per-field sync with the hub/peer, typed namespaces with visible conflicts, preview before you push, history, tombstone GC. Push pushes, pull pulls, both does both. Owner only.",
+            "usage": "/sync status | /sync keys | /sync get <key> | /sync put <key> <value> | /sync delete <key> | /sync push | /sync pull | /sync both | /sync preview | /sync history | /sync ns list | /sync auto status",
+            "example": "/sync status",
+            "related": "/backup /db /registry"},
     "watch": {"what": "Persistent match alerts — saved searches that push the moment a listing matches: 'tell me the moment a 2-bed under \u20a61.5M hits Yaba'. Property first; gig/flight inherit. Auto-expires (7/14/28d). Owner only.",
             "usage": "/watch 2bed Yaba under 1.5m [for 7|14|28 days] | /watch gig <query> | /watch flight <route> | /watch list | /watch stop <id> | /watch check",
             "example": "/watch 2bed Yaba under 1.5m",
@@ -5476,7 +5486,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "trigger", "sync", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -5815,7 +5825,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "trigger", "sync", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
       "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
@@ -6162,6 +6172,8 @@ LIST_ONELINERS: dict[str, str] = {
     "charagent": "persistent character agents — converse, remember, play games",
     "audiobook": "EPUB → audiobook, one click, with store disclosure (owner only)",
     "watch": "persistent match alerts — saved listing searches",
+    "trigger": "Devon's automations — triggers she creates, lists and fires (owner only)",
+    "sync": "multi-device replication — push/pull/preview/namespaces (owner only)",
     "aeo": "AEO/GEO visibility tracking — share of answer (owner only)",
     "send": "self-hosted send layer — campaigns, queue, bounce handling (owner only)",
     "leads": "comment → DM → lead loop — keyword triggers, lead CRM (owner only)",

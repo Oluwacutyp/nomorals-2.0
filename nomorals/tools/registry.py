@@ -3438,6 +3438,7 @@ class ToolRegistry:
             "recruitment",  # per-vacancy recruitment jobs + tiering + /status board (B42)
             "studio_extensions",  # Studio extensions — themes, plug-ins, resource packs (craft-extensions port)
             "ticket_relay",  # Discord tickets ↔ GitHub issues (ticket-relay port)
+            "sync",  # multi-device replication + __sync_tick__
             "triage",  # issue triage over tracked GitHub repos (autocraft port)
             "filmcraft",  # video editor + motion compositor (FilmCraft + EffectCraft ports)
             "wiki",  # durable knowledge pages — links, search, history, board export (craft-wiki port)
@@ -3504,6 +3505,20 @@ class ToolRegistry:
                 "module": "books",
                 "error": f"{type(exc).__name__}: {exc}",
             })
+        # Triggers + saved-search organs (L5): Devon's automations
+        # and persistent match alerts as brain tools, dotted-name
+        # loaded like books for the same layering reason.
+        for _organ in ("nomorals.triggers.tools",
+                       "nomorals.triggers.saved_search"):
+            try:
+                _importlib.import_module(_organ).register(self)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("tool module %r failed to register: %s: %s",
+                             _organ, type(exc).__name__, exc)
+                self._failed_modules.append({
+                    "module": _organ,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
         # The Archivist (nomorals/archives.py) is THE archive organ —
         # an out-of-package module like books, loaded by dotted name
         # for the same layering reason.  Its register() attaches the

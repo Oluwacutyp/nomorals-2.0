@@ -424,8 +424,8 @@ def test_watch_brain_tool_register(tmp_path):
         db=Database(":memory:"), extras={"saved_search_store": store})
     registry = _FakeRegistry(context)
     ss.register(registry)  # old version could never register
-    assert "watch" in registry.tools
-    tool = registry.tools["watch"]["fn"]
+    assert "saved_watch" in registry.tools
+    tool = registry.tools["saved_watch"]["fn"]
     assert tool("list")["ok"] is True
     assert tool("status")["ok"] is True
 

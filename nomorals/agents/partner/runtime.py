@@ -4235,6 +4235,16 @@ class PartnerRuntime(
                 try:
                     from ...relay.jobs import ensure_ticket_relay_job
                     ensure_ticket_relay_job(self._scheduler)
+                    # Device sync (nomorals/sync): interval job /
+                    # live AutoSync when configured (NM_SYNC_MODE);
+                    # honest no-op when off/unconfigured.
+                    try:
+                        from ...sync.jobs import (ensure_sync_job,
+                                                  start_autosync)
+                        ensure_sync_job(self._scheduler)
+                        start_autosync(self.context)
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("device sync not registered: %s", exc)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("ticket relay job not registered: %s",
                                  exc)
@@ -4728,6 +4738,30 @@ class PartnerRuntime(
                     _engine.attach_bus()
                     _engine.start()
                     self._trigger_engine = _engine
+                    self.context.extras["trigger_send_message"] = self.say
+                    # /watch revival: saved-search matchers + hourly
+                    # sweep on the engine scheduler, owner-DM push.
+                    try:
+                        from ...triggers.saved_search import (
+                            register_saved_search)
+                        def _owner_push(text, _self=self):
+                            for _key in _key_set(
+                                    _self.settings.partner.owner_chats):
+                                _self.say(_key, text)
+                                return True
+                            return False
+                        register_saved_search(
+                            _engine._ensure_scheduler(),
+                            sender_fn=_owner_push, context=self.context)
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("saved-search not registered: %s", exc)
+                    # entity_state feeders (HA/MQTT) when configured.
+                    try:
+                        from ...triggers.entity_feed import (
+                            attach_entity_feeders)
+                        attach_entity_feeders(_engine, self.context)
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("entity feeders not attached: %s", exc)
                     _log.info("trigger engine started (bus-attached)")
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("trigger engine not started: %s", exc)
@@ -14284,6 +14318,20 @@ class PartnerRuntime(
                 context=self.context,
                 chat=chat,
             )
+        if kind == "trigger":
+            # Devon's automations — owner-only, live engine.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            from ...triggers.chat import control_trigger
+            return control_trigger(
+                command.tail or arg, context=self.context, chat=chat)
+        if kind == "sync":
+            # Multi-device replication — owner-only.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            from ...sync.surface import control_sync
+            return control_sync(
+                command.tail or arg, context=self.context, chat=chat)
         if kind == "aeo":
             # AEO/GEO visibility tracking (#97) — share of answer, owner-only.
             if message is not None and not self._is_operator(message):
@@ -15134,6 +15182,10 @@ class PartnerRuntime(
             return self._control_recruit(command.tail or arg,
                                          chat_key=chat_key)
         if kind == "ticket":
+            self._ticket_reporter = (
+                getattr(message, "sender", "") if message else "") or ""
+            self._ticket_reporter_id = (
+                getattr(message, "sender_id", "") if message else "") or ""
             return self._control_ticket(command.tail or arg,
                                         chat_key=chat_key)
         if kind == "triage":

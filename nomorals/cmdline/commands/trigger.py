@@ -40,7 +40,8 @@ def _cmd_trigger(args: Any, context: Any) -> int:
               "       nm trigger enable|disable <id>\n"
               "       nm trigger history [<id>] [--limit N] [--json]\n"
               "       nm trigger run <id>\n"
-              "sources: schedule|file|price|message|webhook\n"
+              "sources: schedule|file|price|message|webhook|entity_state|bus|url\n"
+              "       nm trigger show|status|templates|failures\n"
               "actions: notify|message|command|mission\n"
               "add flags: --condition JSON --params JSON --cooldown SECONDS\n"
               "  schedule: --cron EXPR | --interval 30m | --daily HH:MM |\n"
@@ -70,6 +71,11 @@ def _cmd_trigger(args: Any, context: Any) -> int:
             return _trigger_history(args, context, words[1:])
         if verb == "run":
             return _trigger_run(args, context, words[1:])
+        if verb in ("show", "status", "templates", "failures", "help"):
+            from ...triggers.chat import control_trigger
+            out = control_trigger(" ".join(words), context=context)
+            print(getattr(out, "text", out))
+            return 0
     except Exception as exc:  # noqa: BLE001 - fail fast with the real error
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

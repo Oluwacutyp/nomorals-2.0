@@ -989,6 +989,15 @@ class RuntimeMemoryMixin:
                 routine = _expose.confirm_automation(draft)
             except Exception as exc:  # noqa: BLE001 — show the problem
                 return f"can't activate yet:\n{exc}"
+            # Register the local trigger twin (nomorals/triggers) so
+            # the routine fires in Devon even without Home Assistant.
+            try:
+                from ...integrations.routines import register_local
+                _eng = (getattr(self.context, "extras", {}) or {}).get(
+                    "trigger_engine")
+                register_local(_eng, routine)
+            except Exception:  # noqa: BLE001 - best-effort twin
+                pass
             # activate via Home Assistant (best-effort wiring)
             try:
                 import asyncio

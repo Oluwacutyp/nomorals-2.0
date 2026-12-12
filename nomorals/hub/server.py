@@ -65,16 +65,28 @@ _log = get_logger(__name__)
 #: Largest request body the hub will read — a backstop against a runaway
 #: or hostile client. Push batches are already size-bounded client-side
 #: (512KB); this is an order of magnitude above any legitimate call.
-MAX_BODY_BYTES = 8 * 1024 * 1024
+def _env_cap(name: str, default: float) -> float:
+    """Env-configurable cap; 0 = unlimited (standing no-caps rule)."""
+    import os as _os
+    raw = _os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+MAX_BODY_BYTES = int(_env_cap("NM_HUB_MAX_BODY_BYTES", 8 * 1024 * 1024))
 
 #: Upper bound on one /sync/pull page — protects the hub from a client
 #: asking for the whole store in one response.
-PULL_MAX_LIMIT = 5000
+PULL_MAX_LIMIT = int(_env_cap("NM_HUB_PULL_MAX_LIMIT", 5000))
 
 #: Upper bound on any long-poll wait (mesh poll ``wait``, sync pull
 #: ``timeout``, mesh wait ``timeout``). Keeps one slow client from
 #: holding a handler thread — and a shutdown — indefinitely.
-MAX_WAIT_SECONDS = 60.0
+MAX_WAIT_SECONDS = _env_cap("NM_HUB_MAX_WAIT_SECONDS", 60.0)
 
 #: Default per-IP request budget: 600 requests per 60s window. Generous
 #: for long-polling workers (one request per wait cycle), tight enough to
@@ -366,7 +378,7 @@ class HubServer:
             length = int(handler.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length > MAX_BODY_BYTES:
+        if MAX_BODY_BYTES > 0 and length > MAX_BODY_BYTES:
             raise _HttpError(413, "body_too_large",
                              f"request body {length} bytes exceeds "
                              f"{MAX_BODY_BYTES} byte limit")
@@ -742,7 +754,7 @@ class HubServer:
     @staticmethod
     def _pull_limit(query: dict[str, list[str]]) -> int:
         return _qint(query, "limit", _DEFAULT_PULL_LIMIT,
-                     lo=1, hi=PULL_MAX_LIMIT)
+                     lo=1, hi=PULL_MAX_LIMIT if PULL_MAX_LIMIT > 0 else 10**9)
 
     # ── ops helpers ──────────────────────────────────────────────────────
 

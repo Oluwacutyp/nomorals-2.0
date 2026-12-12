@@ -3158,92 +3158,19 @@ class RuntimeSystemMixin:
         honestly. Without a GitHub credential every mutating verb
         answers honestly as not connected, never a fabricated link.
         """
-        from ...relay import github as relay_github
-        from ...relay import surface as relay_surface
-        from ...relay.relay import RelayEngine
-
-        store = self._ticket_relay_store()
-        tail = (tail or "").strip()
-        verb, _, rest = tail.partition(" ")
-        verb = verb.lower()
-        rest = rest.strip()
-        if not tail or verb in ("list", "board"):
-            return relay_surface.render_ticket_board(store.list_all())
-        if verb == "status":
-            link = store.get(rest)
-            if link is None:
-                return (f"no ticket {rest} on record — /ticket lists "
-                        "the ones there are.")
-            return relay_surface.render_ticket(link)
-        client = getattr(self, "_ticket_github_client", None)
-        if client is None:
-            client = relay_github.github_client(self.context)
-        if client is None:
-            return relay_github.github_not_connected_reason()
-        engine = RelayEngine(client, send=self._ticket_send_fn())
-        if verb == "open":
-            fields = [p.strip() for p in rest.split("|")]
-            repo = fields[0] if fields else ""
-            title = fields[1] if len(fields) > 1 else ""
-            body = ""
-            ticket_type = None
-            labels: list[str] = []
-            for extra in fields[2:]:
-                low = extra.lower()
-                if low.startswith("type:"):
-                    ticket_type = extra.split(":", 1)[1].strip() or None
-                elif low.startswith("labels:"):
-                    labels = [p.strip()
-                              for p in extra.split(":", 1)[1].split(",")
-                              if p.strip()]
-                elif not body:
-                    body = extra
-                else:
-                    body += "\n" + extra
-            origin = chat_key or ""
-            out = engine.open_ticket(
-                store, repo=repo, title=title, body=body,
-                reporter="", reporter_id="",
-                origin_platform=origin.split(":", 1)[0] or "discord",
-                origin_chat=origin, ticket_type=ticket_type,
-                labels=labels)
-            if not out.get("ok"):
-                return (f"couldn't file that ticket: "
-                        f"{out.get('reason', '')}")
-            link = store.get(out["ref"])
-            if link is None:
-                return (f"filed {out.get('repo')}"
-                        f"#{out.get('issue_number')}")
-            return relay_surface.render_open_result(
-                link, {"url": out.get("issue_url", "")})
-        if verb == "comment":
-            ref, _, text = rest.partition("|")
-            out = engine.post_comment(store, ref.strip(), author="",
-                                      text=text.strip())
-            if not out.get("ok"):
-                return f"couldn't post that: {out.get('reason', '')}"
-            return (f"posted to {out.get('repo')}"
-                    f"#{out.get('issue_number')} as comment "
-                    f"{out.get('comment_id')}.")
-        if verb == "close":
-            out = engine.close_ticket(store, rest, by="")
-            if not out.get("ok"):
-                return f"couldn't close that: {out.get('reason', '')}"
-            return (f"ticket {out.get('ref')} closed — "
-                    f"{out.get('repo')}#{out.get('issue_number')} is "
-                    "closed on GitHub.")
-        if verb == "sync":
-            out = (engine.sync_ticket(store, rest)
-                   if rest else engine.sync_all(store))
-            if not out.get("ok"):
-                return f"sync couldn't run: {out.get('reason', '')}"
-            return (f"synced {out.get('synced', 1)} ticket(s) — "
-                    f"{out.get('posted', 0)} update(s) posted to "
-                    "Discord.")
-        return ("usage: /ticket [list] | open <owner/repo> | <title> "
-                "[| <body>] [| type: X] [| labels: a, b] | status "
-                "<ref> | comment <ref> | <text> | close <ref> | "
-                "sync [ref]")
+        from ...relay.surface import control_ticket
+        # Honour injected seams (tests / alternative hosts).
+        for _attr in ("_ticket_github_client", "_ticket_send"):
+            if getattr(self, _attr, None) is not None:
+                setattr(self.context, _attr, getattr(self, _attr))
+        try:
+            self.context._ticket_relay_store = self._ticket_relay_store
+        except Exception:  # noqa: BLE001
+            pass
+        return control_ticket(
+            tail, context=self.context, chat=chat_key,
+            reporter=getattr(self, "_ticket_reporter", "") or "",
+            reporter_id=getattr(self, "_ticket_reporter_id", "") or "")
 
     # ── issue triage: /triage ──────────────────────────────────────
     def _triage_store(self) -> Any:
