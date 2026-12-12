@@ -29,9 +29,12 @@ is the live type, traced against the hot paths):
 * ``ModelRow`` likewise mirrors ``models`` rows; the live type is
   ``nomorals.llm.registry.ModelRecord`` (catalog metadata + promotion
   logic), as its own docstring below already states.
-* ``AgentRecord`` / ``TaskRecord`` have no richer counterpart and no
-  raw-row hot path today; they remain the canonical decoders for the
-  ``agents`` / ``tasks`` tables for any storage-level consumer.
+* ``AgentRecord`` / ``TaskRecord`` have no richer counterpart; they
+  are the canonical decoders for the ``agents`` / ``tasks`` tables.
+* All four mirrors have a real consumer: ``Repository``'s typed reads
+  (``get_typed``/``find_typed``/``all_typed``) resolve the mirror via
+  :data:`TABLE_RECORDS` — storage-level tooling goes through them
+  instead of hand-decoding rows.
 """
 
 from __future__ import annotations
@@ -49,6 +52,8 @@ __all__ = [
     "ModelRow",
     "decode_json",
     "encode_json",
+    "TABLE_RECORDS",
+    "record_for_table",
 ]
 
 
@@ -462,3 +467,22 @@ class ModelRow:
             "eval_scores": encode_json(self.eval_scores), "created_at": self.created_at,
             "metadata": encode_json(self.metadata),
         }
+
+
+#: Table → typed mirror. The real consumer is
+#: ``Repository.get_typed`` / ``find_typed`` / ``all_typed``
+#: (storage/repository.py): storage-level tooling reads missions /
+#: agents / tasks / models rows through these decoders instead of
+#: hand-decoding dicts, so the mirrors are live code, not dead types.
+TABLE_RECORDS: dict[str, type] = {
+    "missions": MissionRecord,
+    "agents": AgentRecord,
+    "tasks": TaskRecord,
+    "models": ModelRow,
+    "reflections": Reflection,
+}
+
+
+def record_for_table(table: str) -> type | None:
+    """Typed mirror class for ``table``, or None if none is declared."""
+    return TABLE_RECORDS.get(table)

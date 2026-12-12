@@ -237,6 +237,39 @@ class Repository:
         row = self.db.query_one(f'SELECT * FROM "{self.table}" WHERE "{self.pk}" = ?', (key,))
         return self._decode(row) if row else None
 
+    def _record_cls(self, record_cls: type | None) -> type:
+        if record_cls is not None:
+            return record_cls
+        from .models import record_for_table
+
+        cls = record_for_table(self.table)
+        if cls is None:
+            raise ValidationError(
+                f"no typed record mirror declared for table "
+                f"{self.table!r}; pass record_cls explicitly")
+        return cls
+
+    def get_typed(self, key: Any, record_cls: type | None = None) -> Any:
+        """``get`` decoded through the table's typed mirror
+        (MissionRecord/AgentRecord/TaskRecord/ModelRow/Reflection)."""
+        row = self.get(key)
+        return self._record_cls(record_cls).from_row(row) if row else None
+
+    def require_typed(self, key: Any, record_cls: type | None = None) -> Any:
+        return self._record_cls(record_cls).from_row(self.require(key))
+
+    def find_typed(self, record_cls: type | None = None,
+                   **filters: Any) -> list[Any]:
+        cls = self._record_cls(record_cls)
+        return [cls.from_row(row) for row in self.find(**filters)]
+
+    def all_typed(self, record_cls: type | None = None, *,
+                  order_by: str | None = None,
+                  limit: int | None = None) -> list[Any]:
+        cls = self._record_cls(record_cls)
+        return [cls.from_row(row)
+                for row in self.all(order_by=order_by, limit=limit)]
+
     def require(self, key: Any) -> dict[str, Any]:
         row = self.get(key)
         if row is None:

@@ -119,6 +119,56 @@ def _heads(db: Any) -> dict[str, str]:
     return heads
 
 
+def _pending(db: Any) -> dict[str, list[tuple[str, str]]]:
+    """Per-table [(hash, prev)] links made but not yet acked by a write."""
+    pending = getattr(db, "_hashchain_pending", None)
+    if pending is None:
+        pending = {}
+        db._hashchain_pending = pending
+    return pending
+
+
+def _gaps(db: Any) -> dict[str, list[dict[str, Any]]]:
+    gaps = getattr(db, "_hashchain_gaps", None)
+    if gaps is None:
+        gaps = {}
+        db._hashchain_gaps = gaps
+    return gaps
+
+
+def note_write_outcome(db: Any, table: str, hash_: str, *,
+                       rowcount: int | None = None,
+                       error: BaseException | None = None) -> None:
+    """Ack a linked write: the head is only CONFIRMED here.
+
+    ``_link`` advances a provisional head so the next link can chain;
+    if the write then drops (fire-and-forget failure) or inserts
+    nothing (INSERT OR IGNORE conflict, rowcount 0), the provisional
+    head must not stand: when the failed link is the tail it is
+    rolled back to its prev (next link chains to a row that exists);
+    when later links already chained onto it, the gap is recorded
+    (``verify_table`` reports it) instead of silently pretending the
+    chain is whole.
+    """
+    with _CHAIN_LOCK:
+        pending = _pending(db).setdefault(table, [])
+        entry = next((e for e in pending if e[0] == hash_), None)
+        if entry is not None:
+            pending.remove(entry)
+        failed = error is not None or rowcount == 0
+        if not failed:
+            return
+        prev = entry[1] if entry is not None else None
+        heads = _heads(db)
+        if prev is not None and heads.get(table) == hash_ and not pending:
+            heads[table] = prev
+        else:
+            _gaps(db).setdefault(table, []).append({
+                "hash": hash_, "prev": prev,
+                "why": (f"write failed: {error}" if error is not None
+                        else "write inserted nothing (rowcount 0)")})
+
+
 def _table_is_chained(db: Any, table: str) -> bool:
     """True once the table carries the ``prev``/``hash`` columns.
 
@@ -172,6 +222,7 @@ def _link(db: Any, table: str, fields: dict[str, Any],
     linked["prev"] = prev
     linked["hash"] = row_digest(table, linked)
     heads[table] = linked["hash"]
+    _pending(db).setdefault(table, []).append((linked["hash"], prev))
     return linked, prev
 
 
@@ -179,6 +230,13 @@ def reset_head(db: Any, table: str, head: str) -> None:
     """Restore a table's in-memory head (after a linked write failed)."""
     with _CHAIN_LOCK:
         _heads(db)[table] = head
+        pending = _pending(db).get(table, [])
+        # Drop the pending link that chained onto the restored head
+        # (the failed write); earlier pending links keep their acks.
+        for i in range(len(pending) - 1, -1, -1):
+            if pending[i][1] == head:
+                del pending[i]
+                break
 
 
 def link_fields(db: Any, table: str, fields: dict[str, Any],
@@ -208,10 +266,11 @@ def append_chained(db: Any, table: str, fields: dict[str, Any],
             return dict(fields)
         stored, prev_head = linked
         try:
-            db.insert(table, stored)
-        except Exception:
-            _heads(db)[table] = prev_head
+            db.insert(table, stored)  # plain INSERT: inserts or raises
+        except Exception as exc:
+            note_write_outcome(db, table, stored["hash"], error=exc)
             raise
+        note_write_outcome(db, table, stored["hash"], rowcount=1)
         return dict(stored)
 
 
@@ -250,21 +309,30 @@ def link_arranged(db: Any, arranged: dict[str, Any],
     return rewritten, prev_head
 
 
-def verify_rows(rows: list[dict[str, Any]],
-                table: str | None = None) -> dict[str, Any]:
+def verify_rows(rows: Any, table: str | None = None, *,
+                prev_exists: Any = None) -> dict[str, Any]:
     """Re-derive the chain over ``rows`` in order; name the first break.
 
+    ``rows`` may be any iterable (streamed — nothing accumulates).
     Unchained rows (empty prev/hash) are skipped without moving the
-    running hash, so a legacy prefix or a fallback write never reads as
-    tampering — they are counted, and the chained rows around them must
-    still link head to tail.
+    running hash, so a legacy prefix never reads as tampering — they
+    are counted, split into prefix vs after-the-chain-started
+    (``unchained_nonprefix`` + ``warning``: an unchained row in the
+    middle is reported, never silently "intact"), and the chained
+    rows around them must still link head to tail.
+
+    Deleted-vs-reordered naming needs to know whether a ``prev``
+    exists anywhere: for a list input that set is built from the
+    list; for a stream pass ``prev_exists(hash) -> bool`` (one SQL
+    lookup, only on a break). Without either, the why says so.
     """
+    materialized = rows if isinstance(rows, list) else None
+    hashes = ({str(r.get("hash")) for r in materialized if r.get("hash")}
+              if materialized is not None else None)
     running = GENESIS
-    chained = 0
-    unchained = 0
-    prefix = 0
-    hashes = {str(row.get("hash")) for row in rows if row.get("hash")}
+    chained = unchained = prefix = records = 0
     for pos, row in enumerate(rows, start=1):
+        records = pos
         prev = str(row.get("prev") or "")
         claimed = str(row.get("hash") or "")
         if not prev and not claimed:
@@ -273,13 +341,24 @@ def verify_rows(rows: list[dict[str, Any]],
                 prefix += 1
             continue
         if prev != running:
-            if prev not in hashes:
+            exists = None
+            if hashes is not None:
+                exists = prev in hashes
+            elif prev_exists is not None:
+                try:
+                    exists = bool(prev_exists(prev))
+                except Exception:  # noqa: BLE001 - naming only
+                    exists = None
+            if exists is False:
                 why = ("prev hash not found in table — a row may have "
                        "been deleted or lost")
-            else:
+            elif exists:
                 why = ("prev hash does not follow the previous row — "
                        "rows may have been reordered")
-            return _broken(rows, pos, row, why, chained, unchained,
+            else:
+                why = ("prev hash does not follow the previous row — "
+                       "a row may have been deleted, lost, or reordered")
+            return _broken(records, pos, row, why, chained, unchained,
                            prefix, running)
         if table is not None:
             payload = {k: row[k] for k in _COVERED.get(table, ())
@@ -290,43 +369,71 @@ def verify_rows(rows: list[dict[str, Any]],
             expected = chain_digest(
                 {k: v for k, v in row.items() if k != "hash"}, prev)
         if expected != claimed:
-            return _broken(rows, pos, row,
+            return _broken(records, pos, row,
                            "record hash mismatch — a field was changed "
                            "after the row was written",
                            chained, unchained, prefix, running)
         chained += 1
         running = claimed
-    return {"state": "intact", "records": len(rows), "chained": chained,
+    nonprefix = unchained - prefix
+    return {"state": "intact", "records": records, "chained": chained,
             "unchained": unchained, "unchained_prefix": prefix,
+            "unchained_nonprefix": nonprefix,
+            "warning": (f"{nonprefix} unchained row(s) after the chain "
+                        "started — written unlinked, not verified"
+                        if nonprefix else ""),
             "broken_at": None, "broken_row_id": None, "why": "",
             "head": running}
 
 
-def _broken(rows: list[dict[str, Any]], pos: int, row: dict[str, Any],
+def _broken(records: int, pos: int, row: dict[str, Any],
             why: str, chained: int, unchained: int, prefix: int,
             running: str) -> dict[str, Any]:
-    return {"state": "broken", "records": len(rows), "chained": chained,
+    return {"state": "broken", "records": records, "chained": chained,
             "unchained": unchained, "unchained_prefix": prefix,
+            "unchained_nonprefix": unchained - prefix,
+            "warning": "",
             "broken_at": pos,
             "broken_row_id": row.get("id") if isinstance(row, dict) else None,
             "why": why, "head": running}
 
 
 def verify_table(db: Any, table: str) -> dict[str, Any]:
-    """Verify a chained table on disk; streams, so it stays cheap."""
-    try:
-        rows: list[dict[str, Any]] = []
+    """Verify a chained table on disk; streams, so it stays cheap.
+
+    Rows are consumed batch-by-batch from ``iter_query_rows`` —
+    neither all rows nor all hashes accumulate. Recorded write gaps
+    (dropped fire-and-forget links, see :func:`note_write_outcome`)
+    are reported in ``gaps`` and make the verdict not-ok upstream.
+    """
+    def _stream():
         for batch in db.iter_query_rows(
                 f"SELECT * FROM {_quote(table)} ORDER BY rowid"):
-            rows.extend(dict(r) for r in batch)
+            for r in batch:
+                yield dict(r)
+
+    def _prev_exists(hash_: str) -> bool:
+        rows = db.query(
+            f'SELECT 1 AS x FROM {_quote(table)} WHERE "hash" = ? LIMIT 1',
+            (hash_,))
+        return bool(rows)
+
+    try:
+        out = verify_rows(_stream(), table, prev_exists=_prev_exists)
     except Exception as exc:  # noqa: BLE001 - a missing table is a state, not a crash
         return {"state": "missing", "records": 0, "chained": 0,
-                "unchained": 0, "unchained_prefix": 0, "broken_at": None,
-                "broken_row_id": None,
+                "unchained": 0, "unchained_prefix": 0,
+                "unchained_nonprefix": 0, "warning": "",
+                "gaps": list(_gaps(db).get(table, [])),
+                "broken_at": None, "broken_row_id": None,
                 "why": f"could not read table {table!r}: {exc}",
-                "head": GENESIS}
-    out = verify_rows(rows, table)
+                "head": GENESIS, "table": table}
     out["table"] = table
+    out["gaps"] = list(_gaps(db).get(table, []))
+    if out["gaps"] and out["state"] == "intact":
+        out["warning"] = (out.get("warning") or
+                          f"{len(out['gaps'])} dropped chained write(s) "
+                          "recorded as gaps")
     return out
 
 
@@ -344,6 +451,10 @@ def register(registry: Any) -> None:
                     "row, or the head hash when the chain is intact.",
         capability=Capability.DB_READ,
         parameters={"table": "str — tool_calls (default) or audit_log"},
+        # The result's "ok" is domain data (chain verdict), not the
+        # dict_ok failure protocol: an unknown table is a reported
+        # result the caller reads, not a tool failure.
+        result_protocol="raw",
     )
     def audit_verify(table: str = "tool_calls") -> dict[str, Any]:
         if table not in CHAINED_TABLES:
@@ -353,5 +464,7 @@ def register(registry: Any) -> None:
         if db is None:
             return {"ok": False, "error": "no database on the context"}
         out = verify_table(db, table)
-        out["ok"] = out["state"] == "intact"
+        out["ok"] = (out["state"] == "intact"
+                     and not out.get("unchained_nonprefix")
+                     and not out.get("gaps"))
         return out

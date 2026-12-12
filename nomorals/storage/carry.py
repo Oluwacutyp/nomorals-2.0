@@ -707,13 +707,23 @@ def _select_sql(mapping: TableMapping) -> str:
 
 
 def _iter_rows(db: Any, mapping: TableMapping, batch_size: int):
-    """Stream a table's rows in rowid order, ``batch_size`` at a time."""
+    """Stream a table's rows in rowid order, ``batch_size`` at a time.
+
+    Keyset starts unbounded: rowids <= 0 are legal SQLite rowids
+    (explicit ``INSERT ... (rowid) VALUES (0/-5)``) and must carry
+    like any other row — starting at ``rowid > 0`` silently dropped
+    them, and the parity gate (same iterator) shared the blind spot.
+    """
     sql = _select_sql(mapping)
-    last = 0
+    last: int | None = None
     while True:
-        rows = db.query(
-            f"{sql} WHERE rowid > ? ORDER BY rowid LIMIT ?",
-            (last, batch_size))
+        if last is None:
+            rows = db.query(f"{sql} ORDER BY rowid LIMIT ?",
+                            (batch_size,))
+        else:
+            rows = db.query(
+                f"{sql} WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                (last, batch_size))
         if not rows:
             return
         for row in rows:
@@ -730,6 +740,12 @@ class RowDocumentView:
     fields, same managed ``expires_at``), so the canonical comparison is
     apples-to-apples by construction. Only the read side of the protocol
     is implemented — the view is a proof instrument, never a write path.
+
+    Reads are SQL-side / paged, never whole-collection materialization:
+    ``get`` is one indexed-by-expression lookup, ``find`` streams in
+    ``_id`` order collecting only matches (limit/after_id pushed into
+    SQL when no filter needs Python evaluation), ``count`` is a SQL
+    COUNT when no filter is given.
     """
 
     name = "sqlite-source"
@@ -739,48 +755,104 @@ class RowDocumentView:
         self._db = db
         self._by_collection = {m.collection: m for m in mapped_tables(db)}
 
+    def _id_expr(self, mapping: TableMapping) -> str:
+        """SQL expression producing the document ``_id`` for a row."""
+        if mapping.table == "kv_store":
+            return 'CAST("key" AS TEXT)'
+        pk = mapping.pk_columns
+        if len(pk) == 1:
+            return f'CAST("{pk[0]}" AS TEXT)'
+        if pk:
+            return " || char(31) || ".join(
+                f'CAST("{c}" AS TEXT)' for c in pk)
+        return "'rowid:' || CAST(rowid AS TEXT)"
+
+    def _doc(self, mapping: TableMapping, row: Any) -> dict[str, Any]:
+        doc_id, fields, expires_at = row_to_document(mapping, dict(row))
+        doc = dict(fields)
+        doc["_id"] = doc_id
+        doc["expires_at"] = expires_at
+        return doc
+
     def _docs(self, collection: str) -> list[dict[str, Any]]:
-        mapping = self._by_collection[collection]
-        docs = []
-        for row in _iter_rows(self._db, mapping, 1000):
-            doc_id, fields, expires_at = row_to_document(mapping, row)
-            doc = dict(fields)
-            doc["_id"] = doc_id
-            doc["expires_at"] = expires_at
-            docs.append(doc)
-        docs.sort(key=lambda d: d["_id"])
-        return docs
+        # Kept for internal callers that truly need the list; find()
+        # below is the paged path and does not use it.
+        return self.find(collection, include_expired=True)
 
     def collections(self) -> list[str]:
         return sorted(self._by_collection)
 
     def get(self, collection: str, doc_id: str, *,
             include_expired: bool = False) -> dict[str, Any] | None:
-        for doc in self._docs(collection):
-            if doc["_id"] == doc_id:
-                if include_expired or doc.get("expires_at") is None \
-                        or float(doc["expires_at"]) > time.time():
-                    return doc
-                return None
+        mapping = self._by_collection[collection]
+        rows = self._db.query(
+            f"{_select_sql(mapping)} WHERE {self._id_expr(mapping)} = ? "
+            "ORDER BY rowid LIMIT 1", (doc_id,))
+        if not rows:
+            return None
+        doc = self._doc(mapping, rows[0])
+        if include_expired or doc.get("expires_at") is None \
+                or float(doc["expires_at"]) > time.time():
+            return doc
         return None
 
     def find(self, collection: str, filter: Mapping[str, Any] | None = None, *,
              include_expired: bool = False, after_id: str | None = None,
              limit: int | None = None) -> list[dict[str, Any]]:
+        mapping = self._by_collection[collection]
         now = time.time()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if after_id is not None:
+            clauses.append(f"{self._id_expr(mapping)} > ?")
+            params.append(after_id)
+        # Expiry pushdown: only kv_store carries a managed expiry.
+        if not include_expired and mapping.table == "kv_store":
+            clauses.append('("expires_at" IS NULL OR "expires_at" > ?)')
+            params.append(now)
+        sql = _select_sql(mapping)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += f" ORDER BY {self._id_expr(mapping)}, rowid"
+        push_limit = limit if not filter else None
+        if push_limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(push_limit))
         out: list[dict[str, Any]] = []
-        for doc in self._docs(collection):
-            if after_id is not None and doc["_id"] <= after_id:
-                continue
-            if _matches(doc, filter, now, include_expired=include_expired):
-                out.append(doc)
-                if limit is not None and len(out) >= limit:
-                    break
+        batches = (self._db.iter_query_rows(sql, tuple(params), chunk=1000)
+                   if hasattr(self._db, "iter_query_rows")
+                   else [self._db.query(sql, tuple(params))])
+        for batch in batches:
+            for row in batch:
+                doc = self._doc(mapping, row)
+                if _matches(doc, filter, now,
+                            include_expired=include_expired):
+                    out.append(doc)
+                    if limit is not None and len(out) >= limit:
+                        return out
         return out
 
     def count(self, collection: str, filter: Mapping[str, Any] | None = None, *,
               include_expired: bool = False) -> int:
-        return len(self.find(collection, filter, include_expired=include_expired))
+        mapping = self._by_collection[collection]
+        if not filter:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if not include_expired and mapping.table == "kv_store":
+                clauses.append('("expires_at" IS NULL OR "expires_at" > ?)')
+                params.append(time.time())
+            sql = f'SELECT COUNT(*) FROM "{mapping.table}"'
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            return int(self._db.scalar(sql, tuple(params), default=0) or 0)
+        # Filtered: stream and count matches without storing documents.
+        now = time.time()
+        total = 0
+        for row in _iter_rows(self._db, mapping, 1000):
+            if _matches(self._doc(mapping, row), filter, now,
+                        include_expired=include_expired):
+                total += 1
+        return total
 
 
 # ── the carry ────────────────────────────────────────────────────────────────
@@ -813,10 +885,16 @@ class CarryReport:
     mapping_version: str
     collections: list[CarryCollectionResult] = field(default_factory=list)
     excluded: list[dict[str, Any]] = field(default_factory=list)
+    #: Requested collection names that do not exist / are excluded —
+    #: named here and in ``collections`` (status unknown/excluded),
+    #: never silently ok.
+    unknown: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return all(c.status != "diverged" for c in self.collections)
+        return not self.unknown and all(
+            c.status in ("carried", "verified_skip", "dry_run")
+            for c in self.collections)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -825,6 +903,7 @@ class CarryReport:
             "ok": self.ok,
             "collections": [c.to_dict() for c in self.collections],
             "excluded": self.excluded,
+            "unknown": self.unknown,
         }
 
 
@@ -839,6 +918,7 @@ def carry(db: Any, target: Any, *, dry_run: bool = False,
           batch_size: int = 500,
           collections: list[str] | None = None,
           progress: Callable[[dict[str, Any]], None] | None = None,
+          reverify_skip: bool = True,
           ) -> CarryReport:
     """Carry every mapped table from ``db`` into ``target`` (a DocumentStore).
 
@@ -856,6 +936,18 @@ def carry(db: Any, target: Any, *, dry_run: bool = False,
                          excluded=excluded)
     view = RowDocumentView(db)
     wanted = set(collections) if collections else None
+    if wanted is not None:
+        mapped_names = {m.collection for m in inv if m.mapped}
+        excluded_names = {m.table for m in inv if not m.mapped}
+        for name in sorted(wanted - mapped_names):
+            status = "excluded" if name in excluded_names else "unknown"
+            report.unknown.append(name)
+            report.collections.append(CarryCollectionResult(
+                collection=name, status=status))
+            record_failure(
+                "storage.carry",
+                f"carry requested {status} collection {name!r}; "
+                "it was NOT carried")
     for mapping in inv:
         if not mapping.mapped:
             continue
@@ -863,13 +955,37 @@ def carry(db: Any, target: Any, *, dry_run: bool = False,
             continue
         report.collections.append(_carry_one(
             db, target, view, mapping, batch_size=batch_size,
-            dry_run=dry_run, progress=progress))
+            dry_run=dry_run, progress=progress,
+            reverify_skip=reverify_skip))
     return report
+
+
+def _skip_still_valid(target: Any, collection: str,
+                      state: Mapping[str, Any], source_count: int, *,
+                      reverify: bool) -> bool:
+    """Cheap re-verification before a verified_skip.
+
+    The recorded source checksum matching proves the SOURCE did not
+    change; it says nothing about the target still holding the data
+    (wiped/partially deleted target used to skip forever). Default:
+    re-check target existence + count (one count call). Callers may
+    opt out with ``reverify_skip=False`` for a pure state-trusting
+    resume.
+    """
+    if not reverify:
+        return True
+    if int(state.get("source_count") or -1) != source_count:
+        return False
+    try:
+        return int(target.count(collection, include_expired=True)) == source_count
+    except Exception:  # noqa: BLE001 - unverifiable target re-carries
+        return False
 
 
 def _carry_one(db: Any, target: Any, view: RowDocumentView,
                mapping: TableMapping, *, batch_size: int, dry_run: bool,
                progress: Callable[[dict[str, Any]], None] | None,
+               reverify_skip: bool = True,
                ) -> CarryCollectionResult:
     collection = mapping.collection
     source_count, source_checksum = collection_checksum(view, collection)
@@ -880,7 +996,9 @@ def _carry_one(db: Any, target: Any, view: RowDocumentView,
     state = None if dry_run else _state_doc(target, collection)
     if state and state.get("status") == "done" \
             and state.get("mapping_version") == MAPPING_VERSION \
-            and state.get("source_checksum") == source_checksum:
+            and state.get("source_checksum") == source_checksum \
+            and _skip_still_valid(target, collection, state,
+                                  source_count, reverify=reverify_skip):
         result.status = "verified_skip"
         result.target_checksum = str(state.get("target_checksum", ""))
         if progress:

@@ -196,8 +196,11 @@ class RegistryAuditChainTests(unittest.TestCase):
         self.db = _db()
         self.reg = ToolRegistry(SimpleNamespace(db=self.db), enforce=False)
 
+        # Registry contract (CR-7): empty capability is rejected; a
+        # genuinely public read-only tool declares capability="none".
         @self.reg.register("chain_echo", description="echo for chain test",
-                           capability="")
+                           capability="none",
+                           annotations={"read_only": True})
         def _echo(text: str = "") -> dict[str, str]:
             return {"echo": text}
 

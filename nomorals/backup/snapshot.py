@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..storage.db import connect_hardened
 from .errors import CorruptBackupError, DiskFullError
 from .plan import BackupPlan, build_plan
 
@@ -53,7 +54,7 @@ def _sha256_file(path: Path) -> str:
 
 def _describe_db(path: Path) -> dict[str, Any]:
     """integrity_check + table count + schema version for a DB file."""
-    conn = sqlite3.connect(str(path))
+    conn = connect_hardened(path, readonly=True, isolation_level=None)
     try:
         row = conn.execute("PRAGMA integrity_check").fetchone()
         integrity = row[0] if row else "no result"
@@ -128,9 +129,9 @@ def snapshot_sqlite_file(src: Path, dest: Path) -> SnapshotEntry:
     if tmp.exists():
         tmp.unlink()
     try:
-        source = sqlite3.connect(str(src))
+        source = connect_hardened(src, readonly=True, isolation_level=None)
         try:
-            destination = sqlite3.connect(str(tmp))
+            destination = connect_hardened(tmp, isolation_level=None)
             try:
                 source.backup(destination, pages=0)
             finally:

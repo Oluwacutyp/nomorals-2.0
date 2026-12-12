@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..storage.db import connect_hardened
 from .errors import ChecksumMismatchError
 from .manifest import load_manifest, resolve_blob_path, verify_manifest_files
 from .protect import decrypt_bytes, join_parts
@@ -79,7 +80,7 @@ class DrillReport:
 
 def verify_database_file(path: Path) -> dict[str, Any]:
     """Open a DB file: integrity_check + table count + schema version."""
-    conn = sqlite3.connect(str(path))
+    conn = connect_hardened(path, readonly=True, isolation_level=None)
     try:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         tables = conn.execute(

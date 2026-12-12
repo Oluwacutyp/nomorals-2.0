@@ -40,13 +40,27 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
     from ...agents.runtime import default_process_workers
 
     db = Database(settings.db_path)
-    summary = db.migrate()
+    # Doctor is READ-ONLY by default: it reports migration status and
+    # never silently migrates (a diagnostic that mutates the thing it
+    # diagnoses hid pending migrations and could break a boot).
+    # --migrate opts in explicitly and is labelled in the report.
+    _migrated: list = []
+    if getattr(args, "migrate", False):
+        _summary = db.migrate()
+        _migrated = list(getattr(_summary, "applied", []) or [])
+    from ...storage.health import _migration_status
+
+    _mig = _migration_status(db)
     health = {
         "version": __version__,
         "profile": settings.profile,
         "database": {
             "path": str(settings.db_path),
-            "schema_version": summary.version,
+            "schema_version": _mig["current_version"],
+            "latest_schema_version": _mig["latest_version"],
+            "pending_migrations": _mig["pending_count"],
+            "migration_problems": _mig["problems"],
+            "migrated_by_doctor": _migrated,
             "tables": len(db.tables()),
             "integrity": db.integrity_check(),
         },
@@ -168,7 +182,12 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
         return 1 if _hard_fail else 0
     print(f"NoMorals Core {__version__}  profile={settings.profile}")
     print(f"database: {health['database']['path']}")
-    print(f"  schema v{summary.version}, {health['database']['tables']} tables, "
+    print(f"  schema v{health['database']['schema_version']} "
+          f"(latest v{health['database']['latest_schema_version']}, "
+          f"{health['database']['pending_migrations']} pending"
+          + (f", migrated by doctor: {_migrated}" if _migrated else
+             ", read-only — nm doctor --migrate applies")
+          + f"), {health['database']['tables']} tables, "
           f"integrity {health['database']['integrity']}")
     print(f"executor: {health['executor']['effective_processes']} process workers, "
           f"pools {'on' if health['executor']['use_processes'] else 'off'}"

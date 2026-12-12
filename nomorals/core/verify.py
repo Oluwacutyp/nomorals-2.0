@@ -455,8 +455,25 @@ class LiveVerifier:
             )
         else:
             try:
+                # Hardened read-only probe, inlined: core is the
+                # kernel layer and may not import storage (where the
+                # shared connect_hardened lives) — this mirrors its
+                # read-only semantics exactly: mode=ro via a quoted
+                # as_uri() (never creates/checkpoints the file),
+                # busy_timeout pragma, check_same_thread=False.
                 import sqlite3
-                conn = sqlite3.connect(str(db_path))
+
+                uri = db_path.absolute().as_uri() + "?mode=ro"
+                wal = Path(f"{db_path}-wal")
+                if (not Path(f"{db_path}-journal").exists()
+                        and (not wal.exists() or wal.stat().st_size == 0)):
+                    # No WAL content to read: immutable keeps the
+                    # probe from leaving -shm/-wal sidecars behind.
+                    uri += "&immutable=1"
+                conn = sqlite3.connect(
+                    uri, uri=True, timeout=30.0, isolation_level=None,
+                    check_same_thread=False)
+                conn.execute("PRAGMA busy_timeout=5000")
                 cursor = conn.cursor()
 
                 # Check integrity

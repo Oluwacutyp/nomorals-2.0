@@ -41,6 +41,7 @@ import os
 import random
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -68,7 +69,10 @@ def _observe_statement() -> None:
     with suppress(Exception):  # noqa: BLE001 - observation is best-effort
         _observe_progress_count("statements")
 
-__all__ = ["AsyncDatabase", "Database", "Row", "split_sql", "transaction", "open_database"]
+__all__ = [
+    "AsyncDatabase", "Database", "Row", "split_sql", "transaction",
+    "open_database", "connect_hardened", "fsync_dir", "atomic_write_bytes",
+]
 
 _log = get_logger(__name__)
 
@@ -186,6 +190,163 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {key: row[key] for key in row.keys()}
 
 
+#: Sentinel for connect_hardened's isolation_level: "sqlite3's own
+#: default" (implicit transactions), distinct from an explicit None
+#: (autocommit — the caller drives BEGIN/COMMIT itself).
+_ISOLATION_DEFAULT = object()
+
+
+def connect_hardened(
+    path: str | os.PathLike[str],
+    *,
+    readonly: bool = False,
+    timeout: float = 30.0,
+    busy_timeout_ms: int = 5000,
+    wal: bool = False,
+    foreign_keys: bool = True,
+    synchronous: str | None = None,
+    isolation_level: Any = _ISOLATION_DEFAULT,
+    row_factory: Any = None,
+    immutable: bool | None = None,
+) -> sqlite3.Connection:
+    """The one hardened way to open a raw SQLite connection (H-30).
+
+    Every bare ``sqlite3.connect`` outside :class:`Database` used to get
+    the 5s default busy timeout, no ``busy_timeout`` pragma, and
+    ``check_same_thread=True`` — so a probe or backup destination under
+    a busy writer failed with ``database is locked`` (or read torn
+    state) where the hardened :class:`Database` connections waited.
+    Route raw connections through here instead:
+
+    * ``busy_timeout`` pragma + connect ``timeout`` always set;
+    * ``check_same_thread=False`` (callers still own synchronization —
+      one connection, one logical user at a time);
+    * ``foreign_keys=ON`` on read-write connections (unless disabled);
+    * ``readonly=True`` opens ``mode=ro`` via a properly quoted
+      ``Path.as_uri()`` URI (spaces, ``?``, ``#`` in the path cannot
+      corrupt the query string): the file is never created, never
+      checkpointed, and a missing file raises instead of silently
+      becoming an empty database. When no WAL/journal content exists
+      to read, ``immutable=1`` is added so the probe does not even
+      leave ``-shm``/``-wal`` sidecars behind (a plain ``mode=ro``
+      open of a WAL database creates both, which read as a "dirty"
+      live system to snapshot/restore checks). ``immutable=False``
+      forces plain ``mode=ro`` for long-lived readers that must see
+      later WAL writes from another process; ``True`` forces
+      immutable. Use read-only for every probe/verify/read.
+    * ``wal=True`` (read-write only) requests WAL journal mode;
+      ``synchronous`` sets that pragma when given;
+    * ``isolation_level`` defaults to sqlite3's implicit-transaction
+      mode; pass ``None`` for autocommit when the caller drives
+      transactions (or only reads / receives a backup).
+
+    Read-write file paths get their parent directory created (fresh
+    backup destinations); read-only paths never create anything.
+    ``:memory:`` and ``file:...`` URIs pass through (``mode=ro`` is
+    appended for a read-only URI that does not already carry a mode).
+    """
+    text = str(path)
+    kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "check_same_thread": False,
+    }
+    if isolation_level is not _ISOLATION_DEFAULT:
+        kwargs["isolation_level"] = isolation_level
+    if text == ":memory:":
+        conn = sqlite3.connect(":memory:", **kwargs)
+    elif text.startswith("file:"):
+        uri = text
+        if readonly and "mode=" not in uri:
+            uri += ("&" if "?" in uri else "?") + "mode=ro"
+        conn = sqlite3.connect(uri, uri=True, **kwargs)
+    elif readonly:
+        target = Path(path).expanduser()
+        if not target.is_file():
+            # sqlite3 connects lazily and PRAGMA busy_timeout does not
+            # touch the file, so without this check a missing-file
+            # probe would "succeed" until its first real query.
+            raise sqlite3.OperationalError(
+                f"unable to open database file: {target} "
+                "(read-only probe of a missing file)")
+        uri = target.absolute().as_uri() + "?mode=ro"
+        wal_sidecar = Path(f"{target}-wal")
+        journal_sidecar = Path(f"{target}-journal")
+        try:
+            wal_bytes = wal_sidecar.stat().st_size
+        except OSError:
+            wal_bytes = 0
+        if immutable or (immutable is None and wal_bytes == 0
+                         and not journal_sidecar.exists()):
+            # Nothing outside the main file to read: immutable keeps
+            # the probe from creating -shm/-wal sidecars.
+            uri += "&immutable=1"
+        conn = sqlite3.connect(uri, uri=True, **kwargs)
+    else:
+        target = Path(path).expanduser()
+        if str(target.parent) not in ("", "."):
+            target.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(target), **kwargs)
+    if row_factory is not None:
+        conn.row_factory = row_factory
+    try:
+        conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+        if not readonly:
+            if foreign_keys:
+                conn.execute("PRAGMA foreign_keys=ON")
+            if wal:
+                conn.execute("PRAGMA journal_mode=WAL")
+            if synchronous:
+                conn.execute(f"PRAGMA synchronous={synchronous}")
+    except sqlite3.Error:
+        conn.close()
+        raise
+    return conn
+
+
+def fsync_dir(path: str | os.PathLike[str]) -> None:
+    """Fsync a directory so a rename inside it survives a crash.
+
+    Best-effort: platforms that cannot open/fsync a directory (Windows)
+    simply skip — the file fsync + atomic replace still apply there.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
+    """Write ``data`` to ``path`` atomically and durably.
+
+    Unique tmp in the target directory -> write -> fsync -> os.replace
+    -> directory fsync. A crash leaves either the old file or the new
+    one, never a torn half-write; concurrent writers never share a tmp
+    name. Raises on failure (a swallowed error would lie about
+    durability) and removes its tmp.
+    """
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".tmp-", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp)
+        raise
+    fsync_dir(target.parent)
+    return target
+
+
 class _WriteTimeoutState:
     """Per-sweep write-wait accounting for :meth:`Database.write_timeout`.
 
@@ -231,7 +392,25 @@ class Database:
         wal_autocheckpoint: int = 1000,
         slow_query_threshold_s: float | None = 5.0,
         journal_size_limit: int = 64 * 1024 * 1024,
+        write_lock_timeout_s: float = _WRITE_LOCK_TIMEOUT_S,
+        stmt_interrupt_s: float = _STALE_STMT_S,
+        stale_txn_reap_s: float = _STALE_TXN_REAP_S,
+        idle_txn_reap_s: float = _IDLE_TXN_REAP_S,
+        idle_txn_reap_waiting_s: float = _IDLE_TXN_REAP_WAITING_S,
+        lock_retry_attempts: int = _LOCK_RETRY_ATTEMPTS,
+        watchdog_poll_s: float = _WATCHDOG_POLL_S,
     ) -> None:
+        # Configurable bounds (defaults = historical constants, so
+        # default behaviour is unchanged). 0 means unlimited/disabled
+        # for each: no write-wait bound, no statement interrupt, no
+        # idle/stale reap, unbounded lock retries.
+        self.write_lock_timeout_s = float(write_lock_timeout_s)
+        self.stmt_interrupt_s = float(stmt_interrupt_s)
+        self.stale_txn_reap_s = float(stale_txn_reap_s)
+        self.idle_txn_reap_s = float(idle_txn_reap_s)
+        self.idle_txn_reap_waiting_s = float(idle_txn_reap_waiting_s)
+        self.lock_retry_attempts = int(lock_retry_attempts)
+        self.watchdog_poll_s = float(watchdog_poll_s)
         # NB: compare via str() — a caller may pass Path(":memory:") (e.g.
         # open_database() wraps its argument in Path first), and
         # Path(":memory:") == ":memory:" is False (Path never equals str).
@@ -329,21 +508,23 @@ class Database:
         if conn is not None:
             return conn
         target = self._memory_uri if self.path is None else str(self.path)
-        if self.readonly and self.path is not None:
-            uri = f"file:{target}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=self._timeout)
-        else:
-            # Ensure the parent directory exists (fresh installs).
-            if self.path is not None:
-                Path(target).parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(
-                target,
-                uri=self.path is None,  # :memory: uses the shared-cache URI
-                timeout=self._timeout,
-                isolation_level=None,  # autocommit; we drive transactions ourselves
-                check_same_thread=False,
-            )
-        conn.row_factory = sqlite3.Row
+        # One hardened connect for every branch (H-30): the read-only
+        # branch used to skip check_same_thread=False and build its URI
+        # by string interpolation (a '?' or '#' in the path corrupted
+        # the mode=ro query). _configure below still applies the full
+        # pragma set (WAL, cache, mmap, ...).
+        conn = connect_hardened(
+            target,
+            readonly=self.readonly and self.path is not None,
+            timeout=self._timeout,
+            busy_timeout_ms=self.busy_timeout_ms,
+            foreign_keys=self.foreign_keys,
+            isolation_level=None,  # autocommit; we drive transactions ourselves
+            row_factory=sqlite3.Row,
+            # A read-only Database is a long-lived reader: plain
+            # mode=ro, so later WAL writes stay visible.
+            immutable=False,
+        )
         self._configure(conn)
         self._local.conn = conn
         with self._all_lock:
@@ -381,7 +562,12 @@ class Database:
                 actual = conn.execute("PRAGMA journal_mode").fetchone()[0]
             except sqlite3.Error:  # pragma: no cover - introspection only
                 actual = "unknown"
-            if str(actual).lower() != "wal":
+            if str(actual).lower() == "unknown":
+                # Introspection itself failed (usually a lock held by a
+                # concurrent migrator) — that is not evidence WAL failed;
+                # a lying warning here trains operators to ignore real ones.
+                _log.debug("could not read journal_mode (locked?)")
+            elif str(actual).lower() != "wal":
                 _log.warning(
                     "requested WAL journal mode but database is in %r mode; "
                     "concurrent readers will block writers",
@@ -714,7 +900,7 @@ class Database:
         fix did to this error (live 2026-12-03).
         """
         waited = (timeout if timeout is not None
-                  else _WRITE_LOCK_TIMEOUT_S)
+                  else self.write_lock_timeout_s or float("inf"))
         agents = self._write_agents
         work = agents.current_work() if agents is not None else None
         if work is not None:
@@ -749,7 +935,8 @@ class Database:
 
     def _enqueue_job(self, kind: str, sql: str, params: Any,
                      *, fire_and_forget: bool = False,
-                     chain_table: str | None = None) -> _WriteJob:
+                     chain_table: str | None = None,
+                     on_done: Any = None) -> _WriteJob:
         """Build + take a job for this thread into the live agents' space.
 
         One retry on the dead-agents race: the pool can die between
@@ -773,7 +960,8 @@ class Database:
         job = _WriteJob(kind, sql, params, threading.get_ident(),
                         threading.current_thread().name, agents.generation,
                         fire_and_forget=fire_and_forget,
-                        chain_table=chain_table, chain_seq=chain_seq)
+                        chain_table=chain_table, chain_seq=chain_seq,
+                        on_done=on_done)
         try:
             agents.enqueue(job)
         except StorageError as exc:
@@ -784,7 +972,8 @@ class Database:
                             threading.current_thread().name,
                             agents.generation,
                             fire_and_forget=fire_and_forget,
-                            chain_table=chain_table, chain_seq=chain_seq)
+                            chain_table=chain_table, chain_seq=chain_seq,
+                        on_done=on_done)
             agents.enqueue(job)
         return job
 
@@ -794,7 +983,7 @@ class Database:
         if timeout is None:
             timeout = getattr(self._local, "write_timeout_s", None)
         if timeout is None:
-            timeout = _WRITE_LOCK_TIMEOUT_S
+            timeout = self.write_lock_timeout_s or None
         state = getattr(self._local, "write_timeout_state", None)
         if state is not None and state.wedged:
             # Smart re-probe: if the write agents are STILL holding a transaction
@@ -918,15 +1107,15 @@ class Database:
             _log.warning("transaction %s not enqueued: %s", kind, exc)
             return
         for _ in range(3):
-            if job.event.wait(_WRITE_LOCK_TIMEOUT_S):
+            if job.event.wait(self.write_lock_timeout_s or None):
                 if job.error is not None:
                     _log.warning("transaction %s failed: %s", kind, job.error)
                 return
             _log.warning("transaction %s close wait exceeded %gs (writer busy?)",
-                         kind, _WRITE_LOCK_TIMEOUT_S)
+                         kind, self.write_lock_timeout_s)
         _log.warning(
             "transaction %s close abandoned after %gs; the write agents "
-            "still hold the transaction", kind, 3 * _WRITE_LOCK_TIMEOUT_S)
+            "still hold the transaction", kind, 3 * self.write_lock_timeout_s)
 
     def __enter__(self) -> Database:
         return self
@@ -961,11 +1150,11 @@ class Database:
             try:
                 return fn()
             except sqlite3.OperationalError as exc:
-                if not _is_retryable_sqlite(exc) or attempt + 1 >= _LOCK_RETRY_ATTEMPTS:
+                if not _is_retryable_sqlite(exc) or (self.lock_retry_attempts and attempt + 1 >= self.lock_retry_attempts):
                     raise
                 attempt += 1
                 self._bump_stat("retries")
-                _log.debug("database is locked, retry %d/%d", attempt, _LOCK_RETRY_ATTEMPTS - 1)
+                _log.debug("database is locked, retry %d/%d", attempt, self.lock_retry_attempts - 1)
                 time.sleep(_lock_retry_delay(attempt))
 
     def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Cursor | _RoutedCursor:
@@ -1007,7 +1196,8 @@ class Database:
 
     def submit(self, sql: str,
                params: Sequence[Any] | dict[str, Any] = (),
-               *, chain_table: str | None = None) -> None:
+               *, chain_table: str | None = None,
+               on_done: Any = None) -> None:
         """Hand a write to the DB agent and return immediately.
 
         The owner's design: a DB agent that every other agent writes
@@ -1045,7 +1235,7 @@ class Database:
                 "cannot submit transaction-control SQL fire-and-forget "
                 "— use transaction()")
         self._enqueue_job("stmt", sql, params, fire_and_forget=True,
-                          chain_table=chain_table)
+                          chain_table=chain_table, on_done=on_done)
 
     def drain(self, timeout: float = 5.0) -> bool:
         """Wait until every write submitted so far has been applied.
@@ -1318,7 +1508,7 @@ class Database:
         RLock serializes writers the old way; the bounded acquire and the
         holder naming are unchanged.
         """
-        if not self._write_lock.acquire(timeout=_WRITE_LOCK_TIMEOUT_S):
+        if not self._write_lock.acquire(timeout=self.write_lock_timeout_s):
             # Bounded, with the holder named: an abandoned worker
             # mid-transaction used to hold this lock forever and every
             # later transaction() in the process blocked forever with
@@ -1331,13 +1521,13 @@ class Database:
                 who = str(holder.get("name") or holder.get("ident") or "?")
                 raise StorageError(
                     f"database write lock held by thread {who} for "
-                    f"{held:.1f}s (>{_WRITE_LOCK_TIMEOUT_S:g}s wait) — "
+                    f"{held:.1f}s (>{self.write_lock_timeout_s:g}s wait) — "
                     "a previous job may have been abandoned "
                     "mid-transaction",
                     retryable=False)
             raise StorageError(
                 "database write lock not acquired in "
-                f"{_WRITE_LOCK_TIMEOUT_S:g}s",
+                f"{self.write_lock_timeout_s:g}s",
                 retryable=False)
         with self._all_lock:
             self._write_lock_holder = {
@@ -1397,9 +1587,9 @@ class Database:
                 except StorageError as exc:
                     _log.warning("%s not enqueued: %s", sql, exc)
                     return
-                if not job.event.wait(_WRITE_LOCK_TIMEOUT_S):
+                if not job.event.wait(self.write_lock_timeout_s or None):
                     _log.warning("%s close wait exceeded %gs", sql,
-                                 _WRITE_LOCK_TIMEOUT_S)
+                                 self.write_lock_timeout_s)
                 elif job.error is not None:
                     _log.warning("%s failed: %s", sql, job.error)
                 return
@@ -1497,7 +1687,7 @@ class Database:
         dest_path = Path(dest)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         source = self._connection()
-        target = sqlite3.connect(str(dest_path))
+        target = connect_hardened(dest_path, isolation_level=None)
         try:
             source.backup(target)
         finally:
@@ -2009,13 +2199,15 @@ class _WriteJob:
 
     __slots__ = ("kind", "sql", "params", "owner", "owner_name", "event",
                  "result", "error", "cancelled", "enqueued_at", "generation",
-                 "fire_and_forget", "chain_table", "chain_seq")
+                 "fire_and_forget", "chain_table", "chain_seq",
+                 "on_done", "_done_notified")
 
     def __init__(self, kind: str, sql: str, params: Any, owner: int,
                  owner_name: str, generation: int,
                  fire_and_forget: bool = False,
                  chain_table: str | None = None,
-                 chain_seq: int = 0) -> None:
+                 chain_seq: int = 0,
+                 on_done: Any = None) -> None:
         self.kind = kind
         self.sql = sql
         self.params = params
@@ -2037,6 +2229,26 @@ class _WriteJob:
         # order without the caller waiting for the apply.
         self.chain_table = chain_table
         self.chain_seq = chain_seq
+        # Ack callback for fire-and-forget writes: called exactly once
+        # with (rowcount, error) when the write lands, fails, or is
+        # dropped — the hash chain confirms/rolls back its provisional
+        # head here instead of advancing on submit.
+        self.on_done = on_done
+        self._done_notified = False
+
+    def finish(self) -> None:
+        """Deliver the outcome: ack callback once, then wake waiters."""
+        if self.on_done is not None and not self._done_notified:
+            self._done_notified = True
+            rowcount = getattr(self.result, "rowcount", None)
+            error = self.error
+            if error is None and self.cancelled:
+                error = sqlite3.OperationalError("interrupted")
+            try:
+                self.on_done(rowcount, error)
+            except Exception:  # noqa: BLE001 - ack never breaks agents
+                _log.debug("write on_done callback failed", exc_info=True)
+        self.event.set()
 
 
 #: How many arranging sub-agent threads the Database runs (the agent
@@ -2188,6 +2400,7 @@ class _WriteSpace:
             removed = self._pending.pop(id(job), None)
             self._cond.notify_all()
         if removed is not None:
+            removed.finish()
             # A discarded chained link must not wedge the table: the
             # next link jumps over the gap (see note_chain_done).
             self.note_chain_done(removed)
@@ -2242,7 +2455,7 @@ class _WriteSpace:
                     continue
                 del self._pending[key]
                 job.error = sqlite3.OperationalError("interrupted")
-                job.event.set()
+                job.finish()
                 dropped += 1
                 if job.chain_table is not None:
                     removed_chained.append(job)
@@ -2260,7 +2473,7 @@ class _WriteSpace:
             for key, job in list(self._pending.items()):
                 del self._pending[key]
                 job.error = error
-                job.event.set()
+                job.finish()
 
     def mark_dead(self, error: str) -> None:
         with self._cond:
@@ -2532,7 +2745,7 @@ class _WriteAgents:
                     continue
                 job.cancelled = True
                 job.error = sqlite3.OperationalError("interrupted")
-                job.event.set()
+                job.finish()
                 dropped += 1
                 if job.fire_and_forget:
                     _log.warning(
@@ -2568,7 +2781,7 @@ class _WriteAgents:
                     # idle holder.
                     if not self._space.is_empty():
                         self._maybe_reap_stale_txn(waiter_waiting=True)
-                    self._space.wait(_WATCHDOG_POLL_S)
+                    self._space.wait(self._db.watchdog_poll_s or None)
                     continue
                 if job.kind == "shutdown":
                     break
@@ -2576,7 +2789,7 @@ class _WriteAgents:
                     self._in_flight[ident] = (job, time.monotonic())
                 try:
                     if job.cancelled:
-                        job.event.set()
+                        job.finish()
                         continue
                     # The bounded _write_lock is the single serializer:
                     # every sub-agent writes directly, under the Nov 12
@@ -2584,10 +2797,10 @@ class _WriteAgents:
                     # cannot get the lock in 30s fails its job loudly
                     # instead of queueing behind the holder forever.
                     if not self._db._write_lock.acquire(
-                            timeout=_WRITE_LOCK_TIMEOUT_S):
+                            timeout=self._db.write_lock_timeout_s or -1):
                         job.error = self._db._holder_timeout_error(
                             f"statement {job.sql[:60]!r}")
-                        job.event.set()
+                        job.finish()
                         continue
                     try:
                         # A job for another owner must not apply while a
@@ -2638,7 +2851,7 @@ class _WriteAgents:
                                 job, time.monotonic())
                         try:
                             if job.cancelled:
-                                job.event.set()
+                                job.finish()
                                 continue
                             self._apply(job, conn)
                         finally:
@@ -2733,7 +2946,7 @@ class _WriteAgents:
         if owner is None:
             return False
         dead = not any(t.ident == owner for t in threading.enumerate())
-        stale = held_s > _STALE_TXN_REAP_S
+        stale = bool(self._db.stale_txn_reap_s) and held_s > self._db.stale_txn_reap_s
         # A queued statement FROM the owner is work, not idleness:
         # on a loaded box the agents can be seconds behind claiming
         # it, and reaping then rolls back a live transaction whose
@@ -2745,9 +2958,10 @@ class _WriteAgents:
             owner=owner)
         waiter_waiting = waiter_waiting and self._space.has_pending(
             exclude_owner=owner)
-        idle_bound = (_IDLE_TXN_REAP_WAITING_S if waiter_waiting
-                      else _IDLE_TXN_REAP_S)
+        idle_bound = (self._db.idle_txn_reap_waiting_s if waiter_waiting
+                      else self._db.idle_txn_reap_s)
         idle = (not in_flight and not owner_queued
+                and bool(idle_bound)
                 and idle_s > idle_bound)
         if not dead and not stale and not idle:
             return False
@@ -2827,7 +3041,7 @@ class _WriteAgents:
 
         watched: _WriteJob | None = None
         last_log = 0.0
-        while not self._watchdog_stop.wait(_WATCHDOG_POLL_S):
+        while not self._watchdog_stop.wait(self._db.watchdog_poll_s or 5.0):
             with self._state_lock:
                 applying = self._applying_agent
                 held = self._in_flight.get(applying) \
@@ -2842,7 +3056,7 @@ class _WriteAgents:
                 watched = job
                 last_log = 0.0
             held_s = time.monotonic() - started
-            if held_s <= _STALE_STMT_S:
+            if not self._db.stmt_interrupt_s or held_s <= self._db.stmt_interrupt_s:
                 continue
             now = time.monotonic()
             if now - last_log < 60.0:
@@ -2857,7 +3071,7 @@ class _WriteAgents:
             _log.warning(
                 "write agents: interrupting %s job held by thread %s "
                 "for %.1fs (past the %.0fs statement bound): %s",
-                job.kind, job.owner_name or "?", held_s, _STALE_STMT_S,
+                job.kind, job.owner_name or "?", held_s, self._db.stmt_interrupt_s,
                 job.sql[:120])
             try:
                 conn.interrupt()
@@ -2872,7 +3086,7 @@ class _WriteAgents:
             for _agent_ident, (job, _started) in list(
                     self._in_flight.items()):
                 job.error = error
-                job.event.set()
+                job.finish()
 
     def _apply(self, job: _WriteJob, conn: sqlite3.Connection) -> None:
         """Apply one job on the claiming agent's own connection.
@@ -2962,7 +3176,7 @@ class _WriteAgents:
                 db._bump_stat("submit_errors")
         finally:
             self._sync_txn_state(job, conn, threading.get_ident())
-            job.event.set()
+            job.finish()
 
     def _sync_txn_state(self, job: _WriteJob,
                         conn: sqlite3.Connection,
@@ -3177,27 +3391,43 @@ def open_database(path: str | os.PathLike[str], **kwargs: Any) -> tuple[Database
             raise
         corrupt_error = exc  # the except-block name is deleted after the block
     # Corrupt: quarantine the file and its sidecars, then start fresh.
-    # NOTE: the quarantine runs BEFORE database.close() — closing the last
-    # connection to a WAL database makes SQLite delete the -wal/-shm
-    # sidecars, which would destroy the very files we're preserving.
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    # Close connections BEFORE the move (Windows cannot rename a file
+    # with open handles — the old order failed there exactly when it
+    # mattered). Best-effort WAL checkpoint first so sidecar content
+    # folds into the main file before close removes -wal/-shm; any
+    # sidecars that remain are quarantined too.
+    if database is not None:
+        try:
+            database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:  # noqa: BLE001 - corrupt db may refuse
+            pass
+        try:
+            database.close()
+        except Exception as e:  # best-effort
+            record_failure('db.open_database', e)
+    import uuid as _uuid
+    stamp = (time.strftime("%Y%m%d-%H%M%S")
+             + f"-{os.getpid()}-{_uuid.uuid4().hex[:8]}")
     backup = target.with_name(f"{target.name}.corrupt-{stamp}")
     moved: list[str] = []
     for candidate in (target, target.with_name(target.name + "-wal"),
                       target.with_name(target.name + "-shm"),
                       target.with_name(target.name + "-journal")):
-        if candidate.exists():
+        if not candidate.exists():
+            continue
+        dest = backup.parent / (candidate.name + ".corrupt-" + stamp)
+        last_exc: OSError | None = None
+        for attempt in range(6):  # held-handle retry (Windows)
             try:
-                dest = backup.parent / (candidate.name + ".corrupt-" + stamp)
-                candidate.replace(dest)
+                os.replace(candidate, dest)
                 moved.append(str(dest))
+                last_exc = None
+                break
             except OSError as move_exc:
-                _log.warning("could not quarantine %s: %s", candidate, move_exc)
-    if database is not None:
-        try:
-            database.close()
-        except Exception as e:  # best-effort
-            record_failure('db.open_database', e)
+                last_exc = move_exc
+                time.sleep(0.1 * (attempt + 1))
+        if last_exc is not None:
+            _log.warning("could not quarantine %s: %s", candidate, last_exc)
     _log.error(
         "database file %s is corrupt (%s); quarantined %d file(s), starting "
         "fresh. The quarantined copy keeps the old data for forensics.",

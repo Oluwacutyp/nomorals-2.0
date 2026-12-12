@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..storage.db import connect_hardened
 
 _log = get_logger(__name__)
 
@@ -279,7 +280,7 @@ def db_status(home: Any = None) -> dict[str, Any]:
     rows = None
     dataset = DATASET
     try:
-        con = sqlite3.connect(path)
+        con = connect_hardened(path, readonly=True, isolation_level=None)
         try:
             got = con.execute(
                 "SELECT value FROM meta WHERE key = 'rows'"
@@ -313,7 +314,7 @@ def lookup_telegramdb(account_id: Any = None, username: Any = None,
     if not path.is_file():
         return None
     try:
-        con = sqlite3.connect(path)
+        con = connect_hardened(path, readonly=True, isolation_level=None)
     except sqlite3.Error:
         return None
     try:
@@ -362,7 +363,7 @@ def lookup_telegramdb_by_phone(phone: Any, *, home: Any = None,
     if not digits:
         return None
     try:
-        con = sqlite3.connect(path)
+        con = connect_hardened(path, readonly=True, isolation_level=None)
     except sqlite3.Error:
         return None
     try:
@@ -401,7 +402,7 @@ def coverage(home: Any = None, *,
     if not path.is_file():
         return base
     try:
-        con = sqlite3.connect(path)
+        con = connect_hardened(path, readonly=True, isolation_level=None)
         try:
             got = con.execute(
                 "SELECT value FROM meta WHERE key = 'rows'"
@@ -474,7 +475,9 @@ def _write_sqlite(rows: Any, path: Any, *,
     if tmp.exists():
         tmp.unlink()
     count = 0
-    con = sqlite3.connect(tmp)
+    # Hardened RW; default isolation keeps the bulk insert in one
+    # implicit transaction until commit() below.
+    con = connect_hardened(tmp)
     try:
         con.execute(
             f"CREATE TABLE {TABLE} (account_id TEXT NOT NULL, "
@@ -525,7 +528,7 @@ def verify_db(path: Any) -> dict[str, Any]:
     if not path.is_file():
         return {"ok": False, "rows": 0, "detail": "no such file"}
     try:
-        con = sqlite3.connect(path)
+        con = connect_hardened(path, readonly=True, isolation_level=None)
         try:
             tables = {r[0] for r in con.execute(
                 "SELECT name FROM sqlite_master "

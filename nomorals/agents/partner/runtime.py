@@ -37,6 +37,7 @@ from .runtime_meta import RuntimeMetaMixin
 from .runtime_mission import RuntimeMissionMixin
 from .runtime_build import RuntimeBuildMixin
 from .runtime_schedule import RuntimeScheduleMixin
+from .runtime_storage import RuntimeStorageMixin
 from .runtime_voice import RuntimeVoiceMixin
 from .runtime_mocap import RuntimeMocapMixin
 from .runtime_smarthome import RuntimeSmarthomeMixin
@@ -461,6 +462,7 @@ class PartnerRuntime(
     RuntimeMissionMixin,
     RuntimeBuildMixin,
     RuntimeScheduleMixin,
+    RuntimeStorageMixin,
     RuntimeVoiceMixin,
     RuntimeMocapMixin,
     RuntimeSmarthomeMixin,
@@ -4384,7 +4386,7 @@ class PartnerRuntime(
                 # unified-scheduler store has no firing driver).
                 try:
                     from ...backup.jobs import ensure_backup_jobs
-                    ensure_backup_jobs(self._scheduler)
+                    ensure_backup_jobs(self._scheduler, self.settings)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("backup jobs not registered: %s", exc)
                 # Social: the weekly content pipeline (Mondays 08:00 —
@@ -4964,6 +4966,17 @@ class PartnerRuntime(
                         self.context, scheduler_factory=Scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("shadow parity job not registered: %s", exc)
+                # Retention housekeeping (storage round B): one durable
+                # "storage-housekeeping" beat running the sweep legs +
+                # local backup-if-due. Idempotent; interval 0 removes it.
+                try:
+                    from ...storage.health import ensure_housekeeping_job
+
+                    ensure_housekeeping_job(
+                        self.context, scheduler=self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "housekeeping job not registered: %s", exc)
                 # The cognitive loop (wave 51): one heartbeat that ticks
                 # goals (driving linked projects), improvement, and the
                 # personal-model fine-tune. On when the autonomy dial is on
@@ -15735,6 +15748,8 @@ class PartnerRuntime(
             return self._control_motivation(command.tail or arg)
         if kind == "db":
             return self._control_db(command.tail or arg)
+        if kind == "storage":
+            return self._control_storage(command.tail or arg)
         if kind == "artifact":
             return self._control_artifact(command.tail or arg,
                                           chat_key=chat_key)

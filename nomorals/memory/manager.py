@@ -398,7 +398,13 @@ class MemoryManager:
 
         self.repo = Repository(self.db, "memories", json_columns=("metadata",))
         self.vectors = VectorStore(self.db)
-        self.fts = FTSIndex(self.db, "memories_fts", columns=["content"])
+        # storage.fts is the install-wide FTS switch: off = the index
+        # is never written or searched (FTSIndex.available=False is
+        # its designed disabled state), recall falls to other lanes.
+        _fts_on = bool(getattr(getattr(settings, "storage", None),
+                               "fts", True))
+        self.fts = FTSIndex(self.db, "memories_fts", columns=["content"],
+                            available=_fts_on and None)
         # Semantic-recall substrate. The legacy store instance is shared with
         # the backend when "legacy" is selected, so introspection stays coherent.
         self.semantic: VectorBackend = select_vector_backend(

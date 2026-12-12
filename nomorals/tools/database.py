@@ -138,7 +138,7 @@ def register(registry: Any) -> None:
         capability=Capability.DB_READ,
         parameters={
             "sql": "str — a single SELECT statement",
-            "limit": "int (optional, default 25, max 200)",
+            "limit": "int (optional, default 25, max 5000)",
         },
     )
     def db_query(sql: str, *, limit: int = _ROW_LIMIT_DEFAULT) -> dict[str, Any]:

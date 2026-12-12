@@ -26,8 +26,11 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import secrets
 import shutil
 import sqlite3
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -37,7 +40,7 @@ from typing import Any
 from ..core.errors import StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines
-from .db import Database
+from .db import Database, atomic_write_bytes, connect_hardened, fsync_dir
 
 __all__ = ["SnapshotInfo", "SqliteReplicator"]
 
@@ -45,6 +48,22 @@ _log = get_logger(__name__)
 
 CHUNK = 1024 * 1024
 SIDECAR_SUFFIX = ".replica.json"
+
+
+def _sanitize_name(name: str) -> str:
+    """A replica name safe to use as a filename prefix inside
+    replica_dir: no separators, no leading dots, never empty."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", str(name or "")).strip(".-_")
+    cleaned = cleaned.replace("..", "-")
+    return cleaned or "replica"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @dataclass
@@ -57,6 +76,10 @@ class SnapshotInfo:
     created_at: float
     source_path: str = ""
     schema_version: int = 0
+    #: True when synthesized from an on-disk snapshot whose sidecar is
+    #: missing/unreadable (see list_snapshots(include_orphans=True)) —
+    #: metadata is recomputed from the file, not recorded at creation.
+    orphan: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,6 +91,7 @@ class SnapshotInfo:
             "created_at": self.created_at,
             "source_path": self.source_path,
             "schema_version": self.schema_version,
+            "orphan": self.orphan,
         }
 
     @classmethod
@@ -81,6 +105,7 @@ class SnapshotInfo:
             created_at=float(data.get("created_at", 0.0)),
             source_path=data.get("source_path", ""),
             schema_version=int(data.get("schema_version", 0)),
+            orphan=bool(data.get("orphan", False)),
         )
 
 
@@ -107,8 +132,12 @@ class SqliteReplicator:
         self.db = db
         self.replica_dir = Path(replica_dir).expanduser()
         self.replica_dir.mkdir(parents=True, exist_ok=True)
-        self.name = name
-        self.keep = max(1, int(keep))
+        # The name becomes a filename prefix: sanitize it so a name
+        # like "../../etc/x" or "a/b" can never escape replica_dir.
+        self.name = _sanitize_name(name)
+        #: Generations to keep; <= 0 means keep everything (unlimited),
+        #: never delete-all.
+        self.keep = int(keep)
         self.ship = ship
         #: Gzip snapshots (bandwidth is the phone's scarcest resource; the
         #: snapshot stays a plain .db when False).
@@ -126,32 +155,72 @@ class SqliteReplicator:
         interval.
         """
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-        target = self.replica_dir / f"{self.name}-{stamp}.db"
-        if target.exists():  # two snapshots inside the same second
-            target = self.replica_dir / f"{self.name}-{stamp}-{os.getpid()}.db"
-
-        with contextlib.suppress(StorageError):  # not in WAL mode; nothing to do
-            self.db.checkpoint("TRUNCATE")
-        source = self.db._connection()  # noqa: SLF001 - intentional: same-process snapshot
-        destination = sqlite3.connect(str(target))
+        # Reserve a unique identity with O_EXCL before writing any
+        # bytes: two snapshots in the same second (or two processes)
+        # can never alias one path while both sidecars claim it.
+        target: Path | None = None
+        for _ in range(100):
+            candidate = self.replica_dir / (
+                f"{self.name}-{stamp}-{secrets.token_hex(3)}.db")
+            try:
+                fd = os.open(candidate,
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            target = candidate
+            break
+        if target is None:
+            raise StorageError(
+                f"cannot reserve a unique replica snapshot name for "
+                f"{self.name!r}")
         try:
-            source.backup(destination, pages=0)
-        finally:
-            destination.close()
+            with contextlib.suppress(StorageError):  # not WAL; nothing to do
+                self.db.checkpoint("TRUNCATE")
+            source = self.db._connection()  # noqa: SLF001 - same-process snapshot
+            destination = connect_hardened(target, isolation_level=None)
+            try:
+                source.backup(destination, pages=0)
+            finally:
+                destination.close()
 
-        if self.compress:
-            import gzip
+            if self.compress:
+                import gzip
 
-            gz_target = target.with_suffix(target.suffix + ".gz")
-            with target.open("rb") as src, gzip.open(gz_target, "wb",
-                                                     compresslevel=6) as dst:
-                shutil.copyfileobj(src, dst, CHUNK)
-            target.unlink()
-            target = gz_target
+                gz_target = target.with_suffix(target.suffix + ".gz")
+                # Compress to a unique tmp, fsync, atomic-replace onto
+                # the reserved identity's .gz name.
+                fd, tmp = tempfile.mkstemp(
+                    prefix=gz_target.name + ".tmp-",
+                    dir=str(self.replica_dir))
+                try:
+                    with os.fdopen(fd, "wb") as raw, gzip.GzipFile(
+                            filename="", mode="wb", fileobj=raw,
+                            compresslevel=6) as dst, \
+                            target.open("rb") as src:
+                        shutil.copyfileobj(src, dst, CHUNK)
+                        dst.flush()
+                        raw.flush()
+                        os.fsync(raw.fileno())
+                    os.replace(tmp, gz_target)
+                    fsync_dir(self.replica_dir)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+                    raise
+                target.unlink()
+                target = gz_target
 
-        info = self._describe(target)
-        sidecar = target.with_suffix(target.suffix + SIDECAR_SUFFIX)
-        sidecar.write_text(json.dumps(info.to_dict(), indent=2), encoding="utf-8")
+            info = self._describe(target)
+            sidecar = target.with_suffix(target.suffix + SIDECAR_SUFFIX)
+            atomic_write_bytes(
+                sidecar,
+                json.dumps(info.to_dict(), indent=2).encode("utf-8"))
+        except BaseException:
+            # A failed snapshot leaves no phantom generation behind.
+            target.unlink(missing_ok=True)
+            Path(str(target) + SIDECAR_SUFFIX).unlink(missing_ok=True)
+            raise
         self.stats["snapshots"] += 1
         _log.info("replica snapshot: %s (%d bytes, %d pages)", info.name, info.size, info.pages)
         return info
@@ -170,11 +239,11 @@ class SqliteReplicator:
         try:
             pages = 0
             schema_version = 0
-            conn = sqlite3.connect(str(check_path))
+            conn = connect_hardened(
+                check_path, readonly=True, isolation_level=None)
             try:
                 result = conn.execute("PRAGMA integrity_check").fetchone()
                 if result is None or result[0] != "ok":
-                    target.unlink(missing_ok=True)
                     raise StorageError(f"replica snapshot failed integrity_check: {result}")
                 pages = int(conn.execute("PRAGMA page_count").fetchone()[0])
                 try:
@@ -203,9 +272,20 @@ class SqliteReplicator:
         )
 
     # ── listing / rotation ─────────────────────────────────────────────────
-    def list_snapshots(self) -> list[SnapshotInfo]:
-        """Snapshots on disk that still have a valid sidecar, oldest first."""
+    def list_snapshots(
+        self, *, include_orphans: bool = False,
+    ) -> list[SnapshotInfo]:
+        """Snapshots on disk that still have a valid sidecar, oldest first.
+
+        With ``include_orphans=True``, snapshot files whose sidecar is
+        missing or unreadable are included too, synthesized from the
+        file itself and flagged ``orphan=True`` — an orphaned snapshot
+        is still a recovery point and must be visible, not silently
+        skipped. (Default off: a snapshot being written right now has
+        no sidecar yet and is not yet a generation.)
+        """
         out: list[SnapshotInfo] = []
+        seen: set[str] = set()
         for sidecar in sorted(self.replica_dir.glob(f"{self.name}-*{SIDECAR_SUFFIX}")):
             target = Path(str(sidecar)[: -len(SIDECAR_SUFFIX)])
             if not target.is_file():
@@ -218,15 +298,83 @@ class SqliteReplicator:
                 _log.warning("unreadable replica sidecar: %s", sidecar.name)
                 continue
             info.path = str(target)
+            seen.add(target.name)
             out.append(info)
+        if include_orphans:
+            for target in sorted(self.replica_dir.glob(f"{self.name}-*.db*")):
+                if target.name.endswith(SIDECAR_SUFFIX):
+                    continue
+                if target.name in seen or not target.is_file():
+                    continue
+                if not (target.name.endswith(".db")
+                        or target.name.endswith(".db.gz")):
+                    continue
+                try:
+                    stat = target.stat()
+                    if stat.st_size == 0:
+                        continue  # in-progress reservation
+                    out.append(SnapshotInfo(
+                        name=target.name,
+                        path=str(target),
+                        size=stat.st_size,
+                        sha256=_sha256_file(target),
+                        pages=0,
+                        created_at=stat.st_mtime,
+                        orphan=True,
+                    ))
+                except OSError:
+                    continue
         return sorted(out, key=lambda s: s.created_at)
+
+    def list_orphans(self) -> list[dict[str, Any]]:
+        """Orphaned replica artifacts, for status/operator visibility.
+
+        ``{"kind": "snapshot", ...}`` = snapshot file with a missing
+        or unreadable sidecar; ``{"kind": "sidecar", ...}`` = sidecar
+        whose snapshot file is gone. Neither is deleted implicitly —
+        visibility first, the operator (or rotation) decides.
+        """
+        orphans: list[dict[str, Any]] = []
+        valid = {s.name for s in self.list_snapshots()}
+        for target in sorted(self.replica_dir.glob(f"{self.name}-*.db*")):
+            if target.name.endswith(SIDECAR_SUFFIX):
+                snapshot = Path(str(target)[: -len(SIDECAR_SUFFIX)])
+                if not snapshot.is_file():
+                    orphans.append({
+                        "kind": "sidecar", "name": target.name,
+                        "path": str(target),
+                        "reason": "snapshot file missing",
+                    })
+                continue
+            if not (target.name.endswith(".db")
+                    or target.name.endswith(".db.gz")):
+                continue
+            if target.is_file() and target.name not in valid:
+                try:
+                    if target.stat().st_size == 0:
+                        continue
+                except OSError:
+                    continue
+                sidecar = Path(str(target) + SIDECAR_SUFFIX)
+                orphans.append({
+                    "kind": "snapshot", "name": target.name,
+                    "path": str(target),
+                    "reason": ("sidecar unreadable" if sidecar.is_file()
+                               else "sidecar missing"),
+                })
+        return orphans
 
     def latest(self) -> SnapshotInfo | None:
         snapshots = self.list_snapshots()
         return snapshots[-1] if snapshots else None
 
     def rotate(self) -> list[str]:
-        """Delete the oldest snapshots beyond ``keep``. Returns removed names."""
+        """Delete the oldest snapshots beyond ``keep``. Returns removed names.
+
+        ``keep <= 0`` keeps everything (unlimited), never delete-all.
+        """
+        if self.keep <= 0:
+            return []
         snapshots = self.list_snapshots()
         if len(snapshots) <= self.keep:
             return []
@@ -248,12 +396,23 @@ class SqliteReplicator:
         target: str | os.PathLike[str] | None = None,
         safety_copy: bool = True,
     ) -> Path:
-        """Copy a snapshot to ``target`` (default: ``<name>.restored.db``).
+        """Restore a snapshot to ``target`` (default: ``<name>.restored.db``).
 
-        Decompresses gzipped snapshots transparently. With
-        ``safety_copy=True`` (default) an existing target is first copied
-        aside as ``<target>.pre-restore-<stamp>`` — a bad restore must never
-        destroy the database it was meant to rescue.
+        Verify-before-publish: the snapshot's SHA-256 must match its
+        sidecar (when recorded), the payload is staged beside the
+        destination and must pass ``PRAGMA integrity_check`` there,
+        and only then is it atomically ``os.replace``d into place.
+        Any failure leaves the previous target untouched and raises —
+        a corrupt snapshot is never published over a live database.
+        Stale ``-wal``/``-shm``/``-journal`` sidecars of the previous
+        file generation are removed at publication so they can never
+        replay into the restored database. Decompresses gzipped
+        snapshots transparently. With ``safety_copy=True`` (default)
+        an existing target is first preserved as
+        ``<target>.pre-restore-<stamp>-<rand>`` through the SQLite
+        backup API (capturing committed WAL content a plain copy
+        would lose; a non-database target is copied byte-for-byte,
+        sidecars included).
         """
         if snapshot is None:
             snapshot = self.latest()
@@ -261,7 +420,8 @@ class SqliteReplicator:
                 raise StorageError("no replica snapshots available")
         if isinstance(snapshot, (str, os.PathLike)):
             wanted = Path(str(snapshot)).name
-            matches = [s for s in self.list_snapshots() if s.name == wanted]
+            matches = [s for s in self.list_snapshots(include_orphans=True)
+                       if s.name == wanted]
             if not matches:
                 raise StorageError(f"replica snapshot not found: {snapshot}")
             snapshot = matches[-1]
@@ -270,20 +430,82 @@ class SqliteReplicator:
             raise StorageError(f"replica snapshot missing on disk: {source}")
         destination = Path(target) if target else self.replica_dir / f"{self.name}.restored.db"
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists() and safety_copy:
-            stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-            spare = destination.with_name(f"{destination.name}.pre-restore-{stamp}")
-            shutil.copy2(destination, spare)
-            _log.info("pre-restore safety copy: %s", spare)
-        if source.suffix == ".gz":
-            import gzip
+        if destination.resolve() == source.resolve():
+            raise StorageError(
+                "restore target is the snapshot itself; refusing to "
+                "overwrite the recovery point")
+        if snapshot.sha256 and not snapshot.orphan:
+            actual = _sha256_file(source)
+            if actual != snapshot.sha256:
+                raise StorageError(
+                    f"restore refused: replica snapshot {snapshot.name} "
+                    f"checksum mismatch (sidecar {snapshot.sha256[:12]}…, "
+                    f"disk {actual[:12]}…)")
+        fd, tmp = tempfile.mkstemp(
+            prefix=f".restore-{destination.name}-",
+            dir=str(destination.parent))
+        staged = Path(tmp)
+        try:
+            with os.fdopen(fd, "wb") as dst:
+                if source.suffix == ".gz":
+                    import gzip
 
-            with gzip.open(source, "rb") as src, destination.open("wb") as dst:
-                shutil.copyfileobj(src, dst, CHUNK)
-        else:
-            shutil.copy2(source, destination)
+                    with gzip.open(source, "rb") as src:
+                        shutil.copyfileobj(src, dst, CHUNK)
+                else:
+                    with source.open("rb") as src:
+                        shutil.copyfileobj(src, dst, CHUNK)
+                dst.flush()
+                os.fsync(dst.fileno())
+            conn = connect_hardened(
+                staged, readonly=True, isolation_level=None)
+            try:
+                result = conn.execute("PRAGMA integrity_check").fetchone()
+            finally:
+                conn.close()
+            if result is None or result[0] != "ok":
+                raise StorageError(
+                    f"restore refused: staged replica {snapshot.name} "
+                    f"failed integrity_check: {result}")
+            if destination.exists() and safety_copy:
+                spare = self._safety_copy(destination)
+                _log.info("pre-restore safety copy: %s", spare)
+            os.replace(staged, destination)
+            for suffix in ("-wal", "-shm", "-journal"):
+                Path(f"{destination}{suffix}").unlink(missing_ok=True)
+            fsync_dir(destination.parent)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
         _log.info("restored replica %s -> %s", snapshot.name, destination)
         return destination
+
+    def _safety_copy(self, destination: Path) -> Path:
+        """Preserve the pre-restore target beside it, via the backup
+        API when it opens as a database (WAL-committed rows included),
+        else byte-for-byte with its sidecars."""
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        spare = destination.with_name(
+            f"{destination.name}.pre-restore-{stamp}-{secrets.token_hex(3)}")
+        try:
+            source = connect_hardened(
+                destination, readonly=True, isolation_level=None)
+            try:
+                out = connect_hardened(spare, isolation_level=None)
+                try:
+                    source.backup(out)
+                finally:
+                    out.close()
+            finally:
+                source.close()
+        except sqlite3.Error:
+            spare.unlink(missing_ok=True)
+            shutil.copy2(destination, spare)
+            for suffix in ("-wal", "-shm", "-journal"):
+                sidecar = Path(f"{destination}{suffix}")
+                if sidecar.is_file():
+                    shutil.copy2(sidecar, Path(f"{spare}{suffix}"))
+        return spare
 
     def restore_at(
         self,
@@ -342,17 +564,20 @@ class SqliteReplicator:
             return problems
         tmpdir = Path(tempfile.mkdtemp(prefix="nm-replica-verify-"))
         try:
-            check_path = tmpdir / "check.db"
+            # Plain snapshots are probed in place, read-only (never
+            # created/checkpointed by the probe); gzipped ones are
+            # decompressed to a scratch file first.
+            check_path = source
             if source.suffix == ".gz":
+                check_path = tmpdir / "check.db"
                 try:
                     with gzip.open(source, "rb") as src, check_path.open("wb") as dst:
                         shutil.copyfileobj(src, dst, CHUNK)
                 except (gzip.BadGzipFile, EOFError, OSError) as exc:
                     return [f"cannot decompress snapshot: {exc}"]
-            else:
-                shutil.copy2(source, check_path)
             try:
-                conn = sqlite3.connect(str(check_path))
+                conn = connect_hardened(
+                    check_path, readonly=True, isolation_level=None)
                 try:
                     result = conn.execute("PRAGMA integrity_check").fetchone()
                     if result is None or result[0] != "ok":
@@ -381,7 +606,8 @@ class SqliteReplicator:
                     "bytes": sum(s.size for s in snapshots),
                     "latest": latest_name,
                     "lag (RPO)": lag_str,
-                    "keep": self.keep,
+                    "keep": self.keep if self.keep > 0 else "unlimited",
+                    "orphans": len(self.list_orphans()),
                     "compressed": self.compress,
                     "snapshots": self.stats["snapshots"],
                     "shipped": self.stats["shipped"],
@@ -441,4 +667,5 @@ class SqliteReplicator:
             "latest": snapshots[-1].to_dict() if snapshots else None,
             "replica_dir": str(self.replica_dir),
             "keep": self.keep,
+            "orphans": self.list_orphans(),
         }
