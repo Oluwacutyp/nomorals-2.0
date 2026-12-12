@@ -614,6 +614,19 @@ def persist_provider_override(db: Any, provider: str,
         kv.set(key, payload)
 
 
+def clear_provider_override(db: Any) -> bool:
+    """Remove the persisted provider switch (``nm models --clear-provider``).
+
+    Returns True when an override was actually present. After clearing,
+    ``_apply_provider_override`` is a no-op and .env defaults rule again.
+    """
+    kv = KVStore(db)
+    had = kv.get(PROVIDER_OVERRIDE_KEY) is not None
+    kv.delete(PROVIDER_OVERRIDE_KEY)
+    kv.delete(FALLBACK_CHAIN_KEY)
+    return had
+
+
 def _apply_provider_override(db: Any, settings: Settings) -> None:
     """kv_store wins over the .env defaults for provider + fallback chain."""
     try:

@@ -60,7 +60,12 @@ def decoder_agent(data: str = "", action: str = "", **kwargs: Any) -> dict[str, 
 
 
 def register(registry: Any) -> None:
-    """Register the decoder-agent tool."""
+    """Register the decoder-agent tool — unless agents.decoder already
+    claimed "decoder_agent" (it is the superset: same actions plus
+    quarantine/explain). Both used to register; this subset shadowed the superset.
+    Not in the builtin list anymore; standalone still works."""
+    if registry.get("decoder_agent") is not None:
+        return
     registry.register(
         "decoder_agent",
         decoder_agent,

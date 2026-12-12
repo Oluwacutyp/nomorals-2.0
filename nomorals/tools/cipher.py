@@ -177,7 +177,13 @@ def _handle_decrypt(blob_text: str, key: str, algorithm: str, *,
 
 
 def register(registry: Any) -> None:
-    """Register cipher tool with the registry."""
+    """Register cipher tool — unless the richer agents.cipher tool
+    (vault + derive on top of the same crypto) already claimed the
+    name. Both used to register "cipher"; this subset registered first
+    and shadowed the superset. Not in the builtin list anymore;
+    standalone registration still works."""
+    if registry.get("cipher") is not None:
+        return
     registry.register(
         "cipher",
         cipher_tool,

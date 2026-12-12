@@ -3370,11 +3370,11 @@ class ToolRegistry:
             "a2a_client", "archive", "attacker", "audio", "browser",
             "braineval",
             "accounts",
-            "backup", "build_app", "captcha", "cipher", "cloudcam",
+            "backup", "build_app", "captcha", "cloudcam",  # cipher: agents.cipher (superset+vault) registers it; tools.cipher was shadowing it
             "camwall", "facemcap", "facemesh", "code_executor", "compress",
             "connectors", "code_indexer", "code_graph", "codecard",
             "computer", "control",
-            "database", "deals", "decoder", "decoder_agent", "deliver_report",
+            "database", "deals", "decoder", "deliver_report",  # decoder_agent: agents.decoder (superset) registers it
             "commerce", "filesend",
             "filesystem", "fleet", "finance", "flight_track", "giftcard", "git", "hashcrack", "imagedb",
             "lint",
@@ -3382,6 +3382,7 @@ class ToolRegistry:
             "errorsys",  # system health / error budgets / incident history
             "error_scan",
             "ruff_ratchet", "secret_scan", "landability",  # Wave 8 gates
+            "ci_contract",  # thin-caller CI contract checker (was test-only)
             "map", "macros", "mcp_client", "media", "media_edit", "media_gen", "media_director", "media_pipeline", "animato", "shorts", "trendclip", "metadata",
             "board",  # whiteboard organ (Excalidraw/Tldraw)
             "bgremove",  # one-shot background removal (Remove.bg core)

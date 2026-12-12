@@ -381,5 +381,73 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if total else 0
 
 
+def check_paths(targets: list[str] | None = None,
+                repo_root: str | Path | None = None) -> dict[str, Any]:
+    """Structured check over files/dirs — the brain-tool/CLI shared core."""
+    root = Path(repo_root) if repo_root else Path.cwd()
+    results: dict[str, list[Violation]] = {}
+    missing: list[str] = []
+    for target in (targets or [".github/workflows"]):
+        target_path = Path(target)
+        if not target_path.is_absolute():
+            target_path = root / target_path
+        if target_path.is_dir():
+            results.update(check_directory(target_path, root))
+        elif target_path.exists():
+            try:
+                doc = load_workflow(target_path)
+            except RuntimeError:
+                results[str(target_path)] = [Violation(
+                    "yaml_unavailable", str(target_path), "top",
+                    "pyyaml is not installed — cannot parse workflows")]
+                continue
+            except (ValueError, OSError) as exc:
+                results[str(target_path)] = [Violation(
+                    "unparsable", str(target_path), "top", str(exc))]
+                continue
+            results[str(target_path)] = check_workflow(
+                doc, str(target_path), root)
+        else:
+            missing.append(target)
+    total = sum(len(v) for v in results.values())
+    return {
+        "ok": total == 0 and not missing,
+        "violations": total,
+        "workflows": len(results),
+        "missing": missing,
+        "results": {p: [v.as_dict() for v in vs]
+                    for p, vs in results.items()},
+    }
+
+
+def register(registry: Any) -> None:
+    """Register the ``ci_contract`` brain tool (Devon checks her own CI)."""
+    from ..core.policy import Capability
+
+    @registry.register(
+        "ci_contract",
+        description=(
+            "Check GitHub Actions workflows against the thin-caller CI "
+            "contract: caller jobs are uses:-only, permissions + "
+            "concurrency declared by the caller, every uses: pinned, "
+            "third-party actions SHA-pinned, secrets listed by name "
+            "never inherited or expanded in run:, with: inputs declared "
+            "by the called workflow. Read-only. paths defaults to "
+            ".github/workflows under repo_root (default: cwd)."),
+        capability=Capability.FS_READ,
+        parameters={
+            "paths": "list[str] (optional) — workflow files or dirs; "
+                     "default ['.github/workflows']",
+            "repo_root": "str (optional) — repository root; default cwd",
+        },
+        result_protocol="dict_ok",
+    )
+    def _ci_contract(paths: Any = None, repo_root: str = "") -> dict[str, Any]:
+        if isinstance(paths, str):
+            paths = [p for p in paths.split(",") if p.strip()]
+        return check_paths(list(paths) if paths else None,
+                           repo_root or None)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

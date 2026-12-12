@@ -105,11 +105,12 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger. ``limit=0`` = unlimited."""
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
-    return items[::-1][:max(0, limit)]
+    items = items[::-1]
+    return items if int(limit) == 0 else items[:max(0, int(limit))]
 
 
 def triaged_failures(limit: int = 20, *, model: Any = None,

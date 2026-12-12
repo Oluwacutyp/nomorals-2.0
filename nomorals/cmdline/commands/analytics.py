@@ -22,7 +22,8 @@ the SQLite fossil — the passthrough refuses those queries loudly).
                                      <home>/exports/analytics-<table>-<ts>.<ext>)
     nm analytics export query "<sql>" [--format csv|parquet] [--out <path>] [--limit N]
                                      query rows to a file, capped at --limit
-                                     (default 100, max 1000)
+                                     (default 100; --limit 0 = unlimited;
+                                     NM_ANALYTICS_MAX_LIMIT caps if set >0)
 
 ``query`` / ``describe`` / ``sample`` / ``histogram`` / ``profile`` sync
 the SQL's referenced tables into DuckDB first (``load_table``); on the
@@ -47,7 +48,15 @@ from ...storage.analytics import (
 )
 
 _DEFAULT_LIMIT = 100
-_MAX_LIMIT = 1000
+
+
+def _max_limit() -> int:
+    """Optional operator cap; 0 (default) = unlimited. No hard cap."""
+    import os
+    try:
+        return max(0, int(os.environ.get("NM_ANALYTICS_MAX_LIMIT", "0") or 0))
+    except ValueError:
+        return 0
 
 
 def _usage() -> int:
@@ -130,17 +139,31 @@ def _ensure_loaded(engine: Any, db: Any, tables: list[str]) -> None:
 
 
 def _limit(args: Any) -> int:
-    try:
-        wanted = int(getattr(args, "limit", 0) or _DEFAULT_LIMIT)
-    except (TypeError, ValueError):
+    """Rows to show. Explicit --limit 0 = unlimited (returns 0).
+
+    Absent limit keeps the 100-row display default. An operator cap
+    exists only when NM_ANALYTICS_MAX_LIMIT is set > 0.
+    """
+    raw = getattr(args, "limit", None)
+    if raw is None:
         wanted = _DEFAULT_LIMIT
-    return max(1, min(wanted, _MAX_LIMIT))
+    else:
+        try:
+            wanted = int(raw)
+        except (TypeError, ValueError):
+            wanted = _DEFAULT_LIMIT
+    if wanted == 0:
+        return 0  # unlimited
+    wanted = max(1, wanted)
+    cap = _max_limit()
+    return min(wanted, cap) if cap else wanted
 
 
 def _print_rows(rows: list[dict[str, Any]], args: Any, *,
                title: str = "") -> int:
     total = len(rows)
-    shown = rows[:_limit(args)]
+    _lim = _limit(args)
+    shown = rows if _lim == 0 else rows[:_lim]
     if _as_json(args):
         print(json.dumps({"rows": total, "showing": len(shown),
                           "data": shown}, indent=2, default=str))
@@ -190,7 +213,8 @@ def _analytics_tables(args: Any, context: Any) -> int:
                          indent=2, default=str))
         return 0
     print(f"tables ({len(rows)}):")
-    for row in rows[:100]:
+    _lim = _limit(args)
+    for row in (rows if _lim == 0 else rows[:_lim]):
         count = "?" if row["rows"] < 0 else str(row["rows"])
         print(f"  {row['name']} — {count} rows")
     return 0
@@ -311,7 +335,7 @@ def _analytics_export(args: Any, context: Any, rest: list[str]) -> int:
         target = (Path(out).expanduser() if out
                   else default_export_path(_home(context), "query", fmt))
         rows = engine.export_query(sql, target, format=fmt, limit=limit)
-        capped = rows >= limit
+        capped = limit > 0 and rows >= limit
         label = "query"
     else:
         table = rest[0]
@@ -337,6 +361,6 @@ def _analytics_export(args: Any, context: Any, rest: list[str]) -> int:
                           "bytes": size}, indent=2, default=str))
         return 0
     print(f"exported {rows} rows from {label} to {target} ({size} bytes)"
-          + (f" — capped at {limit} rows; use --limit 1000 or narrow the query for the rest"
+          + (f" — capped at {limit} rows; use --limit 0 for unlimited or narrow the query"
              if capped else ""))
     return 0

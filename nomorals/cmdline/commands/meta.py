@@ -75,6 +75,56 @@ def _reply_path_report(settings_or_args, path: str = ""):
     }
 
 
+def _commands_parity(args: argparse.Namespace, context: Any) -> int:
+    """``nm commands --parity`` — CLI vs chat vs brain-tool audit.
+
+    The inventory module used to report ``unclassified: []`` by
+    construction; this surface feeds it the real three surfaces so
+    parity gaps are named with counts. Name-matching is a floor, not
+    proof of equivalence — same-name decoys still need eyes — but a
+    name present on one surface and absent on another is now visible
+    instead of folklore.
+    """
+    from ...core.command_inventory import inventory
+    from ...social.chat.control import (
+        CONTROL_COMMANDS, GAME_COMMANDS, PUBLIC_COMMANDS,
+    )
+    from ..dispatch import _COMMANDS
+
+    brain: list[str] = []
+    failed: list[Any] = []
+    tools = getattr(context, "tools", None)
+    if tools is not None:
+        registry = tools.register_builtins()
+        brain = [s["name"] for s in registry.schemas()]
+        failed = registry.failed_modules()
+    inv = inventory(
+        cli_commands=set(_COMMANDS),
+        chat_commands=(set(PUBLIC_COMMANDS) | set(GAME_COMMANDS)
+                       | set(CONTROL_COMMANDS)),
+        brain_tools=brain)
+    inv["failed_tool_modules"] = failed
+    counts = inv["counts"]
+    lines = [
+        "command parity — CLI vs chat vs brain tools",
+        f"  CLI verbs:      {counts['cli']}",
+        f"  chat commands:  {counts['chat']}",
+        f"  brain tools:    {counts.get('brain', 0)}",
+        f"  CLI∩chat:       {counts['overlap']}",
+        f"  brain∩CLI:      {counts.get('brain_and_cli', 0)}",
+        f"  brain∩chat:     {counts.get('brain_and_chat', 0)}",
+        f"  brain-only:     {counts.get('brain_only', 0)}",
+        f"  CLI-only:       {counts['cli_only']}",
+        f"  chat-only:      {counts['chat_only']}",
+    ]
+    if failed:
+        lines.append(f"  ⚠ {len(failed)} tool module(s) failed to register: "
+                     + ", ".join(str(f.get('module')) for f in failed))
+    lines.append("  full lists: `nm commands --parity --json`")
+    _emit(args, inv, "\n".join(lines))
+    return 0
+
+
 def _cmd_commands(args: argparse.Namespace, context: Any) -> int:
     """List the command catalog — the same surface chat and the console share.
 
@@ -82,6 +132,8 @@ def _cmd_commands(args: argparse.Namespace, context: Any) -> int:
     commands building`` → the building group only)."""
     from ...social.chat.control import LIST_GROUPS, LIST_ONELINERS
 
+    if getattr(args, "parity", False):
+        return _commands_parity(args, context)
     flt = (getattr(args, "filter", "") or "").strip().lower()
     groups: list[tuple[str, list[str]]] = []
     for name, kinds in LIST_GROUPS:

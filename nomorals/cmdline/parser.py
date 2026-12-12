@@ -132,6 +132,20 @@ CLI_ALIASES: dict[str, list[str]] = {
     "studio": ["stu"],
     "swarm": ["sw"],
     "tools": ["t"],
+    "ci": [],
+    "why": [],
+    "update": [],
+    "snapshot": [],
+    "recover": [],
+    "organs": [],
+    "kg": [],
+    "golden": [],
+    "director": [],
+    "control": [],
+    "consent": [],
+    "board": [],
+    "bench": [],
+    "agent": [],
     "trade": ["td"],
     "trendops": ["trend"],
     "trace": [],
@@ -158,6 +172,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "audio": ["au", "songrecon"],
     "weather": ["wx"],
     "workspace": ["ws"],
+    "partner": [],
     "zip": ["z"],
     "deliver": ["dlv"],
     "doc": ["docs"],
@@ -314,10 +329,26 @@ def _parser() -> argparse.ArgumentParser:
     # Broker actions (nomorals.cmdline.commands.models).  Positional and
     # optional so every pre-existing flag above keeps working unchanged.
     models.add_argument("model_action", nargs="?", default=None,
-                        choices=["list", "add", "remove", "benchmark", "use", "select"],
-                        help="broker action: list/add/remove/benchmark/use/select")
+                        choices=["list", "add", "remove", "benchmark", "use",
+                                 "select", "setup", "doctor"],
+                        help="broker action: list/add/remove/benchmark/use/"
+                             "select/setup (register→download→verify→promote)/"
+                             "doctor (ping every provider for real)")
     models.add_argument("model_target", nargs="?", default="",
                         help="model id, HF repo id, or GGUF path for the action")
+    models.add_argument("--gguf-file", default="",
+                        help="setup: download this named GGUF from the repo "
+                             "instead of the first match")
+    models.add_argument("--set-provider", default="", metavar="PROVIDER",
+                        help="persist the live provider switch (same kv store "
+                             "chat /model writes; survives restart). Optional "
+                             "fallbacks via --fallback-chain")
+    models.add_argument("--fallback-chain", default="",
+                        help="with --set-provider: comma-separated fallback "
+                             "providers, in order")
+    models.add_argument("--clear-provider", action="store_true",
+                        help="clear the persisted provider override so .env "
+                             "defaults rule again")
     models.add_argument("--capability", default="",
                         help="add: comma-separated capabilities (default: chat)")
     models.add_argument("--quant", default="Q4_K_M",
@@ -357,6 +388,21 @@ def _parser() -> argparse.ArgumentParser:
     tools.add_argument("--routine-mode", default="", help="scoped|allowlist|token|confirm|unlimited")
     tools.add_argument("--least-privilege", default="", metavar="TOOL", help="minimal grant for a tool")
     tools.add_argument("--json", action="store_true", help="emit JSON for dashboard/explain/simulate")
+    tools.add_argument("--search", default="", metavar="QUERY",
+                       help="search the tool catalog by name/description")
+    tools.add_argument("--limit", type=int, default=0,
+                       help="max tools to list (0 = unlimited, the default)")
+
+    ci = sub.add_parser("ci", aliases=CLI_ALIASES["ci"],
+                        help="CI contract checks (thin-caller workflows)")
+    ci.add_argument("ci_action", nargs="?", default="check",
+                    choices=["check"],
+                    help="check: enforce the thin-caller workflow contract")
+    ci.add_argument("ci_paths", nargs="*", default=[],
+                    help="workflow files/dirs (default: .github/workflows)")
+    ci.add_argument("--repo-root", default="",
+                    help="repository root (default: current directory)")
+    ci.add_argument("--json", action="store_true", help="emit JSON")
 
     memory = sub.add_parser("memory", aliases=CLI_ALIASES["memory"],
                             help="inspect and query memory")
@@ -672,6 +718,10 @@ def _parser() -> argparse.ArgumentParser:
     # Additional subcommands expected by tests
     commands = sub.add_parser("commands", aliases=CLI_ALIASES["commands"], help="list available commands")
     commands.add_argument("filter", nargs="?", default="")
+    commands.add_argument("--parity", action="store_true",
+                          help="audit CLI vs chat vs brain-tool parity "
+                               "(counts, overlap, named gaps)")
+    commands.add_argument("--json", action="store_true", help="emit JSON")
 
     status_p = sub.add_parser(
         "status",
@@ -6909,8 +6959,44 @@ def _parser() -> argparse.ArgumentParser:
     cookies_p.add_argument("--source", default="cookies",
                            help="source label for ingest")
     cookies_p.add_argument("--json", action="store_true", help="Output as JSON")
-    sub.add_parser("reason", aliases=CLI_ALIASES["reason"], help="Reasoning engine")
-    sub.add_parser("workspace", aliases=CLI_ALIASES["workspace"], help="Workspace management")
+    reason_p = sub.add_parser("reason", aliases=CLI_ALIASES["reason"],
+                              help="Reasoning engine: auditable multi-strategy thought")
+    reason_p.add_argument("goal", nargs="*", default=[],
+                          help="question/problem to reason about; "
+                               "'eval' runs the built-in reasoning eval")
+    reason_p.add_argument("--strategy", default="auto",
+                          choices=["auto", "cot", "decompose", "hypothesize",
+                                   "critique", "tree", "self_consistency"],
+                          help="reasoning strategy (default: auto)")
+    reason_p.add_argument("--depth", type=int, default=1,
+                          help="recursion depth for decompose/tree")
+    reason_p.add_argument("--context", default="",
+                          help="extra facts to reason with")
+    reason_p.add_argument("--max-calls", type=int, default=0,
+                          help="LLM call budget (0 = engine default)")
+    reason_p.add_argument("--max-seconds", type=float, default=0,
+                          help="time budget seconds (0 = engine default)")
+    reason_p.add_argument("--no-trace", action="store_true",
+                          help="answer only, hide the trace")
+    reason_p.add_argument("--json", action="store_true", help="Output as JSON")
+    workspace_p = sub.add_parser("workspace", aliases=CLI_ALIASES["workspace"],
+                                 help="Workspace management: home, stores, disk")
+    workspace_p.add_argument("action", nargs="?", default="status",
+                             choices=["status", "stores", "disk"],
+                             help="status (default) | stores | disk")
+    workspace_p.add_argument("--json", action="store_true", help="Output as JSON")
+    partner_p = sub.add_parser("partner", aliases=CLI_ALIASES["partner"],
+                               help="Devon directly: ask, approve proposals, autonomy mode")
+    partner_p.add_argument("partner_action", nargs="?", default="status",
+                           choices=["ask", "status", "approve", "deny",
+                                    "proposals", "mode"],
+                           help="ask <message> | status | proposals | "
+                                "approve <id> | deny <id> | mode [off|suggest|auto]")
+    partner_p.add_argument("partner_args", nargs="*", default=[],
+                           help="message / proposal id / mode value")
+    partner_p.add_argument("--chat", default="",
+                           help="ask: chat key to journal under")
+    partner_p.add_argument("--json", action="store_true", help="Output as JSON")
     monitor = sub.add_parser("monitor", aliases=CLI_ALIASES["monitor"],
                              help="watch files/URLs for changes")
     monitor.add_argument("action", nargs="?", default="status",
@@ -7582,7 +7668,7 @@ def _parser() -> argparse.ArgumentParser:
     analytics.add_argument("task", nargs="*", default=[],
                            help="verb and arguments")
     analytics.add_argument("--limit", type=int, default=100,
-                           help="query: max rows shown (default 100, max 1000)")
+                           help="query/export: max rows (default 100; 0 = unlimited)")
     analytics.add_argument("--rows", type=int, default=100,
                            help="sample: rows to sample (default 100)")
     analytics.add_argument("--bins", type=int, default=20,
@@ -7698,64 +7784,3 @@ def _parser() -> argparse.ArgumentParser:
     impossible.add_argument("--json", action="store_true", help="Output as JSON")
 
     return parser
-
-    # Wave K commands: document engine, browser service, code workspace.
-    doc = sub.add_parser("doc", aliases=CLI_ALIASES["doc"],
-        help="document engine: parse, convert, search documents",
-        description=("nm doc parse <file> [--json]\n"
-                     "nm doc convert <file> --to md|html|txt|pdf|csv [--out PATH]\n"
-                     "nm doc search <query> --dir DIR [--limit N]\n"
-                     "nm doc show <file>\n"
-                     "nm doc diff <file-a> <file-b> [--json]\n"
-                     "nm doc summarize <file> [--sentences N] [--json]\n"
-                     "nm doc ocr <scanned.pdf> [--lang eng] [--dpi 200] [--json]"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    doc.add_argument("task", nargs="*", default=[], help="verb and arguments")
-    doc.add_argument("--to", default="", help="convert target: md|html|txt|pdf|csv")
-    doc.add_argument("--out", default="", help="write converted output here")
-    doc.add_argument("--dir", default="", help="search: directory of documents")
-    doc.add_argument("--limit", type=int, default=10, help="search: max hits")
-    doc.add_argument("--sentences", type=int, default=5,
-                     help="summarize: sentences to keep")
-    doc.add_argument("--lang", default="eng", help="ocr: tesseract language")
-    doc.add_argument("--dpi", type=int, default=200, help="ocr: render DPI")
-    doc.add_argument("--json", action="store_true", help="Output as JSON")
-
-    browse = sub.add_parser("browse", aliases=CLI_ALIASES["browse"],
-        help="browser service: sessions, tabs, downloads, screenshots",
-        description=("nm browse open <url> [--session S]\n"
-                     "nm browse tabs|text|md|links|history [--session S]\n"
-                     "nm browse shot [--out PATH] | nm browse download <url>\n"
-                     "nm browse close | nm browse sessions\n"
-                     "nm browse live — live tabs in this process (the daemon's, when it is up)\n"
-                     "nm browse daemon start|stop|status"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    browse.add_argument("task", nargs="*", default=[], help="verb and arguments")
-    browse.add_argument("--session", default="",
-                        help="browser session name (default: cli)")
-    browse.add_argument("--out", default="", help="shot: save PNG here")
-    browse.add_argument("--json", action="store_true", help="Output as JSON")
-
-    repo = sub.add_parser("repo", aliases=CLI_ALIASES["repo"],
-        help="code workspace: branches, worktrees, patches, test/build",
-        description=("nm repo status|branches|diff [ref]|log [n] [--root DIR]\\n"
-                     "nm repo branch <name> | nm repo switch <name>\\n"
-                     "nm repo worktree <add|list|remove> [path] [branch] [--force]\\n"
-                     "nm repo patch review|apply|preview|record <file> [path] [--root DIR]\\n"
-                     "nm repo test [selector] | nm repo build [target] [--root DIR]\\n"
-                     "nm repo commit -m \"msg\" [paths...] | nm repo push|pull|fetch [remote] [branch]\\n"
-                     "nm repo stash <push|pop|list> [-m \"msg\"]"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    repo.add_argument("task", nargs="*", default=[], help="verb and arguments")
-    repo.add_argument("--root", default=".", help="repository root")
-    repo.add_argument("--yes", action="store_true",
-                      help="patch apply: write files (default is dry-run)")
-    repo.add_argument("--force", action="store_true",
-                      help="worktree remove: discard dirty state")
-    repo.add_argument("--message", "-m", default="",
-                      help="commit message / stash message")
-    repo.add_argument("--json", action="store_true", help="Output as JSON")
-

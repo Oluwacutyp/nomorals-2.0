@@ -189,11 +189,12 @@ def _receipts(args: argparse.Namespace, context: Any) -> int:
     home = Path(os.path.expanduser(_home_of(context)))
     journal = RouteReceiptJournal(home / "proxies"
                                   / "route_receipts.jsonl")
+    raw_limit = getattr(args, "limit", None)
     try:
-        limit = int(getattr(args, "limit", 10) or 10)
+        limit = 10 if raw_limit is None else int(raw_limit)
     except (TypeError, ValueError):
         limit = 10
-    limit = max(1, min(limit, 500))
+    limit = max(0, limit)  # 0 = unlimited; no hard cap
     consumer = str(getattr(args, "consumer", "") or "")
     source = str(getattr(args, "source", "") or "")
     rows = journal.recent(limit, consumer=consumer, source=source)

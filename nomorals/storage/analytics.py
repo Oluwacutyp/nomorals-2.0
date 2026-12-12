@@ -169,8 +169,14 @@ def _seam_served_refs(db: Database, sql: str) -> set[str]:
 
 
 def _capped_query(sql: str, limit: int) -> str:
-    """A read-only query wrapped with a row cap (the export bound)."""
-    return (f"SELECT * FROM ({sql.strip().rstrip(';')}) AS _export_q "
+    """A read-only query wrapped with a row cap (the export bound).
+
+    ``limit=0`` means unlimited — no LIMIT clause at all.
+    """
+    inner = sql.strip().rstrip(";")
+    if int(limit) == 0:
+        return f"SELECT * FROM ({inner}) AS _export_q"
+    return (f"SELECT * FROM ({inner}) AS _export_q "
             f"LIMIT {max(1, int(limit))}")
 
 

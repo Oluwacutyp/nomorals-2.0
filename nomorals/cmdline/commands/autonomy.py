@@ -119,11 +119,12 @@ def _cmd_autonomy_ledger(args: Any, context: Any) -> int:
         return 1
     ledger = AutonomyLedger(db)
     system = str(getattr(args, "system", "") or "").strip().lower() or None
-    limit = getattr(args, "limit", 20) or 20
+    raw_limit = getattr(args, "limit", None)
     try:
-        limit = max(1, min(200, int(limit)))
+        limit = 20 if raw_limit is None else int(raw_limit)
     except (TypeError, ValueError):
         limit = 20
+    limit = max(0, limit)  # 0 = unlimited; no hard cap
     if getattr(args, "summary", False):
         window = getattr(args, "window", 24) or 24
         try:

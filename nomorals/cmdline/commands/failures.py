@@ -16,7 +16,12 @@ from typing import Any
 
 from ..emit import _emit
 
-_MAX_RING = 200
+def _max_ring() -> int:
+    """Grade-by-index window; NM_FAILURES_RING, 0 = unlimited (default)."""
+    try:
+        return max(0, int(os.environ.get("NM_FAILURES_RING", "0") or 0))
+    except ValueError:
+        return 0
 
 _USAGE = ("nm failures list [--json]\n"
           "nm failures grade <n|site> <real|noise> [--grader NAME]\n"
@@ -84,7 +89,7 @@ def _resolve_target(target: str):
     site substring that must match exactly one row in the ring."""
     from ...agents import failures as af
 
-    ring = af.recent_failures(_MAX_RING)
+    ring = af.recent_failures(_max_ring())
     if target.isdigit():
         idx = int(target) - 1
         if 0 <= idx < len(ring):
