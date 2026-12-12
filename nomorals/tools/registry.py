@@ -121,6 +121,41 @@ def sanitize_tool_description(name: str, description: str) -> str:
         return description
 
 
+
+_TYPE_WORDS = {
+    "str": "string", "string": "string", "int": "integer",
+    "integer": "integer", "bool": "boolean", "boolean": "boolean",
+    "float": "number", "number": "number", "list": "array",
+    "array": "array", "dict": "object", "object": "object",
+    "bytes": "string", "any": "any",
+}
+
+
+
+def _default_max_result_chars() -> int:
+    """NM_TOOL_MAX_RESULT_CHARS; 0 = unlimited (no cap)."""
+    try:
+        return int(os.environ.get("NM_TOOL_MAX_RESULT_CHARS", "200000"))
+    except ValueError:
+        return 200_000
+
+
+def _parse_string_spec(spec: str) -> dict[str, Any]:
+    """'str — the chat id' -> {type: string, description: 'the chat id'}."""
+    text = spec.strip()
+    match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$", text, re.S)
+    if not match or match.group(1).lower() not in _TYPE_WORDS:
+        return {"type": "any", "description": text} if text else {"type": "any"}
+    rest = match.group(2).strip()
+    # drop a leading parenthetical qualifier: "(optional, 10) — …"
+    rest = re.sub(r"^\([^)]*\)\s*", "", rest)
+    rest = rest.lstrip("—-:| ").strip()
+    entry: dict[str, Any] = {"type": _TYPE_WORDS[match.group(1).lower()]}
+    if rest:
+        entry["description"] = rest
+    return entry
+
+
 def _normalize_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
     """Normalize a tool's parameter declaration to the flat contract.
 
@@ -138,7 +173,24 @@ def _normalize_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(parameters, dict):
         return parameters
     if parameters.get("type") != "object":
-        return parameters
+        # Flat contract: string-form specs ("str — the chat id",
+        # "int (optional, 10) — page size") used to fall through to
+        # schema() as {"type": "any"} with the description discarded —
+        # ~1,600 params. Parse the leading type token, keep the rest
+        # as the description. Dict specs get their type normalized too
+        # (list[str] / str | None are not JSON-Schema types).
+        flat_out: dict[str, Any] = {}
+        for name, spec in parameters.items():
+            if isinstance(spec, str):
+                flat_out[name] = _parse_string_spec(spec)
+            elif isinstance(spec, dict):
+                entry = dict(spec)
+                if "type" in entry:
+                    entry["type"] = _type_name(entry["type"])
+                flat_out[name] = entry
+            else:
+                flat_out[name] = spec
+        return flat_out
     properties = parameters.get("properties")
     if not isinstance(properties, dict):
         return parameters
@@ -3046,7 +3098,7 @@ class ToolRegistry:
         annotations: dict[str, bool] | None = None,
         output_schema: dict[str, Any] | None = None,
         examples: list[str] | None = None,
-        max_result_chars: int = 200_000,
+        max_result_chars: int | None = None,
         result_protocol: str = "",
         cancellation: str = "",
         lease_needs: list[str] | tuple[str, ...] | None = None,
@@ -3124,7 +3176,7 @@ class ToolRegistry:
                 annotations=annotations or {},
                 output_schema=output_schema or {},
                 examples=examples or [],
-                max_result_chars=max_result_chars,
+                max_result_chars=(max_result_chars if max_result_chars is not None else _default_max_result_chars()),
                 result_protocol=result_protocol,
                 cancellation=cancellation,
                 lease_needs=lease_needs,
@@ -3653,6 +3705,10 @@ class ToolRegistry:
                 "error": f"{type(exc).__name__}: {exc}",
             })
 
+        # Discovery tools the brain is TOLD to use (ranked-listing core
+        # set, footer, unknown-tool error) — they did not exist.
+        self._register_discovery_tools()
+
         # Brain seam: derive the needs-brain flag for every tool from the
         # live implementations (see derive_tool_needs_brain). Runs here,
         # once the registry is fully built, so rule-3 references resolve
@@ -3697,6 +3753,65 @@ class ToolRegistry:
                     "module": f"custom.{info.name}",
                     "error": f"{type(exc).__name__}: {exc}",
                 })
+
+
+    def catalog(self, query: str = "", *, limit: int = 0) -> list[dict[str, Any]]:
+        """Searchable tool catalog: name, capability, one-line description.
+
+        ``limit=0`` is unlimited. Query matches name/capability/description.
+        """
+        needle = (query or "").strip().lower()
+        out = []
+        for name in sorted(self._tools):
+            spec = self._tools[name]
+            if needle and needle not in (
+                    f"{name} {spec.capability} {spec.description}").lower():
+                continue
+            out.append({"name": name, "capability": spec.capability,
+                        "description": (spec.description or "").split("\n")[0][:200]})
+            if limit and len(out) >= limit:
+                break
+        return out
+
+    def _register_discovery_tools(self) -> None:
+        if "tools_list" not in self._tools:
+            @self.register(
+                "tools_list",
+                description=("List/search every tool you can call. "
+                             "query filters by name/capability/description; "
+                             "limit=0 means all. Use before guessing a tool name."),
+                capability="fs.read",
+                parameters={
+                    "query": {"type": "string", "description": "filter text (empty = all)"},
+                    "limit": {"type": "integer", "description": "max rows, 0 = unlimited"},
+                },
+            )
+            def tools_list(query: str = "", limit: int = 0) -> dict[str, Any]:
+                rows = self.catalog(query, limit=limit)
+                return {"count": len(rows), "tools": rows}
+
+        if "help" not in self._tools:
+            @self.register(
+                "help",
+                description=("Help: with no topic, how to discover tools; "
+                             "with a tool name, its full schema/description."),
+                capability="fs.read",
+                parameters={
+                    "topic": {"type": "string",
+                              "description": "tool name, or empty for discovery help"},
+                },
+            )
+            def help_tool(topic: str = "") -> dict[str, Any]:
+                topic = (topic or "").strip()
+                if not topic:
+                    return {"tools": len(self._tools),
+                            "discover": "tools_list(query=...) searches the catalog; "
+                                        "help(topic=<tool>) shows one tool in full."}
+                spec = self._tools.get(topic)
+                if spec is None:
+                    near = [r["name"] for r in self.catalog(topic, limit=10)]
+                    return {"error": f"no tool named {topic!r}", "near": near}
+                return {"tool": spec.schema()}
 
     def failed_modules(self) -> list[dict[str, str]]:
         """Modules that failed to register during ``register_builtins()``.
@@ -5497,10 +5612,15 @@ def _type_name(hint: Any) -> str:
     if not hint:
         return "any"
     if isinstance(hint, str):
-        name = hint.lower()
+        name = hint.lower().strip()
     else:
         name = getattr(hint, "__name__", str(hint)).lower()
-    return _TYPE_ALIASES.get(name, name)
+    # list[str] -> array, dict[str, Any] -> object, str | None -> string,
+    # Optional[str] -> string: JSON Schema has no generics/unions here.
+    name = re.sub(r"^(?:typing\.)?optional\[(.+)\]$", r"\1", name)
+    name = name.split("|")[0].strip()
+    name = name.split("[")[0].strip()
+    return _TYPE_ALIASES.get(name, _TYPE_WORDS.get(name, name))
 
 
 def _jsonable(value: Any) -> bool:

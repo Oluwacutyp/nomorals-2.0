@@ -435,7 +435,7 @@ def test_retime_without_run_artifacts(tmp_path):
 def test_make_short_tool_registered():
     registry = ToolRegistry()
     registry.register_builtins()
-    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == 886  # 814: human-character-video lane added character_video
     assert "make_short" in registry._tools
     spec = registry._tools["make_short"]
     assert "Edge TTS" in spec.description

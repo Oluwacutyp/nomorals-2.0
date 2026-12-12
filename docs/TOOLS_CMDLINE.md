@@ -31,6 +31,11 @@ parser = dispatch = `CLI_ALIASES`, enforced by test).
 - `nm tools --search <q> [--limit N]` (0 = unlimited) and `--json`
   for the plain listing.
 
+Discovery: `tools_list`/`help` brain tools now exist (the brain was
+told to call them; they didn't), string-form parameter specs parse to
+real types+descriptions (`any` params 1,636 → 96), junk `wave50_ping`
+removed, stale tool-count pins (814/821 in 60 files) re-pinned to 886.
+
 ## Caps
 
 No hard caps: analytics `--limit 0` = unlimited (operator cap only via

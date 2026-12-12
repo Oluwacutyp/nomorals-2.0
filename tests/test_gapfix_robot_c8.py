@@ -390,7 +390,7 @@ class ToolTests(unittest.TestCase):
 
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), 886)  # 814: human-character-video lane added character_video
         self.assertIn("robot", registry._tools)
 
     def test_tool_status_drive_scan_map(self) -> None:

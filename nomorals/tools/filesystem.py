@@ -38,9 +38,9 @@ TEXT_SUFFIXES = {
 MAX_READ_BYTES = 0
 MAX_WRITE_BYTES = 0
 DEFAULT_RANGE_BYTES = 64 * 1024
-MAX_RANGE_LINES = 5000
+MAX_RANGE_LINES = int(__import__('os').environ.get('NM_FS_MAX_RANGE_LINES', '0'))  # 0 = unlimited
 DEFAULT_SEARCH_MATCHES = 100
-MAX_SEARCH_MATCHES = 1000
+MAX_SEARCH_MATCHES = int(__import__('os').environ.get('NM_FS_MAX_SEARCH_MATCHES', '0'))  # 0 = unlimited
 SEARCH_SNIFF_BYTES = 8192
 SNIPPET_CHARS = 240
 HASH_ALGORITHMS = ("sha256", "sha1", "md5")
@@ -441,8 +441,9 @@ def register(registry: Any) -> None:
             wanted = line_count if line_count is not None else 200
             if wanted < 1:
                 raise ValidationError("line_count must be positive", field="line_count")
-            capped = wanted > MAX_RANGE_LINES
-            wanted = min(wanted, MAX_RANGE_LINES)
+            capped = bool(MAX_RANGE_LINES) and wanted > MAX_RANGE_LINES
+            if MAX_RANGE_LINES:
+                wanted = min(wanted, MAX_RANGE_LINES)
             picked: list[str] = []
             total_lines = 0
             with target.open("r", encoding=encoding, errors="replace") as handle:
@@ -530,8 +531,8 @@ def register(registry: Any) -> None:
             raise ValidationError("pattern must not be empty", field="pattern")
         root = safe_path(context, path, must_exist=True)
         if max_matches < 1:
-            raise ValidationError("max_matches must be positive", field="max_matches")
-        cap = min(max_matches, MAX_SEARCH_MATCHES)
+            raise ValidationError("max_matches must be positive (or huge; no ceiling)", field="max_matches")
+        cap = min(max_matches, MAX_SEARCH_MATCHES) if MAX_SEARCH_MATCHES else max_matches
         matcher: Any
         if regex:
             flags = 0 if case_sensitive else re.IGNORECASE

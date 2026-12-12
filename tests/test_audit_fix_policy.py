@@ -8,7 +8,7 @@ Covers the code this worker changed in ``nomorals/core/policy.py``,
     /tmp/nm-venv/bin/python -m pytest tests/test_audit_fix_policy.py -q
 
 The tool-census pin (H-11) lives here too because it needs the registry:
-it asserts 821 tools after ``register_builtins()`` with zero failed
+it asserts 886 tools after ``register_builtins()`` with zero failed
 modules — which requires the optional deps (numpy, Pillow). Measured
 2026-12-10 in ``/tmp/nm-venv`` at HEAD ``e6a9545``: 820 names, 820
 schemas, 0 failed modules, 0 aliases, 0 deprecated. (An earlier
@@ -449,13 +449,13 @@ class TestToolCensusPin(unittest.TestCase):
         names = reg.names()
         # 821 since the `registry` inspection tool (tool-registry
         # routine work): Devon inspects her own registry/policy.
-        self.assertEqual(len(names), 821,
+        self.assertEqual(len(names), 886,
                          f"tool census moved from 821: {len(names)} names; "
                          "regenerate the census and update the pin")
         self.assertEqual(reg.failed_modules(), [],
                          f"failed modules: {reg.failed_modules()}")
         schemas = reg.schemas()
-        self.assertEqual(len(schemas), 821)
+        self.assertEqual(len(schemas), 886)
         # Aliases and deprecated tools are counted separately from the
         # 820 names, so a rename cannot silently inflate the census.
         # Aliases are _tools entries whose metadata records alias_of.

@@ -108,7 +108,7 @@ class DerivationTests(unittest.TestCase):
         # itself).
         registry = ToolRegistry()
         registry.register_builtins()
-        self.assertEqual(len(registry._tools), 814)
+        self.assertEqual(len(registry._tools), 886)
 
     def test_vision_describe_needs_brain(self):
         # describe -> _vision_call -> router.describe_image(...)

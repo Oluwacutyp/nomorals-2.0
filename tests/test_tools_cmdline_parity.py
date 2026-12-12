@@ -213,5 +213,34 @@ class TestReasonWorkspaceNotStubs(unittest.TestCase):
             self.assertEqual(_cmd_workspace(args, context), 0)
 
 
+class TestDiscoveryAndSchemas(unittest.TestCase):
+    def test_string_spec_parsed(self):
+        from nomorals.tools.registry import _normalize_parameters, _type_name
+
+        out = _normalize_parameters({
+            "chat": "str — the target chat id",
+            "limit": "int (optional, 10) — page size",
+            "tags": {"type": "list[str]"},
+            "maybe": {"type": "str | None"},
+        })
+        self.assertEqual(out["chat"],
+                         {"type": "string", "description": "the target chat id"})
+        self.assertEqual(out["limit"]["type"], "integer")
+        self.assertEqual(out["tags"]["type"], "array")
+        self.assertEqual(out["maybe"]["type"], "string")
+        self.assertEqual(_type_name("Optional[str]"), "string")
+
+    def test_tools_list_and_help_exist(self):
+        from nomorals.tools.registry import ToolRegistry
+
+        registry = ToolRegistry().register_builtins()
+        self.assertIn("tools_list", registry.names())
+        self.assertIn("help", registry.names())
+        self.assertNotIn("wave50_ping", registry.names())
+        self.assertIn("vault", registry.get("cipher").description)
+        rows = registry.catalog("cipher")
+        self.assertEqual([r["name"] for r in rows], ["cipher"])
+
+
 if __name__ == "__main__":
     unittest.main()

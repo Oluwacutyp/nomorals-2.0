@@ -488,7 +488,7 @@ def _tool_fn():
 
 def test_tool_registered_810():
     spec, registry = _tool_fn()
-    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == 886  # 814: human-character-video lane added character_video
     assert "base_url" not in spec.parameters
     assert "url" not in spec.parameters
 

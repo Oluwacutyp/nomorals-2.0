@@ -63,8 +63,8 @@ _log = get_logger(__name__)
 __all__ = ["Archivist", "detect_format", "register"]
 
 _MAX_LIST = 500
-_MAX_EXTRACT_FILES = 20_000
-_MAX_EXTRACT_BYTES = 2_000_000_000  # 2 GB guard against zip bombs
+_MAX_EXTRACT_FILES = 0  # 0 = unlimited (env NM_ARCHIVE_MAX_EXTRACT_FILES opts in)
+_MAX_EXTRACT_BYTES = 0  # 0 = unlimited (env NM_ARCHIVE_MAX_EXTRACT_MB opts in)
 #: how many levels of archive-inside-archive extraction opens before
 #: it stops and reports the rest unopened (budgets still apply at
 #: every level, cumulatively)
@@ -1014,7 +1014,7 @@ class Archivist:
                             open(target, "wb") as dst:
                         while chunk := src.read(1 << 20):
                             state["bytes"] += len(chunk)
-                            if state["bytes"] > max_bytes:
+                            if max_bytes and state["bytes"] > max_bytes:
                                 raise _BombError(
                                     "extraction aborted: exceeds "
                                     f"{max_bytes} bytes "
@@ -1052,7 +1052,7 @@ class Archivist:
                                f"cannot write entry: {exc}")
                     continue
                 self._land(state, top_root, target)
-                if state["count"] > max_files:
+                if max_files and state["count"] > max_files:
                     raise _BombError(
                         "extraction aborted: more than "
                         f"{max_files} files (zip-bomb guard)")
@@ -1124,7 +1124,7 @@ class Archivist:
                         with open(target, "wb") as dst:
                             while chunk := fobj.read(1 << 20):
                                 state["bytes"] += len(chunk)
-                                if state["bytes"] > max_bytes:
+                                if max_bytes and state["bytes"] > max_bytes:
                                     raise _BombError(
                                         "extraction aborted: exceeds "
                                         f"{max_bytes} bytes "
@@ -1145,7 +1145,7 @@ class Archivist:
                                    f"cannot write entry: {exc}")
                         continue
                     self._land(state, top_root, target)
-                    if state["count"] > max_files:
+                    if max_files and state["count"] > max_files:
                         raise _BombError(
                             "extraction aborted: more than "
                             f"{max_files} files (zip-bomb guard)")
@@ -1197,7 +1197,7 @@ class Archivist:
                 stream = opener(src)
                 while chunk := stream.read(1 << 20):
                     state["bytes"] += len(chunk)
-                    if state["bytes"] > max_bytes:
+                    if max_bytes and state["bytes"] > max_bytes:
                         raise _BombError(
                             "extraction aborted: exceeds "
                             f"{max_bytes} bytes (zip-bomb guard)")
@@ -1227,13 +1227,13 @@ class Archivist:
         else:
             listing = self._list_rar(p, password=password)
         entries = listing.get("entries_list", [])
-        if state["count"] + len(entries) > max_files:
+        if max_files and state["count"] + len(entries) > max_files:
             raise ToolError(
                 f"{engine} archive lists {len(entries)} files — over "
                 f"the {max_files} file cap (zip-bomb guard); "
                 "refusing to extract")
         total = int(listing.get("total_bytes") or 0)
-        if state["bytes"] + total > max_bytes:
+        if max_bytes and state["bytes"] + total > max_bytes:
             raise ToolError(
                 f"{engine} archive would extract {total} bytes — "
                 f"over the {max_bytes}-byte cap (zip-bomb guard); "
@@ -1275,8 +1275,8 @@ class Archivist:
             if f.is_file() and not f.is_symlink():
                 landed.append(f)
         landed_bytes = sum(f.stat().st_size for f in landed)
-        if state["count"] + len(landed) > max_files or \
-                state["bytes"] + landed_bytes > max_bytes:
+        if (max_files and state["count"] + len(landed) > max_files) or \
+                (max_bytes and state["bytes"] + landed_bytes > max_bytes):
             for f in landed:
                 f.unlink(missing_ok=True)
             raise _BombError(
@@ -1446,7 +1446,7 @@ def _extract_text_files(root: Path, *, max_files: int = 200,
         if not p.is_file() or p.suffix.lower() not in _TEXT_EXTS:
             continue
         try:
-            if p.stat().st_size > max_bytes:
+            if max_bytes and p.stat().st_size > max_bytes:
                 continue
             text = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -1454,7 +1454,7 @@ def _extract_text_files(root: Path, *, max_files: int = 200,
         if p.suffix.lower() in (".html", ".htm", ".xml"):
             text = _strip_html(text)
         out.append((str(p.relative_to(root)), text))
-        if len(out) >= max_files:
+        if max_files and len(out) >= max_files:
             break
     return out
 
@@ -2257,7 +2257,7 @@ def extract_bundle(path: str | Path, dest: str | Path, *,
                     f"{entry['name']!r} is not a regular file or "
                     "directory (links and devices never ride a "
                     "bundle)")
-        if len(entries) > max_files:
+        if max_files and len(entries) > max_files:
             raise _BombError(
                 f"bundle {p.name} holds {len(entries)} members, "
                 f"over the {max_files} extraction budget")
@@ -2278,7 +2278,7 @@ def extract_bundle(path: str | Path, dest: str | Path, *,
                     if not chunk:
                         break
                     total += len(chunk)
-                    if total > max_bytes:
+                    if max_bytes and total > max_bytes:
                         raise _BombError(
                             f"bundle {p.name} exceeds the "
                             f"{max_bytes}-byte extraction budget")
@@ -2317,7 +2317,7 @@ def read_bundle_members(path: str | Path, *,
                 continue
             data = arc.read(entry["name"])
             total += len(data)
-            if total > max_bytes:
+            if max_bytes and total > max_bytes:
                 raise _BombError(
                     f"bundle {p.name} exceeds the {max_bytes}-byte "
                     "read budget")

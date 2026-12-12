@@ -467,7 +467,7 @@ class ToolCountTest(unittest.TestCase):
         registry = ToolRegistry(SimpleNamespace())
         registry.register_builtins()
         self.assertIn("inddutils", registry._tools)
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), 886)  # 814: human-character-video lane added character_video
 
 
 if __name__ == "__main__":

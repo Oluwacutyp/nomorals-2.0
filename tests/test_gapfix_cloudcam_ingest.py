@@ -782,7 +782,7 @@ class WiringTest(unittest.TestCase):
         # registry count moves past B.22's 777 only by B.26's
         # scene_project.
         registry = self._registry()
-        self.assertEqual(len(registry._tools), 814)  # 814: human-character-video lane added character_video
+        self.assertEqual(len(registry._tools), 886)  # 814: human-character-video lane added character_video
         self.assertIn("mocap", registry._tools)
         self.assertIn("cloudcam", registry._tools)
 

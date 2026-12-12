@@ -708,6 +708,6 @@ def test_tool_registry_count_is_804():
 
     registry = ToolRegistry(SimpleNamespace())
     registry.register_builtins()
-    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == 886  # 814: human-character-video lane added character_video
     assert "group_cleanup" in registry._tools
     assert registry.failed_modules() == []

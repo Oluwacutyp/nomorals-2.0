@@ -548,7 +548,7 @@ def test_tool_count_is_787_after_browser_watch():
     registry.register_builtins()
     # 786 after audit N4 added build_swarm; 801 after gapfix124 added
     # browser_watch.
-    assert len(registry._tools) == 814  # 814: human-character-video lane added character_video
+    assert len(registry._tools) == 886  # 814: human-character-video lane added character_video
     assert registry.get("browser_watch") is not None
 
 
