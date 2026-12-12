@@ -36,6 +36,7 @@ from ._poll import (
     _ts_of,
     classify_one,
     drain_backlog,
+    page_limit as _resolve_page_limit,
 )
 from .errors import StreamClosed, SubscriberLimitExceeded
 from .sse import ServerSentEvent  # noqa: F401  (re-exported for convenience)
@@ -199,7 +200,7 @@ class EventHub:
         timeline_factory: Callable[[], Any],
         *,
         poll_interval: float = 1.0,
-        page_limit: int = PAGE_LIMIT,
+        page_limit: int | None = None,
         ring_size: int = 10_000,
         default_queue_size: int = 512,
         max_subscribers: int = 1024,
@@ -212,7 +213,10 @@ class EventHub:
             raise ValueError("max_subscribers must be > 0")
         self.timeline_factory = timeline_factory
         self.poll_interval = poll_interval
-        self.page_limit = page_limit
+        # None = resolve from NM_STREAM_PAGE_LIMIT at construction
+        # (0 = unlimited); an explicit value still wins.
+        self.page_limit = (_resolve_page_limit() if page_limit is None
+                           else page_limit)
         self.ring_size = ring_size
         self.default_queue_size = default_queue_size
         self.max_subscribers = max_subscribers

@@ -16,6 +16,7 @@ connection).
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
@@ -26,6 +27,8 @@ __all__ = [
     "advance_cursor",
     "classify_one",
     "drain_backlog",
+    "max_drain_depth",
+    "page_limit",
     "query_page",
 ]
 
@@ -36,14 +39,50 @@ POLL_INTERVAL = 1.0
 
 #: Events per backlog-drain page. A poll that finds a full page drains the
 #: older slice behind it (see drain_backlog) instead of silently dropping
-#: the tail the way a single fixed page would.
+#: the tail the way a single fixed page would. Configurable via
+#: ``NM_STREAM_PAGE_LIMIT`` (0 = unlimited — one unbounded page);
+#: the page size is pagination, never a functional cap, because the
+#: drain loop fetches the whole backlog across pages.
 PAGE_LIMIT = 1000
 
 #: Backlog-drain recursion cap: each level consumes at least one full
 #: page, so this bounds the drain at ~50k events per poll — beyond that
 #: the subscriber gets the newest slice and a loud warning, never a
-#: RecursionError or a silent drop.
+#: RecursionError or a silent drop. Configurable via
+#: ``NM_STREAM_MAX_DRAIN_DEPTH`` (0 = unlimited — the drain still
+#: terminates, because each level strictly narrows the ceiling).
 _MAX_DRAIN_DEPTH = 50
+
+#: A page size the Timeline cannot refuse: SQLite ``LIMIT -1`` is
+#: unbounded, but Timeline.query clamps negatives to its default,
+#: so an unbounded page is fetched as one very large page instead.
+_UNLIMITED_PAGE_LIMIT = 1_000_000_000
+
+
+def _env_int(name: str, default: int) -> int:
+    """An env int: unset/invalid -> ``default``; 0 stays 0 (unlimited)."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(0, value)
+
+
+def page_limit() -> int:
+    """Configured page size (``NM_STREAM_PAGE_LIMIT``, 0 = unlimited)."""
+    return _env_int("NM_STREAM_PAGE_LIMIT", PAGE_LIMIT)
+
+
+def max_drain_depth() -> int | None:
+    """Configured drain-depth bound (``NM_STREAM_MAX_DRAIN_DEPTH``).
+
+    ``None`` = unlimited (0 in the env).
+    """
+    depth = _env_int("NM_STREAM_MAX_DRAIN_DEPTH", _MAX_DRAIN_DEPTH)
+    return None if depth == 0 else depth
 
 
 def _ts_of(ev: dict[str, Any]) -> float:
@@ -54,19 +93,29 @@ def _id_of(ev: dict[str, Any]) -> str:
     return str(ev.get("event_id") or "")
 
 
+def _effective_limit(limit: int | None) -> int:
+    """The page size to actually query: explicit > env > default.
+
+    ``0`` means unlimited — fetched as one very large page, because
+    Timeline.query clamps negatives to its own default.
+    """
+    resolved = page_limit() if limit is None else int(limit)
+    return _UNLIMITED_PAGE_LIMIT if resolved <= 0 else resolved
+
+
 def query_page(
     timeline_factory: Callable[[], Any],
     topic: str | None,
     since: float,
     until: float | None,
     *,
-    limit: int = PAGE_LIMIT,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """One newest-first page; the timeline instance is never shared."""
     timeline = timeline_factory()
     try:
         kwargs: dict[str, Any] = {
-            "since": since, "topic": topic, "limit": limit}
+            "since": since, "topic": topic, "limit": _effective_limit(limit)}
         if until is not None:
             kwargs["until"] = until
         return timeline.query(**kwargs)
@@ -122,7 +171,7 @@ def drain_backlog(
     cursor: float,
     seen_at_cursor: set[str],
     *,
-    limit: int = PAGE_LIMIT,
+    limit: int | None = None,
     _floor: float | None = None,
     _ceiling: float | None = None,
     _depth: int = 0,
@@ -138,9 +187,12 @@ def drain_backlog(
 
     Recursion strictly narrows ``_ceiling`` each level, so the only
     non-shrinking shape is a full page of identical timestamps; that —
-    and any backlog deeper than ``_MAX_DRAIN_DEPTH`` pages — is emitted
-    once and logged loudly instead of looping forever or dying silently.
+    and any backlog deeper than the configured drain depth
+    (``max_drain_depth()``, 0 = unlimited) — is emitted once and
+    logged loudly instead of looping forever or dying silently.
     """
+    limit = _effective_limit(limit)
+    _depth_cap = max_drain_depth()
     floor = cursor if _floor is None else _floor
     events = query_page(timeline_factory, topic, floor, _ceiling, limit=limit)
     if len(events) < limit:
@@ -150,7 +202,7 @@ def drain_backlog(
             sink(ev)
         return cursor, seen_at_cursor
     oldest = min(_ts_of(e) for e in events)
-    if _depth >= _MAX_DRAIN_DEPTH or (
+    if (_depth_cap is not None and _depth >= _depth_cap) or (
             _ceiling is not None and oldest >= _ceiling):
         _log.warning(
             "stream: backlog of >%d events at/above ts %r truncated for "

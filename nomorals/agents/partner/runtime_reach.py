@@ -5377,7 +5377,7 @@ class RuntimeReachMixin:
                  "voices,comma | bed_track] | show <id> | episode "
                  "<show_id> <title> [| kind:text | ...] | episodes "
                  "<show_id> | rss <episode_id> | publish <episode_id> "
-                 "| delete <show_id> | remove <episode_id>")
+                 "| delete <show_id> | remove <episode_id> | tick")
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
@@ -5567,9 +5567,108 @@ class RuntimeReachMixin:
                 self._discard_publicface_slug(f"show-{episode['id']}")
                 store.delete_episode(str(episode["id"]))
                 return f"removed episode: {episode['title']}"
+            if verb == "tick":
+                # On-demand schedule tick, through the same `shows`
+                # brain tool the CLI uses — composes due episodes as
+                # drafts, never publishes.
+                return self._call_tool("shows", action="tick")
             return usage
         except (ValueError, KeyError) as exc:
             return str(exc)
+
+    def _call_tool(self, name: str, **kwargs: Any) -> str:
+        """Call a brain tool by name, returning its text (or its error).
+
+        The chat-to-tool bridge for the thin handlers below: the
+        tool owns the logic, chat only parses the verb and renders
+        the tool's own words. A tool that cannot run says so — the
+        reply is never an empty string or a fake success.
+        """
+        try:
+            outcome = self.context.tools.call(name, **kwargs)
+        except Exception as exc:  # noqa: BLE001 — a broken tool is a reply, not a crash
+            return f"{name} failed: {type(exc).__name__}: {exc}"
+        if not getattr(outcome, "ok", False):
+            error = getattr(outcome, "error", None)
+            text = getattr(error, "message", None) or str(error)
+            return f"{name} failed: {text}"
+        value = getattr(outcome, "value", None)
+        if isinstance(value, str):
+            return value or f"{name} returned nothing."
+        if isinstance(value, dict):
+            return value.get("text") or value.get("result") or str(value)
+        return str(value) if value is not None else f"{name} returned nothing."
+
+    def _control_characters(self, tail: str, *, chat_key: str = "") -> str:
+        """Characters: /characters list|cast|talk|direct|scene|podcast|arc|create|failures|learned.
+
+        A thin dispatch to the same ``characters`` tool the brain
+        and the CLI use — no organ logic duplicated here, so the
+        command's output is the tool's output. Owner-only: the
+        kind is absent from PUBLIC_COMMANDS, so caller_may_run
+        denies non-owners before this runs. The bank is the
+        owner's characters; talking to one journals the lines.
+        """
+        import shlex
+
+        usage = ("/characters list | cast <purpose> [topic] | talk <name> "
+                 "<message> | direct <name> <role> <brief> | scene "
+                 "<name,name> <title> | podcast <topic> [guest names...] "
+                 "| arc <name> | create <name> <description> | failures "
+                 "| learned <name>")
+        try:
+            words = shlex.split(tail or "")
+        except ValueError:
+            return "usage: " + usage
+        verb = words[0].lower() if words else "list"
+        if verb not in ("list", "cast", "talk", "direct", "scene",
+                        "podcast", "arc", "create", "failures", "learned"):
+            return "usage: " + usage
+        target = words[1] if len(words) > 1 else ""
+        text = " ".join(words[2:]) if len(words) > 2 else ""
+        if verb in ("talk", "direct", "create"):
+            # talk/direct/create take a free-form tail after the name.
+            target = words[1] if len(words) > 1 else ""
+            text = " ".join(words[2:]) if len(words) > 2 else ""
+        if verb == "podcast":
+            target = " ".join(words[1:]) if len(words) > 1 else ""
+            text = ""
+        if verb == "cast":
+            target = words[1] if len(words) > 1 else ""
+            text = " ".join(words[2:]) if len(words) > 2 else ""
+        n = 1
+        return self._call_tool("characters", action=verb, target=target,
+                               text=text, n=n)
+
+    def _control_stream(self, tail: str, *, chat_key: str = "") -> str:
+        """Stream: /stream status|dashboard|events [n]|watch [n] [topic].
+
+        A thin dispatch to the same ``stream`` tool the brain and
+        the CLI use — the live SSE stream, inspected instead of
+        only emitted through. Owner-only: the kind is absent from
+        PUBLIC_COMMANDS, so caller_may_run denies non-owners
+        before this runs.
+        """
+        import shlex
+
+        usage = ("/stream status | dashboard | events [n] | "
+                 "watch [n] [topic]")
+        try:
+            words = shlex.split(tail or "")
+        except ValueError:
+            return "usage: " + usage
+        verb = words[0].lower() if words else "status"
+        if verb not in ("status", "dashboard", "events", "watch"):
+            return "usage: " + usage
+        n = 0
+        target = ""
+        rest = words[1:]
+        if rest and rest[0].isdigit():
+            n = int(rest[0])
+            rest = rest[1:]
+        if verb == "watch":
+            target = " ".join(rest)
+        return self._call_tool("stream", action=verb, target=target, n=n)
 
     def _life_archive(self) -> Any:
         """LifeArchive on the durable home path (life-archive wiring)."""

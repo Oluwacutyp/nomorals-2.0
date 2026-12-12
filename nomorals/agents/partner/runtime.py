@@ -15478,6 +15478,10 @@ class PartnerRuntime(
             return self._control_household(command.tail or arg, chat_key=chat_key)
         if kind == "show":
             return self._control_show(command.tail or arg, chat_key=chat_key)
+        if kind == "characters":
+            return self._control_characters(command.tail or arg, chat_key=chat_key)
+        if kind == "stream":
+            return self._control_stream(command.tail or arg, chat_key=chat_key)
         if kind == "life":
             return self._control_life(command.tail or arg, chat_key=chat_key)
         if kind == "prefs":

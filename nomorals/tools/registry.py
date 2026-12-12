@@ -3552,7 +3552,12 @@ class ToolRegistry:
             "workspace",
             "trading",
             "ta",  # TA brain tools: backtest/indicators/risk/lessons/meta/evidence/status
+            "anime",  # anime/manga lookup over AniList + MAL (anime organ)
             "characters",
+            "shows",  # podcast/radio shows — composer + store + scheduler (shows organ, not the media show)
+            "publicface",  # owner-approved publishing gate
+            "pulses",  # pulse timezone anchor — confirm/drift/adopt
+            "stream",  # live SSE stream — status/dashboard/events/watch
             "games",
             "economy",  # game + group economy/shop/quests/gems (dead-things revival C-1)
             "gameplayer",

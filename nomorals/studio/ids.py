@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from enum import Enum
 
+from .limits import max_app_id_len as _max_app_id_len
+from .limits import max_extension_id_len as _max_extension_id_len
+
 __all__ = [
     "AppId",
     "ExtensionId",
@@ -55,7 +58,8 @@ class IdError(ValueError):
 def _check_extension_shape(text: str) -> None:
     if not text:
         raise IdError(IdErrorKind.EMPTY)
-    if len(text) > MAX_EXTENSION_ID:
+    _cap = _max_extension_id_len()
+    if _cap is not None and len(text) > _cap:
         raise IdError(IdErrorKind.TOO_LONG)
     if not all(c.isascii() and (c.islower() or c.isdigit()
                                 or c in ".-_") for c in text):
@@ -102,7 +106,8 @@ class AppId(str):
         """Validate and return the id, or raise IdError."""
         if not text:
             raise IdError(IdErrorKind.EMPTY)
-        if len(text) > MAX_APP_ID:
+        _cap = _max_app_id_len()
+        if _cap is not None and len(text) > _cap:
             raise IdError(IdErrorKind.TOO_LONG)
         if not all(c.isascii() and (c.islower() or c.isdigit() or c == "-")
                    for c in text):

@@ -362,6 +362,10 @@ class StreamServer:
                     self._json(200, server.health())
                 elif parsed.path == "/stream":
                     self._sse(parse_qs(parsed.query))
+                elif parsed.path.startswith("/api/"):
+                    status, payload = server.dashboard_job(
+                        parsed.path[len("/api/"):])
+                    self._json(status, payload)
                 else:
                     self._json(404, {"ok": False, "error": "not found"})
 
@@ -448,6 +452,90 @@ class StreamServer:
             "events_dropped": hub_stats["events_dropped"],
             "ring_size": hub_stats["ring_size"],
         }
+
+    def dashboard_job(self, job: str) -> tuple[int, dict[str, Any]]:
+        """One dashboard job (``/api/<job>``) over live server state.
+
+        This is what :class:`nomorals.stream.dashboard_client.DashboardClient`
+        fetches — the four jobs finally have a server that answers
+        them, instead of the client existing only in tests. Shapes
+        match what the client's ``_summarise`` reads:
+
+        * ``sessions`` — live subscribers + hub vitals.
+        * ``groups_queue`` — distinct top-level Timeline topics in
+          the last hour ("groups") and the events waiting in that
+          window ("queue").
+        * ``organ_health`` — hub / server / timeline liveness.
+        * ``costs_jobs`` — 501: no cost source is wired to the stream
+          server (costs live in the console cost meter). The client
+          turns a non-401/403 HTTP error into a calm per-job failure,
+          so this one job failing never kills the other three.
+        """
+        if job == "sessions":
+            stats = self.hub.stats()
+            return 200, {
+                "ok": True,
+                "sessions": stats["subscribers"],
+                "active": stats["subscribers"],
+                "count": stats["subscribers"],
+                "subscribers": stats["subscribers"],
+                "max_subscribers": stats["max_subscribers"],
+                "events_emitted": stats["events_emitted"],
+                "events_dropped": stats["events_dropped"],
+                "uptime_s": round(stats["uptime_s"], 3),
+            }
+        if job == "groups_queue":
+            window_s = 3600.0
+            events: list[dict[str, Any]] = []
+            try:
+                timeline = self.timeline_factory()
+                try:
+                    events = timeline.query(
+                        since=time.time() - window_s, limit=1000)
+                finally:
+                    close = getattr(timeline, "close", None)
+                    if callable(close):
+                        close()
+            except Exception as exc:  # noqa: BLE001 - a dead timeline is a job answer, not a crash
+                return 200, {"ok": False, "groups": 0, "queue": 0,
+                             "error": f"timeline unreadable: {exc}"}
+            topics = sorted({str(ev.get("topic") or "").split(".")[0]
+                             for ev in events if ev.get("topic")})
+            return 200, {
+                "ok": True,
+                "groups": len(topics),
+                "group_count": len(topics),
+                "queue": len(events),
+                "queue_depth": len(events),
+                "topics": topics[:20],
+                "window_s": window_s,
+            }
+        if job == "organ_health":
+            timeline_ok = True
+            try:
+                timeline = self.timeline_factory()
+                try:
+                    timeline.query(since=time.time(), limit=1)
+                finally:
+                    close = getattr(timeline, "close", None)
+                    if callable(close):
+                        close()
+            except Exception:  # noqa: BLE001 - liveness probe only
+                timeline_ok = False
+            organs = {
+                "stream_hub": {"ok": bool(self.hub.running)},
+                "stream_server": {"ok": self._server is not None},
+                "timeline": {"ok": timeline_ok},
+            }
+            return 200, {"ok": True, "organs": organs, "health": organs}
+        if job == "costs_jobs":
+            return 501, {
+                "ok": False,
+                "error": ("no cost source wired to the stream server — "
+                          "costs live in the console cost meter, not "
+                          "the stream"),
+            }
+        return 404, {"ok": False, "error": f"unknown dashboard job {job!r}"}
 
     def stats(self) -> dict[str, Any]:
         """Full server stats (hub stats plus bind info)."""

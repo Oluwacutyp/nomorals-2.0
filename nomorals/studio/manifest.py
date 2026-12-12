@@ -21,6 +21,8 @@ import json
 from dataclasses import dataclass
 
 from .ids import AppId, ExtensionId, IdError
+from .limits import max_apps as _max_apps
+from .limits import max_manifest_bytes as _max_manifest_bytes
 from .paths import validate_all
 from .text import Lines, validate_text
 from .version import Version, VersionError
@@ -139,7 +141,8 @@ class Manifest:
     @classmethod
     def parse(cls, data: bytes) -> Manifest:
         """Parse and validate a manifest, or raise ManifestError."""
-        if len(data) > MAX_MANIFEST_BYTES:
+        _cap = _max_manifest_bytes()
+        if _cap is not None and len(data) > _cap:
             raise ManifestError("the package description is too large")
         try:
             raw = json.loads(data.decode("utf-8"))
@@ -270,7 +273,8 @@ def _parse_compat(raw: object, kind: Kind) -> dict:
     if not isinstance(raw, dict) or not raw:
         raise ManifestError(
             "the package does not say which apps it is for")
-    if len(raw) > MAX_APPS:
+    _apps_cap = _max_apps()
+    if _apps_cap is not None and len(raw) > _apps_cap:
         raise ManifestError("the package lists too many apps")
     compat: dict = {}
     for app, entry in raw.items():

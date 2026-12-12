@@ -61,7 +61,26 @@ __all__ = [
 ]
 
 # ── constants ──────────────────────────────────────────────────────────
+#: Legacy journal cap, kept for compatibility. The live limit is
+#: :func:`max_journal_entries`: total recall by default (unlimited),
+#: re-imposable with ``NM_CHARACTERS_MAX_JOURNAL_ENTRIES`` (0 = unlimited).
 MAX_ENTRIES = 500           # journal cap per character; oldest pruned
+
+
+def max_journal_entries() -> int | None:
+    """Max journal entries kept per character.
+
+    Env ``NM_CHARACTERS_MAX_JOURNAL_ENTRIES``; default unlimited
+    (None). 0 in the env also means unlimited.
+    """
+    raw = (os.environ.get("NM_CHARACTERS_MAX_JOURNAL_ENTRIES") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return None if value == 0 else max(1, value)
 #: Floor for the batch line scorer: a character's graded lines
 #: accumulate slowly, so the floor is 30 graded rows — declared here,
 #: enforced by fit_scorer, never waived.
@@ -374,15 +393,18 @@ class LearnStore:
                 return False
 
     def journal(self, char_id: str, entry: dict[str, Any]) -> str:
-        """Append one entry; prunes oldest past MAX_ENTRIES; total
-        counts everything ever recorded. Returns the entry id."""
+        """Append one entry; prunes oldest past the configured journal
+        cap (unlimited by default); total counts everything ever
+        recorded. Returns the entry id."""
         with self._lock:
             d = self.doc(char_id)
             d["total"] = int(d.get("total", 0)) + 1
             entry["id"] = f"L-{d['total']:06d}"
             d["entries"].append(entry)
-            while len(d["entries"]) > MAX_ENTRIES:
-                d["entries"].pop(0)
+            _cap = max_journal_entries()
+            if _cap is not None:
+                while len(d["entries"]) > _cap:
+                    d["entries"].pop(0)
             self.save(char_id)
             return entry["id"]
 

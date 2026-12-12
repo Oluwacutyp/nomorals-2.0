@@ -533,7 +533,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "legacy": (0, None),     # /legacy show|create <owner> | <executor> [| contact | backup]|executor <name> [| contact | backup]|beneficiary <name> [| relationship | share note]|asset <label> [| kind | location hint | instruction]|instruction <text>|witness <name>|seal <text>|reveal|reset yes (owner-only, sealed)
     "household": (0, None),  # /household status|commitments|calendar|assets|add commitment|calendar|asset …|done|reopen|cancel <id>|audit [n]|members|visible <person_id>|as <person_id> <verb> (owner-only, shared household layer)
     "family": (0, None),     # /family list|add <person_id> <name> [| role | locale]|revoke <person_id> [reason]|role <person_id> <role>|item <person_id> <kind> <title> [| body | shared|private]|items <person_id>|show <person_id> <item_id>|share <person_id> <item_id>|delete <person_id> <item_id>|audit [n]|check <role> <text>|policy (owner-only, private household)
-    "show": (0, None),       # /show list|create <title> [| schedule | voices,comma | bed_track]|show <id>|episode <show_id> <title> [| kind:text | ...]|episodes <show_id>|rss <episode_id>|publish <episode_id>|delete <show_id>|remove <episode_id> (owner-only, podcast/radio shows — audit gap R1-4)
+    "show": (0, None),       # /show list|create <title> [| schedule | voices,comma | bed_track]|show <id>|episode <show_id> <title> [| kind:text | ...]|episodes <show_id>|rss <episode_id>|publish <episode_id>|delete <show_id>|remove <episode_id>|tick (owner-only, podcast/radio shows — audit gap R1-4)
+    "characters": (0, None),  # /characters list|cast <purpose> [topic]|talk <name> <message>|direct <name> <role> <brief>|scene <name,name> <title>|podcast <topic> [guests...]|arc <name>|create <name> <description>|failures|learned <name> (owner-only, character bank — census #22)
+    "stream": (0, None),      # /stream status|dashboard|events [n]|watch [n] [topic] (owner-only, live SSE stream inspection — census #22)
     "life": (0, None),       # /life list [kind] [n]|add <kind> | <text> [| source | provenance | YYYY-MM-DD]|show <id>|search <query> (owner-only, private life archive — audit gap R1-17)
     "prefs": (0, None),      # /prefs list|show <domain>|like <domain> | axis:value ...|dislike <domain> | axis:value ...|rank <domain> | <label>=axis:value,... | ...|signals [domain] [n]|learn (owner-only, learned taste — audit gap R1-18)
     "presence": (0, None),   # /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status (owner-only, presence watch — census §6 #4)
@@ -734,7 +736,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "tagall": (0, None),      # /tagall [text] — mention all (capped)
     "hidetag": (0, None),     # /hidetag [text] — mention all, hidden
     "antitag": (0, 1),        # /antitag [on|off] — mass-tag DM flags
-    "pulse": (0, None),       # /pulse [status|config|run|catchup] [slot]
+    "pulse": (0, None),       # /pulse [status|config|run|catchup|stories] [slot] | anchor|confirm|drift|adopt (anchor verbs via the pulses tool)
     "motivation": (0, 2),  # /motivation [status|now|history] [morning|evening] — daily motivation: armed rolls + last runs, a piece now, or recent pieces
     # /research is ONE command (single registry entry — a duplicate key
     # here would silently discard one meaning): ad-hoc web research on
@@ -2805,6 +2807,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/extensions | install <path-or-url> [sha256=… size=…] | enable|disable <id> | uninstall <id> | theme <id>|none | themes | panels [page]",
                 "example": "/extensions",
                 "related": "/photo"},
+    "characters": {"what": "The character bank — persistent agent personas Devon casts, talks to and directs (the characters organ, the same bank the brain tool and nm characters use). List who's in the bank, cast the right character(s) for a moment, converse with one, direct one into a role, run a multi-character scene or a podcast episode, read a character's growth arc, or bring a new character to life from a plain-words description. Talking to a character journals the lines it learns from. Owner only.",
+                "usage": "/characters list | cast <purpose> [topic] | talk <name> <message> | direct <name> <role> <brief> | scene <name,name> <title> | podcast <topic> [guest names...] | arc <name> | create <name> <description> | failures | learned <name>",
+                "example": "/characters cast podcast host",
+                "related": "/charagent /npc"},
+    "stream": {"what": "The live event stream, inspected instead of only emitted: the SSE server's health and the dashboard's four jobs (sessions, groups queue, costs, organ health), recent Timeline events the stream carries, and a live watch on its topics. Served by the same stream tool nm stream uses; the server itself does not verify bearer tokens yet, so treat the grant as client-side discipline. Owner only.",
+                "usage": "/stream status | dashboard | events [n] | watch [n] [topic]",
+                "example": "/stream dashboard",
+                "related": "/pulse /status"},
     "filmcraft": {"what": "Devon's own non-linear video editor (the FilmCraft port): a multi-track timeline with the Premiere edit algebra — overwrite, ripple insert, lift/extract/ripple-delete, trims, transitions, titles, captions, colour grade, audio ducking and loudness — rendered through the render queue into finished videos of any length. /film stays the VOD film study; this is the editor. Owner only.",
                 "usage": "/filmcraft create <name> [width height fps] | clip <name> <track> <source> <at> <duration> [kind <kind>] | insert <name> <track> <source> <at> <duration> | split <name> <clip> <at> | trim <name> <clip> <in|out> <delta> [ripple] | lift|extract|ripple_delete <name> <clip> | transition <name> <from> <to> [kind] [duration] | title <name> <track> <at> <duration> <text> | caption <name> <track> <words-json> | marker <name> <time> [label] | grade <name> <clip> [lift <n>] [gamma <n>] [gain <n>] [saturation <n>] | duck <name> [gain] | show <name> | list | render <name> [out] | delete <name>",
                 "example": "/filmcraft create launch 1280 720 24",
@@ -3815,8 +3825,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/yeet [@someone] · /yeet (as a reply to their message)",
             "example": "/yeet",
             "related": "/gif · /react"},
-    "pulse": {"what": "briefings: morning, afternoon, evening, midnight — check the schedule or trigger any briefing on demand. Each briefing covers what's new since the last one; long briefings arrive in full, paginated.",
-             "usage": "/pulse [status|config|run|catchup] [morning|afternoon|evening|midnight|all]", "example": "/pulse run midnight",
+    "pulse": {"what": "briefings: morning, afternoon, evening, midnight — check the schedule or trigger any briefing on demand. Each briefing covers what's new since the last one; long briefings arrive in full, paginated. The anchor verbs (anchor|confirm|drift|adopt) report the timezone anchor the slots hang on.",
+             "usage": "/pulse [status|config|run|catchup|stories] [morning|afternoon|evening|midnight|all] | anchor|confirm|drift|adopt", "example": "/pulse run midnight",
              "related": "/news · /brief"},
     "motivation": {"what": "daily motivation, morning and evening: the armed rolls, the last runs and whether the pool is stocked — or a fresh piece now, written for you from the Library, never a bare news headline.",
              "usage": "/motivation [status|now|history] [morning|evening]", "example": "/motivation now",
@@ -5635,7 +5645,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "example": "/household add commitment Pay the rent | ada | 2030-01-02",
                 "related": "/family · /commitments · /assets"},
     "show": {"what": "Shows — podcast/radio programmes: create a show (schedule, voices, bed track), compose episodes from caller-supplied segments (script, voice, bed, ad), and publish them through the publicface gate. Episodes carry a duration estimate and an RSS item. State lives in the home's data/shows.json. Owner-only.",
-             "usage": "/show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id>",
+             "usage": "/show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> | tick",
              "example": "/show create Evening Pulse | daily 23:00 | devon,ada",
              "related": "/publicface · /wisdom · /family"},
     "life": {"what": "Life archive — the private, append-only life log: record events with their source and provenance, recall the timeline or search it. State lives in the home's data/life.sqlite, owner-gated at the organ. Append-only — no delete verb exists by design. Owner-only.",
@@ -5663,7 +5673,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = []
 _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("her day", ["status", "ping", "platforms", "proposals", "approve", "deny",
                  "mood", "stage", "model", "providers", "say", "power", "quit",
-                 "mode", "agent", "mind", "pulse", "briefing"]),
+                 "mode", "agent", "mind", "pulse", "briefing", "stream"]),
     ("search & research", ["search", "searchdeep", "searchleads",
                            "money",
                            "searchhist", "research", "news", "osint",
@@ -5675,7 +5685,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "identity", "book", "books", "features",
                            "checkpoint", "checkpoints", "rewind", "novel"]),
     ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
-                           "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "presence", "publicface"]),
+                           "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
                           "balances", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
     ("games — 45, DM + group, start them directly",
@@ -5957,7 +5967,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing"]),
+      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing", "stream"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -6021,7 +6031,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("memory & thinking",
      ["remember", "recall", "forget", "memories", "think", "benchmark", "redteam",
       "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion",
-      "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "planning", "iddocs", "focus", "assets", "legacy", "family", "household", "show", "life", "prefs", "presence", "publicface", "agency", "autonomy", "braineval", "cognition"]),
+      "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "planning", "iddocs", "focus", "assets", "legacy", "family", "household", "show", "life", "prefs", "presence", "publicface", "agency", "autonomy", "braineval", "cognition", "characters"]),
     ("games — 45, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
@@ -6372,7 +6382,7 @@ LIST_ONELINERS: dict[str, str] = {
     "tagall": "mention every member (chunked, capped at 100) — /tagall [text]",
     "hidetag": "mention every member, names hidden — /hidetag [text]",
     "antitag": "mass-tags of you flagged to your DM — /antitag [on|off]",
-    "pulse": "briefings — schedule + run any slot on demand",
+    "pulse": "briefings — schedule + run any slot on demand; anchor|confirm|drift|adopt report the timezone anchor",
     "motivation": "daily motivation — armed rolls, a piece now, or recent pieces",
     "osint": "read-only public-intel: reports, campaigns, graph",
     "dns": "DNS records, zero dependencies",
@@ -6666,6 +6676,9 @@ LIST_ONELINERS: dict[str, str] = {
     "family": "family mode — the private household: /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy (owner-only)",
     "household": "household — shared commitments/calendar/assets: /household status | commitments | calendar | assets | add … | done <id> | audit (owner-only)",
     "show": "shows — podcast/radio programmes: /show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> (owner-only)",
+    "show": "shows — podcast/radio programmes: /show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> | tick (owner-only)",
+    "characters": "character bank (owner-only): /characters list | cast <purpose> [topic] | talk <name> <message> | direct <name> <role> <brief> | scene <name,name> <title> | podcast <topic> [guests...] | arc <name> | create <name> <description> | failures | learned <name>",
+    "stream": "live event stream (owner-only): /stream status | dashboard | events [n] | watch [n] [topic]",
     "life": "life archive — the private, append-only life log (owner-only): /life list [kind] [n] | add <kind> | <text> [| source | provenance | YYYY-MM-DD] | show <id> | search <query>",
     "prefs": "learned taste (owner-only): /prefs list | show <domain> | like <domain> | axis:value ... | dislike <domain> | axis:value ... | rank <domain> | <label>=axis:value,... | ... | signals [domain] [n] | learn",
     "presence": "presence watch (owner-only): /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status — alert when a named contact posts a status, comes online, or joins a channel",

@@ -15,6 +15,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from .limits import max_panel_blocks as _max_panel_blocks
+from .limits import max_panel_bytes as _max_panel_bytes
+from .limits import max_panel_label_chars as _max_panel_label
+from .limits import max_panel_text_chars as _max_panel_text
 from .text import Lines, validate_text
 
 __all__ = ["KNOWN_PAGES", "KNOWN_SLOTS", "MAX_PANEL_BYTES", "PanelError",
@@ -54,7 +58,8 @@ class PanelFile:
     @classmethod
     def parse(cls, data: bytes) -> PanelFile:
         """Parse and check a panel file, or raise PanelError."""
-        if len(data) > MAX_PANEL_BYTES:
+        _cap = _max_panel_bytes()
+        if _cap is not None and len(data) > _cap:
             raise PanelError("the panel file is too large")
         try:
             raw = json.loads(data.decode("utf-8"))
@@ -79,11 +84,17 @@ class PanelFile:
                 f"the panel asks for a slot ({slot}) the {page} "
                 "page does not have")
         title = raw.get("title", "")
-        err = validate_text(str(title), 64, Lines.ONE)
+        _label_cap = _max_panel_label()
+        err = validate_text(str(title),
+                            _label_cap if _label_cap is not None else 64,
+                            Lines.ONE)
         if err is not None:
             raise PanelError(f"the panel title is not valid: {err.value}")
         blocks_raw = raw.get("blocks") or []
-        if not isinstance(blocks_raw, list) or len(blocks_raw) > _MAX_BLOCKS:
+        _blocks_cap = _max_panel_blocks()
+        if (not isinstance(blocks_raw, list)
+                or (_blocks_cap is not None
+                    and len(blocks_raw) > _blocks_cap)):
             raise PanelError("the panel file cannot be read")
         blocks = tuple(_parse_block(item) for item in blocks_raw)
         return cls(schema=SCHEMA, page=str(page), slot=str(slot),
@@ -96,15 +107,21 @@ def _parse_block(raw: object) -> dict:
     kind = raw.get("kind", "")
     if kind == "text":
         text = raw.get("text", "")
-        err = validate_text(str(text), _MAX_TEXT, Lines.MANY)
+        _text_cap = _max_panel_text()
+        err = validate_text(str(text),
+                            _text_cap if _text_cap is not None else 2000,
+                            Lines.MANY)
         if err is not None:
             raise PanelError(f"the panel text is not valid: {err.value}")
         return {"kind": "text", "text": str(text)}
     if kind == "kv":
         label = raw.get("label", "")
         value = raw.get("value", "")
+        _lbl = _max_panel_label()
         for part, name in ((label, "label"), (value, "value")):
-            err = validate_text(str(part), _MAX_LABEL, Lines.ONE)
+            err = validate_text(str(part),
+                                _lbl if _lbl is not None else 64,
+                                Lines.ONE)
             if err is not None:
                 raise PanelError(
                     f"the panel {name} is not valid: {err.value}")
@@ -112,7 +129,10 @@ def _parse_block(raw: object) -> dict:
     if kind == "link":
         label = raw.get("label", "")
         href = raw.get("href", "")
-        err = validate_text(str(label), _MAX_LABEL, Lines.ONE)
+        _lbl2 = _max_panel_label()
+        err = validate_text(str(label),
+                            _lbl2 if _lbl2 is not None else 64,
+                            Lines.ONE)
         if err is not None:
             raise PanelError(
                 f"the panel link label is not valid: {err.value}")

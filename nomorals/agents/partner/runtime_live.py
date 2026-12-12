@@ -2280,6 +2280,8 @@ class RuntimeLiveMixin:
         /pulse catchup [slot] → run undelivered slots
         /pulse stories [batch] [page] → page a delivered story list
         Slots: morning · afternoon · evening · midnight.
+        Anchor verbs (the timezone anchor behind the slots, via the
+        ``pulses`` brain tool): /pulse anchor|confirm|drift|adopt.
         """
         try:
             from ..morning_pulse import (
@@ -2296,6 +2298,27 @@ class RuntimeLiveMixin:
             parts = (tail or "").split()
             verb = parts[0].lower() if parts else "status"
             slot = parts[1].lower() if len(parts) > 1 else "all"
+
+            if verb in ("anchor", "confirm", "drift", "adopt"):
+                # Anchor verbs: the timezone anchor the morning pulse
+                # hangs on (the `pulses` package), through its own
+                # brain tool — never the pipeline's own slots.
+                # anchor → status; confirm/drift/adopt pass through.
+                action = "status" if verb == "anchor" else verb
+                try:
+                    outcome = self.context.tools.call(
+                        "pulses", action=action, target="")
+                except Exception as exc:  # noqa: BLE001 — a broken tool is a reply, not a crash
+                    return f"pulses {action} failed: {type(exc).__name__}: {exc}"
+                if not getattr(outcome, "ok", False):
+                    error = getattr(outcome, "error", None)
+                    text = getattr(error, "message", None) or str(error)
+                    return f"pulses {action} failed: {text}"
+                value = getattr(outcome, "value", None)
+                if isinstance(value, str):
+                    return value or "pulses returned nothing."
+                return str(value) if value is not None else (
+                    "pulses returned nothing.")
 
             def _last_run_text(s: str) -> str:
                 try:
@@ -2392,7 +2415,9 @@ class RuntimeLiveMixin:
                                   session="pulse-stories",
                                   session_edit=True)
             return ("usage: /pulse [status|config|run|catchup|stories] "
-                    "[morning|afternoon|evening|midnight|all]")
+                    "[morning|afternoon|evening|midnight|all] · "
+                    "/pulse anchor|confirm|drift|adopt "
+                    "(the timezone anchor behind the slots)")
         except Exception as exc:  # noqa: BLE001 — command never raises
             return f"pulse error: {exc}"
 

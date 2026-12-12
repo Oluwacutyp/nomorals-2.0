@@ -15,6 +15,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from .limits import max_override_apps as _max_override_apps
+from .limits import max_theme_bytes as _max_theme_bytes
+from .limits import max_tokens_per_app as _max_tokens_per_app
+
 __all__ = [
     "MAX_THEME_BYTES",
     "Palette",
@@ -146,7 +150,8 @@ class ThemeFile:
     @classmethod
     def parse(cls, data: bytes) -> ThemeFile:
         """Parse and check a theme file, or raise ThemeError."""
-        if len(data) > MAX_THEME_BYTES:
+        _cap = _max_theme_bytes()
+        if _cap is not None and len(data) > _cap:
             raise ThemeError("the theme file is too large")
         try:
             raw = json.loads(data.decode("utf-8"))
@@ -166,13 +171,15 @@ class ThemeFile:
         apps_raw = raw.get("apps") or {}
         if not isinstance(apps_raw, dict):
             raise ThemeError("the theme file cannot be read")
-        if len(apps_raw) > MAX_OVERRIDE_APPS:
+        _apps_cap = _max_override_apps()
+        if _apps_cap is not None and len(apps_raw) > _apps_cap:
             raise ThemeError("the theme tunes too many apps")
         apps: dict = {}
         for app, tokens in apps_raw.items():
             if not isinstance(tokens, dict):
                 raise ThemeError("the theme file cannot be read")
-            if len(tokens) > MAX_TOKENS_PER_APP:
+            _tok_cap = _max_tokens_per_app()
+            if _tok_cap is not None and len(tokens) > _tok_cap:
                 raise ThemeError(
                     "the theme tunes too many colours for one app")
             if not all(_valid_token_name(name) for name in tokens):

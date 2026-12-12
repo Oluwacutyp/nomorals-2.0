@@ -39,6 +39,8 @@ the briefing or the explore store.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import logging
 import re
 from dataclasses import dataclass
@@ -55,6 +57,11 @@ __all__ = [
     "SHOW_SCHEDULE_SPEC",
     "SHOW_SCHEDULE_TOOL",
     "WAT",
+    "max_catchup_episodes",
+    "max_interval_seconds",
+    "max_pulse_segments",
+    "max_research_segments",
+    "max_segment_chars",
     "ParsedSchedule",
     "parse_schedule",
     "schedule_error",
@@ -76,6 +83,11 @@ SHOW_SCHEDULE_TOOL = "__show_schedule_tick__"
 WAT = timezone(timedelta(hours=1))
 
 #: Most episodes one tick may compose per show (catch-up bound).
+#: Defaults below are the shipped anti-spam bounds (see the module
+#: docstring); every one is configurable via env, 0 = unlimited.
+#: Env names: NM_SHOWS_MAX_CATCHUP_EPISODES, NM_SHOWS_MAX_PULSE_SEGMENTS,
+#: NM_SHOWS_MAX_RESEARCH_SEGMENTS, NM_SHOWS_MAX_SEGMENT_CHARS,
+#: NM_SHOWS_MAX_INTERVAL_SECONDS.
 MAX_CATCHUP_EPISODES = 7
 #: Most script segments the pulse / research readers may supply.
 MAX_PULSE_SEGMENTS = 8
@@ -89,6 +101,43 @@ MAX_SEGMENT_CHARS = 2000
 #: not a rhythm).
 MIN_INTERVAL_SECONDS = 5 * 60
 MAX_INTERVAL_SECONDS = 7 * 24 * 3600
+
+
+def _env_int(name: str, default: int) -> int | None:
+    """An env int: unset/invalid -> ``default``; 0 -> unlimited (None)."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return None if value == 0 else max(1, value)
+
+
+def max_catchup_episodes() -> int | None:
+    """Catch-up bound per show per tick (0 = unlimited)."""
+    return _env_int("NM_SHOWS_MAX_CATCHUP_EPISODES", MAX_CATCHUP_EPISODES)
+
+
+def max_pulse_segments() -> int | None:
+    """Most pulse segments per episode (0 = unlimited)."""
+    return _env_int("NM_SHOWS_MAX_PULSE_SEGMENTS", MAX_PULSE_SEGMENTS)
+
+
+def max_research_segments() -> int | None:
+    """Most research segments per episode (0 = unlimited)."""
+    return _env_int("NM_SHOWS_MAX_RESEARCH_SEGMENTS", MAX_RESEARCH_SEGMENTS)
+
+
+def max_segment_chars() -> int | None:
+    """Longest single segment text (0 = no truncation)."""
+    return _env_int("NM_SHOWS_MAX_SEGMENT_CHARS", MAX_SEGMENT_CHARS)
+
+
+def max_interval_seconds() -> int | None:
+    """Largest schedulable interval in seconds (0 = no maximum)."""
+    return _env_int("NM_SHOWS_MAX_INTERVAL_SECONDS", MAX_INTERVAL_SECONDS)
 
 _WEEKDAYS = {
     "mon": 0, "monday": 0,
@@ -169,7 +218,9 @@ def parse_schedule(text: str) -> ParsedSchedule | None:
         amount = int(match.group(1))
         unit = match.group(2)
         seconds = amount * 3600 if unit.startswith("h") else amount * 60
-        if MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS:
+        _max_interval = max_interval_seconds()
+        if seconds >= MIN_INTERVAL_SECONDS and (
+                _max_interval is None or seconds <= _max_interval):
             return ParsedSchedule(kind="interval",
                                   interval_seconds=seconds)
         return None
@@ -202,10 +253,13 @@ def due_slots(parsed: ParsedSchedule, now: datetime,
     With no watermark the first run makes at most ONE episode:
     today's slot when its time passed (daily / weekly-on-today),
     else nothing; an interval's first slot is now. A later run
-    lists every missed slot, capped at ``MAX_CATCHUP_EPISODES``
-    so a long-dormant show never bursts a backlog in one tick.
+    lists every missed slot, capped at the configured catch-up bound
+    (``max_catchup_episodes()``, 0 = unlimited) so a long-dormant
+    show never bursts a backlog in one tick unless the owner asks
+    for it.
     """
     now_wat = _as_wat(now)
+    _catchup = max_catchup_episodes()
     if parsed.kind == "interval":
         if last_slot is None:
             return [now_wat.replace(second=0, microsecond=0)]
@@ -213,7 +267,7 @@ def due_slots(parsed: ParsedSchedule, now: datetime,
         candidate = _as_wat(last_slot) + timedelta(
             seconds=parsed.interval_seconds)
         while (candidate <= now_wat
-               and len(slots) < MAX_CATCHUP_EPISODES):
+               and (_catchup is None or len(slots) < _catchup)):
             slots.append(candidate)
             candidate += timedelta(seconds=parsed.interval_seconds)
         return slots
@@ -238,7 +292,8 @@ def due_slots(parsed: ParsedSchedule, now: datetime,
         if candidate <= last_wat:
             candidate += timedelta(days=7)
         step = timedelta(days=7)
-    while candidate <= now_wat and len(slots) < MAX_CATCHUP_EPISODES:
+    while (candidate <= now_wat
+           and (_catchup is None or len(slots) < _catchup)):
         slots.append(candidate)
         candidate += step
     return slots
@@ -255,8 +310,8 @@ def build_show_segments(*, pulse: Any = None, research: Any = None,
     and the readers supply script segments.
     """
     segments: list[dict[str, Any]] = []
-    for reader, cap in ((pulse, MAX_PULSE_SEGMENTS),
-                        (research, MAX_RESEARCH_SEGMENTS)):
+    for reader, cap in ((pulse, max_pulse_segments()),
+                        (research, max_research_segments())):
         if reader is None:
             continue
         try:
@@ -265,16 +320,18 @@ def build_show_segments(*, pulse: Any = None, research: Any = None,
             _log.warning("show schedule segment source failed: %s", exc)
             continue
         taken = 0
+        _char_cap = max_segment_chars()
         for item in items:
-            if taken >= cap:
+            if cap is not None and taken >= cap:
                 break
             if not isinstance(item, dict):
                 continue
             text = str(item.get("text") or "").strip()
             if not text:
                 continue
-            segments.append({"kind": "script",
-                             "text": text[:MAX_SEGMENT_CHARS]})
+            if _char_cap is not None:
+                text = text[:_char_cap]
+            segments.append({"kind": "script", "text": text})
             taken += 1
     if show is not None and str(getattr(show, "bed_track", "") or "").strip():
         segments.append({"kind": "bed",

@@ -169,8 +169,18 @@ class DashboardClient:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise TokenInvalid(
-                f"dashboard server rejected {job}: HTTP {exc.code}") from exc
+            if exc.code in (401, 403):
+                raise TokenInvalid(
+                    f"dashboard server rejected {job}: HTTP {exc.code}"
+                ) from exc
+            # Any other HTTP failure (404/501/5xx — e.g. a job the
+            # server does not implement yet, like costs_jobs) is a
+            # per-job failure, not an auth failure: the client's
+            # fail-soft contract calms it instead of killing the
+            # whole snapshot.
+            raise ConnectionError(
+                f"dashboard fetch failed for {job}: HTTP {exc.code}"
+            ) from exc
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             raise ConnectionError(f"dashboard fetch failed for {job}: {exc}") from exc
         if not isinstance(payload, dict):

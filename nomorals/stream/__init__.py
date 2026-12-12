@@ -15,6 +15,8 @@ Endpoints:
   GET /stream          → text/event-stream of Timeline events
   GET /stream?topic=mission.*&since=<epoch> → filtered stream
   GET /stream (Last-Event-ID: <seq>)        → resume after <seq>
+  GET /api/<job>       → one dashboard job (sessions, groups_queue,
+                         costs_jobs, organ_health) for DashboardClient
 """
 
 from __future__ import annotations

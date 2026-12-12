@@ -11,6 +11,7 @@ failure says which sources were tried and why they failed.
 from __future__ import annotations
 
 import logging
+import os
 import random
 import re
 import time
@@ -49,6 +50,34 @@ WAT = timezone(timedelta(hours=1), "WAT")
 SIMILARITY_FLOOR = 0.85
 
 _LIST_CAP = 10
+
+#: AniList page maximum — one page never carries more than this,
+#: whatever the configured cap is.
+_ANILIST_PAGE_MAX = 50
+
+
+def resolve_list_cap(list_cap: int | None = None) -> int | None:
+    """The anime list cap: explicit arg > ``NM_ANIME_LIST_CAP`` env > 10.
+
+    Returns ``None`` for unlimited (0 in either place). Unlimited still
+    fetches at most one AniList page (50 records) per browse call —
+    that is the source's page size, not a Devon cap — and never slices
+    the records the source did return.
+    """
+    if list_cap is not None:
+        try:
+            cap = int(list_cap)
+        except (TypeError, ValueError):
+            return _LIST_CAP
+        return None if cap == 0 else max(1, cap)
+    raw = (os.environ.get("NM_ANIME_LIST_CAP") or "").strip()
+    if not raw:
+        return _LIST_CAP
+    try:
+        cap = int(raw)
+    except ValueError:
+        return _LIST_CAP
+    return None if cap == 0 else max(1, cap)
 
 
 @dataclass
@@ -137,16 +166,30 @@ class AnimeService:
                  trace: TraceMoeClient, favorites: FavoritesStore,
                  rng: random.Random | None = None,
                  clock: Callable[[], float] = time.time,
-                 cache: ResultCache | None = None) -> None:
+                 cache: ResultCache | None = None,
+                 list_cap: int | None = None) -> None:
         self._anilist = anilist
         self._jikan = jikan
         self._quotes = quotes
         self._images = images
         self._trace = trace
         self._favorites = favorites
+        self._list_cap = resolve_list_cap(list_cap)
         self._rng = rng if rng is not None else random.Random()
         self._clock = clock
         self._cache = cache if cache is not None else ResultCache()
+
+    def _cap(self, items: list) -> list:
+        """Apply the configured list cap (None = unlimited)."""
+        if self._list_cap is None:
+            return list(items)
+        return list(items)[:self._list_cap]
+
+    def _page_size(self) -> int:
+        """Per-page fetch size: the cap, or the AniList page max."""
+        if self._list_cap is None:
+            return _ANILIST_PAGE_MAX
+        return min(self._list_cap, _ANILIST_PAGE_MAX)
 
     # ── shared resolution ─────────────────────────────────────────
     def _search(self, kind: str, query: str) \
@@ -423,7 +466,7 @@ class AnimeService:
         shown = 0
         if full.streaming_episodes:
             out.lines.append("streaming episode list:")
-            for ep in full.streaming_episodes[:_LIST_CAP]:
+            for ep in self._cap(full.streaming_episodes):
                 out.lines.append(f"• {ep.title}"
                                  + (f" ({ep.site})" if ep.site else ""))
                 shown += 1
@@ -434,10 +477,10 @@ class AnimeService:
                 eps = []
             if eps:
                 out.lines.append("episode guide (MyAnimeList):")
-                for num, title, aired in eps[:_LIST_CAP]:
+                for num, title, aired in self._cap(eps):
                     suffix = f" — {aired}" if aired else ""
                     out.lines.append(f"• {num}. {title}{suffix}")
-                shown += len(eps[:_LIST_CAP])
+                shown += len(self._cap(eps))
         if not shown:
             if full.episodes:
                 out.lines.append(
@@ -565,16 +608,16 @@ class AnimeService:
         out.image_caption = full.title
         picks_from: list[MediaRecord] = []
         if full.recommendations:
-            picks_from = full.recommendations[:_LIST_CAP]
+            picks_from = self._cap(full.recommendations)
             out.lines = ["AniList readers also filed:"]
         elif full.genres:
             try:
                 picks_from = self._anilist.browse_media(
                     kind=full.kind, sort="SCORE_DESC",
-                    genre=full.genres[0], per_page=_LIST_CAP + 1)
+                    genre=full.genres[0], per_page=min(self._page_size() + 1, _ANILIST_PAGE_MAX))
                 picks_from = [r for r in picks_from
                               if r.source_id != full.source_id]
-                picks_from = picks_from[:_LIST_CAP]
+                picks_from = self._cap(picks_from)
                 out.lines = [f"no filed recommendations — top "
                              f"{full.genres[0]} by score instead:"]
             except (SourceFailure, ShapeError):
@@ -620,7 +663,7 @@ class AnimeService:
         try:
             found = self._anilist.browse_media(
                 kind="anime", sort="SCORE_DESC", genre=match,
-                per_page=_LIST_CAP)
+                per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"genre browse failed — {exc}")
         return self._list_outcome(
@@ -635,7 +678,7 @@ class AnimeService:
         if not records:
             return Outcome.fail(f"nothing on the record for {title}.")
         out = Outcome(ok=True, title=title, icon=icon)
-        for i, rec in enumerate(records[:_LIST_CAP], start=1):
+        for i, rec in enumerate(self._cap(records), start=1):
             bits = [_score_text(rec)]
             if rec.format:
                 bits.append(rec.format.replace("_", " ").title())
@@ -646,16 +689,16 @@ class AnimeService:
                 if tail:
                     bits.append(tail)
             out.lines.append(f"{i}. {rec.title} — " + " · ".join(bits))
-        self._cache.put(chat_key, kind, records[:_LIST_CAP])
+        self._cache.put(chat_key, kind, self._cap(records))
         out.picks = [(f"open: {r.title[:24]}", f"/{kind} open {i}")
-                     for i, r in enumerate(records[:_LIST_CAP], start=1)]
+                     for i, r in enumerate(self._cap(records), start=1)]
         out.note = "via AniList"
         return out
 
     def top(self, kind: str, *, chat_key: str) -> Outcome:
         try:
             found = self._anilist.browse_media(
-                kind=kind, sort="SCORE_DESC", per_page=_LIST_CAP)
+                kind=kind, sort="SCORE_DESC", per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"top list failed — {exc}")
         label = "manga" if kind == "manga" else "anime"
@@ -665,7 +708,7 @@ class AnimeService:
     def popular(self, kind: str, *, chat_key: str) -> Outcome:
         try:
             found = self._anilist.browse_media(
-                kind=kind, sort="POPULARITY_DESC", per_page=_LIST_CAP)
+                kind=kind, sort="POPULARITY_DESC", per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"popular list failed — {exc}")
         label = "manga" if kind == "manga" else "anime"
@@ -675,7 +718,7 @@ class AnimeService:
     def trending(self, kind: str, *, chat_key: str) -> Outcome:
         try:
             found = self._anilist.browse_media(
-                kind=kind, sort="TRENDING_DESC", per_page=_LIST_CAP)
+                kind=kind, sort="TRENDING_DESC", per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"trending list failed — {exc}")
         label = "manga" if kind == "manga" else "anime"
@@ -686,7 +729,7 @@ class AnimeService:
         try:
             found = self._anilist.browse_media(
                 kind="anime", sort="POPULARITY_DESC",
-                status="RELEASING", per_page=_LIST_CAP)
+                status="RELEASING", per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"airing list failed — {exc}")
         now = self._clock()
@@ -705,7 +748,7 @@ class AnimeService:
         try:
             found = self._anilist.browse_media(
                 kind="anime", sort="POPULARITY_DESC",
-                status="NOT_YET_RELEASED", per_page=_LIST_CAP)
+                status="NOT_YET_RELEASED", per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"upcoming list failed — {exc}")
         return self._list_outcome("Upcoming anime", found, kind="anime",
@@ -723,7 +766,7 @@ class AnimeService:
         try:
             found = self._anilist.browse_media(
                 kind="anime", sort="POPULARITY_DESC", season=season_name,
-                season_year=year, per_page=_LIST_CAP)
+                season_year=year, per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"season list failed — {exc}")
         return self._list_outcome(
@@ -745,7 +788,7 @@ class AnimeService:
 
     def top_characters(self, *, chat_key: str) -> Outcome:
         try:
-            found = self._anilist.top_characters(per_page=_LIST_CAP)
+            found = self._anilist.top_characters(per_page=self._page_size())
         except (SourceFailure, ShapeError) as exc:
             return Outcome.fail(f"top characters failed — {exc}")
         if not found:

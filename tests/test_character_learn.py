@@ -57,7 +57,12 @@ class TestJournal:
         assert d["entries"][0]["line"] == "hello there, friend."
         assert d["entries"][0]["id"] == eid
 
-    def test_cap_prunes_oldest_but_total_counts_all(self, tmp_path):
+    def test_cap_prunes_oldest_but_total_counts_all(
+            self, tmp_path, monkeypatch):
+        # The journal cap is configurable (unlimited by default since
+        # the total-recall change); pin it to the legacy 500 here so
+        # the prune behaviour itself is what this test proves.
+        monkeypatch.setenv("NM_CHARACTERS_MAX_JOURNAL_ENTRIES", "500")
         c = make_char()
         st = _store(tmp_path)
         for i in range(MAX_ENTRIES + 5):

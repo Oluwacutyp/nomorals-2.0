@@ -11,6 +11,10 @@ from __future__ import annotations
 
 from enum import Enum
 
+from .limits import max_depth as _max_depth
+from .limits import max_path_bytes as _max_path_bytes
+from .limits import max_segment_bytes as _max_segment_bytes
+
 __all__ = ["PathError", "validate_all", "validate_path"]
 
 MAX_PATH_BYTES = 200
@@ -52,10 +56,12 @@ def validate_path(path: str) -> PathError | None:
     """Check one path; the refusal reason, or None."""
     if not path:
         return PathError.EMPTY
-    if len(path.encode("utf-8")) > MAX_PATH_BYTES:
+    _path_cap = _max_path_bytes()
+    if _path_cap is not None and len(path.encode("utf-8")) > _path_cap:
         return PathError.TOO_LONG
     segments = path.split("/")
-    if len(segments) > MAX_DEPTH:
+    _depth_cap = _max_depth()
+    if _depth_cap is not None and len(segments) > _depth_cap:
         return PathError.TOO_DEEP
     for segment in segments:
         if not segment:
@@ -67,7 +73,9 @@ def validate_path(path: str) -> PathError | None:
             return PathError.BAD_CHARACTER
         if segment.endswith("."):
             return PathError.TRAILING_DOT
-        if len(segment.encode("utf-8")) > MAX_SEGMENT_BYTES:
+        _seg_cap = _max_segment_bytes()
+        if (_seg_cap is not None
+                and len(segment.encode("utf-8")) > _seg_cap):
             return PathError.TOO_LONG
         if _is_reserved_device(segment):
             return PathError.RESERVED

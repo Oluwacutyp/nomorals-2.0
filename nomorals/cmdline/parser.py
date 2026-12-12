@@ -210,6 +210,12 @@ CLI_ALIASES: dict[str, list[str]] = {
     "ticket": [],
     "failures": ["fail"],
     "stream": ["strm"],
+    "anime": [],
+    "characters": ["chars"],
+    "shows": [],
+    "extensions": ["ext"],
+    "publicface": ["pf"],
+    "pulses": [],
 
     "search": ["s"],
 
@@ -796,15 +802,146 @@ def _parser() -> argparse.ArgumentParser:
     stream = sub.add_parser("stream", aliases=CLI_ALIASES["stream"],
                             help="SSE live event stream: serve the timeline over HTTP")
     stream.add_argument("action", nargs="?", default="serve",
-                        choices=["serve", "status"],
+                        choices=["serve", "status", "dashboard", "events"],
                         help="serve: start the SSE server (default); "
-                             "status: probe the server's /health endpoint")
+                             "status: probe the server's /health endpoint; "
+                             "dashboard: run the four dashboard jobs; "
+                             "events: recent Timeline events the stream carries")
     stream.add_argument("--host", default="127.0.0.1",
                         help="bind/probe host (default 127.0.0.1)")
     stream.add_argument("--port", type=int, default=8899,
                         help="bind/probe port (default 8899)")
+    stream.add_argument("--count", type=int, default=0,
+                        help="events: how many recent events (default 10)")
     stream.add_argument("--json", action="store_true",
                         help="status: emit JSON instead of prose")
+
+    # Anime + characters + shows + studio + stream + publicface + pulses
+    # (standalone census queue #22): one console verb per organ, each a
+    # thin shell over the organ's brain tool — never a second dispatch.
+    anime_p = sub.add_parser("anime", aliases=CLI_ALIASES["anime"],
+        help="anime/manga lookup: title, character, staff, studio, lists, favorites",
+        description=("nm anime title frieren · character gojo · studio mappa\n"
+                     "nm anime top|popular|trending|airing|upcoming [manga]\n"
+                     "nm anime episodes|trailer|streaming|review|next|recommend <title>\n"
+                     "nm anime season [winter 2026] · random · quote [title] · picture [pool]\n"
+                     "nm anime identify <image url> · genres · genre <name> · open <n>\n"
+                     "nm anime favorites [list] · add <title> · remove <title|n> · open <n>\n"
+                     "The console twin of /anime, over the same brain tool."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    anime_p.add_argument("anime_action", nargs="?", default="title",
+                         help="lookup action (default title)")
+    anime_p.add_argument("anime_rest", nargs="*", default=[],
+                         help="action arguments (title / name / number)")
+    anime_p.add_argument("--kind", default="anime",
+                         help="catalogue: anime|manga|character (default anime)")
+    anime_p.add_argument("--user", default="",
+                         help="whose favorites (default owner)")
+    anime_p.add_argument("--n", type=int, default=0,
+                         help="number for open")
+    anime_p.add_argument("--json", action="store_true",
+                         help="emit JSON instead of prose")
+
+    characters_p = sub.add_parser("characters", aliases=CLI_ALIASES["characters"],
+        help="character bank: list, cast, talk, direct, scene, podcast, arc, create",
+        description=("nm characters list · cast <purpose> [topic] · talk <name> <message>\n"
+                     "nm characters direct <name> <role> <brief> · scene <name,name> <title>\n"
+                     "nm characters podcast <topic> [guests...] · arc <name>\n"
+                     "nm characters create <name> <description> · failures · learned <name>\n"
+                     "The console twin of /characters, over the same brain tool."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    characters_p.add_argument("characters_action", nargs="?", default="list",
+                              help="bank action (default list)")
+    characters_p.add_argument("characters_rest", nargs="*", default=[],
+                              help="action arguments (name / message / brief)")
+    characters_p.add_argument("--n", type=int, default=1,
+                              help="cast: how many to cast (default 1)")
+    characters_p.add_argument("--json", action="store_true",
+                              help="emit JSON instead of prose")
+
+    shows_p = sub.add_parser("shows", aliases=CLI_ALIASES["shows"],
+        help="podcast/radio shows: list, create, episode, publish, tick",
+        description=("nm shows list · create <title> [--text 'schedule | voices,comma | bed_track']\n"
+                     "nm shows show <id> · episode <show_id> --title T [--text 'kind:text | ...']\n"
+                     "nm shows episodes <show_id> · rss <episode_id> · publish <episode_id> --approve\n"
+                     "nm shows delete <show_id> · remove <episode_id> · schedule '<daily 06:00>' · tick\n"
+                     "The console twin of /show, over the same brain tool. "
+                     "('nm show' is the media mocap show — a different organ.)"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    shows_p.add_argument("shows_action", nargs="?", default="list",
+                         help="show action (default list)")
+    shows_p.add_argument("shows_target", nargs="?", default="",
+                         help="show/episode id, title, or schedule text")
+    shows_p.add_argument("--title", default="",
+                         help="episode title (episode action)")
+    shows_p.add_argument("--text", default="",
+                         help="schedule/voices/bed (create) or segments (episode)")
+    shows_p.add_argument("--approve", action="store_true",
+                         help="publish: the owner's explicit approval")
+    shows_p.add_argument("--json", action="store_true",
+                         help="emit JSON instead of prose")
+
+    extensions_p = sub.add_parser("extensions", aliases=CLI_ALIASES["extensions"],
+        help="Studio extensions: list, install, enable, disable, theme, panels",
+        description=("nm extensions [list] · install <path-or-url> [--sha256 … --size N]\n"
+                     "nm extensions enable|disable|uninstall <id> · theme <id>|none\n"
+                     "nm extensions themes · panels [page]\n"
+                     "The console twin of /extensions, over the same brain tool."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    extensions_p.add_argument("extensions_action", nargs="?", default="list",
+                              help="extensions action (default list)")
+    extensions_p.add_argument("extensions_target", nargs="?", default="",
+                              help="extension id or package path/URL")
+    extensions_p.add_argument("--sha256", default="",
+                              help="install from URL: pinned digest")
+    extensions_p.add_argument("--size", type=int, default=0,
+                              help="install from URL: pinned size in bytes")
+    extensions_p.add_argument("--page", default="",
+                              help="panels: Studio page (default photo)")
+    extensions_p.add_argument("--json", action="store_true",
+                              help="emit JSON instead of prose")
+
+    publicface_p = sub.add_parser("publicface", aliases=CLI_ALIASES["publicface"],
+        help="publishing gate: list, draft, approve, unpublish, remove, scan",
+        description=("nm publicface list · public · show <id>\n"
+                     "nm publicface draft <pack> --title T --text C\n"
+                     "nm publicface approve <id> --approve · unpublish <id> · remove <id>\n"
+                     "nm publicface scan <text>\n"
+                     "The console twin of /publicface, over the same brain tool. "
+                     "Publishing needs --approve (the owner's explicit approval) "
+                     "and no private-data markers."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    publicface_p.add_argument("publicface_action", nargs="?", default="list",
+                              help="gate action (default list)")
+    publicface_p.add_argument("publicface_target", nargs="?", default="",
+                              help="page id/prefix, pack (draft), or text (scan)")
+    publicface_p.add_argument("--title", default="",
+                              help="page title (draft)")
+    publicface_p.add_argument("--text", default="",
+                              help="page content (draft)")
+    publicface_p.add_argument("--approve", action="store_true",
+                              help="approve: the owner's explicit approval")
+    publicface_p.add_argument("--json", action="store_true",
+                              help="emit JSON instead of prose")
+
+    pulses_p = sub.add_parser("pulses", aliases=CLI_ALIASES["pulses"],
+        help="pulse timezone anchor: status, confirm, drift, fire, adopt",
+        description=("nm pulses status · confirm · drift · fire [slot|HH:MM] · adopt\n"
+                     "The console twin of the pulses brain tool — the anchor "
+                     "behind the morning pulse. ('nm pulse' is the pipeline itself.)"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    pulses_p.add_argument("pulses_action", nargs="?", default="status",
+                          help="anchor action (default status)")
+    pulses_p.add_argument("pulses_target", nargs="?", default="",
+                          help="slot name or HH:MM (fire)")
+    pulses_p.add_argument("--json", action="store_true",
+                          help="emit JSON instead of prose")
     queue = sub.add_parser("queue", aliases=CLI_ALIASES["queue"],
                            help="inspect the durable work queue")
     queue.add_argument("--topic", default="")

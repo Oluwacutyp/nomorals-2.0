@@ -162,6 +162,12 @@ from .commands.serve import _cmd_serve
 from .commands.skills import _cmd_skill_pkg
 from .commands.snapshot import _cmd_snapshot
 from .commands.stream import _cmd_stream
+from .commands.anime import _cmd_anime
+from .commands.characters import _cmd_characters
+from .commands.shows import _cmd_shows
+from .commands.extensions import _cmd_extensions
+from .commands.publicface import _cmd_publicface
+from .commands.pulses import _cmd_pulses
 from .commands.status import _cmd_status
 from .commands.session import _cmd_session
 from .commands.chat import _cmd_chat
@@ -307,10 +313,13 @@ def _terminal_refusal(argv: list[str]) -> str | None:
             f"'{first}' cannot be run inside the console: "
             f"{reasons[first]}. Run it from a real terminal instead."
         )
-    if first == "stream" and (len(argv) < 2 or argv[1].lower() != "status"):
+    if first == "stream" and (len(argv) < 2
+                              or argv[1].lower() not in (
+                                  "status", "dashboard", "events")):
         return (
             "'stream' cannot be run inside the console: it starts the "
-            "streaming server and blocks forever. 'stream status' is fine, "
+            "streaming server and blocks forever. 'stream status', "
+            "'stream dashboard' and 'stream events' are fine, "
             "and 'stream serve' belongs in a real terminal."
         )
     if first == "update" and "--check-only" not in argv:
@@ -580,6 +589,12 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "tui": _CommandSpec(_cmd_tui),
     "serve": _CommandSpec(_cmd_serve),
     "stream": _CommandSpec(_cmd_stream),
+    "anime": _CommandSpec(_cmd_anime),
+    "characters": _CommandSpec(_cmd_characters),
+    "shows": _CommandSpec(_cmd_shows),
+    "extensions": _CommandSpec(_cmd_extensions),
+    "publicface": _CommandSpec(_cmd_publicface),
+    "pulses": _CommandSpec(_cmd_pulses),
     "queue": _CommandSpec(_cmd_queue),
     "sent": _CommandSpec(_cmd_sent),
     "commands": _CommandSpec(_cmd_commands),

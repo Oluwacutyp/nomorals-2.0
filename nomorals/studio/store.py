@@ -36,15 +36,16 @@ from typing import Any
 
 from ..core.http import HttpClient
 from .ids import AppId, ExtensionId
+from .limits import max_manifest_bytes as _max_manifest_bytes
+from .limits import max_theme_bytes as _max_theme_bytes
 from .manifest import (
     MANIFEST_NAME,
-    MAX_MANIFEST_BYTES,
     THEME_FILE,
     Kind,
     Manifest,
     ManifestError,
 )
-from .palette import MAX_THEME_BYTES, Palette, ThemeError, ThemeFile
+from .palette import Palette, ThemeError, ThemeFile
 from .panel import PanelError, PanelFile
 from .paths import validate_path
 from .tier import Policy, Tier
@@ -298,7 +299,9 @@ def unpack_into(data: bytes, dest: Path,
         raise UnpackError("the package has no description of itself")
     try:
         with archive.open(infos[manifest_index]) as entry:
-            text = entry.read(MAX_MANIFEST_BYTES + 1)
+            _manifest_cap = _max_manifest_bytes()
+            text = (entry.read(_manifest_cap + 1)
+                    if _manifest_cap is not None else entry.read())
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError):
         raise UnpackError(
             "the package is packed in a way this app does not "
@@ -470,7 +473,8 @@ def _read_theme(path: Path) -> ThemeFile | None:
         data = path.read_bytes()
     except OSError:
         return None
-    if len(data) > MAX_THEME_BYTES:
+    _theme_cap = _max_theme_bytes()
+    if _theme_cap is not None and len(data) > _theme_cap:
         return None
     try:
         return ThemeFile.parse(data)

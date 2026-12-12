@@ -17,6 +17,7 @@ Mining gold merged here (see CHARACTERS_SWEEP_MINING.md):
 from __future__ import annotations
 
 import math
+import os
 import random
 import time
 import uuid
@@ -28,8 +29,39 @@ from .failures import record_failure
 
 SuggestFn = Callable[[str], str]  # (prompt) -> model text, may return ""
 
+#: Legacy retention defaults, kept for compatibility (tests and
+#: callers import these names). The live limits are the resolvers
+#: below: total recall is the direction, so both default to
+#: unlimited (None) and only an explicit env value re-imposes a cap.
 MAX_MEMORIES = 120
 MAX_REFLECTIONS = 40
+
+
+def _env_cap(name: str, default: int | None) -> int | None:
+    """An env cap: unset/invalid -> ``default``; 0 -> unlimited (None)."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return None if value == 0 else max(1, value)
+
+
+def max_memories() -> int | None:
+    """Max stored memories per character (``NM_CHARACTERS_MAX_MEMORIES``).
+
+    Default unlimited — a character's memory is its total recall, not
+    a ring that forgets the oldest 120 moments.
+    """
+    return _env_cap("NM_CHARACTERS_MAX_MEMORIES", None)
+
+
+def max_reflections() -> int | None:
+    """Max stored reflections per character
+    (``NM_CHARACTERS_MAX_REFLECTIONS``). Default unlimited."""
+    return _env_cap("NM_CHARACTERS_MAX_REFLECTIONS", None)
 
 # ── Big Five (OCEAN), 0.0–1.0 ─────────────────────────────────────────
 OCEAN_TRAITS = ("openness", "conscientiousness", "extraversion",
@@ -210,8 +242,9 @@ class Character:
             "arousal": _clamp01(self.mood.get("arousal", 0.3)),
             "trust": _clamp01(self.mood.get("trust", 0.5)),
         }
-        self.memory = [m for m in (self.memory or []) if isinstance(m, dict)][
-            :MAX_MEMORIES]
+        _mem_cap = max_memories()
+        _mems = [m for m in (self.memory or []) if isinstance(m, dict)]
+        self.memory = _mems if _mem_cap is None else _mems[:_mem_cap]
         self.skills = {str(k): _clamp01(v)
                        for k, v in (self.skills or {}).items()}
         self.roles = [str(r) for r in (self.roles or [])]
@@ -237,8 +270,10 @@ class Character:
             self.goal_states.setdefault(str(g), {
                 "status": "pursuing", "progress": 0.0,
                 "updated_at": time.time()})
-        self.reflections = [r for r in (self.reflections or [])
-                            if isinstance(r, dict)][:MAX_REFLECTIONS]
+        _ref_cap = max_reflections()
+        _refs = [r for r in (self.reflections or [])
+                 if isinstance(r, dict)]
+        self.reflections = _refs if _ref_cap is None else _refs[:_ref_cap]
 
     # ── memory ─────────────────────────────────────────────────────────
     def remember(self, text: str, salience: float = 0.5) -> None:
@@ -247,9 +282,10 @@ class Character:
             return
         self.memory.append({"ts": time.time(), "text": text[:500],
                             "salience": _clamp01(salience)})
-        if len(self.memory) > MAX_MEMORIES:
+        _cap = max_memories()
+        if _cap is not None and len(self.memory) > _cap:
             self.memory.sort(key=lambda m: float(m.get("salience", 0.0)))
-            self.memory = self.memory[-MAX_MEMORIES:]
+            self.memory = self.memory[-_cap:]
 
     def recall(self, query: str, limit: int = 5) -> list[str]:
         """Three-factor retrieval (Stanford gold): relevance × importance
@@ -352,7 +388,9 @@ class Character:
         for ins in insights:
             self.reflections.append({"text": ins, "ts": time.time(),
                                      "source_count": len(texts)})
-        self.reflections = self.reflections[-MAX_REFLECTIONS:]
+        _ref_cap = max_reflections()
+        if _ref_cap is not None:
+            self.reflections = self.reflections[-_ref_cap:]
         self.remember("💭 Reflected: " + " / ".join(insights)[:300], 0.8)
         return insights
 
