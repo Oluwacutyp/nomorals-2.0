@@ -9,6 +9,8 @@ per-request rate limit, which is the most common GraphQL control.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import json
 import time
 from dataclasses import dataclass, field
@@ -47,8 +49,8 @@ class GqlResult:
     def as_dict(self) -> dict[str, Any]:
         return {"url": self.url, "reachable": self.reachable,
                 "introspection": self.introspection, "types": self.types,
-                "mutations": self.mutations[:20],
-                "sensitive": self.sensitive[:30],
+                "mutations": _cap_seq(self.mutations),
+                "sensitive": _cap_seq(self.sensitive),
                 "aliases_ok": self.aliases_ok, "notes": self.notes}
 
 

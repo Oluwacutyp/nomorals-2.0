@@ -22,6 +22,8 @@ Stdlib-only; imports nothing from sibling bughunter modules.
 
 from __future__ import annotations
 
+from ..limits import env_int as _env_int
+
 import contextlib
 import json
 import os
@@ -57,7 +59,7 @@ __all__ = [
 _log = get_logger(__name__)
 
 SCHEMA_VERSION = 1
-MAX_BYTES = 10 * 1024 * 1024        # rotate a JSONL past 10 MB
+MAX_BYTES = 10 * 1024 * 1024  # protective rotation; NM_SECURITY_BUGHUNTER_MEMORY_MAX_BYTES overrides, 0=never
 KEEP = 3                            # backups kept: .1 (newest) .. .3
 DEAD_CLASS_THRESHOLD = 5           # negatives before a (stack,class) is "dead"
 
@@ -95,8 +97,14 @@ def _stack_sig(tech_stack: Any) -> str:
     return "|".join(sorted({t.lower() for t in (tech_stack or []) if t}))
 
 
-def _rotate_if_needed(path: str | Path, max_bytes: int = MAX_BYTES,
+def _rotate_if_needed(path: str | Path,
+                      max_bytes: int | None = None,
                       keep: int = KEEP) -> None:
+    if max_bytes is None:
+        max_bytes = _env_int(
+            "NM_SECURITY_BUGHUNTER_MEMORY_MAX_BYTES")
+    if not max_bytes:  # 0 = never rotate
+        return
     path = Path(path)
     try:
         if path.stat().st_size < max_bytes:

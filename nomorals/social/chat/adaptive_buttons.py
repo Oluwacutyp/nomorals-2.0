@@ -53,6 +53,9 @@ OUTPUT_KINDS = frozenset({
     # kinds the census found unmapped, each with a strip of its own
     # — a proposal's Show/Approve/Deny, a commitment's due list.
     "proposal", "commitment",
+    # Legal standalone round: obligation/regulatory tick pushes
+    # (kind "legal") earn the legal family's strip.
+    "legal",
 })
 
 # Button = (label, callback_data). Rows are lists of buttons.
@@ -422,6 +425,17 @@ def _commitment_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     ])
 
 
+def _legal_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
+    """Buttons for a legal push (obligation/regulatory tick): the
+    legal status view that shows both watch jobs, the portfolio,
+    and the regulatory watch — the family the push came from."""
+    return _nav_rows([
+        ("⚖️ Legal status", "legal status"),
+        ("📁 Portfolio", "legal portfolio"),
+        ("📰 Regwatch", "regwatch"),
+    ])
+
+
 def _partner_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     """Buttons for a partner push: the partner's goals and the
     briefing."""
@@ -776,6 +790,8 @@ def adaptive_buttons_for(
         return _proposal_buttons(payload)
     if kind == "commitment":
         return _commitment_buttons(payload)
+    if kind == "legal":
+        return _legal_buttons(payload)
     if kind == "motivation":
         return _motivation_buttons(payload)
     if kind == "search":

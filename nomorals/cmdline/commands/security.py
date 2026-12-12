@@ -760,3 +760,19 @@ def _cmd_sec(args, context):
           "csrf|plan|leaks|dossier|ban|capture|amplify|replay|diagnose|"
           "chain|attack …")
     return 0
+
+
+def _cmd_security(args, context):
+    """``nm security status|caps|modules|backends|plugins`` — the
+    arsenal's honest status (census #16), same surface as chat
+    ``/security`` and the ``security_status`` brain tool."""
+    import json as _json
+
+    from ...security.standalone import FORMATTERS, security_status
+    view = getattr(args, "security_action", "status") or "status"
+    st = security_status()
+    if getattr(args, "json", False):
+        print(_json.dumps(st, indent=1, default=str))
+    else:
+        print(FORMATTERS.get(view, FORMATTERS["status"])(st))
+    return 0

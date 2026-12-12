@@ -929,36 +929,16 @@ def check_all(store: RegulatoryWatch | None = None,
 
 
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily regulatory cron. Idempotent-ish."""
+    """Register the daily regulatory scan. Idempotent, churn-free.
+
+    Speaks both scheduler shapes via :mod:`nomorals.legal.jobs`,
+    which the partner runtime calls at boot — this registrar
+    previously had no production caller, and returned False
+    whenever no event loop was running.
+    """
     try:
-        import asyncio
-
-        async def _ensure() -> bool:
-            jobs: list[Any] = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception:  # noqa: BLE001
-                pass
-            for j in jobs or []:
-                params = getattr(j, "parameters", {}) or {}
-                if getattr(j, "action", "") == REGCHECK_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="regulatory-daily",
-                cron_expr=REGCHECK_CRON,
-                action=REGCHECK_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            loop.create_task(_ensure())
-            return True
-        return False
+        from .jobs import ensure_regwatch_job
+        return bool(ensure_regwatch_job(scheduler))
     except Exception:  # noqa: BLE001
         return False
 

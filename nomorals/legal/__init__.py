@@ -91,7 +91,16 @@ from .regulatory import (
     ensure_schedule as ensure_regulatory_schedule,
 )
 
+from .limits import caps as legal_caps, format_caps
+from .status import format_status, legal_status
+from .jobs import ensure_legal_jobs
+
 __all__ = [
+    "legal_caps",
+    "format_caps",
+    "format_status",
+    "legal_status",
+    "ensure_legal_jobs",
     "DISCLAIMER",
     "CONTRACT_TYPES",
     "REVIEW_STYLES",

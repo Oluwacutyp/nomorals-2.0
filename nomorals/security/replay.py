@@ -20,6 +20,8 @@ live page (`signer="browser"`). Python never pretends to compute X-Bogus.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import base64
 import json
 import random
@@ -355,7 +357,7 @@ def diagnose(url: str, body: dict[str, Any], spec: Mutation, *,
     findings.sort(key=lambda f: -f["counted"])
     rotted = [f["field"] for f in findings if f["counted"] > 0]
     return {"url": url, "bisect": findings,
-            "suspects": rotted[:3],
+            "suspects": _cap_seq(rotted),
             "note": ("a held field that restores acceptance is the rotted one"
                      if rotted else "no single field explains the refusal")}
 

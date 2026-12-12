@@ -37,6 +37,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "watch": ["w"],
     "osint": ["os"],
     "sec": [],
+    "security": [],
     "finance": ["fin"],
     "project": ["proj"],
     "simulate": ["sim"],
@@ -70,6 +71,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "soundscape": [],
     "flight": [],
     "breach": [],
+    "scam": [],
     "burn": [],
     "bet": ["bt"],
     "apk": [],
@@ -5948,6 +5950,27 @@ def _parser() -> argparse.ArgumentParser:
     breach_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+    scam_p = sub.add_parser(
+        "scam", aliases=CLI_ALIASES["scam"],
+        help="general scam assessment: assess any message/text/link, listing checks, status, caps",
+        description=("nm scam assess <message/text/link> | nm scam listing <link or text> | nm scam status | nm scam caps [--json]\n"
+                     "Descriptor + structural URL scoring over any text (urgency, advance-fee, "
+                     "impersonation, OTP requests, lookalike-brand links…); listing delegates to "
+                     "the property rental checks; --links feeds adds live threat-feed evidence "
+                     "(urlhaus/ThreatFox/urlscan/DNS/RDAP). Heuristic patterns, not proof."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    scam_p.add_argument("target", nargs="*",
+                        help="assess <text>, listing <link/text>, status, or caps")
+    scam_p.add_argument("--mode", default="",
+                        choices=["", "corroboration", "strict", "lenient"],
+                        help="threshold mode")
+    scam_p.add_argument("--links", default="",
+                        choices=["", "heuristic", "feeds", "off"],
+                        help="link-check mode")
+    scam_p.add_argument("--json", action="store_true",
+                        help="Output as JSON")
+
     engage_p = sub.add_parser(
         "engage", aliases=CLI_ALIASES["engage"],
         help="run the full engagement chain on a domain",
@@ -6773,6 +6796,14 @@ def _parser() -> argparse.ArgumentParser:
     _s.add_argument("--max-attempts", type=int, default=20000)
     _s.add_argument("--scope", default="", help="scope file")
     _s.add_argument("--case", default="", help="case name (its scope.txt)")
+    security_p = sub.add_parser(
+        "security", aliases=CLI_ALIASES["security"],
+        help="security arsenal honest status — modules, backends, caps, plugins")
+    security_p.add_argument(
+        "security_action", nargs="?", default="status",
+        choices=["status", "caps", "modules", "backends", "plugins"])
+    security_p.add_argument("--json", action="store_true",
+                            help="Output as JSON")
     structure_p = sub.add_parser("structure", aliases=CLI_ALIASES["structure"], help="Structure an objective into a brief")
     structure_p.add_argument("objective", nargs="?", default="",
                              help="task text to structure into a brief")

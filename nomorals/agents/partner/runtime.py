@@ -4216,6 +4216,17 @@ class PartnerRuntime(
                     ensure_finance_jobs(self._scheduler)
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("finance jobs not registered: %s", exc)
+                # Legal: the daily contract-obligation check (08:00)
+                # + regulatory scan (07:00). These registrars existed
+                # with no production caller, so neither job ever
+                # fired. Idempotent by name, churn-free; specs and
+                # on/off are NM_LEGAL_* configurable; quiet ticks are
+                # silent.
+                try:
+                    from ...legal.jobs import ensure_legal_jobs
+                    ensure_legal_jobs(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("legal jobs not registered: %s", exc)
                 # Commerce dunning (register §8 L969): one durable
                 # "dunning tick" job (daily 09:00) driving retries for
                 # failed subscription charges — the 1/3/7-day schedule,
@@ -13965,6 +13976,7 @@ class PartnerRuntime(
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                scheduler=getattr(self, "_scheduler", None),
             )
         if kind == "learn":
             # One front door over learn/ — owner-only, like /tutor.
@@ -14254,6 +14266,28 @@ class PartnerRuntime(
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
             )
+        if kind == "scam":
+            # General scam assessment — not owner-gated (owner +
+            # community, like /scamcheck). Composition layer: the
+            # scam organ (L2) gets property listing checks and the
+            # group scam-link feed ladder injected; buttons
+            # correspond to the screen shown.
+            from ...property.scam import check_listing
+            from ...scam.surface import control_scam, scam_buttons
+            from ...social.chat.group_scamlink import check_link
+            from ...social.chat.tgbot_buttons import actionable
+
+            _tail = command.tail or arg
+            return actionable(
+                control_scam(
+                    _tail,
+                    context=self.context,
+                    chat=chat,
+                    check_listing_fn=check_listing,
+                    link_checker=check_link,
+                ),
+                scam_buttons(_tail),
+                session="scam", session_edit=True)
         if kind == "scamcheck":
             # Nigerian rental scam check (#93) — not owner-gated
             # (owner + community). Anyone drives it.
@@ -15264,6 +15298,8 @@ class PartnerRuntime(
             return self._control_bin(command.tail or arg)
         if kind == "sec":
             return self._control_sec(command.tail or arg)
+        if kind == "security":
+            return self._control_security(command.tail or arg)
         if kind == "toolhub":
             return self._control_toolhub(command.tail or arg, chat_key)
         if kind == "workspace":

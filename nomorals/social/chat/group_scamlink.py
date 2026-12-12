@@ -377,6 +377,16 @@ def check_scamlink(env: MessageEnvelope, cfg: DefenseConfig, *,
         verdict = cached or check(url)
         if cached is None:
             _cache_put(cache, verdict, now=now)
+        if verdict.verdict in ("bad", "suspicious"):
+            # One scoring core: the scam organ's offline structural
+            # URL heuristics ride along as evidence metadata. Feed
+            # verdicts decide the action; heuristics never upgrade
+            # or downgrade a feed verdict here.
+            try:
+                from ...scam.signals import assess_url
+                heuristic_flags = assess_url(url)["flags"]
+            except Exception:  # noqa: BLE001 — evidence is best-effort
+                heuristic_flags = []
         if verdict.verdict == "bad":
             reason = (f"known scam link: {url[:120]} "
                       f"({verdict.detail})")
@@ -384,7 +394,8 @@ def check_scamlink(env: MessageEnvelope, cfg: DefenseConfig, *,
                 "scamlink", reason, cfg.scamlink_action,
                 {"verdict": "bad", "url": url,
                  "domain": domain, "sources": verdict.sources,
-                 "detail": verdict.detail})
+                 "detail": verdict.detail,
+                 "heuristic_flags": heuristic_flags})
         if verdict.verdict == "suspicious" and suspect is None:
             suspect = SensorHit(
                 "scamlink",
@@ -392,5 +403,6 @@ def check_scamlink(env: MessageEnvelope, cfg: DefenseConfig, *,
                 cfg.scamlink_suspicious,
                 {"verdict": "suspicious", "url": url,
                  "domain": domain, "sources": verdict.sources,
-                 "detail": verdict.detail})
+                 "detail": verdict.detail,
+                 "heuristic_flags": heuristic_flags})
     return suspect

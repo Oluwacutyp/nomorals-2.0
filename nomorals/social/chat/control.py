@@ -284,6 +284,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "cleanup", "rmdeleted", "rminactive",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
+    "scam", "scamcheck",
     "game",
     *PUBLIC_GAME_COMMANDS,
 ])
@@ -761,6 +762,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "route": (0, None),       # /route plan <s1>; <s2>; ... | add <label> [lat,lng] | stops | record <from> > <to> <min> [kobo] | stats
     "eta": (0, None),         # /eta <task> [seg=min] ... | record <task> <pred> <actual> | risk <task> <elapsed> | stats [task]
     "congestion": (0, None),  # /congestion status | register <name> [kind] [capacity] | advise <resource> [agents=N] | predict <resource> | alternate <r> <alt>
+    "scam": (0, None),   # /scam assess <message/text/link> | listing <link/text> | status | caps — general scam-signal assessment
     "scamcheck": (0, None),   # /scamcheck <jiji/propertypro link or listing text> [photo:<path>] — six automated scam checks
     "passport": (0, None),    # /passport generate | show | income <band> | history/ref/doc add — verify-once rental passport (owner only)
     "truecost": (0, None),    # /truecost <listing text> | afford <listing> — real move-in cost (owner only)
@@ -970,6 +972,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "seed": (1, 2),          # /seed <domain> [only,...] | email <addr> | ip <ip> | words <url>... — keyless seed sources (owner-only)
     "bin": (1, 5),           # /bin <digits> | gen <prefix> [count] [length] | check <number> [mm yyyy] [cvv] | spam <prefix> [count] — card tooling (owner-only)
     "sec": (1, None),        # /sec <verb> ... — security probes: scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay (owner-only)
+    "security": (0, 1),      # /security [status|caps|modules|backends|plugins] — security arsenal honest status (owner-only)
     "toolhub": (0, 2),       # /toolhub | /toolhub proxy [run] | /toolhub bin [digits] | /toolhub help — button tool hub (owner-only; NOT /hub, which is the media hub)
     "workspace": (0, 4),     # /workspace [status|scale <n>|up|down|pause|resume|add|remove]
     "gen": (2, None),        # /gen <kind> <name> [json config]
@@ -3843,6 +3846,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/congestion status | /congestion register <name> [kind] [capacity] | /congestion advise <resource> [agents=N] | /congestion predict <resource> | /congestion alternate <resource> <alternate>",
             "example": "/congestion advise groq-key agents=6",
             "related": "/route"},
+    "scam": {"what": "General scam-signal assessment of any message, text, link or listing: descriptor scoring (urgency, advance-fee, impersonation, OTP/credential requests, too-good pricing, off-platform pressure) plus offline structural URL checks (lookalike brands, IP hosts, shorteners); listing adds the property checks, links=feeds adds live threat-feed evidence. Heuristic patterns, not proof — status says what is verified.",
+            "usage": "/scam assess <paste the message> | /scam listing <link or listing text> | /scam status | /scam caps",
+            "example": "/scam assess Act now! Send money upfront to claim your prize",
+            "related": "/scamcheck"},
     "scamcheck": {"what": "Nigerian rental scam check — six automated checks on any listing: price anomaly, duplicates, reverse-image, illegal fees, vague address, payment channel.",
             "usage": "/scamcheck <jiji/propertypro link or listing text> [photo:<path>]",
             "example": "/scamcheck https://jiji.ng/...",
@@ -4668,6 +4675,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/sec case init <name> | scope check <url> | params confirm <url> <names> | inject <url> <param> | jwt <token> | graphql probe <url> | race <url> | cors <url> | plan next <case> | leaks <addr> | dossier <subject> | ban state <subject> | chain <case> <usernames> | attack <host> <usernames> [--case C | --scope F]",
             "example": "/sec scope check https://example.com/login --case shop",
             "related": "/combo /enum /seed /chain"},
+    "security": {"what": "Security arsenal honest status: every module classified wired/library-only/dead with evidence, backends present/missing with the named fix, effective NM_SECURITY_* caps (0=unlimited, protective defaults named), combo/forge plugin lists, heuristic-vs-verified labels. Owner-only.",
+                 "usage": "/security status | /security caps | /security modules | /security backends | /security plugins",
+                 "example": "/security status",
+                 "related": "/sec /audit /combo"},
     "toolhub": {"what": "button tool hub — fresh tested proxies as a file, BIN lookup; per-screen inline buttons with Back navigation (owner-only).",
             "usage": "/toolhub | /toolhub proxy [run] | /toolhub bin <digits> | /toolhub help",
             "example": "/toolhub proxy",
@@ -5476,7 +5487,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -5815,8 +5826,8 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation",
      ["schedule", "db", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
-      "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal", "trello", "exness", "stripe", "sec", "security",
       "guardrails", "content", "drafts", "day", "calendar", "repurpose", "engage", "cases", "runs", "craft", "worldmodel", "glossary", "read",
       "tempmail", "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env"]),
     ("platform control — updates & restarts",
@@ -6151,6 +6162,7 @@ LIST_ONELINERS: dict[str, str] = {
     "graph": "knowledge graph: /graph add <type> <label> | link <from> <to> <type> | disrupt <id> [note] | show [id] | breaks <id> | path | sync",
     "challenge": "photo-proof challenges + streaks + squads: /challenge …",
     "room": "live audio rooms: /room … — host → speakers → hand-raise → listeners",
+    "scam": "general scam assessment — /scam assess <message> | listing | status | caps",
     "scamcheck": "Nigerian rental scam check — six automated checks",
     "passport": "verify-once rental passport — reusable tenant profile (owner only)",
     "truecost": "true rental move-in cost from listing text (owner only)",
@@ -6338,6 +6350,7 @@ LIST_ONELINERS: dict[str, str] = {
     "onion": "fetch a URL through Tor, validate v3 .onion addresses (owner only)",
     "combo": "check an email:password combo against service adapters (owner only)",
     "sec": "security probes — scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay (owner only)",
+    "security": "security arsenal status — modules, backends, caps, plugins (owner only)",
     "enum": "username availability / email registration across social platforms (owner only)",
     "recon": "passive surface discovery for a domain: CT, DNS, AXFR, takeover leads (owner only)",
     "subbrute": "DNS subdomain brute with wildcard suppression + permutation rounds (owner only)",

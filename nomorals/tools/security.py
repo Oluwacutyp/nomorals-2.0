@@ -478,3 +478,46 @@ def register(registry: Any) -> None:
     _attack_chain.register(registry, run_attack)
 
     ensure_secprobe_seams()
+
+    # Standalone status + long-tail dispatch (census #16): one
+    # action-dispatched tool over security/standalone.py — module
+    # classification, backends, caps, plugins, HackerOne, audit,
+    # secret patterns, payload inspection, egress decision.
+    @registry.register(
+        "security_status",
+        description=(
+            "Security arsenal status and long-tail dispatch. "
+            "('security status', 'what security tools work', "
+            "'security caps/limits', 'which security modules are "
+            "wired', 'combo/forge plugins', 'hackerone disclosed "
+            "reports', 'scan this text for secrets', 'is this "
+            "message a crash payload', 'would egress to this host "
+            "be allowed', 'audit this repo/url'). action=status|"
+            "caps|modules|backends|plugins|hackerone|audit|"
+            "patterns|payload|egress. Heuristic organs are "
+            "labelled heuristic; unknown never means clean. "
+            "Caps are NM_SECURITY_* (0=unlimited, protective "
+            "defaults named)."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "action": "str — status/caps/modules/backends/plugins/"
+                      "hackerone/audit/patterns/payload/egress",
+            "target": "str (optional) — audit target / egress host",
+            "text": "str (optional) — patterns/payload input",
+            "query": "str (optional) — hackerone search",
+            "program": "str (optional) — hackerone program handle",
+            "host": "str (optional) — egress host",
+            "port": "int (optional) — egress port, default 443",
+            "limit": "int (optional) — hackerone limit",
+        },
+    )
+    def security_status(action: str = "status", *, target: str = "",
+                        text: str = "", query: str = "",
+                        program: str = "", host: str = "",
+                        port: int = 443,
+                        limit: int = 10) -> dict[str, Any]:
+        from ..security.standalone import dispatch
+        return dispatch(action, target=target, text=text,
+                        query=query, program=program, host=host,
+                        port=port, limit=limit)

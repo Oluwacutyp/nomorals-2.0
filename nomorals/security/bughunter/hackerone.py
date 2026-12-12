@@ -18,6 +18,8 @@ All HTTP goes through Devon's HttpClient (single TLS policy).
 
 from __future__ import annotations
 
+from ..limits import env_int as _env_int
+
 import base64
 import urllib.parse
 from typing import Any
@@ -58,7 +60,9 @@ REPORT_FIELDS = """... on HacktivityDocument {
 }"""
 HACKER_API = "https://api.hackerone.com/v1/hackers"
 TIMEOUT = 25
-MAX_LIMIT = 50
+# Former hard cap; NM_SECURITY_HACKERONE_MAX_LIMIT overrides,
+# unlimited by default (per-call limit still applies).
+MAX_LIMIT = 0
 SEVERITIES = ["none", "low", "medium", "high", "critical"]
 
 
@@ -123,7 +127,7 @@ def _hacker_api(path: str, params: dict[str, Any] | None = None, *,
         raise ToolError(f"HackerOne Hacker API request failed: {exc}") from exc
 
 
-_MAX_PAGES = 50  # hard cap: at page[size]=100 this is 5000 records
+_MAX_PAGES = 0  # NM_SECURITY_HACKERONE_MAX_PAGES; 0=until exhausted
 
 
 def _hacker_pages(path: str, limit: int, *,
@@ -138,7 +142,10 @@ def _hacker_pages(path: str, limit: int, *,
     out: list[Any] = []
     url_path: str = path
     params: dict[str, Any] = {"page[size]": 100}
-    for _ in range(_MAX_PAGES):
+    _pages = _env_int("NM_SECURITY_HACKERONE_MAX_PAGES")
+    _page = 0
+    while not _pages or _page < _pages:
+        _page += 1
         if not (url_path and len(out) < limit):
             break
         page = _hacker_api(url_path, params, client=client,
@@ -157,12 +164,14 @@ def _hacker_pages(path: str, limit: int, *,
 
 
 def _limit(args: dict[str, Any], default: int = 10,
-           cap: int = MAX_LIMIT) -> int:
+           cap: int | None = None) -> int:
     try:
         n = int(args.get("limit", default))
     except (TypeError, ValueError):
         raise ToolError("limit must be a whole number") from None
-    return max(1, min(n, cap))
+    if cap is None:
+        cap = _env_int("NM_SECURITY_HACKERONE_MAX_LIMIT")
+    return max(1, min(n, cap)) if cap else max(1, n)
 
 
 def _handle(args: dict[str, Any]) -> str:
@@ -194,7 +203,7 @@ def search_disclosed_reports(args: dict[str, Any],
 
     gql = (f'{{ search(index: CompleteHacktivityReportIndex, '
            f'query_string: "{_escape(" AND ".join(terms))}", '
-           f'first: {MAX_LIMIT}{sort_str}) {{ total_count nodes {{ '
+           f'first: {limit}{sort_str}) {{ total_count nodes {{ '
            f'{REPORT_FIELDS} }} }} }}')
     search = _graphql(gql, client).get("search") or {}
 
@@ -286,7 +295,7 @@ def list_my_programs(args: dict[str, Any],
                      client: HttpClient | None = None, *,
                      username: str = "", token: str = "") -> dict[str, Any]:
     """Programs your account can see, private invitations included."""
-    limit = _limit(args, 100, 500)
+    limit = _limit(args, 100)
     programs = []
     for item in _hacker_pages("/programs", limit, client=client,
                               username=username, token=token):
@@ -331,7 +340,7 @@ def list_my_reports(args: dict[str, Any],
                     username: str = "", token: str = "") -> dict[str, Any]:
     """Your own reports, optionally for one program."""
     program = str(args.get("program") or "").strip().lower()
-    limit = _limit(args, 50, 500)
+    limit = _limit(args, 50)
     reports = []
     for item in _hacker_pages("/me/reports",
                               1000 if program else limit, client=client,

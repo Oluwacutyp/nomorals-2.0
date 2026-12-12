@@ -32,6 +32,7 @@ from .commands.soundtrack import _cmd_soundtrack
 from .commands.soundscape import _cmd_soundscape
 from .commands.flight import _cmd_flight
 from .commands.breach import _cmd_breach
+from .commands.scam import _cmd_scam
 from .commands.burn import _cmd_burn
 from .commands.backup import _cmd_backup
 from .commands.benchmark import _cmd_benchmark
@@ -132,6 +133,7 @@ from .commands.security import (
     _cmd_monitor,
     _cmd_osint,
     _cmd_sec,
+    _cmd_security,
     _cmd_watch,
 )
 from .commands.control import _cmd_control
@@ -504,6 +506,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "cipher": _CommandSpec(_cmd_cipher),
     "osint": _CommandSpec(_cmd_osint),
     "sec": _CommandSpec(_cmd_sec),
+    "security": _CommandSpec(_cmd_security),
     "structure": _CommandSpec(_cmd_structure),
     "money": _CommandSpec(_cmd_money),
     "arena": _CommandSpec(_cmd_arena),
@@ -639,6 +642,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "soundscape": _CommandSpec(_cmd_soundscape),
     "flight": _CommandSpec(_cmd_flight),
     "breach": _CommandSpec(_cmd_breach),
+    "scam": _CommandSpec(_cmd_scam, needs_context=False),
     "burn": _CommandSpec(_cmd_burn),
     "benchmark": _CommandSpec(_cmd_benchmark),
 }

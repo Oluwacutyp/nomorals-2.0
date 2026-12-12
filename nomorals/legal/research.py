@@ -257,21 +257,26 @@ def _inflect(synonym: str, infl: str) -> str:
     return synonym
 
 
-#: Max query variants (original + expansions) per research call.
+#: Legacy name for the former hard cap. The live limit is
+#: NM_LEGAL_MAX_RESEARCH_VARIANTS (0 = unlimited, the default) via
+#: nomorals.legal.limits — no hard cap remains.
 _MAX_VARIANTS = 7
 
 
 def expand_query(query: str) -> list[str]:
     """Generate search variants of a query from legal synonym families.
 
-    Every matching family contributes variants (capped at
-    ``_MAX_VARIANTS``); the original query is always first and inflections
+    Every matching family contributes variants (capped only when
+    NM_LEGAL_MAX_RESEARCH_VARIANTS is set); the original query is
+    always first and inflections
     are preserved ("sacked" → "terminated"). Never raises.
     """
     try:
         q = (query or "").strip()
         if not q:
             return []
+        from .limits import max_research_variants
+        cap = max_research_variants()
         variants = [q]
         low = q.lower()
         for key, syns in sorted(_EXPANSIONS.items(),
@@ -284,7 +289,7 @@ def expand_query(query: str) -> list[str]:
                 v = low[:m.start()] + _inflect(s, infl) + low[m.end():]
                 if v not in variants:
                     variants.append(v)
-                if len(variants) >= _MAX_VARIANTS:
+                if cap and len(variants) >= cap:
                     return variants
         return variants
     except Exception:  # noqa: BLE001

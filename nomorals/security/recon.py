@@ -14,6 +14,8 @@ Nothing is brute-forced here; that is `subbrute.py`.
 """
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text
+
 import json
 import random
 import re
@@ -249,7 +251,7 @@ def takeover_check(host: str, *, timeout: float = 15.0) -> Optional[dict[str, An
             client = HttpClient(timeout=timeout)
             try:
                 resp = client.get(f"http://{host}/")
-                body = (resp.text or "")[:20_000]
+                body = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
             except Exception:  # noqa: BLE001
                 body = ""
             unclaimed = bool(re.search(marker, body, re.I)) if marker else False

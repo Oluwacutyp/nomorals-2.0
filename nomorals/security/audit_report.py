@@ -22,6 +22,8 @@ store in this system; it is never silently reset.
 
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, cap_text as _cap_text
+
 import json
 import re
 import time
@@ -208,7 +210,7 @@ def summarize(findings: list[dict[str, Any]]) -> dict[str, Any]:
         counts[sev] = counts.get(sev, 0) + 1
     top = [{"severity": f.get("severity"), "title": f.get("title"),
             "location": f.get("location"), "kind": f.get("kind")}
-           for f in findings[:5]]
+           for f in _cap_seq(findings)]
     return {"total": len(findings), "counts": counts, "top": top}
 
 
@@ -277,8 +279,8 @@ def render_report_md(result: dict[str, Any],
                           + "):",
                           "",
                           "```json",
-                          json.dumps(sample, indent=1,
-                                     default=str)[:4000],
+                          _cap_text(json.dumps(sample, indent=1,
+                                     default=str)),
                           "```"]
             if pack.get("notes"):
                 lines.append(f"- pack note: {pack['notes']}")
@@ -305,7 +307,7 @@ def _emails(text: str) -> list[str]:
             continue
         if addr not in out:
             out.append(addr)
-    return out[:5]
+    return _cap_seq(out)
 
 
 def discover_contacts_web(get: Callable[[str], Any],
@@ -354,7 +356,7 @@ def discover_contacts_repo(root: Path, url: str = "") -> list[str]:
             contacts.append(
                 f"GitHub: @{m.group(1)}/{m.group(2)} "
                 "(via the repository's security advisory page)")
-    return contacts[:5]
+    return _cap_seq(contacts)
 
 
 def draft_disclosure(*, target: str,
@@ -381,7 +383,7 @@ def draft_disclosure(*, target: str,
         f"{summary['counts']['critical']} critical, "
         f"{summary['counts']['high']} high):",
     ]
-    for f in findings[:8]:
+    for f in _cap_seq(findings):
         lines.append(f"- [{str(f.get('severity')).upper()}] "
                      f"{f.get('title')} — {f.get('location')}")
     lines += [

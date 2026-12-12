@@ -1,5 +1,1 @@
-{
-  "library": true,
-  "reason": "Universal scam-signal descriptors generalizing property/scam.py. New in NEW_MODULES_17; CLI/chat wiring is follow-up.",
-  "owner_decision_needed": "Wire into CLI/chat (scam-check commands) or keep as import-only library."
-}
+{"library":false,"owner_decision_needed":null,"reason":"Standalone: descriptor + structural URL scoring core with brain tool scam_assess, chat /scam and CLI nm scam; listing checks delegate to property.scam, feed evidence to social/chat/group_scamlink."}

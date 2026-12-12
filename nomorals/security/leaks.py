@@ -13,6 +13,8 @@ logs), `platforms`. A source that returns nothing contributes nothing.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import json
 import os
 import re
@@ -51,9 +53,9 @@ class Exposure:
 
     def as_dict(self) -> dict[str, Any]:
         return {"subject": self.subject,
-                "identities": sorted(self.identities)[:60],
-                "passwords": sorted(self.passwords)[:60],
-                "sessions": self.sessions[:40],
+                "identities": _cap_seq(sorted(self.identities)),
+                "passwords": _cap_seq(sorted(self.passwords)),
+                "sessions": _cap_seq(self.sessions),
                 "platforms": sorted(self.platforms),
                 "sources": sorted(self.sources),
                 "malwares": sorted(self.malwares),

@@ -22,6 +22,8 @@ something", which is the most a black-box probe can honestly claim.
 """
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text
+
 import re
 import time
 import urllib.parse
@@ -75,7 +77,7 @@ class Finding:
         return {"url": self.url, "param": self.param, "class": self.cls,
                 "verdict": self.verdict, "score": self.score,
                 "axes": self.axes, "payload": self.payload,
-                "evidence": self.evidence[:200]}
+                "evidence": _cap_text(self.evidence)}
 
 
 def _set(url: str, name: str, value: str) -> str:
@@ -134,9 +136,9 @@ def _judge(cls: str, base: diff.Fingerprint, probe: diff.Fingerprint,
         return None
     evidence = ""
     if "error" in delta.axes:
-        evidence = (_ERROR_SIG.search(body) or [""])[0][:120]
+        evidence = _cap_text((_ERROR_SIG.search(body) or [""])[0])
     elif "file_content" in delta.axes:
-        evidence = (_PASSWD.search(body) or [""])[0][:80]
+        evidence = _cap_text((_PASSWD.search(body) or [""])[0])
     elif "evaluated" in delta.axes:
         evidence = "arithmetic evaluated"
     elif "reflected_raw" in delta.axes:

@@ -32,6 +32,7 @@ from .contracts import (
 )
 from ..core.logging_setup import get_logger
 from .failures import record_failure
+from .limits import clip_doc as _clip_doc
 
 __all__ = [
     "DISCLAIMER",
@@ -429,7 +430,7 @@ class ContractPortfolio:
                     "score": contract.score,
                     "findings_count": contract.findings_count,
                     "created_at": contract.created_at,
-                    "doc_text": (doc_text or "")[:200000],
+                    "doc_text": _clip_doc(doc_text or ""),
                     "auto_renew": int(auto_renew),
                     "annual_value": annual_value, "supersedes": ""})
             else:
@@ -441,7 +442,7 @@ class ContractPortfolio:
                     (contract.id, contract.name, contract.contract_type,
                      contract.parties, contract.grade, contract.score,
                      contract.findings_count, contract.created_at,
-                     (doc_text or "")[:200000], int(auto_renew),
+                     _clip_doc(doc_text or ""), int(auto_renew),
                      annual_value, ""))
             if doc_text:
                 self._extract_obligations(cid, doc_text, review.contract_type)
@@ -1232,36 +1233,17 @@ def check_all(portfolio: ContractPortfolio | None = None,
 
 
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the daily portfolio cron. Idempotent-ish."""
+    """Register the daily portfolio check. Idempotent, churn-free.
+
+    Speaks both scheduler shapes (durable ``add`` + unified async
+    ``schedule_cron``) via :mod:`nomorals.legal.jobs`, which the
+    partner runtime calls at boot — this registrar previously had
+    no production caller at all.
+    """
     try:
-        import asyncio
-
-        async def _ensure() -> bool:
-            jobs: list[Any] = []
-            try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception as exc:  # noqa: BLE001
-                record_failure("portfolio.ensure_schedule._ensure", exc)
-            for j in jobs or []:
-                params = getattr(j, "parameters", {}) or {}
-                if getattr(j, "action", "") == PORTFOLIO_CHECK_ACTION:
-                    return True
-            await scheduler.schedule_cron(
-                task_id="contracts-portfolio-daily",
-                cron_expr=PORTFOLIO_CRON,
-                action=PORTFOLIO_CHECK_ACTION,
-                parameters={},
-            )
-            return True
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is not None:
-            loop.create_task(_ensure())
-            return True
-        return asyncio.run(_ensure())
+        from .jobs import ensure_portfolio_job
+        result = ensure_portfolio_job(scheduler)
+        return bool(result)
     except Exception:  # noqa: BLE001
         _log.debug("ensure_schedule failed", exc_info=True)
         return False

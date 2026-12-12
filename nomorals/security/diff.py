@@ -16,6 +16,8 @@ the baseline's placeholder is weak evidence, at a new offset is strong.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import hashlib
 import re
 import statistics
@@ -53,11 +55,11 @@ class Fingerprint:
     def as_dict(self) -> dict[str, Any]:
         return {"status": self.status, "length": self.length,
                 "words": self.words, "elapsed_ms": round(self.elapsed_ms),
-                "digest": self.digest, "reflected": self.reflected[:8],
+                "digest": self.digest, "reflected": _cap_seq(self.reflected),
                 "sql_error": self.sql_error, "stack": self.stack,
-                "headers": sorted(self.headers)[:20],
+                "headers": _cap_seq(sorted(self.headers)),
                 "location": self.location,
-                "cookies": sorted(self.cookies)[:20]}
+                "cookies": _cap_seq(sorted(self.cookies))}
 
 
 def fingerprint(status: int, body: str, headers: Any = None,

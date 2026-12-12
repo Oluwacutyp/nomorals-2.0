@@ -31,6 +31,8 @@ assets (registry-declared) read at the own-asset cap.
 
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, cap_text as _cap_text, env_int as _env_int, own_sample_cap as _own_sample_cap, sample_cap as _sample_cap
+
 import ipaddress
 import json
 import re
@@ -43,7 +45,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .audit_evidence import (
-    DEFAULT_SAMPLE_CAP, OWN_ASSET_SAMPLE_CAP, build_pack,
+    build_pack,
     field_sensitivity, schema_of)
 from .audit_patterns import jwt_payload, scan_text_for_secrets
 
@@ -53,8 +55,9 @@ __all__ = [
     "EXPOSED_FILE_CHECKS", "MAX_REQUESTS_PER_SCAN",
 ]
 
-#: Hard per-scan request budget: an audit is a visitor, not a
-#: crawler.  Every check shares this budget.
+#: Protective per-scan request budget: an audit is a visitor, not
+#: a crawler.  Every check shares this budget.
+#: NM_SECURITY_AUDIT_WEB_MAX_REQUESTS overrides (0=unlimited).
 MAX_REQUESTS_PER_SCAN = 80
 
 _UA = "Mozilla/5.0 (compatible; DevonSecurityAudit/1.0)"
@@ -115,11 +118,15 @@ class Fetcher:
 
     def __init__(self, *, min_interval_s: float = 0.35,
                  timeout_s: float = 10.0,
-                 max_requests: int = MAX_REQUESTS_PER_SCAN,
+                 max_requests: int | None = None,
                  allow_private: bool = False) -> None:
         self.min_interval_s = float(min_interval_s)
         self.timeout_s = float(timeout_s)
-        self.max_requests = int(max_requests)
+        # None = NM_SECURITY_AUDIT_WEB_MAX_REQUESTS (protective 80;
+        # 0 = unlimited). An explicit 0 also means unlimited.
+        self.max_requests = (_env_int(
+            "NM_SECURITY_AUDIT_WEB_MAX_REQUESTS")
+            if max_requests is None else int(max_requests))
         self.allow_private = bool(allow_private)
         self.requests_made = 0
         self._last_by_host: dict[str, float] = {}
@@ -146,7 +153,8 @@ class Fetcher:
 
     def get(self, url: str, *, headers: dict[str, str] | None = None,
             max_bytes: int = 2_000_000) -> FetchResult:
-        if self.requests_made >= self.max_requests:
+        if self.max_requests and \
+                self.requests_made >= self.max_requests:
             raise ScanBudgetExceeded(
                 f"request budget ({self.max_requests}) exhausted")
         refusal = self._gate(url)
@@ -242,7 +250,7 @@ def _total_from_headers(headers: dict[str, str],
 def _looks_like_env(text: str) -> bool:
     keys = 0
     sensitive = 0
-    for line in text.splitlines()[:60]:
+    for line in _cap_seq(text.splitlines()):
         m = re.match(r"\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})\s*=",
                      line)
         if m:
@@ -274,7 +282,7 @@ EXPOSED_FILE_CHECKS: tuple[tuple[str, str, str], ...] = (
 
 
 def _validate_exposed(validator: str, text: str) -> bool:
-    head = text[:4000]
+    head = _cap_text(text, "NM_SECURITY_SCAN_TEXT_MAX")
     if validator == "env":
         return _looks_like_env(head)
     if validator == "git_head":
@@ -343,9 +351,11 @@ class ExposureScanner:
         total = _total_from_headers(res.headers, data)
         if total is None and isinstance(data, list):
             total = len(data)
-        return {"schema": schema_of(rows[:max(sample_cap, 1)]),
+        # sample_cap 0 = unlimited (NM_SECURITY_SAMPLE_MAX=0)
+        return {"schema": schema_of(
+                    rows[:sample_cap] if sample_cap else rows),
                 "total": total,
-                "sample": rows[:sample_cap],
+                "sample": rows[:sample_cap] if sample_cap else rows,
                 "result": res}
 
     # ── individual checks ────────────────────────────────────
@@ -358,7 +368,8 @@ class ExposureScanner:
             if res.status != 200 or not _validate_exposed(
                     validator, res.text):
                 continue
-            hits = scan_text_for_secrets(res.text[:50_000])
+            hits = scan_text_for_secrets(_cap_text(
+                res.text, "NM_SECURITY_SCAN_TEXT_MAX"))
             pack = build_pack(
                 check="exposed_files", target=url,
                 request={"method": "GET", "url": url},
@@ -377,7 +388,7 @@ class ExposureScanner:
                 f"{path} answers 200 with content that validates "
                 f"as {validator}. Secret-shaped values inside: "
                 + (", ".join(f"{h.pattern} {h.redacted}"
-                             for h in hits[:5]) or "none"),
+                             for h in _cap_seq(hits)) or "none"),
                 pack, secret_patterns=[h.pattern for h in hits]))
         return findings
 
@@ -437,13 +448,13 @@ class ExposureScanner:
                 add(m.group(1))
             for m in _API_PATH_RX.finditer(text):
                 add(m.group(1))
-        return found[:24]
+        return _cap_seq(found)
 
     def check_api_probes(self, endpoints: list[str], *,
                          own_asset: bool,
                          sample_cap: int) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for url in endpoints[:12]:
+        for url in _cap_seq(endpoints):
             got = self.read_collection(url, sample_cap=sample_cap)
             if got is None:
                 # a single-record JSON object with personal shape
@@ -478,7 +489,7 @@ class ExposureScanner:
                 f"{urllib.parse.urlsplit(url).path}",
                 url,
                 f"{url} returned data to an unauthenticated GET. "
-                f"Fields: {', '.join(list(schema)[:12]) or '—'}"
+                f"Fields: {', '.join(_cap_seq(list(schema))) or '—'}"
                 + (f"; sensitive: {', '.join(fields)}" if fields
                    else "")
                 + (f"; source states {got['total']} records"
@@ -491,7 +502,7 @@ class ExposureScanner:
                         anon_key: str = "", own_asset: bool,
                         sample_cap: int) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for root in roots[:3]:
+        for root in _cap_seq(roots):
             root = root.rstrip("/")
             spec = self.fetcher.get(
                 root + "/", headers={
@@ -502,8 +513,8 @@ class ExposureScanner:
             if not isinstance(data, dict) \
                     or not isinstance(data.get("paths"), dict):
                 continue
-            tables = [p.lstrip("/") for p in data["paths"]
-                      if p.startswith("/") and "{" not in p][:6]
+            tables = _cap_seq([p.lstrip("/") for p in data["paths"]
+                      if p.startswith("/") and "{" not in p])
             for table in tables:
                 url = f"{root}/{table}"
                 got = self._postgrest_table(
@@ -535,7 +546,7 @@ class ExposureScanner:
                     f"PostgREST table {table}: "
                     f"{got['total'] if got['total'] is not None else '?'} "
                     f"records per the source's own Content-Range. "
-                    f"Fields: {', '.join(list(schema)[:12])}"
+                    f"Fields: {', '.join(_cap_seq(list(schema)))}"
                     + (f"; sensitive: {', '.join(fields)}" if fields
                        else ""),
                     pack, sensitivity_tier=tier,
@@ -546,8 +557,9 @@ class ExposureScanner:
     def _postgrest_table(self, url: str, *, anon_key: str,
                          sample_cap: int) -> dict[str, Any] | None:
         headers = {"Prefer": "count=exact",
-                   "Range-Unit": "items",
-                   "Range": f"0-{max(sample_cap - 1, 0)}"}
+                   "Range-Unit": "items"}
+        if sample_cap:  # 0 = unlimited: no Range window
+            headers["Range"] = f"0-{max(sample_cap - 1, 0)}"
         if anon_key:
             headers["apikey"] = anon_key
             headers["Authorization"] = f"Bearer {anon_key}"
@@ -557,7 +569,7 @@ class ExposureScanner:
     def check_firebase(self, bases: list[str], *, own_asset: bool,
                        sample_cap: int) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for db in bases[:3]:
+        for db in _cap_seq(bases):
             db = db.rstrip("/")
             res = self.fetcher.get(db + "/.json?shallow=true")
             if res.status != 200:
@@ -565,9 +577,10 @@ class ExposureScanner:
             data = res.json()
             if not isinstance(data, dict) or not data:
                 continue
+            _limit_q = (f"&limitToFirst={sample_cap}"
+                        if sample_cap else "")
             sample_res = self.fetcher.get(
-                db + "/.json?orderBy=%22$key%22"
-                f"&limitToFirst={sample_cap}")
+                db + "/.json?orderBy=%22$key%22" + _limit_q)
             rows: list[dict[str, Any]] = []
             sample_data = sample_res.json()
             if isinstance(sample_data, dict):
@@ -592,7 +605,7 @@ class ExposureScanner:
                 db + "/.json",
                 f"{db} answered /.json unauthenticated: "
                 f"{len(data)} top-level keys "
-                f"({', '.join(list(data)[:8])})"
+                f"({', '.join(_cap_seq(list(data)))})"
                 + (f"; sensitive fields: {', '.join(fields)}"
                    if fields else ""),
                 pack, sensitivity_tier=tier,
@@ -602,13 +615,14 @@ class ExposureScanner:
     def check_buckets(self, urls: list[str], *, own_asset: bool,
                       ) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for url in urls[:3]:
+        for url in _cap_seq(urls):
             res = self.fetcher.get(url)
             if res.status != 200 \
-                    or "<ListBucketResult" not in res.text[:2000]:
+                    or "<ListBucketResult" not in _cap_text(
+                        res.text, "NM_SECURITY_SCAN_TEXT_MAX"):
                 continue
-            keys = re.findall(r"<Key>([^<]{1,200})</Key>",
-                              res.text)[:20]
+            keys = _cap_seq(re.findall(
+                r"<Key>([^<]{1,200})</Key>", res.text))
             pack = build_pack(
                 check="storage_bucket", target=url,
                 request={"method": "GET", "url": url},
@@ -622,7 +636,7 @@ class ExposureScanner:
                 "storage_bucket", "public_bucket",
                 "storage bucket lists its objects publicly", url,
                 f"{url} returns a public listing; first keys: "
-                + (", ".join(keys[:8]) or "—"),
+                + (", ".join(_cap_seq(keys)) or "—"),
                 pack, listed_keys=len(keys)))
         return findings
 
@@ -632,8 +646,10 @@ class ExposureScanner:
         notes: list[str] = []
         checks_run: list[str] = []
         findings: list[dict[str, Any]] = []
-        sample_cap = OWN_ASSET_SAMPLE_CAP if own_asset \
-            else DEFAULT_SAMPLE_CAP
+        # Protective defaults 1000/5; NM_SECURITY_*_SAMPLE_MAX
+        # overrides, 0 = unlimited (limits.py).
+        sample_cap = _own_sample_cap() if own_asset \
+            else _sample_cap()
         target = url.strip()
         if "://" not in target:
             target = "https://" + target
@@ -658,7 +674,7 @@ class ExposureScanner:
 
         # JS bundles (bounded): srcs from the landing page
         bundles: list[tuple[str, str]] = []
-        for src in _SCRIPT_SRC_RX.findall(html)[:8]:
+        for src in _cap_seq(_SCRIPT_SRC_RX.findall(html)):
             burl = urllib.parse.urljoin(target, src)
             bres = self.fetcher.get(burl, max_bytes=1_500_000)
             if bres.status == 200:

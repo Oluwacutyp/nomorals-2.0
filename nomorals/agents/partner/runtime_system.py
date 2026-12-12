@@ -1260,6 +1260,9 @@ class RuntimeSystemMixin:
                     "chain <case> <usernames> | attack <host> <usernames> "
                     "[--case C | --scope F]")
         verb = parts[0].lower()
+        if verb in ("status", "caps", "modules", "backends",
+                    "plugins"):
+            return self._control_security(verb)
         rest, case, scope, markers = _flags(parts[1:])
         if verb == "case":
             if rest and rest[0] == "init" and len(rest) >= 2:
@@ -1562,6 +1565,24 @@ class RuntimeSystemMixin:
         return ("unknown /sec verb — try: case, scope, params, inject, jwt, "
                 "graphql, race, cors, csrf, plan, leaks, dossier, ban, "
                 "capture, amplify, replay, diagnose, chain, attack")
+
+    def _control_security(self, tail: str,
+                          chat_key: str = "") -> Any:
+        # /security [status|caps|modules|backends|plugins] — the
+        # arsenal's honest status (census #16): designed frame,
+        # individually copyable commands, buttons that land on
+        # the exact view they name. Owner-only (not public).
+        from ...security.standalone import (FORMATTERS,
+                                            buttons_for,
+                                            security_status)
+        from ...social.chat.tgbot_buttons import (actionable,
+                                                 grid_layout)
+        view = (tail or "status").strip().lower().split()[0] \
+            if (tail or "").strip() else "status"
+        if view not in FORMATTERS:
+            view = "status"
+        text = FORMATTERS[view](security_status())
+        return actionable(text, grid_layout([buttons_for(view)]))
 
     def _control_bin(self, tail: str, chat_key: str = "") -> str:
         # /bin <digits> | gen <prefix> [count] [length] |

@@ -307,7 +307,7 @@ SURFACES: tuple[Surface, ...] = (
                  "briefing", "watcher", "mission", "finance", "health",
                  "research", "trading", "system", "partner", "media",
                  "monitor", "task", "workflow", "travel", "update",
-                 "proposal", "commitment"),
+                 "proposal", "commitment", "legal"),
         tests=("tests/test_living_chat_p1.py",),
     ),
     Surface(
