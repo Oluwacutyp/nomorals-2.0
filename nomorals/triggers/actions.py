@@ -39,6 +39,7 @@ import sys
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from . import config as _cfg
 from .models import (
     ACTION_COMMAND,
     ACTION_MESSAGE,
@@ -65,9 +66,10 @@ def _resolve_path(evidence: dict[str, Any], path: str) -> Any:
     if isinstance(node, (dict, list)):
         import json as _json
         try:
-            return _json.dumps(node)[:500]
+            return _cfg.truncate(_json.dumps(node),
+                                 _cfg.evidence_max_chars())
         except Exception:  # noqa: BLE001
-            return str(node)[:500]
+            return _cfg.truncate(str(node), _cfg.evidence_max_chars())
     return node
 
 
@@ -128,8 +130,10 @@ def execute_notify(trigger: Trigger, engine: Any) -> dict[str, Any]:
         _log.info("trigger %s digested notify (%d buffered)",
                   trigger.id, buffered)
         return {"digested": True, "buffered": buffered,
-                "digest_every_s": float(params.get("digest_every_s") or 3600),
-                "digest_max": int(params.get("digest_max") or 25)}
+                "digest_every_s": float(params.get("digest_every_s")
+                                        or _cfg.digest_default_every_s()),
+                "digest_max": int(params.get("digest_max")
+                                  or _cfg.digest_default_max())}
     fn = engine.notify_fn or default_notify
     return dict(fn(trigger, title, body, engine) or {})
 
@@ -146,8 +150,10 @@ def execute_message(trigger: Trigger, engine: Any) -> dict[str, Any]:
         _log.info("trigger %s digested message (%d buffered)",
                   trigger.id, buffered)
         return {"digested": True, "buffered": buffered, "chat": chat,
-                "digest_every_s": float(params.get("digest_every_s") or 3600),
-                "digest_max": int(params.get("digest_max") or 25)}
+                "digest_every_s": float(params.get("digest_every_s")
+                                        or _cfg.digest_default_every_s()),
+                "digest_max": int(params.get("digest_max")
+                                  or _cfg.digest_default_max())}
     sender: Callable[[str, str], Any] | None = engine.send_message
     if sender is None:
         raise TriggerError(
@@ -156,7 +162,8 @@ def execute_message(trigger: Trigger, engine: Any) -> dict[str, Any]:
             "PartnerRuntime.say)")
     result = sender(chat, text)
     return {"chat": chat, "sent": True,
-            "result": None if result is None else str(result)[:200]}
+            "result": None if result is None else _cfg.truncate(
+                str(result), _cfg.result_max_chars())}
 
 
 def format_digest(trigger: Trigger,
@@ -168,7 +175,7 @@ def format_digest(trigger: Trigger,
     for it in items:
         head = f"• {it['title']}: " if it.get("title") else "• "
         lines.append(f"{head}{it['text']}".rstrip())
-    return title, "\n".join(lines)[:4000]
+    return title, _cfg.truncate("\n".join(lines), _cfg.digest_max_chars())
 
 
 # ── command ────────────────────────────────────────────────────────────────
@@ -195,13 +202,17 @@ def default_run_command(argv: list[str], timeout_s: float) -> dict[str, Any]:
             f"command timed out after {timeout_s:g}s: "
             f"{' '.join(argv[3:])}") from exc
     if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-500:]
+        tail = _cfg.truncate_tail(
+            (proc.stderr or proc.stdout or "").strip(),
+            _cfg.command_tail_chars())
         raise TriggerError(
             f"command exited {proc.returncode} "
             f"({' '.join(argv[3:])}): {tail}")
     return {"exit_code": 0,
-            "stdout_tail": (proc.stdout or "")[-2000:],
-            "stderr_tail": (proc.stderr or "")[-2000:]}
+            "stdout_tail": _cfg.truncate_tail(proc.stdout or "",
+                                              _cfg.command_tail_chars()),
+            "stderr_tail": _cfg.truncate_tail(proc.stderr or "",
+                                              _cfg.command_tail_chars())}
 
 
 def execute_command(trigger: Trigger, engine: Any) -> dict[str, Any]:

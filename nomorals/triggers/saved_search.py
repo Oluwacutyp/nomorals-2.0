@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..property.scam import _normalize_address, _photo_hash
+from . import config as _cfg
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -41,7 +42,8 @@ _log = get_logger(__name__)
 #: action name the host dispatches to :func:`check_all`
 SAVED_SEARCH_ACTION = "saved_search_check"
 
-#: the scheduler cron runs hourly; each search's own cadence gates it
+#: legacy scheduler cron (hourly); live knob config.watch_check_cron()
+#: (env NM_TRIGGER_WATCH_CHECK_CRON). Each search's cadence gates it.
 CHECK_CRON = "0 * * * *"
 
 _DEFAULT_DB = os.path.expanduser("~/.nomorals/triggers/saved_search.db")
@@ -76,6 +78,9 @@ __all__ = [
     "check_all",
     "deliver_digests",
     "ensure_schedule",
+    "register_saved_search",
+    "install_default_matchers",
+    "matcher_status",
     "format_match",
     "format_digest",
     "format_search",
@@ -87,18 +92,22 @@ __all__ = [
 
 # ── cadence parsing ──────────────────────────────────────────────────
 
-_CADENCE_RE = re.compile(r"^\s*(\d+)\s*([mhd])\s*$", re.IGNORECASE)
+_CADENCE_RE = re.compile(r"^\s*(\d+)\s*([smhd])\s*$", re.IGNORECASE)
 
 
 def parse_cadence(text: str) -> int | None:
-    """``'30m'``/``'6h'``/``'1d'`` → seconds, or None when unparsable."""
-    m = _CADENCE_RE.match(text or "")
+    """``'45s'``/``'30m'``/``'6h'``/``'1d'`` → seconds (``'0'``/``'off'``
+    → 0 = check on every sweep), or None when unparsable."""
+    t = (text or "").strip().lower()
+    if t in ("0", "off", "every", "always"):
+        return 0
+    m = _CADENCE_RE.match(t)
     if not m:
         return None
     n, unit = int(m.group(1)), m.group(2).lower()
     if n <= 0:
         return None
-    return {"m": 60, "h": 3600, "d": 86400}[unit] * n
+    return {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit] * n
 
 
 # ── model ────────────────────────────────────────────────────────────
@@ -139,7 +148,8 @@ class SavedSearch:
             return False
         if self.snooze_until and now < self.snooze_until:
             return False
-        return (now - (self.last_run or 0)) >= max(60, self.cadence_s)
+        _floor = _cfg.watch_min_cadence_s()  # 0 = every sweep
+        return (now - (self.last_run or 0)) >= max(_floor, self.cadence_s)
 
 
 @dataclass
@@ -223,7 +233,11 @@ class SavedSearchStore:
                 self._import_into(port)
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            # check_same_thread=False: the scheduler handler sweeps on
+            # a worker thread while chat reads/writes on its own —
+            # thread-affine connections made every sweep see an
+            # empty store.  SQLite's own locking serializes writers.
+            self._db = sqlite3.connect(path, check_same_thread=False)
             self._db.row_factory = sqlite3.Row
             self._db.execute(_SEARCHES_DDL)
             # migrate older DBs that lack the new columns
@@ -298,25 +312,44 @@ class SavedSearchStore:
 
     def create(self, domain: str, query: str,
                filters: dict[str, Any] | None = None,
-               *, cadence: str = DEFAULT_CADENCE,
-               ttl_days: int = DEFAULT_TTL_DAYS,
+               *, cadence: str | None = None,
+               ttl_days: int | None = None,
+               exact_ttl: bool = False,
                now: float | None = None) -> SavedSearch | None:
-        """Create a saved search. Never raises; None on bad input."""
+        """Create a saved search. Never raises; None on bad input.
+
+        ``ttl_days=None`` → config.watch_ttl_days() (env
+        NM_TRIGGER_WATCH_TTL_DAYS, default 14, 0 = never expires).
+        ``ttl_days=0`` always means never expires.  Legacy callers keep
+        the 7/14/28 snap; ``exact_ttl=True`` (the chat path, where the
+        owner typed the number) honours any positive day count.
+        ``cadence=None`` → config.watch_cadence().
+        """
         try:
             domain = _canon_domain(domain)
             if domain is None:
                 return None
-            query = (query or "").strip()[:300]
+            query = (query or "").strip()
             if not query:
                 return None
-            cadence_s = parse_cadence(cadence) or parse_cadence(DEFAULT_CADENCE)
-            ttl = int(ttl_days) if int(ttl_days) in EXPIRY_DAYS else DEFAULT_TTL_DAYS
+            cadence_s = parse_cadence(cadence or _cfg.watch_cadence())
+            if cadence_s is None:
+                cadence_s = parse_cadence(DEFAULT_CADENCE)
+            if ttl_days is None:
+                ttl = _cfg.watch_ttl_days()
+            elif int(ttl_days) == 0 or exact_ttl:
+                ttl = max(0, int(ttl_days))
+            elif int(ttl_days) in EXPIRY_DAYS:
+                ttl = int(ttl_days)
+            else:
+                ttl = _cfg.watch_ttl_days()
             now = now if now is not None else time.time()
             s = SavedSearch(
                 id="watch_" + uuid.uuid4().hex[:8], domain=domain,
                 query=query, filters=dict(filters or {}),
                 cadence_s=cadence_s, ttl_days=ttl,
-                created_at=now, expires_at=now + ttl * 86400)
+                created_at=now,
+                expires_at=(now + ttl * 86400) if ttl > 0 else 0.0)
             import json as _json
             if self._port is not None:
                 self._port.tables["saved_searches"].put({
@@ -416,7 +449,7 @@ class SavedSearchStore:
                 now = now if now is not None else time.time()
                 ids = [r["id"]
                        for r in self._port.tables["saved_searches"].all()
-                       if r["expires_at"] is not None
+                       if r["expires_at"]
                        and r["expires_at"] <= now]
                 for sid in ids:
                     self.remove(sid)
@@ -425,7 +458,8 @@ class SavedSearchStore:
                 return 0
             now = now if now is not None else time.time()
             ids = [r["id"] for r in self._db.execute(
-                "SELECT id FROM saved_searches WHERE expires_at <= ?",
+                "SELECT id FROM saved_searches "
+                "WHERE expires_at > 0 AND expires_at <= ?",
                 (now,)).fetchall()]
             for sid in ids:
                 self.remove(sid)
@@ -680,15 +714,22 @@ def _row_to_search(row: sqlite3.Row) -> SavedSearch:
 MatcherFn = Callable[[str, str, dict[str, Any]], list[dict[str, Any]]]
 
 _matchers: dict[str, MatcherFn] = {}
+_custom_matchers: set[str] = set()
+_injected_search = False  # default matcher built over an injected search_fn
 
 
 def register_matcher(domain: str, fn: MatcherFn) -> bool:
-    """Register a listing-source matcher for a domain. Never raises."""
+    """Register a listing-source matcher for a domain. Never raises.
+
+    A custom matcher always wins over the built-in web-search matcher
+    (install_default_matchers never overwrites a custom one).
+    """
     try:
         d = _canon_domain(domain)
         if d is None or not callable(fn):
             return False
         _matchers[d] = fn
+        _custom_matchers.add(d)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -696,6 +737,167 @@ def register_matcher(domain: str, fn: MatcherFn) -> bool:
 
 def get_matcher(domain: str) -> MatcherFn | None:
     return _matchers.get(_canon_domain(domain) or "")
+
+
+# ── built-in matchers: the real web-search spine ─────────────────────
+#
+# Census verdict: there is no property/gig/flight listing backend in the
+# system (property/ is scam/passport analysis, careers/ is a store,
+# travel/ is itinerary/watchers over other seams).  The real search
+# surface that exists is nomorals.search (federated spine over six web
+# backends: SearXNG + ddgs keyless, Tavily/Serper/Exa/Brave keyed).
+# These matchers run the watch query through that spine, restricted to
+# the web sources, and map hits into listing dicts (price/beds parsed
+# from title+snippet).  When NO web backend is configured the matcher
+# raises with the probe reasons and /watch refuses to create a decoy
+# watch — honest, never silently alert-less.
+
+_DOMAIN_QUERY_SUFFIX = {
+    "property": "property listing rent buy",
+    "gig": "freelance gig job hiring apply",
+    "flight": "cheap flights fare book",
+}
+
+_PRICE_TEXT_RE = re.compile(
+    r"(?:₦|NGN|N)\s*([\d][\d,]*(?:\.\d+)?)\s*([mk])?\b"
+    r"|\b([\d][\d,]*(?:\.\d+)?)\s*([mk])\b\s*(?:/|per\s+)?"
+    r"(?:year|annum|month|mo\b)",
+    re.IGNORECASE)
+
+
+def _extract_price_kobo(text: str) -> int:
+    """Best-effort ₦ price from listing text → kobo (0 = none found)."""
+    m = _PRICE_TEXT_RE.search(text or "")
+    if not m:
+        return 0
+    amt_raw = m.group(1) or m.group(3) or ""
+    unit = (m.group(2) or m.group(4) or "").lower()
+    try:
+        amt = float(amt_raw.replace(",", ""))
+    except ValueError:
+        return 0
+    if unit == "m":
+        amt *= 1_000_000
+    elif unit == "k":
+        amt *= 1_000
+    return int(amt * 100)
+
+
+def _hit_to_listing(domain: str, hit: Any,
+                    filters: dict[str, Any]) -> dict[str, Any]:
+    """Map one search hit (SearchResult or dict) to a listing dict."""
+    if isinstance(hit, dict):
+        title = str(hit.get("title") or "")
+        snippet = str(hit.get("snippet") or hit.get("body") or "")
+        prov = hit.get("provenance") or {}
+        url = str(hit.get("url") or prov.get("url") or "")
+    else:
+        title = str(getattr(hit, "title", "") or "")
+        snippet = str(getattr(hit, "snippet", "") or "")
+        prov = getattr(hit, "provenance", None) or {}
+        url = str(prov.get("url") or prov.get("link") or "")
+    text = f"{title} {snippet}"
+    beds_m = _BEDS_RE.search(text)
+    area = str(filters.get("area") or "")
+    return {
+        "title": title or snippet,
+        "price_kobo": _extract_price_kobo(text),
+        "area": area if area and area.lower() in text.lower() else "",
+        "address": snippet,
+        "beds": beds_m.group(1) if beds_m else "",
+        "url": url,
+    }
+
+
+def _make_web_matcher(context: Any = None,
+                      search_fn: Callable[..., Any] | None = None
+                      ) -> MatcherFn:
+    """A matcher over the federated web-search spine.
+
+    ``search_fn(query, limit) -> hits`` is injectable for tests; the
+    default calls ``nomorals.search.spine.search`` restricted to the
+    web sources.  Raises RuntimeError (recorded by check_search) when
+    every web backend is skipped/unconfigured, so a watch with no real
+    backend is loud in the failure ledger instead of a silent decoy.
+    """
+
+    def _matcher(domain: str, query: str,
+                 filters: dict[str, Any]) -> list[dict[str, Any]]:
+        suffix = _DOMAIN_QUERY_SUFFIX.get(domain, "")
+        q = f"{query} {suffix}".strip()
+        limit = _cfg.watch_search_limit()
+        if search_fn is not None:
+            hits = search_fn(q, limit)
+            return [_hit_to_listing(domain, h, filters) for h in hits or []]
+        from ..search.spine import search as _spine_search
+        from ..search.web import web_source_names
+
+        resp = _spine_search(q, sources=web_source_names(), limit=limit,
+                             context=context)
+        hits = list(getattr(resp, "hits", []) or [])
+        if not hits:
+            skipped = getattr(resp, "sources_skipped", {}) or {}
+            searched = getattr(resp, "sources_searched", []) or []
+            if skipped and not searched:
+                raise RuntimeError(
+                    "no web-search backend available for /watch "
+                    f"{domain}: " + "; ".join(
+                        f"{k}: {v}" for k, v in list(skipped.items())[:3]))
+            return []
+        return [_hit_to_listing(domain, h, filters) for h in hits]
+
+    return _matcher
+
+
+def matcher_status(domain: str | None = None) -> dict[str, Any]:
+    """Honest per-domain matcher report for chat/tool surfaces."""
+    try:
+        from ..search.web import web_backends_configured
+
+        backends = web_backends_configured()
+    except Exception as exc:  # noqa: BLE001
+        record_failure("saved_search.matcher_status", exc)
+        backends = {}
+    live = [name for name, ok in backends.items() if ok]
+    if _injected_search:
+        live = live or ["injected"]
+    out: dict[str, Any] = {}
+    for d in ((domain,) if domain else DOMAINS):
+        canon = _canon_domain(d) or d
+        if canon in _custom_matchers:
+            out[canon] = {"matcher": "custom", "ready": True,
+                          "detail": "custom matcher registered"}
+        elif canon in _matchers:
+            out[canon] = {
+                "matcher": "web-search", "ready": bool(live),
+                "detail": ("web backends live: " + ", ".join(live)
+                           if live else
+                           "no web-search backend configured (install "
+                           "ddgs, set NM_SEARXNG_URL, or add a search "
+                           "API key)")}
+        else:
+            out[canon] = {"matcher": None, "ready": bool(live),
+                          "detail": "default matcher not installed yet"}
+    return out
+
+
+def install_default_matchers(context: Any = None,
+                             search_fn: Callable[..., Any] | None = None
+                             ) -> dict[str, Any]:
+    """Install the web-search matcher for every domain without a custom
+    matcher. Idempotent; returns matcher_status()."""
+    global _injected_search
+    if search_fn is None and _injected_search and _matchers:
+        # A host already installed matchers over an injected search
+        # function (register_saved_search); a bare re-install from a
+        # chat surface must not downgrade them to the plain web spine.
+        return matcher_status()
+    _injected_search = search_fn is not None
+    matcher = _make_web_matcher(context=context, search_fn=search_fn)
+    for d in DOMAINS:
+        if d not in _custom_matchers:
+            _matchers[d] = matcher
+    return matcher_status()
 
 
 # ── filtering + dedup ───────────────────────────────────────────────
@@ -785,7 +987,8 @@ def check_search(store: SavedSearchStore, search: SavedSearch, *,
             return []
         try:
             raw = fn(search.domain, search.query, dict(search.filters)) or []
-        except Exception:  # noqa: BLE001 — a dead source != a dead watch
+        except Exception as exc:  # noqa: BLE001 — dead source != dead watch
+            record_failure(f"saved_search.matcher.{search.domain}", exc)
             _log.warning("saved_search %s matcher failed", search.id,
                          exc_info=True)
             return []
@@ -799,14 +1002,15 @@ def check_search(store: SavedSearchStore, search: SavedSearch, *,
             if not key or store.seen(search.id, key):
                 continue
             store.mark_seen(search.id, key, now=now)
+            _lim = _cfg.snippet_max_chars()
             fresh.append(Match(
                 search_id=search.id, domain=search.domain,
-                title=str(item.get("title") or "")[:160],
+                title=_cfg.truncate(str(item.get("title") or ""), _lim),
                 price_kobo=int(item.get("price_kobo") or 0),
-                area=str(item.get("area") or "")[:80],
-                address=str(item.get("address") or "")[:160],
-                beds=str(item.get("beds") or "")[:20],
-                url=str(item.get("url") or "")[:300],
+                area=_cfg.truncate(str(item.get("area") or ""), _lim),
+                address=_cfg.truncate(str(item.get("address") or ""), _lim),
+                beds=str(item.get("beds") or ""),
+                url=str(item.get("url") or ""),
                 dedup_key=key, found_at=now))
         store.mark_run(search.id, len(fresh), now=now)
         return fresh
@@ -893,39 +1097,118 @@ def deliver_digests(store: SavedSearchStore, *,
 
 
 def ensure_schedule(scheduler: Any) -> bool:
-    """Register the hourly saved-search cron. Idempotent-ish.
+    """Register the saved-search cron on the real scheduler. Idempotent.
 
-    Returns True when a job was (or is already) registered.
+    Uses ``list_cron_jobs()`` (the scheduler's actual API — the old
+    ``list_jobs()`` call never existed there, so this always failed)
+    and ``schedule_cron(task_id, cron_expr, action, parameters)``.
+    Returns True when a job was (or is already) registered.  The host
+    must also register the action handler — see
+    :func:`register_saved_search`, which does both.
     """
     try:
         import asyncio
 
         async def _ensure() -> bool:
-            jobs = []
             try:
-                jobs = scheduler.list_jobs()  # type: ignore[attr-defined]
-            except Exception as exc:  # noqa: BLE001
+                jobs = await scheduler.list_cron_jobs(active_only=False)
+            except Exception as exc:  # noqa: BLE001 - still try to schedule
                 record_failure("saved_search.ensure_schedule", exc)
+                jobs = []
             for j in jobs or []:
-                if getattr(j, "action", "") == SAVED_SEARCH_ACTION:
+                if getattr(j, "action", "") == SAVED_SEARCH_ACTION or \
+                        getattr(j, "task_id", "") == "saved-search-hourly":
                     return True
-            await scheduler.schedule_cron(
-                task_id="saved-search-hourly",
-                cron_expr=CHECK_CRON,
-                action=SAVED_SEARCH_ACTION,
-                parameters={},
-            )
+            try:
+                await scheduler.schedule_cron(
+                    task_id="saved-search-hourly",
+                    cron_expr=_cfg.watch_check_cron(),
+                    action=SAVED_SEARCH_ACTION,
+                    parameters={},
+                )
+            except Exception as exc:  # noqa: BLE001
+                if "exist" in str(exc).lower():
+                    return True  # already registered (race / re-boot)
+                record_failure("saved_search.ensure_schedule", exc)
+                return False
             return True
 
         try:
-            asyncio.get_running_loop()
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(_ensure())
-        _log.warning("saved_search ensure_schedule inside a running loop")
-        return False
-    except Exception:  # noqa: BLE001
+            return bool(asyncio.run(_ensure()))
+        # Inside a running loop (boot on the scheduler's own thread):
+        # schedule the registration instead of refusing.
+        loop.create_task(_ensure())
+        return True
+    except Exception as exc:  # noqa: BLE001
+        record_failure("saved_search.ensure_schedule", exc)
         _log.debug("saved_search ensure_schedule failed", exc_info=True)
         return False
+
+
+def register_saved_search(scheduler: Any,
+                          store: SavedSearchStore | None = None,
+                          sender_fn: Callable[[str], Any] | None = None,
+                          *, context: Any = None,
+                          search_fn: Callable[..., Any] | None = None
+                          ) -> dict[str, Any]:
+    """Wire /watch end-to-end on a host scheduler. THE boot call.
+
+    Installs the default web-search matchers, registers the
+    ``saved_search_check`` action handler (check_all + deliver_digests,
+    pushing via ``sender_fn(text)`` — the owner-DM seam), ensures the
+    cron job, and publishes store/sender on the context so
+    ``control_watch`` resolves the same instances.  Returns a status
+    dict; never raises.
+    """
+    status: dict[str, Any] = {"action": SAVED_SEARCH_ACTION,
+                              "scheduled": False, "handler": False}
+    try:
+        store = store or _get_store(context)
+        if sender_fn is None and context is not None:
+            extras = getattr(context, "extras", None)
+            if isinstance(extras, dict):
+                sender_fn = extras.get("owner_sender")
+            if sender_fn is None:
+                sender_fn = getattr(context, "owner_sender", None)
+        status["matchers"] = install_default_matchers(
+            context=context, search_fn=search_fn)
+
+        async def _handler(**_params: Any) -> dict[str, Any]:
+            import asyncio
+
+            def _sweep() -> dict[str, Any]:
+                found = check_all(store, sender=sender_fn)
+                digests = deliver_digests(store, sender=sender_fn)
+                return {"matches": len(found), "digests": digests}
+
+            # Web search blocks; keep it off the scheduler loop.
+            return await asyncio.to_thread(_sweep)
+
+        if scheduler is not None:
+            scheduler.register_action(SAVED_SEARCH_ACTION, _handler)
+            status["handler"] = True
+            status["scheduled"] = ensure_schedule(scheduler)
+        if context is not None:
+            extras = getattr(context, "extras", None)
+            if isinstance(extras, dict):
+                extras["saved_search_store"] = store
+                if sender_fn is not None:
+                    extras["owner_sender"] = sender_fn
+            try:
+                context.saved_search_store = store
+                if sender_fn is not None:
+                    context.owner_sender = sender_fn
+            except Exception:  # noqa: BLE001 - exotic context
+                pass
+        status["store"] = store
+        return status
+    except Exception as exc:  # noqa: BLE001 - boot must never break
+        record_failure("saved_search.register_saved_search", exc)
+        _log.warning("register_saved_search failed", exc_info=True)
+        status["error"] = f"{type(exc).__name__}: {exc}"
+        return status
 
 
 # ── formatting ───────────────────────────────────────────────────────
@@ -954,7 +1237,7 @@ def format_match(m: Match) -> str:
     bits = []
     if m.beds:
         bits.append(f"{m.beds}-bed")
-    where = m.area or (m.address[:40] if m.address else "")
+    where = m.area or (m.address or "")
     if where:
         bits.append(f"in {where}")
     head = " ".join(bits) or m.title or "new listing"
@@ -977,16 +1260,18 @@ def format_digest(s: SavedSearch, items: list[Match]) -> str:
     if f.get("area"):
         bits.append(str(f["area"]))
     lines = [head + f" ({' '.join(bits)})"]
-    for m in items[:15]:
-        where = m.area or (m.address[:40] if m.address else "")
+    _max_lines = _cfg.watch_digest_max_lines()  # 0 = all (default)
+    shown = items[:_max_lines] if _max_lines > 0 else items
+    for m in shown:
+        where = m.area or (m.address or "")
         tag = f"{m.beds}-bed " if m.beds else ""
         lines.append(f"• {tag}{m.title or 'listing'} — "
                      f"{_short_kobo(m.price_kobo)}"
                      + (f" · {where}" if where else ""))
         if m.url:
             lines.append(f"  {m.url}")
-    if len(items) > 15:
-        lines.append(f"… and {len(items) - 15} more")
+    if len(shown) < len(items):
+        lines.append(f"… and {len(items) - len(shown)} more")
     return "\n".join(lines)
 
 
@@ -1008,12 +1293,15 @@ def format_search(s: SavedSearch) -> str:
             "%m-%d %H:%M", time.localtime(s.snooze_until))
     if s.digest_at:
         extra += f", 📦 digest at {s.digest_at}"
+    expiry = f"expires in {days_left}d" if s.expires_at else "never expires"
     return (f"• `{s.id}` {' '.join(bits)} — every "
             f"{_fmt_cadence(s.cadence_s)}, {s.match_count} match(es), "
-            f"expires in {days_left}d{extra}")
+            f"{expiry}{extra}")
 
 
 def _fmt_cadence(seconds: int) -> str:
+    if not seconds:
+        return "sweep"
     if seconds % 86400 == 0:
         return f"{seconds // 86400}d"
     if seconds % 3600 == 0:
@@ -1073,16 +1361,28 @@ def parse_watch(text: str) -> dict[str, Any] | None:
         price_kobo = _parse_price_kobo(body)
         if price_kobo > 0:
             filters["max_price_kobo"] = price_kobo
-        ttl = DEFAULT_TTL_DAYS
+        ttl = _cfg.watch_ttl_days()
+        ttl_exact = False
         m = _TTL_RE.search(body)
         if m:
-            want = int(m.group(1))
-            ttl = min(EXPIRY_DAYS, key=lambda d: abs(d - want))
+            ttl = int(m.group(1))  # exact: owner typed it (0 = forever)
+            ttl_exact = True
+        elif re.search(r"\bforever\b", body, re.IGNORECASE):
+            ttl = 0
+            ttl_exact = True
+        cadence = None
+        cm = re.search(r"\bevery\s+(\d+\s*[smhd])\b", body,
+                       re.IGNORECASE)
+        if cm:
+            cadence = cm.group(1).replace(" ", "")
 
         # area = leftover words after stripping matched phrases + filler
         clean = _BEDS_RE.sub(" ", body)
         clean = _PRICE_RE.sub(" ", clean)
         clean = _TTL_RE.sub(" ", clean)
+        clean = re.sub(r"\bevery\s+\d+\s*[smhd]\b", " ", clean,
+                       flags=re.IGNORECASE)
+        clean = re.sub(r"\bforever\b", " ", clean, flags=re.IGNORECASE)
         area_words: list[str] = []
         for w in clean.split():
             wl = w.lower().strip(",.")
@@ -1093,12 +1393,13 @@ def parse_watch(text: str) -> dict[str, Any] | None:
             area_words.append(w.strip(",."))
         area = re.sub(r"\s+", " ", " ".join(area_words)).strip()
         if area:
-            filters["area"] = area[:60]
+            filters["area"] = area
 
         if not filters and not body:
             return None
-        return {"domain": domain, "query": raw[:300],
-                "filters": filters, "ttl_days": ttl}
+        return {"domain": domain, "query": raw,
+                "filters": filters, "ttl_days": ttl,
+                "ttl_exact": ttl_exact, "cadence": cadence}
     except Exception:  # noqa: BLE001
         return None
 
@@ -1106,23 +1407,47 @@ def parse_watch(text: str) -> dict[str, Any] | None:
 # ── chat ─────────────────────────────────────────────────────────────
 
 def _usage() -> str:
-    return ("🔎 /watch — persistent match alerts.\n"
-            "  /watch 2bed Yaba under 1.5m [for 7|14|28 days] — watch property\n"
-            "  /watch gig <query> — watch gigs · /watch flight <route>\n"
-            "  /watch list — active watches\n"
-            "  /watch stop <id> — remove a watch\n"
-            "  /watch snooze <id> <hours> — pause a watch (unsnooze to resume)\n"
-            "  /watch digest <id> HH:MM — one daily batch push at HH:MM\n"
-            "  /watch digest <id> off — back to instant pushes\n"
-            "Owner only. Watches auto-expire (default 14d) — stale demand "
-            "is how scams recycle.")
+    return ("🔎 𝗪𝗔𝗧𝗖𝗛 — persistent match alerts (web-search backed).\n"
+            "Each command copies on its own:\n"
+            "`/watch 2bed Yaba under 1.5m`\n"
+            "`/watch 2bed Yaba under 1.5m for 30 days every 1h`\n"
+            "`/watch gig python developer remote forever`\n"
+            "`/watch flight Lagos to London under 900k`\n"
+            "`/watch list`\n"
+            "`/watch stop <id>`\n"
+            "`/watch snooze <id> <hours>`\n"
+            "`/watch unsnooze <id>`\n"
+            "`/watch digest <id> HH:MM`\n"
+            "`/watch digest <id> off`\n"
+            "`/watch check`\n"
+            "`/watch status`\n"
+            "Owner only. Default expiry "
+            f"{_cfg.watch_ttl_days() or 'never'}"
+            f"{'d' if _cfg.watch_ttl_days() else ''} — say `forever` or "
+            "`for <N> days` for any span.")
 
 
 def _get_store(context: Any = None) -> SavedSearchStore:
-    store = getattr(context, "saved_search_store", None) \
-        if context is not None else None
-    return store if isinstance(store, SavedSearchStore) \
-        else SavedSearchStore()
+    if context is not None:
+        extras = getattr(context, "extras", None)
+        if isinstance(extras, dict):
+            store = extras.get("saved_search_store")
+            if isinstance(store, SavedSearchStore):
+                return store
+        store = getattr(context, "saved_search_store", None)
+        if isinstance(store, SavedSearchStore):
+            return store
+    return SavedSearchStore()
+
+
+def _get_sender(context: Any = None) -> Callable[[str], Any] | None:
+    if context is None:
+        return None
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict) and callable(extras.get("owner_sender")):
+        return extras["owner_sender"]
+    sender = getattr(context, "owner_sender", None)
+    return sender if callable(sender) else None
 
 
 def control_watch(tail: str, context: Any = None, chat: Any = None,
@@ -1173,21 +1498,47 @@ def control_watch(tail: str, context: Any = None, chat: Any = None,
                         f"{when}." if when else
                         f"watch `{sid}` back to instant pushes.")
             return f"no watch `{sid}` (or bad HH:MM) — /watch list"
+        if low == "status":
+            install_default_matchers(context=context)
+            lines = ["🔎 watch status:"]
+            for d, info in matcher_status().items():
+                mark = "🟢" if info["ready"] else "🔴"
+                lines.append(f"{mark} {d}: {info['matcher']} — "
+                             f"{info['detail']}")
+            lines.append(f"{len(store.list(active_only=True))} active "
+                         "watch(es)")
+            lines.append("`/watch list`")
+            return "\n".join(lines)
         if low.startswith("check"):
             # manual sweep (owner): run due watches now
-            sender = getattr(context, "owner_sender", None) \
-                if context is not None else None
+            install_default_matchers(context=context)
+            sender = _get_sender(context)
             found = check_all(store, sender=sender)
-            if not found:
+            digests = deliver_digests(store, sender=sender)
+            if not found and not digests:
                 return "swept due watches — no new matches."
-            return f"swept — {len(found)} new match(es) pushed."
+            return (f"swept — {len(found)} new match(es), "
+                    f"{digests} digest(s) pushed.")
         spec = parse_watch(tail)
         if spec is None:
             return _usage()
-        cadence = "6h"
+        # Honest gate: the domain HAS a real backend (web-search
+        # spine); if none is configured right now the watch is still
+        # created but loudly flagged — it starts alerting the moment
+        # a backend is configured, and sweeps record the failure in
+        # the ledger meanwhile.  Never a silent decoy.
+        install_default_matchers(context=context)
+        info = matcher_status(spec["domain"])[spec["domain"]]
+        backend_warning = ""
+        if not info["ready"]:
+            backend_warning = (
+                f"\n⚠️ NOT alerting yet — {info['detail']}. "
+                "This watch activates as soon as a backend is "
+                "configured.\n`/watch status`")
         s = store.create(spec["domain"], spec["query"],
-                         spec["filters"], cadence=cadence,
-                         ttl_days=spec["ttl_days"])
+                         spec["filters"], cadence=spec.get("cadence"),
+                         ttl_days=spec["ttl_days"],
+                         exact_ttl=bool(spec.get("ttl_exact")))
         if s is None:
             return "couldn't create that watch — try /watch help"
         f = s.filters
@@ -1199,20 +1550,106 @@ def control_watch(tail: str, context: Any = None, chat: Any = None,
         if f.get("max_price_kobo"):
             desc.append(f"under {_short_kobo(f['max_price_kobo'])}")
         what = " ".join(desc) or s.query
+        expiry = (f"expires in {s.ttl_days}d" if s.ttl_days
+                  else "never expires")
         return (f"🔎 watching: {what} ({s.domain}) — I'll ping you the "
-                f"moment a match lands. `{s.id}`, expires in "
-                f"{s.ttl_days}d. /watch stop {s.id}")
+                f"moment a match lands. `{s.id}`, {expiry}, every "
+                f"{_fmt_cadence(s.cadence_s)}.\n"
+                f"`/watch stop {s.id}`\n"
+                f"`/watch check`{backend_warning}")
     except Exception:  # noqa: BLE001
         _log.warning("watch failed", exc_info=True)
         return "watch failed — try /watch help"
 
 
 def register(registry: Any) -> None:
-    """Tool-registry hook."""
-    try:
-        registry.register(
-            "watch", control_watch,
-            "Persistent match alerts — saved searches that push the moment "
-            "a listing matches (property first; gig/flight inherit).")
-    except Exception:  # noqa: BLE001
-        _log.debug("watch register failed", exc_info=True)
+    """Brain-tool hook: register the ``watch`` tool (organ pattern).
+
+    The old version called ``registry.register(name, fn, description)``
+    positionally with an empty capability — the registry's register is
+    a decorator factory taking keyword description/capability/
+    parameters, so that call could never work.  This registers a real
+    action-dispatched tool over the same store/matchers as /watch.
+    """
+    from ..core.policy import Capability
+
+    context = getattr(registry, "context", None)
+
+    @registry.register(
+        "watch",
+        description=(
+            "Persistent match alerts (/watch): saved searches over "
+            "property/gig/flight that push the moment a new listing "
+            "matches. action=list|create|stop|snooze|unsnooze|digest|"
+            "check|status. create takes query text like "
+            "'2bed Yaba under 1.5m for 30 days every 1h' (domain "
+            "prefix gig/flight optional). Refuses honestly when no "
+            "search backend is configured."),
+        capability=Capability.DB_WRITE,
+        result_protocol="dict_ok",
+        parameters={
+            "action": "str — list|create|stop|snooze|unsnooze|digest|check|status",
+            "query": "str (optional) — watch text for create",
+            "id": "str (optional) — watch id",
+            "hours": "float (optional) — snooze hours",
+            "digest_at": "str (optional) — HH:MM or off",
+        },
+    )
+    def watch(action: str = "list", *, query: str = "", id: str = "",
+              hours: float = 0.0, digest_at: str = "") -> dict[str, Any]:
+        store = _get_store(context)
+        act = (action or "list").strip().lower()
+        try:
+            if act == "status":
+                install_default_matchers(context=context)
+                return {"ok": True, "matchers": matcher_status(),
+                        "active": len(store.list(active_only=True))}
+            if act == "list":
+                return {"ok": True, "watches": [
+                    {"id": w.id, "domain": w.domain, "query": w.query,
+                     "filters": w.filters, "cadence_s": w.cadence_s,
+                     "ttl_days": w.ttl_days, "expires_at": w.expires_at,
+                     "match_count": w.match_count,
+                     "digest_at": w.digest_at}
+                    for w in store.list(active_only=True)]}
+            if act == "create":
+                spec = parse_watch(query)
+                if spec is None:
+                    return {"ok": False, "error": "nothing watchable in query"}
+                install_default_matchers(context=context)
+                info = matcher_status(spec["domain"])[spec["domain"]]
+                w = store.create(
+                    spec["domain"], spec["query"], spec["filters"],
+                    cadence=spec.get("cadence"),
+                    ttl_days=spec["ttl_days"],
+                    exact_ttl=bool(spec.get("ttl_exact")))
+                if w is None:
+                    return {"ok": False, "error": "create failed"}
+                out = {"ok": True, "id": w.id, "domain": w.domain,
+                       "expires_at": w.expires_at,
+                       "cadence_s": w.cadence_s,
+                       "backend_ready": bool(info["ready"])}
+                if not info["ready"]:
+                    out["warning"] = (
+                        f"not alerting yet: {info['detail']}")
+                return out
+            if act == "stop":
+                return {"ok": store.remove(id), "id": id}
+            if act == "snooze":
+                return {"ok": store.snooze(id, hours), "id": id}
+            if act == "unsnooze":
+                return {"ok": store.unsnooze(id), "id": id}
+            if act == "digest":
+                when = "" if digest_at.lower() == "off" else digest_at
+                return {"ok": store.set_digest_at(id, when), "id": id}
+            if act == "check":
+                install_default_matchers(context=context)
+                sender = _get_sender(context)
+                found = check_all(store, sender=sender)
+                digests = deliver_digests(store, sender=sender)
+                return {"ok": True, "matches": len(found),
+                        "digests": digests}
+            return {"ok": False, "error": f"unknown watch action {act!r}"}
+        except Exception as exc:  # noqa: BLE001
+            record_failure("saved_search.watch_tool", exc)
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

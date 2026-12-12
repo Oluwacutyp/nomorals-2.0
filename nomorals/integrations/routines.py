@@ -918,32 +918,60 @@ def register_local(engine: Any, routine: Routine) -> Any | None:
     matching trigger in Devon's own engine so the routine is visible
     locally (fires a notification, never controls devices — no
     double-execution).
+
+    Shapes match triggers.models validation: schedule conditions are
+    ``{"daily": "HH:MM"}`` / ``{"cron": ...}`` (not ``{"kind": ...}``)
+    and notify params are ``{"title", "body"}`` (not ``{"text"}``) —
+    the old shapes always raised TriggerError inside engine.add and
+    were swallowed, so no mirror ever registered.
+
+    Coordinator wiring: call this where a routine is activated, with
+    the live engine from ``context.extras["trigger_engine"]`` —
+    e.g. in the routine-activation path after ``activate()`` succeeds:
+    ``register_local(context.extras.get("trigger_engine"), routine)``.
     """
     if engine is None:
         return None
     try:
-        from ...triggers.models import (SOURCE_ENTITY_STATE, SOURCE_SCHEDULE)
+        from ..triggers.models import (SOURCE_ENTITY_STATE,
+                                        SOURCE_SCHEDULE)
     except ImportError:  # pragma: no cover
         from nomorals.triggers.models import (SOURCE_ENTITY_STATE,
                                               SOURCE_SCHEDULE)
     s = routine.starter
+    notify = {"title": f"Routine fired: {routine.name}",
+              "body": "{{evidence}}"}
     try:
         if s.kind == "time":
+            hh, mm = (s.at or "07:00").split(":")
+            if s.days == "weekdays":
+                condition = {"cron": f"{int(mm)} {int(hh)} * * 1-5"}
+            elif s.days == "weekends":
+                condition = {"cron": f"{int(mm)} {int(hh)} * * 0,6"}
+            else:
+                condition = {"daily": s.at}
             trigger = engine.add(
                 name=f"routine: {routine.name}", source=SOURCE_SCHEDULE,
-                condition={"kind": "daily", "at": s.at},
+                condition=condition,
                 action="notify",
-                action_params={"text": f"Routine fired: {routine.name}"},
+                action_params=notify,
                 cooldown_s=300.0)
-        elif s.kind in ("device", "presence"):
-            eid = s.entity_id if s.kind == "device" else "person.owner"
-            to = s.to_state if s.kind == "device" else \
-                ("not_home" if s.presence == "leave" else "home")
+        elif s.kind in ("device", "presence", "sun"):
+            if s.kind == "device":
+                eid, to = s.entity_id, s.to_state
+            elif s.kind == "presence":
+                eid = "person.owner"
+                to = "not_home" if s.presence == "leave" else "home"
+            else:  # sun
+                eid = "sun.sun"
+                to = ("above_horizon" if s.event == "sunrise"
+                      else "below_horizon")
             trigger = engine.add(
-                name=f"routine: {routine.name}", source=SOURCE_ENTITY_STATE,
+                name=f"routine: {routine.name}",
+                source=SOURCE_ENTITY_STATE,
                 condition={"entity_id": eid, "to": to},
                 action="notify",
-                action_params={"text": f"Routine fired: {routine.name}"},
+                action_params=notify,
                 cooldown_s=300.0)
         else:
             return None

@@ -48,6 +48,8 @@ from ..core.logging_setup import get_logger
 from ..core.events import Event, global_bus
 from ..storage.db import Database
 from . import actions as _actions
+from . import config as _cfg
+from .failures import record_failure as _record_failure
 from .models import (
     ACTION_MESSAGE,
     CONDITION_EVIDENCE,
@@ -216,7 +218,9 @@ class TriggerEngine:
         self.notify_fn = notify_fn
         self.run_command = run_command
         self.start_mission = start_mission
-        self.poll_interval = max(1.0, float(poll_interval))
+        _floor = _cfg.poll_min_s()
+        self.poll_interval = (max(_floor, float(poll_interval))
+                              if _floor > 0 else float(poll_interval))
         self._clock = clock
         #: per-trigger source memory (file baselines, last prices, url digests)
         self._source_state: dict[str, dict[str, Any]] = {}
@@ -285,7 +289,8 @@ class TriggerEngine:
         instead of recursing.
         """
         fired: list[str] = []
-        if self._bus_depth >= 8:
+        _max_depth = _cfg.bus_max_depth()  # 0 = unlimited
+        if _max_depth > 0 and self._bus_depth >= _max_depth:
             _log.warning("trigger bus chain depth exceeded — dropping event %s",
                          getattr(event, "topic", "?"))
             return fired
@@ -436,7 +441,7 @@ class TriggerEngine:
                 _log.exception("trigger poll tick failed")
             deadline = self._clock() + self.poll_interval
             while self._running and self._clock() < deadline:
-                time.sleep(min(1.0, deadline - self._clock()))
+                time.sleep(max(0.0, min(1.0, deadline - self._clock())))
 
     # ── CRUD ─────────────────────────────────────────────────────────────
 
@@ -600,6 +605,8 @@ class TriggerEngine:
             try:
                 fired, evidence = fn(trigger, state)
             except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+                _record_failure(
+                    f"engine.evaluate.{trigger.source}.{trigger.id}", exc)
                 _log.exception("trigger %s evaluation failed", trigger.id)
                 self.store.record(
                     trigger.id, OUTCOME_ERROR, {"source": trigger.source},
@@ -640,6 +647,7 @@ class TriggerEngine:
             try:
                 hit, evidence = match_message(trigger, text, chat_key, sender)
             except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+                _record_failure(f"engine.message.{trigger.id}", exc)
                 _log.exception("trigger %s message match failed", trigger.id)
                 self.store.record(
                     trigger.id, OUTCOME_ERROR, {"source": "message"},
@@ -676,6 +684,7 @@ class TriggerEngine:
                 hit, evidence = match_entity_state(
                     trigger, entity_id, old_state, new_state, attributes)
             except Exception as exc:  # noqa: BLE001 - per-trigger isolation
+                _record_failure(f"engine.entity_state.{trigger.id}", exc)
                 _log.exception("trigger %s entity_state match failed",
                                trigger.id)
                 self.store.record(
@@ -801,6 +810,15 @@ class TriggerEngine:
         out["stats"] = self.store.stats(trigger_id)
         return out
 
+    def failures(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Recent subsystem failures (the failures.py ledger), newest
+        first — the reader the chat/tool/CLI surfaces render."""
+        from .failures import recent_failures
+
+        return [{"ts": f.ts, "site": f.site, "exc_type": f.exc_type,
+                 "message": f.message}
+                for f in recent_failures(limit)]
+
     def flush_digests(self, *, force: bool = False) -> dict[str, int]:
         """Send one combined message per trigger with a due digest buffer.
 
@@ -816,8 +834,10 @@ class TriggerEngine:
             if not pending:
                 continue
             params = trigger.action_params
-            every = float(params.get("digest_every_s") or 3600)
-            max_n = int(params.get("digest_max") or 25)
+            every = float(params.get("digest_every_s")
+                          or _cfg.digest_default_every_s())
+            max_n = int(params.get("digest_max")
+                        or _cfg.digest_default_max())
             oldest = self.store.digest_oldest(trigger.id) or now
             if not force and len(pending) < max_n and now - oldest < every:
                 continue
@@ -842,6 +862,7 @@ class TriggerEngine:
                 _log.info("trigger %s flushed digest (%d lines)",
                           trigger.id, len(taken))
             except Exception as exc:  # noqa: BLE001 - lines stay buffered
+                _record_failure(f"engine.digest_flush.{trigger.id}", exc)
                 _log.exception("trigger %s digest flush failed", trigger.id)
                 self.store.record(
                     trigger.id, OUTCOME_ERROR, {"source": "digest"},
@@ -963,6 +984,8 @@ class TriggerEngine:
             try:
                 result = handler(trigger, self)
             except Exception as exc:  # noqa: BLE001 - engine resilience
+                _record_failure(
+                    f"engine.action.{trigger.action}.{trigger.id}", exc)
                 _log.exception("trigger %s (%s) action %s failed",
                                trigger.id, trigger.name, trigger.action)
                 self.store.record(trigger.id, OUTCOME_ERROR, dict(evidence),
@@ -1023,7 +1046,7 @@ def _jsonable(value: Any) -> Any:
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_jsonable(v) for v in value]
-    return str(value)[:500]
+    return _cfg.truncate(str(value), _cfg.history_detail_max_chars())
 
 
 # ── runtime integration ──────────────────────────────────────────────────
@@ -1036,6 +1059,46 @@ def attach(engine: TriggerEngine, context: Any) -> TriggerEngine:
     else:  # exotic contexts without an extras dict
         setattr(context, ENGINE_KEY, engine)
     return engine
+
+
+def resolve_engine(context: Any = None,
+                   engine: "TriggerEngine | None" = None
+                   ) -> "TriggerEngine | None":
+    """The LIVE engine for a surface (chat/tool/CLI/API).
+
+    Order: explicit ``engine`` → ``context.extras[ENGINE_KEY]`` (the
+    boot-attached live engine, send_message bound) → ``context`` attr →
+    a fresh engine over ``context.db``.  A fresh engine tries to bind a
+    sender from ``context.extras["trigger_send_message"]`` /
+    ``context.say`` so message-actions do not silently lose their send
+    path on surfaces that build their own engine (the old CLI/API bug).
+    Returns None when there is no context/db to build from.
+    """
+    if engine is not None:
+        return engine
+    if context is None:
+        return None
+    extras = getattr(context, "extras", None)
+    if isinstance(extras, dict) and extras.get(ENGINE_KEY) is not None:
+        return extras[ENGINE_KEY]
+    live = getattr(context, ENGINE_KEY, None)
+    if live is not None:
+        return live
+    db = getattr(context, "db", None)
+    if db is None:
+        return None
+    sender = None
+    if isinstance(extras, dict):
+        sender = extras.get("trigger_send_message") or extras.get("say")
+    if sender is None:
+        sender = getattr(context, "say", None)
+    fresh = TriggerEngine(
+        db, context,
+        send_message=sender if callable(sender) else None)
+    # Publish it so later surfaces in this process share one engine
+    # (and its scheduler wiring) instead of each building a twin.
+    attach(fresh, context)
+    return fresh
 
 
 def message_hook(context: Any, text: str, chat_key: str, *,

@@ -28,8 +28,24 @@ below) and sideways (L5 peers: agents, integrations, missions, scheduler).
 
 from __future__ import annotations
 
-from . import display
-from .engine import TriggerEngine, attach, message_hook, verify_webhook_signature
+from . import config, display
+from .chat import control_trigger
+from .engine import (
+    ENGINE_KEY,
+    TriggerEngine,
+    attach,
+    message_hook,
+    resolve_engine,
+    verify_webhook_signature,
+)
+from .entity_feed import attach_entity_feeders, stop_entity_feeders
+from .failures import failure_count, format_failures, recent_failures
+from .saved_search import (
+    control_watch,
+    install_default_matchers,
+    matcher_status,
+    register_saved_search,
+)
 from .models import (
     ACTION_MESSAGE,
     ACTION_COMMAND,
@@ -89,6 +105,19 @@ __all__ = [
     "WebhookReplayError",
     "attach",
     "message_hook",
+    "ENGINE_KEY",
+    "resolve_engine",
+    "control_trigger",
+    "control_watch",
+    "register_saved_search",
+    "install_default_matchers",
+    "matcher_status",
+    "attach_entity_feeders",
+    "stop_entity_feeders",
+    "recent_failures",
+    "failure_count",
+    "format_failures",
+    "config",
     "public_condition",
     "validate_definition",
     "validate_trigger_spec",

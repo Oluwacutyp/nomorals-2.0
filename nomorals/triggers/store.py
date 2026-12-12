@@ -14,11 +14,14 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
+from . import config as _cfg
 from .models import OUTCOME_FIRED, Trigger
 
 _log = get_logger(__name__)
 
-#: history rows older than this are purged on each engine tick
+#: legacy history TTL (7d). Live knob: config.history_ttl_s()
+#: (env NM_TRIGGER_HISTORY_RETENTION_DAYS; 0 = keep forever, now the
+#: default — history is evidence, not trash).
 HISTORY_TTL_S = 7 * 24 * 3600
 
 
@@ -228,8 +231,10 @@ class TriggerStore:
         if trigger_id:
             sql += " WHERE trigger_id = ?"
             params.append(trigger_id)
-        sql += " ORDER BY seq DESC LIMIT ?"
-        params.append(max(1, limit))
+        sql += " ORDER BY seq DESC"
+        if limit and limit > 0:  # limit <= 0 = everything retained
+            sql += " LIMIT ?"
+            params.append(int(limit))
         rows = []
         for r in self.db.query(sql, params):
             rows.append({
@@ -242,7 +247,7 @@ class TriggerStore:
             })
         return rows
 
-    def purge_old(self, ttl_s: float = HISTORY_TTL_S, *,
+    def purge_old(self, ttl_s: float | None = None, *,
                   wait: bool = False) -> int:
         """Delete history rows older than ``ttl_s``; returns rows removed.
 
@@ -256,6 +261,10 @@ class TriggerStore:
         synchronous transaction path, for callers that need the count
         (tests).
         """
+        if ttl_s is None:
+            ttl_s = _cfg.history_ttl_s()  # 0 = keep forever (default)
+        if ttl_s == 0:
+            return 0
         if not wait:
             self.db.submit(
                 "DELETE FROM trigger_history WHERE at < ?",
@@ -301,31 +310,25 @@ class TriggerStore:
     # ── webhook idempotency ──────────────────────────────────────────
 
     def seen_webhook_event(self, trigger_id: str, event_id: str,
-                           *, ttl_s: float = 24 * 3600) -> bool:
+                           *, ttl_s: float | None = None) -> bool:
         """True when this (trigger, event_id) was seen inside the TTL —
-        i.e. the delivery is a replay and must be dropped."""
+        i.e. the delivery is a replay. Read-only probe used by the
+        chat/tool status surfaces; the atomic claim below is the
+        enforcement path. ``ttl_s`` 0/None-config = dedup forever."""
         if not event_id:
             return False
+        if ttl_s is None:
+            ttl_s = _cfg.webhook_event_ttl_s()
         row = self.db.query_one(
             "SELECT seen_at FROM trigger_webhook_events "
             "WHERE trigger_id = ? AND event_id = ?",
             (trigger_id, event_id))
         if not row:
             return False
-        return (time.time() - float(row["seen_at"])) < ttl_s
-
-    def note_webhook_event(self, trigger_id: str, event_id: str) -> None:
-        with self.db.transaction():
-            self.db.execute(
-                "INSERT OR REPLACE INTO trigger_webhook_events "
-                "(trigger_id, event_id, seen_at) VALUES (?, ?, ?)",
-                (trigger_id, event_id, time.time()))
-            self.db.execute(
-                "DELETE FROM trigger_webhook_events WHERE seen_at < ?",
-                (time.time() - 7 * 24 * 3600,))
+        return ttl_s <= 0 or (time.time() - float(row["seen_at"])) < ttl_s
 
     def claim_webhook_event(self, trigger_id: str, event_id: str,
-                            *, ttl_s: float = 24 * 3600) -> bool:
+                            *, ttl_s: float | None = None) -> bool:
         """Atomically claim a webhook delivery id.
 
         Returns ``True`` when this caller owns the delivery (first
@@ -338,21 +341,26 @@ class TriggerStore:
         """
         if not event_id:
             return True
+        if ttl_s is None:
+            ttl_s = _cfg.webhook_event_ttl_s()  # 0 = dedup forever
         now = time.time()
         with self.db.transaction():
             row = self.db.query_one(
                 "SELECT seen_at FROM trigger_webhook_events "
                 "WHERE trigger_id = ? AND event_id = ?",
                 (trigger_id, event_id))
-            if row and (now - float(row["seen_at"])) < ttl_s:
+            if row and (ttl_s <= 0
+                        or (now - float(row["seen_at"])) < ttl_s):
                 return False
             self.db.execute(
                 "INSERT OR REPLACE INTO trigger_webhook_events "
                 "(trigger_id, event_id, seen_at) VALUES (?, ?, ?)",
                 (trigger_id, event_id, now))
-            self.db.execute(
-                "DELETE FROM trigger_webhook_events WHERE seen_at < ?",
-                (now - 7 * 24 * 3600,))
+            _retention = _cfg.webhook_event_retention_days()
+            if _retention > 0:  # 0 = keep dedup rows (default)
+                self.db.execute(
+                    "DELETE FROM trigger_webhook_events WHERE seen_at < ?",
+                    (now - _retention * 86400,))
         return True
 
     # ── digest buffer ────────────────────────────────────────────────
@@ -391,7 +399,12 @@ class TriggerStore:
                 (trigger_id,))
         return items
 
-    def digest_purge(self, ttl_s: float = 7 * 24 * 3600) -> int:
+    def digest_purge(self, ttl_s: float | None = None) -> int:
+        if ttl_s is None:
+            _days = _cfg.digest_retention_days()
+            ttl_s = _days * 86400.0 if _days > 0 else 0.0
+        if ttl_s == 0:  # keep forever (default)
+            return 0
         with self.db.transaction():
             cur = self.db.execute(
                 "DELETE FROM trigger_digests WHERE queued_at < ?",
