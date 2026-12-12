@@ -386,35 +386,43 @@ class HealthMonitor:
         """
         with self._lock:
             if self._bg_thread is not None and self._bg_thread.is_alive():
+                # Includes still-stopping after a join timeout: never
+                # clear its stop event (reviving it) or spawn a twin.
                 return
-            self._bg_stop.clear()
+            self._bg_stop = threading.Event()
             self._bg_thread = threading.Thread(
-                target=self._background_loop, daemon=True,
-                name="health-monitor")
+                target=self._background_loop, args=(self._bg_stop,),
+                daemon=True, name="health-monitor")
             self._bg_thread.start()
 
     def stop_background(self) -> None:
         with self._lock:
             thread = self._bg_thread
-        self._bg_stop.set()
-        if thread is not None:
+            stop = self._bg_stop
+        stop.set()
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5.0)
 
-    def _background_loop(self) -> None:
-        while not self._bg_stop.is_set():
+    def _background_loop(self, stop: threading.Event | None = None) -> None:
+        stop = stop if stop is not None else self._bg_stop
+        while not stop.is_set():
             now = time.time()
             with self._lock:
                 due = [m for m in self._checks.values()
                        if now - self._bg_last_run.get(m.check.name, 0.0)
                        >= m.interval_s]
             for meta in due:
-                if self._bg_stop.is_set():
+                if stop.is_set():
                     break
-                status = self._run_one(meta, timeout_s=meta.timeout_s)
-                self._record(meta, status)
+                try:
+                    status = self._run_one(meta, timeout_s=meta.timeout_s)
+                    self._record(meta, status)
+                except Exception:  # noqa: BLE001 - loop must not die
+                    _log.exception("health background check %r failed",
+                                   meta.check.name)
                 with self._lock:
                     self._bg_last_run[meta.check.name] = time.time()
-            self._bg_stop.wait(0.5)
+            stop.wait(0.5)
 
     # ── aggregate ────────────────────────────────────────────────────────
     def summary(self, *, stale_after: float | None = None) -> dict[str, Any]:

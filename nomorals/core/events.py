@@ -239,19 +239,33 @@ class EventBus:
         self._retries: list[tuple[float, int, str, Event, int]] = []
         self._retry_order = 0
         # journal
+        self._journal_lock = threading.Lock()
         self._journal_path = journal_path
         self._journal_max_bytes = journal_max_bytes
         self._journal: Any = None
 
     # -- lifecycle -----------------------------------------------------------
     def start(self) -> "EventBus":
-        """Start the async dispatcher thread (idempotent)."""
+        """Start the async dispatcher thread (idempotent).
+
+        Never spawns a second dispatcher while a previous one is still
+        alive — including one still draining after a stop() whose join
+        timed out. The old code nulled the reference on timeout and
+        cleared the shared stop event on the next start, reviving the
+        old thread alongside the new one and breaking per-handler FIFO.
+        Each dispatcher owns its stop event (generation-scoped).
+        """
         with self._lock:
             if self._dispatcher is not None and self._dispatcher.is_alive():
+                if self._stop.is_set():
+                    _log.warning(
+                        "eventbus: dispatcher still draining after stop; "
+                        "not spawning a second one")
                 return self
-            self._stop.clear()
+            self._stop = threading.Event()
             self._dispatcher = threading.Thread(
-                target=self._dispatch_loop, name=self._dispatcher_name, daemon=True
+                target=self._dispatch_loop, args=(self._stop,),
+                name=self._dispatcher_name, daemon=True
             )
             self._dispatcher.start()
         return self
@@ -263,9 +277,19 @@ class EventBus:
             self._queue.put_nowait(None)
         except queue.Full:  # pragma: no cover - queue drained below anyway  # noqa: E103
             pass
-        if self._dispatcher is not None:
-            self._dispatcher.join(timeout=timeout)
-            self._dispatcher = None
+        dispatcher = self._dispatcher
+        if dispatcher is not None:
+            dispatcher.join(timeout=timeout)
+            if dispatcher.is_alive():
+                # Keep the reference: start() must see it and refuse a
+                # duplicate; stats must keep reporting it alive.
+                _log.warning(
+                    "eventbus: dispatcher did not drain within %.1fs; "
+                    "it keeps draining in the background", timeout)
+                return
+            with self._lock:
+                if self._dispatcher is dispatcher:
+                    self._dispatcher = None
         self._journal_close()
 
     def __enter__(self) -> "EventBus":
@@ -618,20 +642,31 @@ class EventBus:
                 continue
             self._deliver_async(sub, event, attempts_done=attempts, final=final)
 
-    def _dispatch_loop(self) -> None:
-        while not self._stop.is_set():
-            self._process_due_retries()
+    def _dispatch_loop(self, stop: threading.Event | None = None) -> None:
+        stop = stop if stop is not None else self._stop
+        while not stop.is_set():
             try:
-                item = self._queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            if item is None:
-                break
-            sub, event = item
-            self._deliver_async(sub, event)
+                self._process_due_retries()
+                try:
+                    item = self._queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                sub, event = item
+                self._deliver_async(sub, event)
+            except Exception as exc:  # noqa: BLE001 - dispatcher must not die
+                # One poison delivery/retry must not kill the only
+                # dispatcher and strand every later async event.
+                _log.exception("eventbus dispatcher iteration failed")
+                record_failure("events.dispatch_loop", exc)
         # Drain whatever is left so shutdown does not lose events. Pending
         # retries get one final delivery attempt (no more waiting).
-        self._process_due_retries(final=True)
+        try:
+            self._process_due_retries(final=True)
+        except Exception as exc:  # noqa: BLE001
+            _log.exception("eventbus final retry drain failed")
+            record_failure("events.dispatch_drain", exc)
         while True:
             try:
                 item = self._queue.get_nowait()
@@ -640,7 +675,11 @@ class EventBus:
             if item is None:
                 continue
             sub, event = item
-            self._deliver_async(sub, event, final=True)
+            try:
+                self._deliver_async(sub, event, final=True)
+            except Exception as exc:  # noqa: BLE001
+                _log.exception("eventbus drain delivery failed")
+                record_failure("events.dispatch_drain", exc)
 
     # -- dead-letter queue ---------------------------------------------------
     def dlq(self) -> list[dict[str, Any]]:
@@ -713,6 +752,12 @@ class EventBus:
     def _journal_write(self, event: Event) -> None:
         if not self._journal_path:
             return
+        # Serialized: concurrent publishers raced rotation/close and
+        # interleaved partial lines into the journal.
+        with self._journal_lock:
+            self._journal_write_locked(event)
+
+    def _journal_write_locked(self, event: Event) -> None:
         try:
             line = json.dumps(event.to_dict(), default=str) + "\n"
             data = line.encode("utf-8")
@@ -735,12 +780,13 @@ class EventBus:
             _log.debug("eventbus: journal write failed", exc_info=True)
 
     def _journal_close(self) -> None:
-        journal, self._journal = self._journal, None
-        if journal is not None:
-            try:
-                journal.close()
-            except Exception:  # noqa: BLE001
-                pass
+        with self._journal_lock:
+            journal, self._journal = self._journal, None
+            if journal is not None:
+                try:
+                    journal.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def journal_replay(self, since_seq: int = 0, topic: str | None = None,
                        limit: int = 1000) -> list[Event]:
@@ -762,7 +808,15 @@ class EventBus:
                             data = json.loads(line)
                         except ValueError:
                             continue
-                        if int(data.get("seq") or 0) <= since_seq:
+                        if not isinstance(data, dict):
+                            # One corrupt/non-object line must not abort
+                            # replay of everything after it.
+                            continue
+                        try:
+                            seq = int(data.get("seq") or 0)
+                        except (TypeError, ValueError):
+                            continue
+                        if seq <= since_seq:
                             continue
                         if topic and not fnmatch.fnmatchcase(
                                 str(data.get("topic", "")), topic):

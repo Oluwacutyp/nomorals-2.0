@@ -551,6 +551,7 @@ class ChatAdapter(ABC):
     def __init__(self, *, media_dir: str = "data/media") -> None:
         self.media_dir = media_dir
         self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
         self._stopped = threading.Event()
         self.stats = {"received": 0, "sent": 0, "send_errors": 0, "started_at": 0.0}
         #: Consecutive crashes of the adapter thread; reset by a healthy run
@@ -575,18 +576,22 @@ class ChatAdapter(ABC):
         """
 
     def start(self, handler: IncomingHandler) -> bool:
-        if self._thread is not None and self._thread.is_alive():
-            return False
-        self._stopped.clear()
-        # A manual (re)start is a fresh lease: the operator may have fixed
-        # whatever was crashing it.
-        self._crash_count = 0
-        self._gave_up = False
-        self._thread = threading.Thread(
-            target=self._run_guarded, args=(handler,), name=f"chat-{self.name}", daemon=True
-        )
-        self._thread.start()
-        return True
+        # Serialized: two concurrent starts both saw a dead thread and
+        # spawned twins answering the same account twice.
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return False
+            self._stopped.clear()
+            # A manual (re)start is a fresh lease: the operator may have
+            # fixed whatever was crashing it.
+            self._crash_count = 0
+            self._gave_up = False
+            self._thread = threading.Thread(
+                target=self._run_guarded, args=(handler,),
+                name=f"chat-{self.name}", daemon=True
+            )
+            self._thread.start()
+            return True
 
     def _note_crash(self, exc: BaseException) -> None:
         self._crash_count += 1
@@ -611,6 +616,7 @@ class ChatAdapter(ABC):
                 # quick deaths count toward giving up.
                 if time.time() - run_started >= self.RESTART_RESET_AFTER_S:
                     self._crash_count = 0
+                    delay = self.RESTART_INITIAL_DELAY_S
                 self._note_crash(exc)
                 if self._crash_count >= self.RESTART_MAX_CRASHES:
                     _log.error(
@@ -629,7 +635,12 @@ class ChatAdapter(ABC):
                 if self._stopped.wait(delay):
                     return
                 delay = min(delay * 2.0, self.RESTART_MAX_DELAY_S)
-                self._stopped.clear()
+                # NO _stopped.clear() here: nothing in the crash path
+                # sets it, and clearing after the wait races an owner
+                # stop() landing in that window — wiping the owner's
+                # stop and resurrecting a personal surface.
+                if self.stopped:
+                    return
                 continue
             # run() returned cleanly (not via stop): mark stopped and exit.
             self._stopped.set()

@@ -502,7 +502,7 @@ class IdleMonitor:
                 try:
                     db.commit()
                 except Exception:  # noqa: BLE001
-                    pass
+                    _log.warning("idle state commit failed", exc_info=True)
                 _log.info("system idle for %.0fs — emitting system.idle",
                           idle_for)
                 try:
@@ -539,7 +539,7 @@ class IdleMonitor:
                 try:
                     db.commit()
                 except Exception:  # noqa: BLE001
-                    pass
+                    _log.warning("idle state commit failed", exc_info=True)
                 _record_idle_session(db, self._idle_started, now,
                                      self._stage)
                 max_stage = self._stage
@@ -572,7 +572,8 @@ class IdleMonitor:
     def start(self) -> "IdleMonitor":
         if self._thread and self._thread.is_alive():
             return self
-        self._stop.clear()
+        self._stop = threading.Event()
+        stop = self._stop
         # A crashed holder must not block maintenance forever.
         try:
             prune_stale_inhibitors(self._db())
@@ -580,7 +581,7 @@ class IdleMonitor:
             _log.debug("inhibitor prune failed", exc_info=True)
 
         def _run() -> None:
-            while not self._stop.wait(CHECK_INTERVAL):
+            while not stop.wait(CHECK_INTERVAL):
                 try:
                     self.check_once()
                 except Exception:  # noqa: BLE001

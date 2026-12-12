@@ -2382,24 +2382,33 @@ class Scheduler:
         if self._running and self._worker_thread is not None \
                 and self._worker_thread.is_alive():
             return
+        if self._worker_thread is not None \
+                and self._worker_thread.is_alive():
+            # Previous worker still stopping (join timed out) or a
+            # zombie loop from an earlier generation: spawning a
+            # second would double-fire every due task.
+            _log.warning("scheduler: previous worker still alive; "
+                         "not starting a second one")
+            return
         self._recover_stale_running()
         self._generation = getattr(self, "_generation", 0) + 1
         generation = self._generation
         self._stopping = False
         self._running = True
         self._started_at = time.time()
-        self._worker_thread = threading.Thread(
-            target=self._worker_loop, args=(generation, catch_up),
-            daemon=True, name="user-scheduler")
         try:
+            self._worker_thread = threading.Thread(
+                target=self._worker_loop, args=(generation, catch_up),
+                daemon=True, name="user-scheduler")
             self._worker_thread.start()
-        except RuntimeError as exc:
+        except Exception as exc:  # noqa: BLE001 - never strand _running
             # Thread starvation at boot: reset to a clean not-running
             # state so health tells the truth and a later start()
             # can retry, instead of raising into boot with _running
             # latched True on a thread that never ran.
             self._worker_thread = None
             self._running = False
+            self._started_at = None
             self._stopping = True
             record_failure("scheduler.start_thread", exc)
             _log.error("Scheduler worker start failed "
@@ -2413,10 +2422,18 @@ class Scheduler:
         self._stopping = True
         self._generation = getattr(self, "_generation", 0) + 1
         self._running = False
-        if self._worker_thread:
-            self._worker_thread.join(timeout=max(0.0, float(timeout)))
-            if not self._worker_thread.is_alive():
-                self._worker_thread = None
+        thread = self._worker_thread
+        if thread is not None \
+                and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout)))
+            if thread.is_alive():
+                _log.warning(
+                    "scheduler: worker did not stop within %ss; "
+                    "it keeps its reference so start() cannot "
+                    "spawn a twin", timeout)
+                return
+            self._worker_thread = None
+        self._started_at = None
         _log.info("Scheduler worker stopped")
 
     def _due_batches(self, kind: str, now: float, *,
@@ -2578,6 +2595,9 @@ class Scheduler:
                         self._tick_errors = getattr(
                             self, "_tick_errors", 0) + 1
                         record_failure(f"scheduler.{label}", exc)
+                        _log.exception(
+                            "scheduler catch-up %s failed: %s",
+                            kind, row.get("task_id"))
         return fired
 
     def _run_count(self, task_id: str) -> int:
@@ -2788,9 +2808,10 @@ class Scheduler:
                 and generation == getattr(self, "_generation", 0):
             try:
                 self._tick()
-            except Exception as e:  # noqa: BLE001
-                self._tick_errors = getattr(self, "_tick_errors", 0) + 1
-                _log.error(f"Scheduler tick failed: {e}")
+            except Exception as exc:  # noqa: BLE001 - loop must not die
+                self._tick_errors = getattr(self, '_tick_errors', 0) + 1
+                record_failure("scheduler.tick", exc)
+                _log.exception("Scheduler tick failed")
             time.sleep(1)  # Check every second
 
     def _tick(self) -> None:

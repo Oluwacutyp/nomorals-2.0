@@ -15,6 +15,7 @@ nothing reaches for ``os.environ`` after construction.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
@@ -2827,22 +2828,28 @@ class ConfigWatcher:
         if self.running:
             return self
         self._prime()
-        self._stop.clear()
+        # Generation-scoped stop: a previous watcher still alive after
+        # a stop() join timeout must not be revived by clearing its
+        # event, nor twinned by a second watcher.
         import threading as _threading
+        self._stop = _threading.Event()
         self._thread = _threading.Thread(
-            target=self._run, name="config-watcher", daemon=True)
+            target=self._run, args=(self._stop,),
+            name="config-watcher", daemon=True)
         self._thread.start()
         return self
 
     def stop(self, timeout: float = 5.0) -> None:
         """Stop the watcher thread. Never raises."""
         self._stop.set()
-        thread, self._thread = self._thread, None
+        thread = self._thread
         if thread is not None and thread.is_alive():
             try:
                 thread.join(timeout=timeout)
             except Exception:  # noqa: BLE001
                 pass
+        if thread is not None and not thread.is_alive():
+            self._thread = None
 
     def _prime(self) -> None:
         try:
@@ -2852,7 +2859,8 @@ class ConfigWatcher:
             pass
 
     # -- watching ------------------------------------------------------------------
-    def _run(self) -> None:
+    def _run(self, stop: Any = None) -> None:
+        stop = stop if stop is not None else self._stop
         if self._use_watchfiles:
             try:
                 from watchfiles import watch as _watch
@@ -2860,36 +2868,45 @@ class ConfigWatcher:
                 _watch = None
             if _watch is not None:
                 try:
-                    self._run_watchfiles(_watch)
+                    self._run_watchfiles(_watch, stop)
                     return
                 except Exception:  # noqa: BLE001 - degrade to polling
-                    pass
-        self._run_poll()
+                    logging.getLogger(__name__).warning("config watchfiles loop failed; "
+                                 "falling back to polling", exc_info=True)
+        self._run_poll(stop)
 
-    def _run_watchfiles(self, _watch: Any) -> None:
+    def _run_watchfiles(self, _watch: Any, stop: Any = None) -> None:
+        stop = stop if stop is not None else self._stop
         existing = [str(p) for p in self._paths if p.exists()]
         if not existing:
-            self._run_poll()
+            self._run_poll(stop)
             return
-        for _changes in _watch(*existing, stop_event=self._stop,
+        for _changes in _watch(*existing, stop_event=stop,
                                debounce=int(self._debounce_s * 1000),
                                raise_interrupt=False):
-            if self._stop.is_set():
+            if stop.is_set():
                 break
-            self._maybe_reload()
+            try:
+                self._maybe_reload()
+            except Exception:  # noqa: BLE001 - watcher must not die
+                logging.getLogger(__name__).exception("config reload failed")
 
-    def _run_poll(self) -> None:
+    def _run_poll(self, stop: Any = None) -> None:
+        stop = stop if stop is not None else self._stop
         import time as _time
         mtimes = self._mtimes()
-        while not self._stop.wait(self._poll_interval_s):
-            now = self._mtimes()
-            if now != mtimes:
-                mtimes = now
-                _time.sleep(self._debounce_s)  # coalesce save bursts
-                if self._stop.is_set():
-                    break
-                mtimes = self._mtimes()  # re-read after debounce
-                self._maybe_reload()
+        while not stop.wait(self._poll_interval_s):
+            try:
+                now = self._mtimes()
+                if now != mtimes:
+                    mtimes = now
+                    _time.sleep(self._debounce_s)  # coalesce save bursts
+                    if stop.is_set():
+                        break
+                    mtimes = self._mtimes()  # re-read after debounce
+                    self._maybe_reload()
+            except Exception:  # noqa: BLE001 - watcher must not die
+                logging.getLogger(__name__).exception("config poll/reload failed")
 
     def _mtimes(self) -> dict[str, float]:
         out: dict[str, float] = {}

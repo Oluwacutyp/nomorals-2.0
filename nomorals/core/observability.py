@@ -249,20 +249,23 @@ class MetricsExporter:
     def start(self) -> "MetricsExporter":
         if self._thread is not None and self._thread.is_alive():
             return self
-        self._stop.clear()
+        self._stop = threading.Event()
         self._thread = threading.Thread(
-            target=self._loop, name="nm-metrics-export", daemon=True
+            target=self._loop, args=(self._stop,),
+            name="nm-metrics-export", daemon=True
         )
         self._thread.start()
         return self
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and \
+                self._thread is not threading.current_thread():
             self._thread.join(timeout=timeout)
 
-    def _loop(self) -> None:
-        while not self._stop.wait(self.interval):
+    def _loop(self, stop: threading.Event | None = None) -> None:
+        stop = stop if stop is not None else self._stop
+        while not stop.wait(self.interval):
             try:
                 self.flush()
             except Exception:  # noqa: BLE001 - telemetry must never crash

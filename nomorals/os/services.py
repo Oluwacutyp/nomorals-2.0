@@ -34,7 +34,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from ..core.logging_setup import get_logger
 from .health import HealthCheck, as_health_check
+
+_log = get_logger(__name__)
 
 __all__ = [
     "ServiceNotFound",
@@ -215,6 +218,16 @@ class ServiceRegistry:
         self._descriptors: dict[str, ServiceDescriptor] = {}
         self._instances: dict[str, Any] = {}
         self._started: set[str] = set()
+        #: Services an operator explicitly stopped. Sticky: the kernel
+        #: supervisor must never restart these (personal-surface gate —
+        #: an owner's stop outranks every reconcile/restart loop) until
+        #: an explicit start/restart clears the intent.
+        self._owner_stopped: set[str] = set()
+        #: Per-name locks serializing build + lifecycle transitions, so
+        #: concurrent lookup/start/stop cannot double-build a singleton
+        #: (orphaning the loser, possibly a live bridge) or run on_start
+        #: twice. RLock: hooks may re-enter for the same service.
+        self._name_locks: dict[str, threading.RLock] = {}
         self._overrides: dict[str, Any] = {}
         self._lock = threading.RLock()
         self._db_path = db_path
@@ -282,6 +295,7 @@ class ServiceRegistry:
             if replace:
                 self._instances.pop(name, None)
                 self._started.discard(name)
+                self._owner_stopped.discard(name)
             return descriptor
 
     def adopt(self, name: str, instance: Any, *,
@@ -329,13 +343,32 @@ class ServiceRegistry:
             if descriptor.scope == SINGLETON and name in self._instances:
                 return self._instances[name]
             factory = descriptor.factory
-        # Build outside the lock: factories may be slow and may re-enter.
-        instance = factory()
-        with self._lock:
-            if descriptor.scope == SINGLETON:
-                # Double-checked: a concurrent lookup may have built it first.
-                return self._instances.setdefault(name, instance)
+        if descriptor.scope != SINGLETON:
+            return factory()
+        # Build under the per-name lock (not the registry lock, so slow
+        # factories don't block other services): exactly one build wins.
+        # The old double-checked setdefault built N instances under
+        # concurrency and silently orphaned N-1 of them.
+        with self._name_lock(name):
+            with self._lock:
+                if name in self._overrides:
+                    return self._overrides[name]
+                if name in self._instances:
+                    return self._instances[name]
+            instance = factory()
+            with self._lock:
+                self._instances[name] = instance
             return instance
+
+    def _name_lock(self, name: str) -> threading.RLock:
+        with self._lock:
+            return self._name_locks.setdefault(name, threading.RLock())
+
+    def is_owner_stopped(self, name: str) -> bool:
+        """True when an operator explicitly stopped ``name`` and no
+        explicit start has cleared that intent since."""
+        with self._lock:
+            return name in self._owner_stopped
 
     @contextmanager
     def override(self, name: str, instance: Any) -> Iterator[None]:
@@ -369,16 +402,24 @@ class ServiceRegistry:
             descriptor = self._descriptors.get(name)
             if descriptor is None:
                 raise ServiceNotFound(f"unknown service {name!r}")
-            if name in self._started:
-                return self._instances.get(name)
         for dep in descriptor.depends_on:
             self.start_service(dep)
-        instance = self.lookup(name)
-        if descriptor.on_start is not None:
-            descriptor.on_start(instance)
-        with self._lock:
-            self._started.add(name)
-        return instance
+        # Serialized per service: two concurrent starts must not both
+        # run on_start (double-connecting a bridge, double-spawning a
+        # worker). A failed on_start leaves the service unstarted —
+        # never half-started — and the error propagates to the caller.
+        with self._name_lock(name):
+            with self._lock:
+                if name in self._started:
+                    self._owner_stopped.discard(name)
+                    return self._instances.get(name)
+            instance = self.lookup(name)
+            if descriptor.on_start is not None:
+                descriptor.on_start(instance)
+            with self._lock:
+                self._started.add(name)
+                self._owner_stopped.discard(name)
+            return instance
 
     def stop_service(self, name: str) -> bool:
         """Run the on_stop hook and drop the cached instance.
@@ -391,19 +432,37 @@ class ServiceRegistry:
                           if name in d.depends_on and n in self._started]
         for dependent in dependents:
             self.stop_service(dependent)
-        with self._lock:
-            if name not in self._started:
-                return False
-            descriptor = self._descriptors.get(name)
-            instance = self._instances.pop(name, None)
-            self._started.discard(name)
-        if descriptor is not None and descriptor.on_stop is not None \
-                and instance is not None:
-            try:
-                descriptor.on_stop(instance)
-            except Exception:  # noqa: BLE001 — stop must not fail the registry
-                pass
-        return True
+        return self._stop_one(name, record_intent=True)
+
+    def _stop_one(self, name: str, *, record_intent: bool) -> bool:
+        """Stop one service (no dependents). ``record_intent`` marks an
+        operator stop; supervisor recycles pass False."""
+        with self._name_lock(name):
+            with self._lock:
+                if record_intent:
+                    # Record intent even when not currently started: a
+                    # stop racing a supervisor restart must win, not be
+                    # lost because the service was momentarily down.
+                    self._owner_stopped.add(name)
+                if name not in self._started:
+                    return False
+                descriptor = self._descriptors.get(name)
+                instance = self._instances.pop(name, None)
+                self._started.discard(name)
+            if descriptor is not None and descriptor.on_stop is not None \
+                    and instance is not None:
+                try:
+                    descriptor.on_stop(instance)
+                except Exception as exc:  # noqa: BLE001 — stop must not fail the registry
+                    # Never silent: a failed on_stop can leave a live
+                    # bridge/worker behind the registry's back.
+                    _log.exception("service %r on_stop failed", name)
+                    try:
+                        from ..console.failures import record_failure
+                        record_failure(f"services.stop.{name}", exc)
+                    except Exception:  # noqa: BLE001
+                        _log.debug("failure ledger unavailable", exc_info=True)
+            return True
 
     def start_all(self, *, only_autostart: bool = True) -> list[str]:
         """Start services in dependency order. Returns start order.
@@ -414,12 +473,22 @@ class ServiceRegistry:
         with self._lock:
             names = [n for n in self._topo_order()
                      if not only_autostart or self._descriptors[n].autostart]
+        started: list[str] = []
         for name in names:
             try:
                 self.start_service(name)
-            except Exception:  # noqa: BLE001 — one bad service ≠ dead registry
-                pass
-        return names
+                started.append(name)
+            except Exception as exc:  # noqa: BLE001 — one bad service ≠ dead registry
+                # Loud, and not in the returned list: claiming a service
+                # started when its factory/on_start died is how a dead
+                # surface reads healthy at boot.
+                _log.exception("service %r failed to start", name)
+                try:
+                    from ..console.failures import record_failure
+                    record_failure(f"services.start.{name}", exc)
+                except Exception:  # noqa: BLE001
+                    _log.debug("failure ledger unavailable", exc_info=True)
+        return started
 
     def stop_all(self) -> list[str]:
         """Stop every started service in reverse dependency order."""
@@ -430,10 +499,55 @@ class ServiceRegistry:
                 stopped.append(name)
         return stopped
 
-    def restart(self, name: str) -> Any:
-        """Recycle a service: stop, drop the cached instance, start again."""
-        self.stop_service(name)
-        return self.start_service(name)
+    def restart(self, name: str, *, supervisor: bool = False) -> Any:
+        """Recycle a service: stop, drop the cached instance, start again.
+
+        ``supervisor=True`` is the kernel's automatic restart path: it
+        refuses — loudly, by raising — a service the operator stopped
+        or one marked ``restartable=False``, so no reconcile loop can
+        resurrect a surface the owner put down. A manual restart is an
+        explicit operator action and clears the stopped intent.
+        """
+        if supervisor:
+            descriptor = self.describe(name)
+            if not descriptor.restartable:
+                raise RuntimeError(
+                    f"service {name!r} is restartable=False (watched only)")
+            if self.is_owner_stopped(name):
+                raise RuntimeError(
+                    f"service {name!r} was stopped by the operator; "
+                    "supervisor restart refused")
+        # Dependents that were running are stopped for the recycle and
+        # started again after — the old restart stranded them stopped.
+        with self._lock:
+            dependents = [n for n in self._topo_order()
+                          if n != name and n in self._started
+                          and self._depends_transitively(n, name)]
+        for dependent in reversed(dependents):
+            self._stop_one(dependent, record_intent=False)
+        self._stop_one(name, record_intent=False)
+        instance = self.start_service(name)
+        for dependent in dependents:
+            # An operator-stopped dependent stays stopped.
+            if not self.is_owner_stopped(dependent):
+                self.start_service(dependent)
+        return instance
+
+    def _depends_transitively(self, name: str, target: str) -> bool:
+        seen: set[str] = set()
+        stack = [name]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            descriptor = self._descriptors.get(cur)
+            if descriptor is None:
+                continue
+            if target in descriptor.depends_on:
+                return True
+            stack.extend(descriptor.depends_on)
+        return False
 
     def _topo_order(self) -> list[str]:
         """Dependency-first ordering of all registered services."""
@@ -498,6 +612,7 @@ class ServiceRegistry:
                 item["constructed"] = item["name"] in self._instances
                 item["started"] = item["name"] in self._started
                 item["overridden"] = item["name"] in self._overrides
+                item["owner_stopped"] = item["name"] in self._owner_stopped
         return items
 
     def render(self) -> str:
@@ -527,6 +642,8 @@ class ServiceRegistry:
         with self._lock:
             removed = self._descriptors.pop(name, None) is not None
             self._instances.pop(name, None)
+            self._started.discard(name)
+            self._owner_stopped.discard(name)
             return removed
 
     def health_check_for(self, name: str) -> HealthCheck | None:

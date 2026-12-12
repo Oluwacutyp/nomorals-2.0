@@ -405,13 +405,27 @@ class TriggerEngine:
                 "TriggerEngine.start() needs a file-backed Database — "
                 "worker threads cannot share a :memory: database. Use "
                 "tick() directly with :memory: instead.")
+        if self._poll_thread is not None and self._poll_thread.is_alive():
+            _log.warning("trigger poll thread still alive; "
+                         "not starting a second one")
+            return
         sch = self._ensure_scheduler()
         sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
         sch.start()
         self._running = True
-        self._poll_thread = threading.Thread(
-            target=self._poll_loop, daemon=True, name="trigger-poll")
-        self._poll_thread.start()
+        try:
+            self._poll_thread = threading.Thread(
+                target=self._poll_loop, daemon=True, name="trigger-poll")
+            self._poll_thread.start()
+        except Exception:
+            # Roll back: scheduler running + _running True with no poll
+            # thread strands the engine half-alive and unrestartable.
+            self._running = False
+            try:
+                sch.stop()
+            except Exception:  # noqa: BLE001
+                _log.exception("trigger start rollback: scheduler stop failed")
+            raise
         _log.info("TriggerEngine started")
 
     def stop(self) -> None:
@@ -424,8 +438,12 @@ class TriggerEngine:
             except Exception:  # noqa: BLE001 - stop must not raise
                 _log.exception("scheduler stop failed")
         if self._poll_thread is not None:
-            self._poll_thread.join(timeout=5)
-            self._poll_thread = None
+            if self._poll_thread is not threading.current_thread():
+                self._poll_thread.join(timeout=5)
+            if not self._poll_thread.is_alive():
+                self._poll_thread = None
+            else:
+                _log.warning("trigger poll thread did not stop within 5s")
         _log.info("TriggerEngine stopped")
 
     def _poll_loop(self) -> None:

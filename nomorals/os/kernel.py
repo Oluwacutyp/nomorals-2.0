@@ -80,6 +80,36 @@ class OSKernel:
         with self._lock:
             if self._started:
                 return self
+            self._stop_requested = False
+            try:
+                return self._start_locked()
+            except Exception:
+                # Partial start must not strand a half-live kernel:
+                # _started stayed False while bus/services/health were
+                # already running, and a retry double-started them.
+                # Roll back what this attempt started, then re-raise.
+                _log.exception("kernel start failed; rolling back")
+                try:
+                    self.health.stop_background()
+                except Exception:  # noqa: BLE001
+                    _log.debug("rollback health stop failed", exc_info=True)
+                try:
+                    self.services.stop_all()
+                except Exception:  # noqa: BLE001
+                    _log.debug("rollback services stop failed", exc_info=True)
+                if self._start_bus:
+                    try:
+                        self.bus.stop()
+                    except Exception:  # noqa: BLE001
+                        _log.debug("rollback bus stop failed", exc_info=True)
+                self._wired_checks.clear()
+                self._started = False
+                self._ready = False
+                raise
+
+    def _start_locked(self) -> OSKernel:
+        """start() body; caller holds the lock and owns rollback."""
+        with self._lock:
             self._start_ts = time.time()
             # 1. Event bus dispatcher first — ONLY when opted in (the
             # wired default leaves inline delivery alone).
@@ -104,7 +134,8 @@ class OSKernel:
                     check, name=f"service:{name}", role=role,
                     interval_s=15.0 if role == "liveness" else 30.0,
                     failure_threshold=2 if role == "liveness" else 1)
-                self._wired_checks.append(check_name)
+                if check_name not in self._wired_checks:
+                    self._wired_checks.append(check_name)
             # 4. Run every check once; recovery hooks fire for failures.
             self.health.check_all()
             # 5. Background health loop so staleness is caught at runtime.
@@ -123,7 +154,17 @@ class OSKernel:
         """
         with self._lock:
             if not self._started:
-                return
+                # supervise() can run without start(); its thread must
+                # still be stoppable, not stranded past stop().
+                self._stop_requested = False
+                standalone = True
+            else:
+                standalone = False
+        if standalone:
+            self._stop_supervision()
+            return
+        with self._lock:
+            self._stop_requested = False
             self._ready = False
             hooks = list(reversed(self._shutdown_hooks))
             self._started = False
@@ -260,9 +301,10 @@ class OSKernel:
             self._max_restarts = max(0, int(max_restarts))
             if heartbeat is not None:
                 self._heartbeat = heartbeat
-            self._supervise_stop.clear()
+            self._supervise_stop = threading.Event()
             self._supervise_thread = threading.Thread(
-                target=self._supervise_loop, args=(max(0.5, interval_s),),
+                target=self._supervise_loop,
+                args=(max(0.5, interval_s), self._supervise_stop),
                 daemon=True, name="kernel-supervisor")
             self._supervise_thread.start()
         return self
@@ -282,11 +324,26 @@ class OSKernel:
         stop_event = getattr(self, "_supervise_stop", None)
         if stop_event is not None:
             stop_event.set()
-        if thread is not None:
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=10.0)
 
-    def _supervise_loop(self, interval_s: float) -> None:
-        while not self._supervise_stop.is_set():
+    def _supervise_loop(self, interval_s: float,
+                        stop: threading.Event | None = None) -> None:
+        stop = stop if stop is not None else self._supervise_stop
+        while not stop.is_set():
+            if self._stop_requested:
+                # arm_signals() promised the supervisor performs the
+                # teardown; the flag was set and never consumed, so a
+                # SIGTERM whose chained handler did not exit stranded
+                # the kernel running. Consume it here, on a normal
+                # thread (stop() skips joining itself).
+                _log.warning("kernel: signal stop requested; shutting down")
+                self._stop_requested = False
+                try:
+                    self.stop()
+                except Exception:  # noqa: BLE001
+                    _log.exception("kernel signal-stop teardown failed")
+                return
             if self._heartbeat is not None:
                 try:
                     self._heartbeat()
@@ -300,7 +357,7 @@ class OSKernel:
                 self._supervise_once()
             except Exception:  # noqa: BLE001 — supervision keeps watching
                 _log.debug("kernel supervise cycle failed", exc_info=True)
-            self._supervise_stop.wait(interval_s)
+            stop.wait(interval_s)
 
     def _supervise_once(self) -> None:
         """One supervision pass: restart newly-down liveness services."""
@@ -314,6 +371,26 @@ class OSKernel:
                 continue
             check_name = f"service:{name}"
             if self.health.is_down(check_name):
+                if not descriptor.restartable or \
+                        self.services.is_owner_stopped(name):
+                    # Watched-only, or the operator put it down: journal
+                    # the death once per episode, never restart it.
+                    # (restartable=False was documented but never
+                    # checked — the supervisor restarted it anyway; an
+                    # owner stop was likewise resurrected.)
+                    with self._lock:
+                        if name not in self._episodes:
+                            self._episodes[name] = {
+                                "attempts": 0, "next_attempt_at": now,
+                                "gave_up": True}
+                            self._journal_death(name)
+                            _log.warning(
+                                "kernel: service %r down but %s; "
+                                "not restarting", name,
+                                "restartable=False"
+                                if not descriptor.restartable
+                                else "stopped by operator")
+                    continue
                 self._handle_down(name, now)
             else:
                 episode = self._episodes.get(name)
@@ -345,7 +422,7 @@ class OSKernel:
                 return
             attempt = episode["attempts"] + 1
         try:
-            self.services.restart(name)
+            self.services.restart(name, supervisor=True)
             ok, error = True, ""
         except Exception as exc:  # noqa: BLE001 — a failed restart is an attempt, not a crash
             ok, error = False, f"{type(exc).__name__}: {exc}"

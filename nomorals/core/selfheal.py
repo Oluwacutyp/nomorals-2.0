@@ -655,7 +655,12 @@ class SubsystemSupervisor:
                 for t in targets:
                     if t != name:
                         self._stop_worker(t)
-                time.sleep(delay)
+                # Interruptible: an owner stop during restart delay
+                # must not wait out the sleep then restart siblings.
+                if stop_ev.wait(delay) or self._stop.is_set():
+                    with self._lock:
+                        w["running"] = False
+                    return
                 for t in targets:
                     if t != name and not self._stop.is_set():
                         self._start_worker(t)

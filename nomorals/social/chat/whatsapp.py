@@ -1898,9 +1898,25 @@ class WhatsAppAdapter(ChatAdapter):
                         obj = json.loads(line.decode("utf-8", "replace"))
                     except json.JSONDecodeError:
                         continue
-                    self._dispatch(obj, handler)
+                    if not isinstance(obj, dict):
+                        continue
+                    try:
+                        self._dispatch(obj, handler)
+                    except Exception as exc:  # noqa: BLE001 - per-message isolation
+                        # One poison bridge frame must not kill the
+                        # reader (forcing a reconnect that replays it
+                        # into an endless flap) or lose every message
+                        # behind it.
+                        _log.exception(
+                            "whatsapp bridge dispatch failed for %r frame",
+                            obj.get("type"))
+                        record_failure(
+                            "whatsapp.WhatsAppAdapter._reader_loop", exc)
         except OSError as e:
             _log.debug("whatsapp bridge read loop ended: %s", e)
+        except Exception as exc:  # noqa: BLE001 - reader death is visible
+            _log.exception("whatsapp bridge read loop died")
+            record_failure("whatsapp.WhatsAppAdapter._reader_loop", exc)
         finally:
             self.connected.clear()
 
@@ -2563,6 +2579,7 @@ class WhatsAppAdapter(ChatAdapter):
         """Connect, read forever, reconnect with jittered exponential backoff."""
         attempt = 0
         while not self.stopped:
+            connected_at = 0.0
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=15)
                 self._sock = sock
@@ -2570,7 +2587,10 @@ class WhatsAppAdapter(ChatAdapter):
                 reader = threading.Thread(target=self._reader_loop, args=(handler,),
                                           name=f"wa-{self.name}-reader", daemon=True)
                 reader.start()
-                attempt = 0  # a live connection resets the backoff ladder
+                connected_at = time.time()
+                # Backoff resets only after a STABLE connection (below):
+                # resetting on connect made an instantly-dying bridge
+                # flap forever at the minimum delay.
                 # The reader clears `connected` on exit. If it dies the
                 # socket dropped and we must reconnect — watch its
                 # liveness, don't just sleep until stopped.
@@ -2585,6 +2605,17 @@ class WhatsAppAdapter(ChatAdapter):
                     return
                 _log.warning("whatsapp bridge unreachable at %s:%s (%s)",
                              self.host, self.port, exc)
+            except Exception as exc:  # noqa: BLE001 - reconnect, never die
+                # A non-OSError (thread spawn failure, handler wiring)
+                # used to kill run() outright — WhatsApp deaf until a
+                # manual restart, with the adapter thread's crash
+                # budget as the only net.
+                self.connected.clear()
+                self._sock = None
+                if self.stopped:
+                    return
+                _log.exception("whatsapp bridge run loop error")
+                record_failure("whatsapp.WhatsAppAdapter.run", exc)
             finally:
                 if self._sock is not None:
                     try:
@@ -2594,11 +2625,17 @@ class WhatsAppAdapter(ChatAdapter):
                     self._sock = None
             if self.stopped:
                 return
+            if connected_at and time.time() - connected_at >= 30.0:
+                attempt = 0  # stable connection earns a fresh ladder
             attempt += 1
             delay = _jittered_backoff(self.reconnect_delay, attempt, cap=60.0)
             _log.warning("whatsapp bridge: reconnecting in %.0fs (attempt %d)",
                          delay, attempt)
-            time.sleep(delay)
+            # Interruptible: an owner stop during backoff takes effect
+            # now, not after up to 60s of sleep.
+            deadline = time.time() + delay
+            while not self.stopped and time.time() < deadline:
+                time.sleep(min(0.25, max(0.0, deadline - time.time())))
 
     def wait_for_bridge(self, timeout: float = 60.0) -> bool:
         started = time.time()

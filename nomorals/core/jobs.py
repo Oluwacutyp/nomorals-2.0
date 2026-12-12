@@ -207,7 +207,10 @@ class JobRegistry:
             try:
                 outcome: tuple[str, Any] = (
                     "ok", submit_ctx.run(_run_with_job))
-            except Exception as exc:  # noqa: BLE001 - failure is data
+            except BaseException as exc:  # noqa: BLE001 - failure is data
+                # BaseException too: a SystemExit/KeyboardInterrupt in
+                # the worker must still settle the job, not strand it
+                # "running" forever.
                 outcome = ("err", exc)
             with job.lock:
                 kind, val = outcome
@@ -258,8 +261,17 @@ class JobRegistry:
         with self._lock:
             self._jobs[job.id] = job
             self._threads[job.id] = (worker, hb, stop)
-        worker.start()
-        hb.start()
+        try:
+            worker.start()
+            hb.start()
+        except Exception as exc:  # noqa: BLE001 - settle, never strand
+            stop.set()
+            with job.lock:
+                if job.status == "running":
+                    job.status = "failed"
+                    job.error = f"worker thread failed to start: {exc}"[:500]
+                    job.ended_at = time.time()
+            raise
         _publish("tool.job", {"job_id": job.id, "tool": job.tool,
                               "phase": "submitted"})
         return job
