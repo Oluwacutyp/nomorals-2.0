@@ -899,6 +899,28 @@ class RuntimeMetaMixin:
     # numbering is snapshotted at open time, a decision never
     # renumbers the page, a tap live-edits the one message in place.
 
+    def _owner_tool_call(self, name: str, **kwargs: Any) -> Any:
+        """An owner-invoked command's tool call, with the minimal
+        explicit grant the tool declares. The registry is
+        deny-closed by default (registry_default_grant="none"), so
+        a bare tools.call from an owner command is refused with
+        "actor 'system' lacks capability" — /museum answered that
+        instead of opening. The owner typed the command; the grant
+        is exactly the tool's own capability, never wider."""
+        from ...core.policy import Capability, CapabilitySet
+
+        caps = {
+            "museum_census": Capability.FS_READ,
+            "museum_find": Capability.FS_READ,
+            "museum_library": Capability.FS_WRITE,
+            "file_send": Capability.NET_OUT,
+        }
+        cap = caps.get(name)
+        if cap is None:
+            return self.context.tools.call(name, **kwargs)
+        return self.context.tools.call(
+            name, capabilities=CapabilitySet.of(cap), **kwargs)
+
     def _museum_boards_store(self) -> dict[str, dict[str, Any]]:
         store = getattr(self, "_museum_boards", None)
         if store is None:
@@ -922,7 +944,7 @@ class RuntimeMetaMixin:
         from ...social.chat.tgbot_buttons import actionable, grid_layout
         from ...social.chat.typography import card_for_text
 
-        outcome = self.context.tools.call("museum_census")
+        outcome = self._owner_tool_call("museum_census")
         if not outcome.ok:
             return ("museum census failed: "
                     f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -957,7 +979,7 @@ class RuntimeMetaMixin:
                     // MUSEUM_PAGE_SIZE)
         page = max(1, min(int(page or state.get("page") or 1), pages))
         state["page"] = page
-        outcome = self.context.tools.call("museum_census")
+        outcome = self._owner_tool_call("museum_census")
         if not outcome.ok:
             return ("museum census failed: "
                     f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -1000,7 +1022,7 @@ class RuntimeMetaMixin:
         """Open one shelf as a board: snapshot its card ids, show page
         1. An unknown shelf is refused in words naming the shelves
         that hold cards — the tool's own refusal, never invented."""
-        outcome = self.context.tools.call("museum_census", shelf=shelf)
+        outcome = self._owner_tool_call("museum_census", shelf=shelf)
         if not outcome.ok:
             return ("museum census failed: "
                     f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -1041,7 +1063,7 @@ class RuntimeMetaMixin:
             return (f"no item {idx} on this board — {len(ids)} on "
                     f"the shelf; /museum lists them")
         card_id = ids[idx - 1]
-        outcome = self.context.tools.call("museum_find", ref=card_id)
+        outcome = self._owner_tool_call("museum_find", ref=card_id)
         if not outcome.ok:
             return ("museum find failed: "
                     f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -1052,7 +1074,7 @@ class RuntimeMetaMixin:
         companions: list[dict[str, Any]] = []
         if card.get("kind") == "library-book":
             slug = str((card.get("provenance") or {}).get("ref") or "")
-            comp = self.context.tools.call(
+            comp = self._owner_tool_call(
                 "museum_library", action="companion", verb="list",
                 slug=slug)
             if comp.ok:
@@ -1145,7 +1167,7 @@ class RuntimeMetaMixin:
             if len(words) > 2:
                 return ("usage: /museum all [shelf] — the flat "
                         "census, whole or one shelf")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_census",
                 shelf=words[1] if len(words) == 2 else "")
             if not outcome.ok:
@@ -1158,19 +1180,32 @@ class RuntimeMetaMixin:
             if len(words) < 2:
                 return ("usage: /museum search <words> — find artifacts "
                         "by name, kind, or date")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="search",
                 query=" ".join(words[1:]))
             if not outcome.ok:
                 return ("museum search failed: "
                         f"{getattr(outcome.error, 'message', outcome.error)}")
-            return str((outcome.value or {}).get("card_text")
-                       or "no match")
+            value = outcome.value or {}
+            cards = value.get("museum_cards") or []
+            if not cards or not chat_key:
+                return str(value.get("card_text") or "no match")
+            # Search opens as a board like a shelf: snapshot the
+            # hits, numbered, open/send per card, hall to go back —
+            # never a flat wall with only long ids to type.
+            query = " ".join(words[1:])
+            self._note_museum_board(
+                chat_key, f"search: {query}",
+                [str(c["id"]) for c in cards], page=1)
+            board = self._museum_board(chat_key, page=1,
+                                       session_edit=True)
+            return board if board is not None else str(
+                value.get("card_text") or "no match")
         if verb == "zip":
             if len(words) < 2:
                 return ("usage: /museum zip <id> — pack one card into "
                         "the museum store")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="zip", ref=words[1])
             if not outcome.ok:
                 return ("museum zip failed: "
@@ -1182,7 +1217,7 @@ class RuntimeMetaMixin:
             if len(words) < 2:
                 return ("usage: /museum unzip <id> — unpack a zip card "
                         "into the museum store")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="unzip", ref=words[1])
             if not outcome.ok:
                 return ("museum unzip failed: "
@@ -1199,7 +1234,7 @@ class RuntimeMetaMixin:
             if len(words) < 3:
                 return ("usage: /museum attach <book slug> <artifact id> "
                         "[note]")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="companion", verb="attach",
                 slug=words[1], ref=words[2],
                 note=" ".join(words[3:]))
@@ -1215,7 +1250,7 @@ class RuntimeMetaMixin:
         if verb == "companions":
             if len(words) < 2:
                 return "usage: /museum companions <book slug>"
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="companion", verb="list",
                 slug=words[1])
             if not outcome.ok:
@@ -1236,7 +1271,7 @@ class RuntimeMetaMixin:
         if verb == "cite":
             if len(words) < 2:
                 return "usage: /museum cite <book slug>"
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="cite", slug=words[1])
             if not outcome.ok:
                 return ("museum cite failed: "
@@ -1264,7 +1299,7 @@ class RuntimeMetaMixin:
             idx = int(ref)
             if 1 <= idx <= len(ids):
                 ref = ids[idx - 1]
-        outcome = self.context.tools.call("museum_find", ref=ref)
+        outcome = self._owner_tool_call("museum_find", ref=ref)
         if not outcome.ok:
             return ("museum find failed: "
                     f"{getattr(outcome.error, 'message', outcome.error)}")
@@ -1283,7 +1318,7 @@ class RuntimeMetaMixin:
                     f"[{card.get('id')}] is gone from the museum — "
                     "nothing left to send")
         chat = message.chat
-        outcome = self.context.tools.call(
+        outcome = self._owner_tool_call(
             "file_send",
             platform=str(getattr(chat, "platform", "") or ""),
             chat_id=str(getattr(chat, "chat_id", "") or ""),
@@ -1327,7 +1362,7 @@ class RuntimeMetaMixin:
         shelf."""
         words = (tail or "").split()
         if not words:
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="shelves")
             if not outcome.ok:
                 return ("library failed: "
@@ -1338,7 +1373,7 @@ class RuntimeMetaMixin:
         if verb == "shelf":
             if len(words) < 2:
                 return "usage: /library shelf <class> — one class shelf"
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="shelf", class_name=words[1])
             if not outcome.ok:
                 return ("library shelf failed: "
@@ -1347,7 +1382,7 @@ class RuntimeMetaMixin:
         if verb == "class":
             if len(words) < 3:
                 return ("usage: /library class <book slug> <class>")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="classify", slug=words[1],
                 class_name=words[2])
             if not outcome.ok:
@@ -1359,7 +1394,7 @@ class RuntimeMetaMixin:
         if verb == "search":
             if len(words) < 2:
                 return "usage: /library search <words>"
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="search",
                 query=" ".join(words[1:]))
             if not outcome.ok:
@@ -1374,7 +1409,7 @@ class RuntimeMetaMixin:
             if message is None:
                 return ("send needs a live chat — run /library send "
                         "from a chat, not the console")
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="export", slug=words[1])
             if not outcome.ok:
                 return ("library export failed: "
@@ -1393,7 +1428,7 @@ class RuntimeMetaMixin:
         if verb == "cite":
             if len(words) < 2:
                 return "usage: /library cite <book slug>"
-            outcome = self.context.tools.call(
+            outcome = self._owner_tool_call(
                 "museum_library", action="cite", slug=words[1])
             if not outcome.ok:
                 return ("library cite failed: "

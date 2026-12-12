@@ -22,6 +22,7 @@ from typing import Any
 from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
+from nomorals.core.policy import CapabilitySet
 from nomorals.social.chat.control import (
     COMMAND_DETAILS,
     CONTROL_COMMANDS,
@@ -93,7 +94,7 @@ class MuseumSendRegistrationTest(unittest.TestCase):
         self.assertNotIn("museum", PUBLIC_COMMANDS)
         self.assertFalse(caller_may_run("museum", False))
         self.assertTrue(caller_may_run("museum", True))
-        self.assertEqual(len(PUBLIC_COMMANDS), 303)
+        self.assertEqual(len(PUBLIC_COMMANDS), 319)
 
 
 class MuseumSendCommandTest(unittest.TestCase):
@@ -146,7 +147,7 @@ class MuseumSendCommandTest(unittest.TestCase):
                                          owner=owner))
 
     def _tool_census(self) -> Any:
-        outcome = self.context.tools.call("museum_census")
+        outcome = self.context.tools.call("museum_census", capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok, outcome)
         return outcome.value
 
@@ -160,8 +161,7 @@ class MuseumSendCommandTest(unittest.TestCase):
             "Chapter Three\n\nHow vexingly quick daft zebras jump, "
             "and the brown fox runs home through the quiet evening.\n",
             encoding="utf-8")
-        ingested = self.context.tools.call(
-            "library_ingest", path=str(book), title="Test Book")
+        ingested = self.context.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title="Test Book")
         self.assertTrue(ingested.ok, ingested)
         return str(ingested.value["slug"])
 

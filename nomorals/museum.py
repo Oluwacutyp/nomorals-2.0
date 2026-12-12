@@ -42,6 +42,7 @@ __all__ = ["Museum", "museum_card", "apkforge_exhibitor",
            "library_exhibitor", "characters_exhibitor",
            "trendops_exhibitor", "downloads_exhibitor",
            "museum_store_exhibitor", "knowledge_exhibitor",
+           "vault_exhibitor",
            "render_hall", "render_shelf_page", "render_card_detail"]
 
 #: Cards per shelf-board page (the /drafts board's page size — one
@@ -400,6 +401,79 @@ def downloads_exhibitor(root: Path | str) -> list[dict[str, Any]]:
             provenance={"type": "download", "ref": rel,
                         "tool": "downloads"},
             tags=tags))
+    return cards
+
+
+#: Personal-vault row kind → (card kind, shelf). The vault is the
+#: owner's kept media (view-once captures, saved statuses/stories,
+#: channel posts); the museum exhibits it like every other system,
+#: so a capture is browsable/searchable/sendable from the hall —
+#: /vv stays the one-file reveal, the museum is the collection.
+_VAULT_SHELVES = {
+    "view_once": ("view-once-capture", "view-once-captures"),
+    "status": ("saved-status", "saved-statuses"),
+    "story": ("saved-story", "saved-stories"),
+    "channel_post": ("channel-post", "channel-posts"),
+}
+
+
+def vault_exhibitor(vault: Any) -> list[dict[str, Any]]:
+    """The personal vault's live holdings, one card per saved row.
+
+    Live only: a row whose file was pruned (7-day retention, caps)
+    or raced away is a ghost in the append-only journal, not a
+    holding — it exhibits nothing. Text rows (a text status/story)
+    exhibit with ``sendable=False``: the journal is their store and
+    it never ships. Newest first, the /vv order."""
+    try:
+        rows = list(vault.saved_entries())
+    except Exception as exc:  # noqa: BLE001 — one shelf never kills census
+        record_failure("museum.vault_exhibitor.saved_entries", exc)
+        return []
+    cards: list[dict[str, Any]] = []
+    for row in reversed(rows):
+        kind, shelf = _VAULT_SHELVES.get(
+            str(row.get("kind") or ""), ("", ""))
+        if not shelf:
+            continue
+        path = str(row.get("path") or "")
+        if path and not Path(path).is_file():
+            continue  # pruned/gone — not a live holding
+        ts = float(row.get("ts") or 0)
+        poster = str(row.get("poster_name") or "someone")
+        media_kind = str(row.get("media_kind") or "media")
+        date = _date_tag(ts)
+        account = str(row.get("account") or "")
+        source_id = str(row.get("source_id") or "")
+        if path:
+            card_id = f"{shelf}:{Path(path).name}"
+            size = int(row.get("bytes") or 0)
+            if not size:
+                try:
+                    size = Path(path).stat().st_size
+                except OSError:
+                    size = 0
+            sendable = None
+        else:
+            card_id = (f"{shelf}:{account}:{int(ts)}"
+                       f"-{source_id or len(cards)}")
+            size = 0
+            sendable = False
+        tags = ["vault", media_kind]
+        if date:
+            tags.append(f"date:{date}")
+        if row.get("platform"):
+            tags.append(str(row["platform"]))
+        cards.append(museum_card(
+            id=card_id,
+            title=f"{poster} · {media_kind}"
+                  + (f" · {date}" if date else ""),
+            kind=kind, shelf=shelf, path=path, size=size,
+            provenance={"type": "personal-vault", "account": account,
+                        "platform": str(row.get("platform") or ""),
+                        "poster": poster, "source_id": source_id,
+                        "ts": ts, "tool": "viewonce"},
+            tags=tags, sendable=sendable))
     return cards
 
 

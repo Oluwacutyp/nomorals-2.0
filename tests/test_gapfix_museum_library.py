@@ -21,6 +21,7 @@ from typing import Any
 from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
+from nomorals.core.policy import CapabilitySet
 from nomorals.museum import Museum
 from nomorals.social.chat.control import (
     COMMAND_DETAILS,
@@ -247,8 +248,7 @@ class LibraryClassesTest(unittest.TestCase):
         self.ctx = _context(self.tmp.name)
         book = Path(self.tmp.name) / "dragon.txt"
         book.write_text(BOOK_TEXT, encoding="utf-8")
-        ingested = self.ctx.tools.call(
-            "library_ingest", path=str(book), title="Dragon Codex")
+        ingested = self.ctx.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title="Dragon Codex")
         self.assertTrue(ingested.ok, ingested)
         self.slug = ingested.value["slug"]
 
@@ -282,8 +282,7 @@ class LibraryClassesTest(unittest.TestCase):
         book2 = Path(self.tmp.name) / "second.txt"
         book2.write_text(BOOK_TEXT.replace("Dragon", "Phoenix"),
                          encoding="utf-8")
-        ing2 = self.ctx.tools.call(
-            "library_ingest", path=str(book2), title="Phoenix Codex")
+        ing2 = self.ctx.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book2), title="Phoenix Codex")
         self.assertTrue(ing2.ok, ing2)
         central = lib.central_library()
         self.assertEqual(central["total_books"], 2)
@@ -325,8 +324,7 @@ class MuseumLibraryToolTest(unittest.TestCase):
         _seed_downloads(downloads)
         book = Path(self.tmp.name) / "dragon.txt"
         book.write_text(BOOK_TEXT, encoding="utf-8")
-        ingested = self.ctx.tools.call(
-            "library_ingest", path=str(book), title="Dragon Codex")
+        ingested = self.ctx.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title="Dragon Codex")
         self.assertTrue(ingested.ok, ingested)
         self.slug = ingested.value["slug"]
 
@@ -336,7 +334,7 @@ class MuseumLibraryToolTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def _call(self, **kwargs: Any):
-        outcome = self.ctx.tools.call("museum_library", **kwargs)
+        outcome = self.ctx.tools.call("museum_library", capabilities=CapabilitySet.all(), **kwargs)
         self.assertTrue(outcome.ok, outcome)
         return outcome.value
 
@@ -349,7 +347,7 @@ class MuseumLibraryToolTest(unittest.TestCase):
         registry.register_builtins()
         # 785 after C.8 added the robot tool; 786 after gapfix74 added museum_library; 786 after gapfix74
         # added museum_library.
-        self.assertEqual(len(registry._tools), 814)  # trendclip adds 5 tools
+        self.assertEqual(len(registry._tools), 884)  # trendclip adds 5 tools
         self.assertIn("museum_library", registry._tools)
 
     def test_unified_search_reaches_museum_and_library(self) -> None:
@@ -395,7 +393,7 @@ class MuseumLibraryToolTest(unittest.TestCase):
         self.assertEqual(len(listed["companions"]), 1)
 
     def test_unknown_action_refused(self) -> None:
-        outcome = self.ctx.tools.call("museum_library",
+        outcome = self.ctx.tools.call("museum_library", capabilities=CapabilitySet.all(),
                                       action="dance")
         self.assertFalse(outcome.ok)
 
@@ -410,8 +408,7 @@ class MuseumLibraryChatTest(unittest.TestCase):
         _seed_downloads(downloads)
         book = Path(self.tmp.name) / "dragon.txt"
         book.write_text(BOOK_TEXT, encoding="utf-8")
-        ingested = self.ctx.tools.call(
-            "library_ingest", path=str(book), title="Dragon Codex")
+        ingested = self.ctx.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title="Dragon Codex")
         self.assertTrue(ingested.ok, ingested)
         self.slug = ingested.value["slug"]
         self.runtime = _runtime(self.ctx)
@@ -475,6 +472,8 @@ class MuseumLibraryChatTest(unittest.TestCase):
 
     def test_museum_search_zip_attach_cite(self) -> None:
         reply = self._run("/museum search golden-hour")
+        # Search opens as a board now: text + open/send buttons.
+        reply = str(getattr(reply, "text", reply) or "")
         self.assertIn("golden-hour.wav", reply)
         self.assertIn("audio-wav", reply)
         reply = self._run("/museum zip downloads-audio:golden-hour.wav")
@@ -511,8 +510,7 @@ class MuseumLibraryCliTest(unittest.TestCase):
         _seed_downloads(downloads)
         book = Path(self.tmp.name) / "dragon.txt"
         book.write_text(BOOK_TEXT, encoding="utf-8")
-        ingested = self.ctx.tools.call(
-            "library_ingest", path=str(book), title="Dragon Codex")
+        ingested = self.ctx.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title="Dragon Codex")
         self.assertTrue(ingested.ok, ingested)
         self.slug = ingested.value["slug"]
 
@@ -532,7 +530,7 @@ class MuseumLibraryCliTest(unittest.TestCase):
             museum_action="zip",
             museum_rest=["downloads-audio:golden-hour.wav"]), self.ctx)
         self.assertEqual(rc, 0)
-        out = self.ctx.tools.call("museum_library", action="search",
+        out = self.ctx.tools.call("museum_library", capabilities=CapabilitySet.all(), action="search",
                                   query="golden-hour", kind="museum-zip")
         self.assertTrue(out.ok, out)
         zid = out.value["museum_cards"][0]["id"]

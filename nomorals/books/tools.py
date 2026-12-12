@@ -2834,21 +2834,27 @@ def register(registry: Any) -> None:
             downloads = str(resolve("data/downloads"))
             museum_root = str(resolve("museum"))
             trendclip = str(resolve("trendclip"))
-            archives = str(Path(
+            workspace = Path(
                 getattr(settings, "workspace_dir", "") or
-                resolve("workspace")) / "archives")
+                resolve("workspace"))
+            archives = str(workspace / "archives")
         else:
             home = Path(getattr(settings, "home", "") or "~").expanduser()
             downloads = str(home / "data" / "downloads")
             museum_root = str(home / "museum")
             trendclip = str(home / "trendclip")
-            workspace = getattr(settings, "workspace_dir", None)
-            archives = str((Path(workspace) if workspace else
-                            home / "workspace") / "archives")
+            workspace = Path(getattr(settings, "workspace_dir", None)
+                             or home / "workspace")
+            archives = str(workspace / "archives")
+        # The personal vault lives under the workspace (the
+        # runtime's own construction: workspace/data/social/personal)
+        # — its captures/statuses/stories are museum holdings too.
+        vault_root = str(workspace / "data" / "social" / "personal")
         return {"downloads_root": downloads,
                 "archives_root": archives,
                 "museum_root": museum_root,
-                "trendclip_root": trendclip}
+                "trendclip_root": trendclip,
+                "vault_root": vault_root}
 
     def _museum(apk_root: str = "") -> Any:
         """The one Museum construction site: every museum tool builds
@@ -2884,6 +2890,16 @@ def register(registry: Any) -> None:
         # cards like any other system now.
         museum.register_exhibitor(
             "files", lambda: files_exhibitor(FileStore(context)))
+        # The personal vault joins here too — view-once captures,
+        # saved statuses/stories, channel posts: the owner's kept
+        # media, browsable in the hall like every other holding.
+        from ..museum import vault_exhibitor
+        from ..social.personal import PersonalVault
+
+        museum.register_exhibitor(
+            "vault",
+            lambda: vault_exhibitor(
+                PersonalVault(roots["vault_root"])))
         return museum
 
     def _knowledge_graph() -> Any | None:
@@ -2903,7 +2919,9 @@ def register(registry: Any) -> None:
             "The Museum: one browsable census over every system — "
             "ApkForge builds, library books/digests/sources, characters' "
             "learned state, TrendOps renders, downloaded files (wavs, "
-            "downloaded music, archives — the downloads shelves), and "
+            "downloaded music, archives — the downloads shelves), the "
+            "personal vault (view-once captures, saved "
+            "statuses/stories, channel posts), and "
             "the museum's own zips and unpacks — as cards (id/title/kind/"
             "shelf/path/hash/size/provenance/tags/sendable). Non-file "
             "exhibits are exhibit-only, never sendable. A failing shelf "

@@ -36,6 +36,7 @@ from typing import Any
 from nomorals.agents.context import build_context
 from nomorals.agents.partner_runtime import PartnerRuntime
 from nomorals.core.config import load_settings
+from nomorals.core.policy import CapabilitySet
 from tests.test_gapfix_museum_command import _msg
 from tests.test_gapfix_museum_send import _SendRecordingGateway
 
@@ -105,15 +106,14 @@ class _MuseumBase(unittest.TestCase):
                                          owner=owner))
 
     def _tool_census(self) -> Any:
-        outcome = self.context.tools.call("museum_census")
+        outcome = self.context.tools.call("museum_census", capabilities=CapabilitySet.all())
         self.assertTrue(outcome.ok, outcome)
         return outcome.value
 
     def _ingest_book(self, title: str = "Test Book") -> str:
         book = Path(self.tmp.name) / "test-book.txt"
         book.write_text(_BOOK_TEXT, encoding="utf-8")
-        ingested = self.context.tools.call(
-            "library_ingest", path=str(book), title=title)
+        ingested = self.context.tools.call("library_ingest", capabilities=CapabilitySet.all(), path=str(book), title=title)
         self.assertTrue(ingested.ok, ingested)
         return str(ingested.value["slug"])
 
@@ -240,8 +240,7 @@ class MuseumCollectionsTest(_MuseumBase):
 
     def test_book_carries_class_tag(self) -> None:
         slug = self._ingest_book()
-        outcome = self.context.tools.call(
-            "museum_library", action="classify", slug=slug,
+        outcome = self.context.tools.call("museum_library", capabilities=CapabilitySet.all(), action="classify", slug=slug,
             class_name="physics")
         self.assertTrue(outcome.ok, outcome)
         value = self._tool_census()

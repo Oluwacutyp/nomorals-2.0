@@ -84,6 +84,17 @@ def _museum(context: Any) -> Any:
         knowledge_graph=(KnowledgeGraph(db) if db is not None else None))
     museum.register_exhibitor(
         "files", lambda: files_exhibitor(FileStore(context)))
+    if archives is not None:
+        # The personal vault (workspace/data/social/personal, the
+        # runtime's construction) — same shelf as the chat census.
+        from ...museum import vault_exhibitor
+        from ...social.personal import PersonalVault
+
+        vault_root = (Path(archives).parent / "data" / "social"
+                      / "personal")
+        museum.register_exhibitor(
+            "vault",
+            lambda: vault_exhibitor(PersonalVault(vault_root)))
     if trendclip is not None:
         museum.register_exhibitor(
             "trendclip",

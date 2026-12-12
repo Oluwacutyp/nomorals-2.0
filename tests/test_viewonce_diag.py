@@ -820,6 +820,8 @@ def test_viewonce_today_lists_last_24h_only(tmp_path):
                      ts=now - 90000.0)
     reply = rt._chatops_viewonce(
         "viewonce", "today", _dm_message(CHAT_C))
+    # The list is tappable now (open buttons + museum door).
+    reply = str(getattr(reply, "text", reply) or "")
     assert "last 24 hours" in reply
     assert "Recent Ada" in reply
     assert "Old Bob" not in reply

@@ -525,7 +525,7 @@ class RuntimeSearchMixin:
                 # the help text always advertised it, but the verb fell
                 # through to the write-a-book path. Same museum_library
                 # tool /library uses, so the two can never disagree.
-                outcome = self.context.tools.call(
+                outcome = self._owner_tool_call(
                     "museum_library", action="shelves")
                 if not outcome.ok:
                     return ("library failed: "

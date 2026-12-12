@@ -1157,6 +1157,36 @@ class RuntimeChatOpsMixin:
                     + " — add the account's number or id to "
                       "/viewonce to open theirs.")
 
+        def _with_buttons(text: str, count: int) -> Any:
+            """A capture list is tappable, not numbers to type:
+            one open button per listed capture (scoped to this
+            account when several exist) plus the door into the
+            museum's view-once shelf, where the whole collection
+            browses. Buttons reflect exactly what the list shows."""
+            from ...social.chat.tgbot_buttons import (
+                actionable,
+                grid_layout,
+            )
+
+            rows: list[list[tuple[str, str]]] = []
+            row: list[tuple[str, str]] = []
+            for i in range(1, min(count, 10) + 1):
+                cmd = f"viewonce {i}"
+                if multi and resolved is not None:
+                    scoped = f"viewonce {resolved.id} {i}"
+                    if len(scoped.encode()) <= 40:
+                        cmd = scoped
+                row.append((f"👁️ {i}", cmd))
+                if len(row) == 5:
+                    rows.append(row)
+                    row = []
+            if row:
+                rows.append(row)
+            rows.append([("🏛️ Museum shelf",
+                          "museum shelf view-once-captures")])
+            return actionable(text, grid_layout(rows),
+                              session="viewonce")
+
         form = ("reply" if reply_to else
                 "index" if index is not None else
                 "today" if want_today else
@@ -1395,20 +1425,26 @@ class RuntimeChatOpsMixin:
                           f" (in /pair saved)" if len(today) > 10
                           else "")
             if multi:
-                return (f"👁️ view-once captures in the last 24 "
-                        f"hours on {label} (newest first) — "
-                        f"/viewonce N opens one:\n{listing_today}"
-                        f"{more_today}" + _others())
-            return (f"👁️ view-once captures in the last 24 hours "
-                    f"(newest first) — /viewonce N opens one:\n"
-                    f"{listing_today}{more_today}")
+                return _with_buttons(
+                    f"👁️ view-once captures in the last 24 "
+                    f"hours on {label} (newest first) — "
+                    f"/viewonce N opens one:\n{listing_today}"
+                    f"{more_today}" + _others(), len(today))
+            return _with_buttons(
+                f"👁️ view-once captures in the last 24 hours "
+                f"(newest first) — /viewonce N opens one:\n"
+                f"{listing_today}{more_today}", len(today))
         elif want_list:
             if multi:
-                return (f"👁️ view-once captures on {label} "
-                        f"(newest first) — /viewonce N opens "
-                        f"one:\n{listing}{more}" + _others())
-            return (f"👁️ view-once captures (newest first) — "
-                    f"/viewonce N opens one:\n{listing}{more}")
+                return _with_buttons(
+                    f"👁️ view-once captures on {label} "
+                    f"(newest first) — /viewonce N opens "
+                    f"one:\n{listing}{more}" + _others(),
+                    len(entries))
+            return _with_buttons(
+                f"👁️ view-once captures (newest first) — "
+                f"/viewonce N opens one:\n{listing}{more}",
+                len(entries))
         else:
             target = entries[0]
             if len(entries) > 1:
