@@ -915,5 +915,4 @@ def test_tool_count_unchanged():
     # travelclient, gtrip, __price_watch_tick__) = 890.
     registry = _registry()
     assert len(registry._tools) == TOOL_CENSUS  # pinned census — tests/registry_census.py
-    assert len(registry._tools) == 890
     assert "craftlibs" in registry._tools

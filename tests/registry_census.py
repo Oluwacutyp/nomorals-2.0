@@ -29,6 +29,12 @@ provisioning, federated search, agents/cognition, core/context/meta
 and the rest of the census branches), needs-brain 74 → 79, control
 721 → 755, public 319 → 330, listed 718 → 755 (unlisted: none),
 dispatch branches 499 → 528. 0 failed modules.
+Re-measured 2026-12-12 after the final 3-branch merge lane
+(``lane/branch-merge3``: feat/i18n-travel, feat/anime-stream,
+feat/legacy-hygiene): tools 1041 → 1055 (+14: i18n/location/travel
+6, legacy/learn/impossible + ticks 5, anime/stream 3),
+needs-brain 79 → 79, control 755 → 760, public 330, listed 760
+(unlisted: none), dispatch branches 528 → 533.
 
 * tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
@@ -47,13 +53,13 @@ dispatch branches 499 → 528. 0 failed modules.
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 1041
+TOOL_CENSUS = 1055
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 79
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
-CONTROL_COMMAND_CENSUS = 755
+CONTROL_COMMAND_CENSUS = 760
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 PUBLIC_COMMAND_CENSUS = 330

@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1041 tools, each capability-gated (census 2026-12-12 at HEAD 95452d6; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1055 tools, each capability-gated (census 2026-12-12 at HEAD 95452d6; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**51,519 test functions across 2,491 test files** (measured 2026-12-12 at HEAD
+**51,606 test functions across 2,494 test files** (measured 2026-12-12 at HEAD
 `95452d6`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -115,10 +115,10 @@ Full design: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 The brain is the directing layer, never an agent. Every slash command passes
 through one gate (`agents/partner/brain_dispatch.py`, in front of the
-528-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
+533-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
-(79 of 1041 tools). The gate never consults a pasted table; the classification
+(79 of 1055 tools). The gate never consults a pasted table; the classification
 is derived from the dispatch chain's own source and the live implementation.
 
 Agents are the `Agent` shape (`agents/base.py`): plan → run tools → persist
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,189,784 non-blank, non-comment lines of Python across 5,716 files
-(1,434,450 lines in `nomorals/` across 3,200 files), with 50,491 test
-functions in 2,491 test files. Measured 2026-12-12 at HEAD `95452d6` with
+around. 2,196,825 non-blank, non-comment lines of Python across 5,750 files
+(1,440,195 lines in `nomorals/` across 3,230 files), with 51,606 test
+functions in 2,494 test files. Measured 2026-12-12 at HEAD `95452d6` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 51,519 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 51,606 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

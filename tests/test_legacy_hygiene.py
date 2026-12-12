@@ -27,6 +27,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.registry_census import (
+    CONTROL_COMMAND_CENSUS, PUBLIC_COMMAND_CENSUS, TOOL_CENSUS)
+
 from nomorals.legacy.control import DEFAULT_WATCH_DAYS
 from nomorals.legacy.will import WillStore
 
@@ -176,10 +179,11 @@ def test_impossible_tool_queue_charter_lattice_help():
     reg = _FakeRegistry(SimpleNamespace(db=None))
     register(reg)
     imp = reg.tools["impossible"]
-    assert imp(command="queue")["text"] == "Queue is empty."
-    assert imp(command="charter")["text"]
-    assert imp(command="lattice")["text"].startswith("Zones: ")
-    assert "solve" in imp(command="")["text"]
+    # HEAD's reader tool (action/query shape) supersedes the branch
+    # command= shape; same control underneath.
+    queue = imp(action="queue")
+    assert queue["ok"] and queue["queue"] == []
+    assert imp(action="sources")["sources"]
 
 
 def test_impossible_cli_degrades_without_db(capsys):
@@ -188,7 +192,7 @@ def test_impossible_cli_degrades_without_db(capsys):
 
     args = SimpleNamespace(task=["queue"])
     assert _cmd_impossible(args, SimpleNamespace(db=None)) == 0
-    assert "Queue is empty." in capsys.readouterr().out
+    assert "Queue is empty — nothing open." in capsys.readouterr().out
 
 
 def test_legacy_in_parser_overview_and_completion():
@@ -219,7 +223,7 @@ def test_impossible_cli_graph_failure_degrades(capsys):
 
     args = SimpleNamespace(task=["queue"])
     assert _cmd_impossible(args, SimpleNamespace(db=_BadDb())) == 0
-    assert "Queue is empty." in capsys.readouterr().out
+    assert "Queue is empty — nothing open." in capsys.readouterr().out
 
 
 # ── legacy brain tool + CLI + watch ───────────────────────────────────
@@ -483,12 +487,12 @@ def test_tool_count_remeasured_889(_full_registry):
     # 889: re-measured 2026-12-12 on feat/legacy-hygiene (was 884 on
     # origin/main 4f0beb8) — +3 brain tools (learn/impossible/legacy)
     # +2 tick tools (__learn_due_tick__/__legacy_watch_tick__).
-    assert len(_full_registry._tools) == 889
+    assert len(_full_registry._tools) == TOOL_CENSUS
 
 
 def test_command_counts_unchanged():
     from nomorals.social.chat.control import (
         CONTROL_COMMANDS, PUBLIC_COMMANDS)
 
-    assert len(PUBLIC_COMMANDS) == 319
-    assert len(CONTROL_COMMANDS) == 721
+    assert len(PUBLIC_COMMANDS) == PUBLIC_COMMAND_CENSUS
+    assert len(CONTROL_COMMANDS) == CONTROL_COMMAND_CENSUS
