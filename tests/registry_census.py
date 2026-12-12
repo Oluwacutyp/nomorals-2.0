@@ -48,7 +48,7 @@ NEEDS_BRAIN_CENSUS = 74
 CONTROL_COMMAND_CENSUS = 748
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 327
+PUBLIC_COMMAND_CENSUS = 329
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 96

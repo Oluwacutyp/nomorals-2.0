@@ -46,6 +46,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.profiles import get_profile_kind
+from . import limits
 from .model import count_words, slugify
 
 _log = get_logger(__name__)
@@ -1749,9 +1750,12 @@ class FictionWriter:
                     "scenes with tension, specificity, and voice — never "
                     "outlines, never filler."),
                  Message.user(user)],
-                SamplingParams(temperature=0.8,
-                               max_tokens=min(12000,
-                                              int(brief.target_words * 1.8) + 400)),
+                SamplingParams(
+                    temperature=0.8,
+                    # sized from the word target; ceiling only when
+                    # NM_BOOKS_GEN_MAX_TOKENS is set (limits.py)
+                    max_tokens=limits.generation_max_tokens(
+                        brief.target_words)),
                 task_kind="creative")
             text = (getattr(response, "text", "") or "").strip()
             if getattr(response, "ok", False) and count_words(text) >= 200:

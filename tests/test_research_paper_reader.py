@@ -457,7 +457,7 @@ class WiringTests(unittest.TestCase):
         )
 
         self.assertIn("readpaper", PUBLIC_COMMANDS)
-        self.assertEqual(303, len(PUBLIC_COMMANDS))
+        self.assertEqual(321, len(PUBLIC_COMMANDS))
         self.assertIn("readpaper", CONTROL_COMMANDS)
         self.assertIn("readpaper", COMMAND_DETAILS)
         self.assertTrue(COMMAND_DETAILS["readpaper"].get("what"))

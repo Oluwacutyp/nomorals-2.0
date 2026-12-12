@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from . import limits
 from .sources import (
     Chapter,
     Fetcher,
@@ -723,11 +724,12 @@ class DescriptorAdapter(GenericAdapter):
             out.append(SearchHit(
                 title=title, url=url, source=self.name,
                 author=str(item.get("author") or ""),
-                snippet=re.sub(r"\s+", " ", synopsis).strip()[:200],
+                snippet=limits.persist_truncate(
+                    re.sub(r"\s+", " ", synopsis).strip())[0],
                 status=status,
                 latest_chapter=int(latest) if isinstance(
                     latest, (int, float)) else 0))
-            if len(out) >= limit:
+            if limit and len(out) >= limit:
                 break
         return out
 
@@ -763,7 +765,7 @@ class DescriptorAdapter(GenericAdapter):
             out.append(SearchHit(title=title, url=href,
                                  source=self.name, status=status,
                                  latest_chapter=latest))
-            if len(out) >= limit:
+            if limit and len(out) >= limit:
                 break
         return out
 
@@ -944,8 +946,17 @@ class GutenbergAdapter(SourceAdapter):
         txt_url = self._txt_url(book)
         req = urllib.request.Request(txt_url, headers={
             "User-Agent": "Devon-BookForge/1.0 (public-domain reader)"})
+        # Whole-book text: bounded only by a set
+        # NM_BOOKS_CHAPTER_FETCH_BYTES, named in the log when it cuts.
+        fetch_cap = limits.chapter_fetch_bytes()
         with urllib.request.urlopen(req, timeout=60) as resp:
-            raw = resp.read().decode("utf-8", "replace")
+            data = resp.read(fetch_cap + 1) if fetch_cap else resp.read()
+        if fetch_cap and len(data) > fetch_cap:
+            _log.warning(
+                "gutenberg text %s truncated at the %d-byte cap "
+                "(NM_BOOKS_CHAPTER_FETCH_BYTES)", txt_url, fetch_cap)
+            data = data[:fetch_cap]
+        raw = data.decode("utf-8", "replace")
         # strip Gutenberg header/footer
         start = raw.find("*** START OF")
         if start != -1:
@@ -956,31 +967,58 @@ class GutenbergAdapter(SourceAdapter):
         return raw
 
     def search(self, query: str, *, limit: int = 10) -> list[SearchHit]:
+        """Gutendex search with a real pagination walk.
+
+        ``limit<=0`` is unlimited: pages are walked until the API
+        says there is no next page (bounded by its own total), never
+        a baked-in 25. Page size is NM_BOOKS_GUTENDEX_PAGE_SIZE when
+        set, else sized to the ask (the API's own default page when
+        unlimited)."""
         cooled = self._search_cooled_down()
         if cooled:
             raise SourceError(cooled)
-        try:
-            data = self._api(
-                f"{self._API}?search={urllib.parse.quote_plus(query)}"
-                f"&page_size={max(1, min(limit, 25))}",
-                timeout=self._SEARCH_TIMEOUT_S)
-        except Exception as exc:  # noqa: BLE001 - network, honest
-            self._search_down_until = (
-                time.monotonic() + self._SEARCH_COOLDOWN_S)
-            raise SourceError(f"gutenberg search failed: {exc}") from exc
-        self._search_down_until = 0.0
-        out = []
-        for book in data.get("results", [])[:limit]:
-            authors = ", ".join(
-                a.get("name", "") for a in book.get("authors", []))
-            count = book.get("download_count")
-            out.append(SearchHit(
-                title=book.get("title", "Unknown"),
-                url=f"https://www.gutenberg.org/ebooks/{book.get('id')}",
-                source=self.name, author=authors,
-                snippet=(f"{count} downloads" if isinstance(count, int)
-                         else ""),
-                status="completed"))
+        page_size = limits.gutendex_page_size()
+        if not page_size:
+            page_size = limit if limit and limit > 0 else 32
+        out: list[SearchHit] = []
+        page = 1
+        while True:
+            try:
+                data = self._api(
+                    f"{self._API}?search={urllib.parse.quote_plus(query)}"
+                    f"&page_size={page_size}&page={page}",
+                    timeout=self._SEARCH_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 - network, honest
+                if not out:
+                    self._search_down_until = (
+                        time.monotonic() + self._SEARCH_COOLDOWN_S)
+                    raise SourceError(
+                        f"gutenberg search failed: {exc}") from exc
+                _log.warning("gutenberg search page %d failed (%s) — "
+                             "returning the %d hits already gathered",
+                             page, exc, len(out))
+                break
+            self._search_down_until = 0.0
+            results = data.get("results", []) or []
+            for book in results:
+                authors = ", ".join(
+                    a.get("name", "") for a in book.get("authors", []))
+                count = book.get("download_count")
+                out.append(SearchHit(
+                    title=book.get("title", "Unknown"),
+                    url=f"https://www.gutenberg.org/ebooks/{book.get('id')}",
+                    source=self.name, author=authors,
+                    snippet=(f"{count} downloads"
+                             if isinstance(count, int) else ""),
+                    status="completed"))
+                if limit and len(out) >= limit:
+                    return out
+            total = data.get("count")
+            if not results or not data.get("next"):
+                break
+            if isinstance(total, int) and len(out) >= total:
+                break
+            page += 1
         return out
 
     def novel(self, url: str) -> StoryMeta:

@@ -14,6 +14,7 @@ import re
 from typing import Any
 
 from ..llm.brain import brain_for
+from . import limits
 from .model import Book, Chapter
 
 __all__ = ["make_outline", "template_outline", "key_terms",
@@ -21,12 +22,21 @@ __all__ = ["make_outline", "template_outline", "key_terms",
            "MAX_ORGANIC_CHAPTERS", "MAX_ORGANIC_WORDS",
            "beat_sheet_outline", "three_act_map"]
 
-#: Safety backstops for organic books — high enough to never constrain a
-#: legitimate book, only to stop a runaway (model glitch, pathological
-#: topic).  A human author is never told "exactly N chapters"; these are
-#: the fire exits, not the floor plan.
-MAX_ORGANIC_CHAPTERS = 60
-MAX_ORGANIC_WORDS = 200_000
+#: Organic-book backstops are owner settings, not constants:
+#: NM_BOOKS_ORGANIC_CHAPTERS / NM_BOOKS_ORGANIC_WORDS, both unlimited
+#: (0) by default — a book grows until its topic is covered.  The
+#: legacy names stay importable and read the live env value at access
+#: time (module __getattr__ below); enforcement in this module reads
+#: limits.organic_chapters() / limits.organic_words() directly, and a
+#: cap only bites when the owner explicitly sets a positive value.
+
+
+def __getattr__(name: str) -> int:
+    if name == "MAX_ORGANIC_CHAPTERS":
+        return limits.organic_chapters()
+    if name == "MAX_ORGANIC_WORDS":
+        return limits.organic_words()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: words that describe the *form* of the book or the request itself, not
 #: its content — excluded from the coverage map so a "novel about mars"
@@ -194,8 +204,12 @@ def template_outline(book: Book, *, n_chapters: int) -> list[Chapter]:
         subject = subject[0].title() if subject else book.topic.strip()[:60]
     # anchor chapters are fixed; the middle deep dives absorb the rest.
     # n=3 drops the synthesis chapter (intro + foundations + mastery).
-    # The ceiling is the organic safety backstop, not a shape decision.
-    n = max(3, min(int(n_chapters), MAX_ORGANIC_CHAPTERS))
+    # No ceiling by default: an explicit count is honoured whole; only
+    # an owner-set NM_BOOKS_ORGANIC_CHAPTERS cap clamps it.
+    n = max(3, int(n_chapters))
+    _cap = limits.organic_chapters()
+    if _cap > 0:
+        n = min(n, _cap)
     chapters: list[Chapter] = []
 
     def add(title: str, beats: list[str], coverage: str = "") -> None:
@@ -305,7 +319,10 @@ def _model_outline(book: Book, *, n_chapters: int) -> list[Chapter] | None:
             beats = [str(b).strip() for b in (item.get("beats") or []) if str(b).strip()]
             if not title:
                 continue
-            chapters.append(Chapter(number=i, title=title, beats=beats[:8]))
+            chapters.append(Chapter(
+                number=i, title=title,
+                beats=list(limits.slice_cap(
+                    beats, limits.beats_per_chapter()))))
         return chapters or None
     except Exception:  # noqa: BLE001 - outline is best-effort; template is the floor
         return None
@@ -449,8 +466,9 @@ def _parse_chapters_json(text: str, *, want: int,
         if not isinstance(item, dict):
             continue
         title = str(item.get("title", "")).strip()
-        beats = [str(b).strip() for b in (item.get("beats") or [])
-                 if str(b).strip()][:8]
+        beats = list(limits.slice_cap(
+            [str(b).strip() for b in (item.get("beats") or [])
+             if str(b).strip()], limits.beats_per_chapter()))
         if not title:
             continue
         chapters.append(Chapter(number=i, title=title, beats=beats))
@@ -553,8 +571,9 @@ def _model_continuation(book: Book) -> dict[str, Any] | None:
                 if not isinstance(item, dict):
                     continue
                 title = str(item.get("title", "")).strip()
-                beats = [str(b).strip() for b in (item.get("beats") or [])
-                         if str(b).strip()][:8]
+                beats = list(limits.slice_cap(
+                    [str(b).strip() for b in (item.get("beats") or [])
+                     if str(b).strip()], limits.beats_per_chapter()))
                 if title and beats:
                     nxt.append(Chapter(number=0, title=title, beats=beats))
         return {"complete": complete, "reason": reason, "next": nxt}
@@ -606,13 +625,22 @@ def assess_continuation(book: Book, context: Any = None) -> dict[str, Any]:
     """
     if context is not None:
         book._context = context  # type: ignore[attr-defined]
-    # safety backstops — fire exits, not a floor plan
-    if (len(book.chapters) >= MAX_ORGANIC_CHAPTERS
-            or book.total_words >= MAX_ORGANIC_WORDS):
+    # Owner-set backstops only: unlimited (0) by default, so a book is
+    # never concluded by size unless NM_BOOKS_ORGANIC_CHAPTERS /
+    # NM_BOOKS_ORGANIC_WORDS was explicitly set and reached — and then
+    # the reason names the cap that truncated the growth.
+    _ch_cap = limits.organic_chapters()
+    _word_cap = limits.organic_words()
+    if ((_ch_cap > 0 and len(book.chapters) >= _ch_cap)
+            or (_word_cap > 0 and book.total_words >= _word_cap)):
         book.concluded = True
         book.touch()
+        _which = (f"NM_BOOKS_ORGANIC_CHAPTERS={_ch_cap}"
+                  if _ch_cap > 0 and len(book.chapters) >= _ch_cap
+                  else f"NM_BOOKS_ORGANIC_WORDS={_word_cap}")
         return {"complete": True,
-                "reason": "safety backstop reached — concluding the book",
+                "reason": (f"owner cap {_which} reached — concluding "
+                           "the book (unset it for unlimited growth)"),
                 "added": []}
     decision = _model_continuation(book)
     if decision is None:

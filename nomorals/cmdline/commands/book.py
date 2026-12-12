@@ -77,6 +77,115 @@ def _cmd_book(args: argparse.Namespace, context: Any) -> int:
               f"book built: {result.get('slug')} → {result.get('pdf', result.get('manuscript', ''))}")
         return 0
 
+
+    if action == "caps" or (
+            action == "status"
+            and not (getattr(args, "slug", "") or "").strip()
+            and not (getattr(args, "topic", "") or "").strip()):
+        # nm book caps / bare nm book status — the standalone books
+        # status (caps, backend truth, sources, modes, counts), the
+        # same report /book caps and the books_status tool render.
+        from ...books.standalone import books_status, render_books_status
+
+        status = books_status(context)
+        text = render_books_status(status)
+        if action == "status":
+            books = forge.list_books()
+            text += "\n\nauthored books:\n" + (
+                "\n".join(
+                    f"  {b['slug']} — {b['status']} · "
+                    f"{b['written']}/{b['chapters']} ch · {b['words']}w"
+                    for b in books)
+                or "  none yet — nm book create \"<topic>\"")
+        _emit(args, status, text)
+        return 0
+
+    if action == "house":
+        # nm book house [roster] | house personas [--slug <role>] |
+        # house ask --slug <persona> --direction "<task>" |
+        # house convene --direction "<task>" [--theme role,role]
+        from ...books.literary_house import LiteraryHouse
+
+        house = LiteraryHouse(context)
+        sub = (getattr(args, "topic", "") or "roster").strip().lower()
+        try:
+            def _pdict(persona: Any) -> dict[str, Any]:
+                if isinstance(persona, dict):
+                    return persona
+                return {"id": getattr(persona, "id", ""),
+                        "name": getattr(persona, "name", str(persona)),
+                        "role": getattr(persona, "role", ""),
+                        "voice": getattr(persona, "voice", "")}
+
+            if sub in ("", "roster"):
+                result = house.roster()
+                rows = result if isinstance(result, list) else \
+                    (result.get("roles") or [])
+                lines = []
+                payload_rows = []
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    people = [_pdict(x)
+                              for x in row.get("personas") or []]
+                    payload_rows.append({**row, "personas": people})
+                    lines.append(
+                        f"  {row.get('role', '?')}: "
+                        f"{row.get('persona_count', len(people))} "
+                        "persona(s)"
+                        + (": " + ", ".join(x["name"] for x in people)
+                           if people else ""))
+                _emit(args, {"roster": payload_rows},
+                      "literary house roster:\n" + "\n".join(lines)
+                      if lines else "literary house: no roles yet")
+                return 0
+            if sub == "personas":
+                role = (getattr(args, "slug", "") or "").strip()
+                result = house.list_personas(role=role or None)
+                raw = (result.get("personas")
+                       if isinstance(result, dict) else result) or []
+                personas = [_pdict(x) for x in raw]
+                lines = [f"  {x['name']} [{x['role']}]"
+                         + (f" — {x['voice']}" if x.get("voice") else "")
+                         for x in personas]
+                _emit(args, {"personas": personas},
+                      "personas:\n" + "\n".join(lines)
+                      if lines else "no personas"
+                      + (f" in role {role!r}" if role else ""))
+                return 0
+            if sub == "ask":
+                persona = (getattr(args, "slug", "") or "").strip()
+                task = (getattr(args, "direction", "") or "").strip()
+                if not persona or not task:
+                    print('book house ask needs --slug <persona> and '
+                          '--direction "<task>"', file=sys.stderr)
+                    return 2
+                result = house.work(persona, task)
+                _emit(args, result,
+                      str(result.get("text", result))
+                      if isinstance(result, dict) else str(result))
+                return 0
+            if sub == "convene":
+                task = (getattr(args, "direction", "") or "").strip()
+                if not task:
+                    print('book house convene needs '
+                          '--direction "<task>"', file=sys.stderr)
+                    return 2
+                roles = [r.strip() for r in
+                         (getattr(args, "theme", "") or "").split(",")
+                         if r.strip()]
+                result = house.convene(task, roles=roles or None)
+                _emit(args, result,
+                      str(result.get("text", result))
+                      if isinstance(result, dict) else str(result))
+                return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"book house {sub}: {exc}", file=sys.stderr)
+            return 1
+        print("book house: roster | personas | ask | convene",
+              file=sys.stderr)
+        return 2
+
     # ── story reader + fiction studio ────────────────────────────────
     from ...books.reader import StoryReader
     reader = StoryReader(context)

@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from . import limits
 from .failures import record_failure
 
 
@@ -257,15 +258,29 @@ class SerialPublication:
         pub = self._load()
         if pub is None:
             return {"ok": False, "reason": "no publication"}
+        # Comment/history caps are owner settings (NM_BOOKS_COMMENT_CHARS
+        # / NM_BOOKS_FEEDBACK_HISTORY), unlimited by default; a set cap
+        # that truncates is named in the result, never silent.
+        _comment, _comment_cut = limits.truncate_text(
+            comment or "", limits.comment_chars())
         pub["feedback"].append({
             "reader": reader_id, "chapter": chapter,
-            "reaction": reaction, "comment": comment[:500],
+            "reaction": reaction, "comment": _comment,
             "ts": time.time(),
         })
-        # Keep the log bounded
-        pub["feedback"] = pub["feedback"][-500:]
+        _before = len(pub["feedback"])
+        pub["feedback"] = list(limits.tail_cap(
+            pub["feedback"], limits.feedback_history()))
         self._save(pub)
-        return {"ok": True, "feedback_count": len(pub["feedback"])}
+        out: dict[str, Any] = {"ok": True,
+                               "feedback_count": len(pub["feedback"])}
+        if _comment_cut:
+            out["comment_truncated_to"] = (
+                f"NM_BOOKS_COMMENT_CHARS={limits.comment_chars()}")
+        if len(pub["feedback"]) < _before:
+            out["feedback_history_capped_to"] = (
+                f"NM_BOOKS_FEEDBACK_HISTORY={limits.feedback_history()}")
+        return out
 
     def feedback_summary(self) -> dict[str, Any]:
         """Aggregate reader sentiment per chapter for the author."""
@@ -344,9 +359,16 @@ class SerialPublication:
         if pub is None:
             return {"ok": False, "reason": "no publication"}
         notes = pub.setdefault("author_notes", {})
-        notes[str(chapter)] = (note or "").strip()[:1000]
+        _note, _cut = limits.truncate_text(
+            (note or "").strip(), limits.author_note_chars())
+        notes[str(chapter)] = _note
         self._save(pub)
-        return {"ok": True, "chapter": chapter}
+        out = {"ok": True, "chapter": chapter}
+        if _cut:
+            out["author_note_truncated_to"] = (
+                f"NM_BOOKS_AUTHOR_NOTE_CHARS="
+                f"{limits.author_note_chars()}")
+        return out
 
     # ── launch plan (day-one bulk release) ────────────────────────────────
     def launch_plan(self, day_one: int = 10) -> dict[str, Any]:

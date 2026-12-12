@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import json
 import re
 import zipfile
@@ -429,9 +430,26 @@ def _pdf_date_to_iso(raw: str) -> str:
         return ""
 
 
+def _pdf_max_pages() -> int:
+    """NM_BOOKS_PDF_MAX_PAGES: 0/unlimited (the default) reads every
+    page; a positive value is the owner's explicit page cap. Read
+    from the env directly — documents must not import books."""
+    raw = (os.environ.get("NM_BOOKS_PDF_MAX_PAGES") or "").strip().lower()
+    if raw in ("", "0", "-1", "unlimited", "none", "inf", "infinity"):
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if value > 0 else 0
+
+
 def _parse_pdf(data: bytes, doc: Document) -> Document:
     try:
-        text = read_pdf_text(data)
+        # No silent 100-page truncation: unlimited unless the owner
+        # set NM_BOOKS_PDF_MAX_PAGES (named in metadata when it caps).
+        max_pages = _pdf_max_pages()
+        text = read_pdf_text(data, max_pages=max_pages)
     except PdfError as exc:
         raise DocumentError(f"invalid PDF: {exc}") from exc
     if not text.strip():
@@ -450,6 +468,8 @@ def _parse_pdf(data: bytes, doc: Document) -> Document:
             table.page = i + 1
             doc.tables.append(table)
     doc.metadata["pages"] = len(pages)
+    if max_pages:
+        doc.metadata["pdf_max_pages_cap"] = max_pages
     if doc.tables:
         doc.metadata["tables"] = len(doc.tables)
     # PDF document-information dictionary: title/author/dates.
@@ -1324,6 +1344,37 @@ def _xhtml_text(elem: Any) -> str:
     return "".join(elem.itertext()).strip()
 
 
+#: EPUB block elements whose text is book text. Real epubs put prose
+#: in divs, blockquotes, list items, pre/verse blocks as often as in
+#: <p> — extracting only p/headings/tables silently dropped it.
+_EPUB_BLOCKS = frozenset({
+    "p", "div", "blockquote", "li", "pre", "dt", "dd", "figcaption",
+    "section", "article", "aside", "main", "figure", "address",
+    "details", "summary", "header", "footer", "nav",
+})
+
+
+def _epub_block_text(elem: Any) -> str:
+    """Block text with <br> as line breaks (verse keeps its lines)."""
+    parts: list[str] = []
+
+    def collect(node: Any) -> None:
+        if _localname(node.tag) == "br":
+            parts.append("\n")
+            return
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            collect(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    collect(elem)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip()
+             for ln in "".join(parts).split("\n")]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
 def _parse_epub(data: bytes, doc: Document) -> Document:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -1408,29 +1459,73 @@ def _parse_epub(data: bytes, doc: Document) -> Document:
                                     headers=grid[0], rows=grid[1:],
                                     page=chapter_no))
 
-        for href in spine_hrefs:
-            chapter_no += 1
-            try:
-                chapter = ET.fromstring(archive.read(href))
-            except ET.ParseError as exc:
-                raise DocumentError(
-                    f"malformed chapter {href} in .epub: {exc}") from exc
-            bodies = [e for e in chapter.iter()
-                      if _localname(e.tag) == "body"]
-            scope = bodies[0] if bodies else chapter
-            for elem in scope.iter():
+        skipped: list[str] = []
+
+        def walk(node: Any) -> None:
+            """Recursive block walk: headings open sections, tables
+            are captured, leaf blocks emit their text, containers
+            recurse (keeping their direct text) — nothing double-
+            counted, div/blockquote/li/pre/verse text included."""
+            nonlocal current
+            for elem in node:
                 tag = _localname(elem.tag)
                 if tag in _EPUB_HEADINGS:
                     flush()
                     current = Section(level=_EPUB_HEADINGS[tag],
                                       heading=_xhtml_text(elem), text="",
                                       page=chapter_no)
-                elif tag == "p":
-                    text = _xhtml_text(elem)
-                    if text:
-                        body.append(text)
                 elif tag == "table":
                     flush_table(elem)
+                elif tag in ("script", "style", "head", "title"):
+                    continue
+                elif tag in _EPUB_BLOCKS or tag in ("ul", "ol", "dl"):
+                    has_block_child = any(
+                        _localname(c.tag) in _EPUB_BLOCKS
+                        or _localname(c.tag) in _EPUB_HEADINGS
+                        or _localname(c.tag) in ("table", "ul", "ol", "dl")
+                        for c in elem.iter() if c is not elem)
+                    if has_block_child:
+                        if elem.text and elem.text.strip():
+                            body.append(elem.text.strip())
+                        walk(elem)
+                    else:
+                        text = _epub_block_text(elem)
+                        if text:
+                            body.append(text)
+                else:
+                    # inline/unknown wrapper: its block descendants
+                    # still count; bare text directly inside counts too
+                    if any(_localname(c.tag) in _EPUB_BLOCKS
+                           for c in elem.iter() if c is not elem):
+                        walk(elem)
+                    else:
+                        text = _epub_block_text(elem)
+                        if text:
+                            body.append(text)
+                if elem.tail and elem.tail.strip() and \
+                        _localname(node.tag) in _EPUB_BLOCKS:
+                    body.append(elem.tail.strip())
+
+        for href in spine_hrefs:
+            chapter_no += 1
+            try:
+                chapter = ET.fromstring(archive.read(href))
+            except ET.ParseError as exc:
+                # One malformed spine file must not kill the whole
+                # book: skip it, name it in metadata + the log, keep
+                # every readable chapter.
+                skipped.append(href)
+                _log.warning("epub: skipping malformed spine file "
+                             "%s: %s", href, exc)
+                continue
+            bodies = [e for e in chapter.iter()
+                      if _localname(e.tag) == "body"]
+            scope = bodies[0] if bodies else chapter
+            if scope.text and scope.text.strip():
+                body.append(scope.text.strip())
+            walk(scope)
+        if skipped:
+            doc.metadata["skipped_spine_files"] = skipped
     flush()
     if not sections and not doc.tables:
         raise DocumentError(".epub contains no readable chapters")

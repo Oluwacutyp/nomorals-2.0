@@ -224,7 +224,7 @@ class FallbackAndPagerTests(_SurfaceCase):
 
     def test_telegram_read_still_renders_the_live_pager(self):
         reply = self.m._control_book(f"read {self.slug} 1",
-                                     "telegram:123")
+                                     "telegram-bot:123")
         self.assertTrue(hasattr(reply, "text") and
                         hasattr(reply, "buttons"),
                         f"expected an actionable pager render, got {reply!r}")

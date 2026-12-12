@@ -29,10 +29,18 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from . import limits
 from .model import slugify
 from .voiceprint import Voiceprint, fingerprint
 
 _log = get_logger(__name__)
+
+
+def _persist(text: str) -> str:
+    """Persisted-field truncation: NM_BOOKS_PERSIST_TEXT_CHARS,
+    unlimited (0) by default — fields keep their full text unless
+    the owner sets a positive cap."""
+    return limits.persist_truncate(text or "")[0]
 
 __all__ = [
     "StoryBible", "BibleCharacter", "PlotThread",
@@ -681,10 +689,13 @@ def _mine_characters(chapters: list[tuple[int, str, str]]) -> list[BibleCharacte
     total: Counter = Counter()
     for counts in per_chapter:
         total.update(counts)
-    # keep names with real evidence; drop single-occurrence noise
-    names = [n for n, s in total.most_common(40) if s >= 3]
+    # keep names with real evidence; drop single-occurrence noise.
+    # No count ceiling by default (NM_BOOKS_BIBLE_CHARACTERS caps
+    # only when the owner sets it).
+    names = [n for n, s in total.most_common() if s >= 3]
     if not names:
-        names = [n for n, s in total.most_common(8) if s >= 2]
+        names = [n for n, s in total.most_common() if s >= 2]
+    names = list(limits.slice_cap(names, limits.bible_characters()))
     # description: best sentences mentioning the name
     char_sents: dict[str, list[str]] = {n: [] for n in names}
     for _number, _title, text in chapters:
@@ -694,9 +705,10 @@ def _mine_characters(chapters: list[tuple[int, str, str]]) -> list[BibleCharacte
                     char_sents[name].append(sent)
     ordered = sorted(names, key=lambda n: total[n], reverse=True)
     characters: list[BibleCharacter] = []
-    for i, name in enumerate(ordered[:24]):
+    for i, name in enumerate(
+            limits.slice_cap(ordered, limits.bible_characters())):
         sents = char_sents[name]
-        desc = " ".join(sents[:2])[:300]
+        desc = _persist(" ".join(sents[:2]))
         # role: most-mentioned + early = protagonist; conflict-adjacent = antagonist
         conflict_hits = sum(
             1 for s in sents
@@ -713,7 +725,9 @@ def _mine_characters(chapters: list[tuple[int, str, str]]) -> list[BibleCharacte
             for other in ordered:
                 if other != name and other in sent:
                     rels[other] += 1
-        relationships = [f"{other}" for other, _ in rels.most_common(4)]
+        relationships = [f"{other}" for other, _ in
+                         rels.most_common(
+                             limits.bible_relationships() or None)]
         # traits: adjectives near the name
         traits: list[str] = []
         for sent in sents[:4]:
@@ -723,7 +737,8 @@ def _mine_characters(chapters: list[tuple[int, str, str]]) -> list[BibleCharacte
                     traits.append(m.group(1))
         characters.append(BibleCharacter(
             name=name, role=role, description=desc,
-            traits=list(dict.fromkeys(traits))[:5],
+            traits=list(limits.slice_cap(
+                list(dict.fromkeys(traits)), limits.bible_traits())),
             relationships=relationships,
             first_seen=first_seen.get(name, 0), mentions=total[name]))
     return characters
@@ -850,7 +865,7 @@ def _add_quest_thread(found: dict[str, PlotThread], summary: str,
         # spoken form carries the deadline and the stakes in one
         # sentence; the bracket form carries the System's wording)
         if len(summary) > len(best.summary):
-            best.summary = summary[:220]
+            best.summary = _persist(summary)
         return
     key = _thread_key(summary)
     if key in found:
@@ -858,7 +873,7 @@ def _add_quest_thread(found: dict[str, PlotThread], summary: str,
         found[key].heat += 1.0
         return
     found[key] = PlotThread(
-        id=f"t{len(found) + 1}", summary=summary[:220],
+        id=f"t{len(found) + 1}", summary=_persist(summary),
         introduced=number, last_seen=number, heat=heat)
 
 
@@ -923,7 +938,7 @@ def _mine_threads(chapters: list[tuple[int, str, str]],
                 if thread is None:
                     tid = f"t{len(found) + 1}"
                     found[key] = PlotThread(
-                        id=tid, summary=goal[:220], introduced=number,
+                        id=tid, summary=_persist(goal), introduced=number,
                         last_seen=number, heat=1.0)
                 else:
                     thread.last_seen = number
@@ -941,7 +956,7 @@ def _mine_threads(chapters: list[tuple[int, str, str]],
     # re-id in heat order
     for i, t in enumerate(threads):
         t.id = f"t{i + 1}"
-    return threads[:20]
+    return list(limits.slice_cap(threads, limits.bible_threads()))
 
 
 _RULE_PATTERNS = (
@@ -962,10 +977,11 @@ def _mine_rules(chapters: list[tuple[int, str, str]]) -> list[str]:
                 key = rule.lower()[:60]
                 if key not in seen and len(rule) > 14:
                     seen.add(key)
-                    rules.append(rule[:220])
-        if len(rules) >= 24:
+                    rules.append(_persist(rule))
+        _cap = limits.bible_world_rules()
+        if _cap > 0 and len(rules) >= _cap:
             break
-    return rules
+    return list(limits.slice_cap(rules, limits.bible_world_rules()))
 
 
 # ── digest fold: state, places, recaps, situation ─────────────────────────────
@@ -1091,7 +1107,7 @@ def _mine_character_states(
                             subject = name
                             subject_pos = m.start()
             if subject is not None:
-                sentence = re.sub(r"\s+", " ", sent).strip()[:240]
+                sentence = _persist(re.sub(r"\s+", " ", sent).strip())
                 out[subject] = (sentence, number, strong)
                 if marker in _STATE_POSSESSION_MARKERS:
                     # the held thing takes the same sentence as its
@@ -1180,18 +1196,19 @@ def _mine_locations(
                     continue
                 counts[place] += 1
                 chapters_seen.setdefault(place, set()).add(number)
-                latest[place] = (re.sub(r"\s+", " ", sent).strip()[:200],
-                                 number)
+                latest[place] = (_persist(
+                    re.sub(r"\s+", " ", sent).strip()), number)
                 if any(w in low for w in _MOTION_WORDS):
                     motion_seen.add(place)
     out = []
-    for place, count in counts.most_common(24):
+    for place, count in counts.most_common(
+            limits.bible_locations() or None):
         if (count < 2 and len(chapters_seen.get(place, set())) < 2
                 and place not in motion_seen):
             continue
         note, seen = latest[place]
         out.append(BibleLocation(name=place, note=note, last_seen=seen))
-    return out[:12]
+    return list(limits.slice_cap(out, limits.bible_locations()))
 
 
 def _batch_recap(chapters: list[tuple[int, str, str]],
@@ -1222,9 +1239,9 @@ def _batch_recap(chapters: list[tuple[int, str, str]],
     if all(s[1] == 0 for s in top):
         first = scored[0][2]
         last = scored[-1][2]
-        return (first + " " + last)[:340].strip()
+        return _persist((first + " " + last).strip())
     top.sort(key=lambda s: s[0])
-    return " ".join(s[2] for s in top)[:340].strip()
+    return _persist(" ".join(s[2] for s in top).strip())
 
 
 def _closing_situation(text: str, number: int) -> str:
@@ -1237,7 +1254,7 @@ def _closing_situation(text: str, number: int) -> str:
     sents = [s.strip() for s in
              re.split(r"(?<=[.!?])\s+", last) if len(s.strip()) > 8]
     beat = " ".join(sents[-3:]) if sents else last
-    return f"End of chapter {number}: {beat[:420]}"
+    return f"End of chapter {number}: {_persist(beat)}"
 
 
 def _profile_style(chapters: list[tuple[int, str, str]]) -> dict[str, Any]:
@@ -1489,8 +1506,11 @@ class BibleBuilder:
                 for rel in c.relationships:
                     if rel not in existing.relationships:
                         existing.relationships.append(rel)
-                if len(existing.description) < 400 and c.description:
-                    existing.description += " " + c.description[:200]
+                if c.description and \
+                        c.description not in existing.description:
+                    existing.description = _persist(
+                        (existing.description + " " + c.description)
+                        .strip())
             else:
                 bible.characters.append(c)
         threads = _mine_threads(
@@ -1583,22 +1603,26 @@ class BibleBuilder:
             if c.traits:
                 text_bits.append("Traits: " + ", ".join(c.traits))
             if c.relationships:
-                text_bits.append("Bonds: " + "; ".join(c.relationships[:4]))
+                text_bits.append("Bonds: " + "; ".join(
+                    limits.slice_cap(c.relationships,
+                                     limits.bible_relationships())))
             bible.lore.append(LorebookEntry(
                 name=c.name, kind="character",
-                text=" ".join(b for b in text_bits if b)[:600],
+                text=_persist(" ".join(b for b in text_bits if b)),
                 keys=keys, aliases=aliases,
                 always_on=(c.role == "protagonist"), order=order))
             order += 1
             have.add(c.name.lower())
-        # rules: always_on but ONLY the first few (trimmed by budget)
+        # rules: always_on; every rule by default, capped only by an
+        # owner-set NM_BOOKS_BIBLE_WORLD_RULES
         rule_entries = [e for e in bible.lore if e.kind == "rule"]
-        for i, rule in enumerate(bible.world_rules[:6]):
+        for i, rule in enumerate(limits.slice_cap(
+                bible.world_rules, limits.bible_world_rules())):
             key = f"rule:{rule[:40]}"
             if key.lower() in {e.name.lower() for e in bible.lore}:
                 continue
             bible.lore.append(LorebookEntry(
-                name=key, kind="rule", text=rule[:300],
+                name=key, kind="rule", text=_persist(rule),
                 keys=[w for w in rule.split()[:4] if len(w) > 4][:3],
                 always_on=True, order=10 + i))
 
@@ -1606,25 +1630,31 @@ class BibleBuilder:
     def _from_model(self, story_slug: str, title: str,
                     data: dict[str, Any], n_chapters: int) -> StoryBible:
         characters = []
-        for c in data.get("characters", [])[:30]:
+        for c in limits.slice_cap(data.get("characters", []) or [],
+                                  limits.bible_characters()):
             if not isinstance(c, dict) or not c.get("name"):
                 continue
             role = str(c.get("role", "supporting")).lower()
             if role not in ("protagonist", "antagonist", "supporting"):
                 role = "supporting"
             characters.append(BibleCharacter(
-                name=str(c["name"])[:80], role=role,
-                description=str(c.get("description", ""))[:500],
-                traits=[str(t)[:60] for t in c.get("traits", [])][:8],
-                relationships=[str(r)[:120]
-                               for r in c.get("relationships", [])][:8]))
+                name=_persist(str(c["name"])), role=role,
+                description=_persist(str(c.get("description", ""))),
+                traits=list(limits.slice_cap(
+                    [_persist(str(t)) for t in c.get("traits", []) or []],
+                    limits.bible_traits())),
+                relationships=list(limits.slice_cap(
+                    [_persist(str(r))
+                     for r in c.get("relationships", []) or []],
+                    limits.bible_relationships()))))
         threads = []
-        for i, t in enumerate(data.get("threads", [])[:20]):
+        for i, t in enumerate(limits.slice_cap(
+                data.get("threads", []) or [], limits.bible_threads())):
             if not isinstance(t, dict) or not t.get("summary"):
                 continue
             status = str(t.get("status", "open")).lower()
             threads.append(PlotThread(
-                id=f"t{i + 1}", summary=str(t["summary"])[:300],
+                id=f"t{i + 1}", summary=_persist(str(t["summary"])),
                 status="resolved" if status == "resolved" else "open",
                 heat=5.0))
         style = _profile_style([])  # model supplies tone directly
@@ -1632,12 +1662,16 @@ class BibleBuilder:
             story_slug=story_slug, title=title,
             pov=str(data.get("pov", "third")).lower(),
             tense=str(data.get("tense", "past")).lower(),
-            tone=[str(x)[:60] for x in data.get("tone", [])][:8],
-            voice_notes=str(data.get("voice_notes", ""))[:600],
+            tone=list(limits.slice_cap(
+                [_persist(str(x)) for x in data.get("tone", []) or []],
+                limits.bible_tone())),
+            voice_notes=_persist(str(data.get("voice_notes", ""))),
             characters=characters, threads=threads,
-            world_rules=[str(r)[:220] for r in
-                         data.get("world_rules", [])][:24],
-            arc_summary=str(data.get("arc_summary", ""))[:1500],
+            world_rules=list(limits.slice_cap(
+                [_persist(str(r))
+                 for r in data.get("world_rules", []) or []],
+                limits.bible_world_rules())),
+            arc_summary=_persist(str(data.get("arc_summary", ""))),
             chapters_digested=n_chapters)
 
     def _from_heuristics(self, story_slug: str, title: str,
@@ -1651,13 +1685,13 @@ class BibleBuilder:
         for n, t, text in chapters[:8]:
             sents = _sentences(text)
             bits.append(f"Ch{n} ({t}): "
-                        f"{sents[0][:140] if sents else ''}")
+                        f"{_persist(sents[0]) if sents else ''}")
         return StoryBible(
             story_slug=story_slug, title=title, pov=style["pov"],
             tense=style["tense"], tone=style["tone"],
             voice_notes=style["voice_notes"], characters=characters,
             threads=threads, world_rules=rules,
-            arc_summary=" ".join(bits)[:1500],
+            arc_summary=_persist(" ".join(bits)),
             chapters_digested=max(n for n, _, _ in chapters))
 
 

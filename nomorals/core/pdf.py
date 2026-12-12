@@ -1207,7 +1207,7 @@ def _page_text(page_body: bytes, objects: dict[int, bytes]) -> str:
     return "\n".join(lines)
 
 
-def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
+def read_pdf_page_texts(data: bytes, *, max_pages: int | None = 100,
                         skip_empty: bool = True) -> list[str]:
     """Extract readable text per page: one string per page, in document
     order.  Same engine as :func:`read_pdf_text` — FlateDecode streams,
@@ -1215,7 +1215,9 @@ def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
     ToUnicode maps, and broken-xref fallback to object scanning.
     Scanned/image-only pages contribute nothing (they need OCR).
     ``skip_empty=False`` keeps empty pages as ``""`` so the list stays
-    aligned with page numbers."""
+    aligned with page numbers. ``max_pages=0`` (or None) reads EVERY
+    page — no silent truncation; a positive value caps explicitly.
+    """
     if not data[:5].startswith(b"%PDF-"):
         raise PdfError("not a PDF file")
     objects = _parse_objects(data)
@@ -1234,14 +1236,15 @@ def read_pdf_page_texts(data: bytes, *, max_pages: int = 100,
                  if re.search(rb"/Contents\b", b)
                  and not re.search(rb"/Kids\s*\[", b)]
     texts: list[str] = []
-    for page in pages[:max_pages]:
+    for page in (pages[:max_pages] if max_pages and max_pages > 0
+                 else pages):
         t = _page_text(page, objects)
         if t.strip() or not skip_empty:
             texts.append(t)
     return texts
 
 
-def read_pdf_text(data: bytes, *, max_pages: int = 100) -> str:
+def read_pdf_text(data: bytes, *, max_pages: int | None = 100) -> str:
     """Extract readable text from a PDF.  Pure Python, no dependencies.
 
     Handles FlateDecode streams, TJ/Tj text operators, Tm/Td/TD/T* line
@@ -1253,7 +1256,7 @@ def read_pdf_text(data: bytes, *, max_pages: int = 100) -> str:
         read_pdf_page_texts(data, max_pages=max_pages)).strip()
 
 
-def pdf_read(path: str, *, max_pages: int = 100) -> str:
+def pdf_read(path: str, *, max_pages: int | None = 100) -> str:
     """Read the text of the PDF at ``path``."""
     with open(path, "rb") as handle:
         return read_pdf_text(handle.read(), max_pages=max_pages)
