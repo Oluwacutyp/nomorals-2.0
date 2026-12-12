@@ -43,7 +43,61 @@ __all__ = [
     "PlaybackEngine", "Backend", "detect_backend",
     "MusicLibrary", "read_metadata",
     "VideoFinder",
+    "SUBPACKAGES", "engine", "media_status",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy subpackage access: ``media.imggen``, ``media.videogen``…
+
+    The façade historically exported only 4 engines while ~35
+    sub-engines sat behind it.  Any subpackage (or top-level module)
+    is now reachable through the façade without paying its import
+    cost until touched.
+    """
+    import importlib
+
+    from .standalone import SUBPACKAGES as _SUBS
+
+    if name in _SUBS or (_MEDIA_MODULES and name in _MEDIA_MODULES):
+        return importlib.import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    from .standalone import SUBPACKAGES as _SUBS
+
+    return sorted(set(globals()) | set(_SUBS) | set(_MEDIA_MODULES))
+
+
+import os as _os
+
+_MEDIA_MODULES = frozenset(
+    f[:-3] for f in _os.listdir(_os.path.dirname(__file__))
+    if f.endswith(".py") and not f.startswith("_"))
+
+
+def engine(name: str) -> Any:
+    """Import and return a media sub-engine by name (lazy)."""
+    import importlib
+
+    from .standalone import SUBPACKAGES as _SUBS
+
+    if name not in _SUBS and name not in _MEDIA_MODULES:
+        raise ToolError(
+            f"unknown media engine {name!r}; engines: "
+            + ", ".join(_SUBS))
+    return importlib.import_module(f".{name}", __name__)
+
+
+def media_status() -> dict[str, Any]:
+    """Honest standalone status: engines, backends, caps."""
+    from .standalone import status
+
+    return status()
+
+
+from .standalone import SUBPACKAGES  # noqa: E402
 
 
 class MediaHub:
@@ -55,6 +109,13 @@ class MediaHub:
         self.library = MusicLibrary(context)
         self.music = MusicCreator(context)
         self.video = VideoFinder(context)
+
+    def engine(self, name: str) -> Any:
+        """Any sub-engine by name, lazily imported (imggen, film…)."""
+        return engine(name)
+
+    def standalone_status(self) -> dict[str, Any]:
+        return media_status()
 
     # ── playback ──────────────────────────────────────────────────────────
     def add(self, *targets: str, title: str = "") -> dict[str, Any]:
@@ -525,7 +586,8 @@ def register(registry: Any) -> None:
                   send_chat: str = "", max_results: int = 5) -> dict[str, Any]:
         hub = MediaHub(context)
         if action == "status":
-            return hub.status()
+            return {"playback": hub.status(),
+                    "standalone": media_status()}
         send_to = (send_platform, send_chat)
         t = str(send_transcript or "auto").strip().lower()
         st = None if t in ("", "auto") else (t not in ("no", "false",

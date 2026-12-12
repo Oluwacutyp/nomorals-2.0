@@ -39,8 +39,64 @@ def _cmd_media(args: argparse.Namespace, context: Any) -> int:
         return _cmd_media_jobs(args, context)
     if action == "convert":
         return _cmd_media_convert(args, context)
+    if action in ("status", "engines", "backends", "caps"):
+        return _cmd_media_status(args, context)
+    if action == "craft":
+        return _cmd_media_craft(args, context)
     print(f"unknown media action: {action}", file=sys.stderr)
     return 2
+
+
+def _cmd_media_status(args: argparse.Namespace, context: Any) -> int:
+    """`nm media status|engines|backends|caps` — standalone truth."""
+    from ...media.standalone import render_status, status
+
+    report = status()
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, default=str))
+        return 0
+    action = args.media_action
+    if action == "engines":
+        for e in report["engines"]:
+            mark = "✓" if e["importable"] else "✗"
+            print(f"{mark} {e['name']:<16} {e['files']:>4} files "
+                  f"{e['loc']:>7,} loc  {e['what']}")
+        return 0
+    if action == "backends":
+        for b in report["backends"]:
+            mark = "✓" if b["present"] else "✗"
+            extra = b["path"] or b["fix"]
+            print(f"{mark} {b['name']:<12} {extra}")
+        return 0
+    if action == "caps":
+        for kind, c in report["caps"].items():
+            eff = "unlimited" if c["unlimited"] else f"{c['effective_bytes']:,} bytes"
+            print(f"{kind:<8} {eff}  ({c['env']}; 0 = unlimited)")
+        return 0
+    print(render_status(report))
+    return 0
+
+
+def _cmd_media_craft(args: argparse.Namespace, context: Any) -> int:
+    """`nm media craft [tool] [action]` — craft-organ CLI parity."""
+    from ...media.standalone import CRAFT_TOOLS
+
+    tool = (getattr(args, "tool", "") or "").strip().lower()
+    tool = CRAFT_TOOLS.get(tool, tool)
+    if tool not in CRAFT_TOOLS.values():
+        for sub, t in sorted(CRAFT_TOOLS.items()):
+            print(f"{sub:<12} nm media craft {t} parity")
+        print("note: designcraft=layout organ, figcraft=design organ")
+        return 0
+    outcome = _media_tools(context).call(
+        tool, actor="cli", action=args.craft_action)
+    value = outcome.value if outcome.ok else {
+        "ok": False, "error": str(getattr(outcome, "error", "failed"))}
+    if getattr(args, "json", False):
+        print(json.dumps(value, indent=2, default=str))
+    else:
+        print(value)
+    return 0 if outcome.ok else 1
 
 
 def _cmd_trendops(args: argparse.Namespace, context: Any) -> int:

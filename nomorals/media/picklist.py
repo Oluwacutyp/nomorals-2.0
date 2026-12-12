@@ -877,7 +877,11 @@ def format_picklist(candidates: list[Any], query: str, token: str) -> str:
             f"🎵 {header('MUSIC PICK')}",
             f"“{name(query)}” — pick one (reply with the number):",
         ]
-        for i, c in enumerate(candidates[:PICK_LIMIT], 1):
+        from .caps import env_cap
+
+        _limit = env_cap("NM_PICK_LIMIT", 0)
+        for i, c in enumerate(
+                candidates[:_limit] if _limit else candidates, 1):
             title = (getattr(c, "title", "") or "untitled").strip()
             artist = (getattr(c, "artist", "") or "").strip()
             dur = format_duration(getattr(c, "duration", 0))

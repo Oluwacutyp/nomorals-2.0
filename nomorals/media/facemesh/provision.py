@@ -129,11 +129,12 @@ def ensure_model(*, download: bool = True) -> Path:
         raise FaceMeshError(
             f"face-landmarker model download failed: {exc}",
             kind="missing_model") from exc
-    if tmp.stat().st_size < MODEL_MIN_BYTES:
+    size = tmp.stat().st_size
+    if size < MODEL_MIN_BYTES:
         tmp.unlink(missing_ok=True)
         raise FaceMeshError(
             "face-landmarker model download is truncated "
-            f"({tmp.stat().st_size} bytes) — not a model",
+            f"({size} bytes) — not a model",
             kind="missing_model")
     tmp.replace(path)
     return path

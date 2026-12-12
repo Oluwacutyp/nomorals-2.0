@@ -275,10 +275,15 @@ class Shot:
             raise ArtistError(
                 f"shot {self.name!r} mode must be one of "
                 + ", ".join(SHOT_MODES))
-        if not 0.0 < self.duration_s <= _MAX_DURATION_S:
+        from ..caps import env_cap
+
+        _max_dur = env_cap("NM_ARTIST_MAX_SHOT_S", 0)
+        if self.duration_s <= 0 or (_max_dur and self.duration_s > _max_dur):
             raise ArtistError(
-                f"shot {self.name!r} duration must be 0..{_MAX_DURATION_S:g}s, "
-                f"got {self.duration_s}")
+                f"shot {self.name!r} duration must be >0"
+                + (f" and <={_max_dur:g}s (NM_ARTIST_MAX_SHOT_S)"
+                   if _max_dur else "")
+                + f", got {self.duration_s}")
         if self.mode == "talk" and not self.lines:
             raise ArtistError(
                 f"talk shot {self.name!r} needs lines for the character to say")

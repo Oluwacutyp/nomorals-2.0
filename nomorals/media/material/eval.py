@@ -28,9 +28,24 @@ from .image import FloatImage
 from .model import Graph, Node
 from .nodes import CookCtx, by_id, resolve_params
 
+#: Legacy suggested preview clamp; env NM_MATERIAL_PREVIEW_CAP sets
+#: one (0/unset = no preview clamp).  NM_MATERIAL_MAX_SIZE likewise
+#: overrides MAX_SIZE (0 = unlimited).
 PREVIEW_CAP = 512
 MAX_SIZE = 8192
 CACHE_MAX_ENTRIES = 64
+
+
+def _preview_cap() -> int:
+    from ..caps import env_cap
+
+    return env_cap("NM_MATERIAL_PREVIEW_CAP", 0)
+
+
+def _max_size() -> int:
+    from ..caps import env_cap
+
+    return env_cap("NM_MATERIAL_MAX_SIZE", MAX_SIZE)
 
 
 def _canonical(value: object) -> str:
@@ -196,9 +211,11 @@ def cook(graph: Graph, cache: CookCache | None = None,
         # caller's cache on every cook.
         cache = CookCache()
     base_size = size or graph.size
-    if preview:
-        base_size = min(base_size, PREVIEW_CAP)
-    base_size = max(1, min(MAX_SIZE, base_size))
+    preview_cap = _preview_cap()
+    if preview and preview_cap:
+        base_size = min(base_size, preview_cap)
+    max_size = _max_size()
+    base_size = max(1, min(max_size, base_size) if max_size else base_size)
     graph_size = (base_size, base_size)
     order = topological_order(graph)
     cooked = Cooked(size=graph_size)
@@ -232,9 +249,9 @@ def cook(graph: Graph, cache: CookCache | None = None,
             node_size = graph_size
         else:
             node_size = _resolve_size(graph, node, inputs, definition)
-        if preview:
-            node_size = (min(node_size[0], PREVIEW_CAP),
-                         min(node_size[1], PREVIEW_CAP))
+        if preview and preview_cap:
+            node_size = (min(node_size[0], preview_cap),
+                         min(node_size[1], preview_cap))
         if node.disabled and ordered and ordered[0] is not None:
             images[node_id] = ordered[0]
             keys[node_id] = hash_of(("disabled", node.def_, node_id,

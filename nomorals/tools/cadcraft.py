@@ -149,6 +149,7 @@ def register(registry: Any) -> None:
         sources = list(sources or [])
         if action == "parity":
             result = run_cad_parity()
+            result.setdefault("ok", not result.get("failed"))
             failed = result["failed"]
             result["reply"] = (
                 f"cadcraft parity: {result['passed']} passed, "
@@ -157,6 +158,7 @@ def register(registry: Any) -> None:
             return result
         if action == "attribution":
             result = verify_cad_attribution()
+            result.setdefault("ok", not result.get("failed"))
             failed = result["failed"]
             result["reply"] = (
                 f"cadcraft attribution: {result['checked']} verified, "

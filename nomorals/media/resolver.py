@@ -652,7 +652,12 @@ class SourceResolver:
         budget = (float(budget_s) if budget_s is not None
                   and float(budget_s) > 0 else resolver_budget())
         deadline = time.monotonic() + budget
-        limit = max(1, min(int(limit or 8), 25))
+        from .caps import env_cap
+
+        _max_limit = env_cap("NM_RESOLVER_MAX_CANDIDATES", 0)
+        limit = int(limit or 8)
+        if _max_limit:
+            limit = max(1, min(limit, _max_limit))
         # MP3.pm first among the remote sources (owner order
         # 2026-11-19 — see MUSIC_SEARCH_SOURCES), regional blogs
         # next, then the global catalogs.
@@ -771,6 +776,7 @@ class SourceResolver:
                     # configuration fact, not source evidence.
                     self._record_no_result(reg, desc)
         seen: set[str] = set()
+        seen_same_source: set[tuple] = set()
         deduped: list[ResolvedAudio] = []
         for r in out:
             title = (r.title or "").strip()
@@ -806,7 +812,20 @@ class SourceResolver:
             key = normalize_url(url)
             if key in seen:
                 continue
+            # Same-source duplicate (same kind + title + artist +
+            # near-identical duration, different URL — e.g. a
+            # re-upload on the same platform) collapses; cross-source
+            # copies of the same song still all survive for the
+            # fall-through (owner correction above).
+            same_source_key = (
+                str(r.kind or "").lower(),
+                " ".join(title.lower().split()),
+                " ".join((r.artist or "").lower().split()),
+                round(float(r.duration or 0) / 5) if r.duration else 0)
+            if same_source_key in seen_same_source:
+                continue
             seen.add(key)
+            seen_same_source.add(same_source_key)
             deduped.append(r)
         # Per-source cap (see SWEEP_PER_SOURCE_CAP): one source
         # never fills the whole list.  Chain order is preserved
@@ -830,7 +849,8 @@ class SourceResolver:
                 if not is_url_dead(r.path_or_url)]
         dead = [r for r in deduped
                 if is_url_dead(r.path_or_url)]
-        return (live + dead)[:limit], attempts
+        return ((live + dead)[:limit] if limit > 0
+                else live + dead), attempts
 
     def _soundcloud_search_many(self, query: str,
                                 limit: int) -> list[ResolvedAudio]:

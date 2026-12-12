@@ -130,12 +130,14 @@ def register(registry: Any) -> None:
         sources = list(sources or [])
         if action == "parity":
             result = run_animation_parity()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"anicraft parity: {result['passed']} passed, "
                 f"{result['failed']} failed.")
             return result
         if action == "attribution":
             result = verify_animation_attribution()
+            result.setdefault("ok", not result.get("failed"))
             result["reply"] = (
                 f"anicraft attribution: {result['verified']} verified, "
                 f"{result['failed']} failed, {result['skipped']} skipped, "

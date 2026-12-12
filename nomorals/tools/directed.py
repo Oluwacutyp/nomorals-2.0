@@ -514,3 +514,72 @@ def register(registry: Any) -> None:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "path": res.path, "backend": res.backend,
                 "note": res.note}
+
+    @registry.register(
+        "directed_critique",
+        description=(
+            "Render-critique dream loop for directed motion: render the "
+            "pose track, measure it against the motion score, adjust, "
+            "re-render until it passes or the pass budget is spent. "
+            "action=loop (description= free-text action, brain directs; "
+            "or score_json= motion score dict) | history (recent "
+            "critique journal) | status. CPU PIL+ffmpeg, no GPU."
+        ),
+        capability=Capability.MEDIA,
+    )
+    def directed_critique(action: str = "status", description: str = "",
+                          score_json: str = "",
+                          max_iterations: int = 3) -> dict[str, Any]:
+        from ..media.directed import render_critique as rc
+
+        act = (action or "status").strip().lower()
+        if act == "history":
+            return {"ok": True, "count": rc.critique_count(),
+                    "recent": rc.recent_critiques(),
+                    "reply": rc.format_critiques()}
+        if act == "status":
+            return {"ok": True, "critiques_recorded": rc.critique_count(),
+                    "renderer": "pose (PIL+ffmpeg skeleton)"}
+        if act != "loop":
+            return {"ok": False,
+                    "error": f"unknown directed_critique action {action!r}"}
+        score = None
+        if score_json.strip():
+            import json as _json
+
+            try:
+                score = _json.loads(score_json)
+            except ValueError as exc:
+                return {"ok": False, "error": f"score_json: {exc}"}
+        return rc.critique_loop(
+            score=score, description=description or None,
+            suggest=_suggest if description else None,
+            max_iterations=max_iterations)
+
+    @registry.register(
+        "directed_staged_set",
+        description=(
+            "Stage a real-room set from a master still: blocking scene, "
+            "real PBR material graphs, painted texture plates, staged "
+            "frame PNG + record JSON. action=build (image= master still, "
+            "workdir=) | reference (the set reference text). Refuses "
+            "loudly on a missing still — never stages from nothing."
+        ),
+        capability=Capability.MEDIA,
+    )
+    def directed_staged_set(action: str = "build", image: str = "",
+                            workdir: str = "") -> dict[str, Any]:
+        from ..media.directed import staged_set as ss
+
+        act = (action or "build").strip().lower()
+        if act == "reference":
+            return {"ok": True, "reference": ss.set_reference_text()}
+        if act != "build":
+            return {"ok": False,
+                    "error": f"unknown directed_staged_set action {action!r}"}
+        try:
+            staged = ss.build_realroom_set(
+                image, workdir=workdir or None)
+        except Exception as exc:  # noqa: BLE001 — named refusal
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, **staged.to_dict()}

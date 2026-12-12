@@ -49,12 +49,19 @@ __all__ = [
     "run_exploration",
 ]
 
-#: Hard caps (census §7 budget posture). Most sweeps fetch metadata
-#: only; exemplar byte fetches per sweep are ZERO in P1 by design.
+#: Budget-posture defaults (census §7), all env-configurable with
+#: 0 = unlimited: NM_EXPLORE_MAX_BEATS / _MAX_RESULTS_PER_BEAT /
+#: _MAX_CANDIDATES / _MAX_EXEMPLAR_FETCHES.
 MAX_BEATS_PER_SWEEP = 12
 MAX_RESULTS_PER_BEAT = 10
 MAX_CANDIDATES_PER_SWEEP = 40
 MAX_EXEMPLAR_FETCHES_PER_SWEEP = 0
+
+
+def _cap(name: str, default: int) -> int:
+    from ..caps import env_cap
+
+    return env_cap(name, default)
 
 #: Words that carry no topic signal when mining result titles for
 #: candidate topics (scaffolding + the platform's own furniture).
@@ -122,8 +129,15 @@ class SweepEngine:
         observations — the sweep completes and says so."""
         started = now or time.time()
         beat_rows = [b for b in beats if (b.get("topic") or "").strip()]
-        beats_deferred = max(0, len(beat_rows) - MAX_BEATS_PER_SWEEP)
-        beat_rows = beat_rows[:MAX_BEATS_PER_SWEEP]
+        max_beats = _cap("NM_EXPLORE_MAX_BEATS", MAX_BEATS_PER_SWEEP)
+        max_results = _cap("NM_EXPLORE_MAX_RESULTS_PER_BEAT",
+                           MAX_RESULTS_PER_BEAT)
+        max_candidates = _cap("NM_EXPLORE_MAX_CANDIDATES",
+                              MAX_CANDIDATES_PER_SWEEP)
+        beats_deferred = (max(0, len(beat_rows) - max_beats)
+                          if max_beats else 0)
+        if max_beats:
+            beat_rows = beat_rows[:max_beats]
         sweep_id = self.store.begin_sweep(
             trigger=trigger,
             beats=[b["topic"] for b in beat_rows], at=started)
@@ -143,7 +157,7 @@ class SweepEngine:
                     at = time.time()
                     try:
                         rows = instrument.search(
-                            query, limit=MAX_RESULTS_PER_BEAT)
+                            query, limit=max_results or None)
                     except InstrumentError as exc:
                         obs = {
                             "sweep_id": sweep_id, "beat": topic,
@@ -171,7 +185,9 @@ class SweepEngine:
                         totals["observations"] += 1
                         totals["failed"] += 1
                         continue
-                    rows = list(rows or [])[:MAX_RESULTS_PER_BEAT]
+                    rows = list(rows or [])
+                    if max_results:
+                        rows = rows[:max_results]
                     urls_by_instrument[name] = {
                         str(r.get("url") or "") for r in rows
                         if r.get("url")}
@@ -202,7 +218,7 @@ class SweepEngine:
                 # Candidate intake from this beat's observations.
                 for obs in beat_obs:
                     for row in obs.get("results") or []:
-                        if new_candidates >= MAX_CANDIDATES_PER_SWEEP:
+                        if max_candidates and new_candidates >= max_candidates:
                             candidates_deferred += 1
                             continue
                         added = _intake_result(

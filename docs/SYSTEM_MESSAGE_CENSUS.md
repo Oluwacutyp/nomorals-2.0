@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-741 registered commands (325 public), every one answering through
+742 registered commands (325 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 741, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
+(the same table `/list` renders; counts sum to 742, unlisted: 0 — none, registered and runnable, not yet grouped; regenerated 2026-12-12 at 95452d6, re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -56,7 +56,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | search & research | 29 | /search, /searchdeep, /searchleads, /money, /searchhist, /research, /news, /osint, /dns, /scan, /audit, /whois, /ports, /brief, /competitor, /aeo, /alternatives, /compute, /soundtrack, /soundscape, /evidence, /consensus, /papergraph, /scholar, /readpaper, /devask, /explain, /regex, /fmt |
 | wisdom keeper — corpus · history · practice | 2 | /wisdom, /wis |
 | building for real — code & missions | 32 | /code, /py, /devon, /swarm, /task, /gen, /data, /evolve, /upgrade, /arena, /trial, /identity, /book, /exec, /apps, /fix, /structure, /deliver, /checkpoint, /checkpoints, /rewind, /novel, /books, /skills, /plugin, /plugins, /delegate, /workflow, /plan, /grill-me, /computer, /build |
-| media system — music · playback · video · podcast | 104 | /music, /play, /mylist, /save, /video, /videocall, /map-route, /headline, /teardown, /movie, /explore, /director, /hub, /podcast, /zip, /audio, /overview, /character, /audiobook, /distribute, /dj, /mix, /download, /tiktok, /ttdl, /instagram, /spotify, /aio, /produce, /like, /dislike, /shorts, /animato, /clip, /trend, /trendops, /caption, /imggen, /outfit, /poster, /trellis, /unirig, /blender, /mocap, /cloudcam, /live, /project, /facemcap, /facemesh, /g2p, /vtuber, /sham, /songrecon, /musicnote, /smarthome, /camwall, /robot, /kinect, /steal, /sticker, /convert, /gif, /emoji, /customemoji, /emojiart, /react, /create, /awoo, /baka, /bite, /blush, /bonk, /bored, /bully, /cringe, /cry, /cuddle, /dance, /facepalm, /feed, /glomp, /handhold, /handshake, /happy, /highfive, /hug, /kiss, /laugh, /lick, /nom, /pat, /poke, /pout, /shrug, /slap, /sleep, /smile, /smug, /stare, /thumbsup, /tickle, /wave, /wink, /yeet |
+| media system — music · playback · video · podcast | 105 | /media, /music, /play, /mylist, /save, /video, /videocall, /map-route, /headline, /teardown, /movie, /explore, /director, /hub, /podcast, /zip, /audio, /overview, /character, /audiobook, /distribute, /dj, /mix, /download, /tiktok, /ttdl, /instagram, /spotify, /aio, /produce, /like, /dislike, /shorts, /animato, /clip, /trend, /trendops, /caption, /imggen, /outfit, /poster, /trellis, /unirig, /blender, /mocap, /cloudcam, /live, /project, /facemcap, /facemesh, /g2p, /vtuber, /sham, /songrecon, /musicnote, /smarthome, /camwall, /robot, /kinect, /steal, /sticker, /convert, /gif, /emoji, /customemoji, /emojiart, /react, /create, /awoo, /baka, /bite, /blush, /bonk, /bored, /bully, /cringe, /cry, /cuddle, /dance, /facepalm, /feed, /glomp, /handhold, /handshake, /happy, /highfive, /hug, /kiss, /laugh, /lick, /nom, /pat, /poke, /pout, /shrug, /slap, /sleep, /smile, /smug, /stare, /thumbsup, /tickle, /wave, /wink, /yeet |
 | anime — lookup · schedules · pictures | 34 | /anime, /manga, /anichar, /charpic, /staff, /studio, /episodes, /animechars, /trailer, /streaming, /animereview, /genres, /genre, /topanime, /topmanga, /popular, /trending, /airing, /upcoming, /season, /topchars, /anischedule, /nextep, /recommend, /randomanime, /randommanga, /randomchar, /animequote, /favorite, /whatanime, /waifu, /neko, /kitsune, /husbando |
 | fun one-shots — jokes · facts · pictures · space | 22 | /joke, /dadjoke, /progjoke, /chuck, /fact, /fact2, /catfact, /numfact, /advice, /quote, /dog, /cat, /fox, /meme, /riddle, /8ball, /choose, /activity, /pokemon, /history, /nasa, /calc |
 | makers & tools — cards · qr · links · bible | 18 | /qcard, /canvasquote, /iqc, /wndwqute, /meme2, /fakemsg, /fakettc, /nokiamsg, /fakeff, /fakeffduo, /ffgirl, /removebg, /qr, /shorturl, /unshorten, /bible, /couplepp, /pp |

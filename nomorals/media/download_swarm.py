@@ -146,7 +146,12 @@ def plan_segments(total: int, workers: int, *,
     total = int(total or 0)
     if total <= 0:
         return []
-    workers = max(MIN_WORKERS, min(MAX_WORKERS, int(workers or 1)))
+    from .caps import env_cap
+
+    _max_workers = env_cap("NM_DOWNLOAD_SWARM_MAX_WORKERS", 0)
+    workers = max(MIN_WORKERS, int(workers or 1))
+    if _max_workers:
+        workers = min(_max_workers, workers)
     workers = min(workers,
                   max(MIN_WORKERS, total // max(1, int(min_segment_bytes))))
     if workers <= 1:

@@ -53,6 +53,7 @@ import concurrent.futures
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -79,8 +80,22 @@ QUALITY_TIERS: dict[str, tuple[int, int, float, int]] = {
     "hd": (1080, 1920, 30.0, 20),
 }
 
-#: Telegram Bot API file limit; QA refuses (then reworks) above it.
+#: Telegram Bot API file limit (a value to opt into, not a hard cap).
 TELEGRAM_MAX_BYTES = 50 * 1024 * 1024
+
+
+def lyric_video_max_bytes() -> int:
+    """QA size gate in bytes; 0 = unlimited (the default).
+
+    Set ``NM_LYRIC_VIDEO_MAX_BYTES=52428800`` to gate at the Telegram
+    Bot API limit (oversize then reworks to a lower tier instead of
+    shipping a file the chat cannot receive).
+    """
+    raw = (os.environ.get("NM_LYRIC_VIDEO_MAX_BYTES") or "").strip()
+    try:
+        return max(0, int(float(raw))) if raw else 0
+    except ValueError:
+        return 0
 
 
 @dataclass
@@ -124,6 +139,10 @@ class JobContext:
     performer: bool = False
     fmt: str = "9:16"
     allow_write: bool = True
+    #: Caller-supplied lyrics (plain lines or LRC).  When set, the
+    #: lyrics department uses them verbatim — no fetch, no write —
+    #: so a user can render their own words / a corrected text.
+    lyrics_text: str = ""
     context: Any = None
     brain: Any = None
     timings: dict[str, float] = field(default_factory=dict)
@@ -146,6 +165,35 @@ class LyricsDept:
         from ..media.lyrics import fetch_lyrics, synced_words
         from .lyrics_write import write_lyrics
 
+        if (job.lyrics_text or "").strip():
+            raw_lines = [ln.rstrip() for ln in
+                         job.lyrics_text.splitlines() if ln.strip()]
+            script = LyricScript(
+                title=job.title, artist=job.artist,
+                lines=[ln for ln in raw_lines
+                       if not ln.lstrip().startswith("[")],
+                source="supplied", language=job.language or "",
+                timing="estimated")
+            # LRC supplied? "[mm:ss.xx] line" → synced words through
+            # the same synced_words path fetched lyrics use.
+            lrc: list[tuple[float, str]] = []
+            for ln in raw_lines:
+                m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)", ln.strip())
+                if m and m.group(3).strip():
+                    lrc.append((int(m.group(1)) * 60 + float(m.group(2)),
+                                m.group(3).strip()))
+            if lrc:
+                words = synced_words(lrc)
+                if words:
+                    script.words = [
+                        TimedWord(str(w["text"]), float(w["start"]),
+                                  float(w["end"])) for w in words]
+                    script.lines = [text for _t, text in lrc]
+                    script.timing = "supplied-synced"
+            if not script.lines:
+                raise ValueError("supplied lyrics_text has no lyric lines")
+            return script
+
         # Fetched first: one fetch, synced words included when the
         # source has them.  Written only when no source has the song.
         try:
@@ -167,8 +215,11 @@ class LyricsDept:
             if result.synced:
                 words = synced_words(result.synced_lines,
                                      duration=result.duration)
-                script.words = [TimedWord(w.text, w.start, w.end)
-                                for w in words]
+                # synced_words returns dicts — attribute access here
+                # crashed every render whose lyrics came back synced.
+                script.words = [
+                    TimedWord(str(w["text"]), float(w["start"]),
+                              float(w["end"])) for w in words]
                 script.timing = "lrclib-synced"
             return script
         if not job.allow_write:
@@ -1189,8 +1240,10 @@ class QaDept:
 
     @staticmethod
     def check(path: str, *, expected_size: tuple[int, int],
-              expected_duration: float, max_bytes: int = TELEGRAM_MAX_BYTES
+              expected_duration: float, max_bytes: int | None = None
               ) -> QAReport:
+        if max_bytes is None:
+            max_bytes = lyric_video_max_bytes()
         from ..media_edit.videos import video_probe
 
         report = QAReport(passed=True)
@@ -1220,7 +1273,8 @@ class QaDept:
         checks["duration_ok"] = abs(dur - expected_duration) <= 1.5
         size = os.path.getsize(path) if os.path.isfile(path) else 0
         checks["bytes"] = size
-        checks["size_ok"] = size <= max_bytes
+        checks["max_bytes"] = max_bytes
+        checks["size_ok"] = max_bytes == 0 or size <= max_bytes
         # Typography/lighting spot-check: sample 3 frames SPREAD
         # across the video (10% / 50% / 90% of the duration), and
         # require the picture to actually vary (not black, not a
@@ -1247,6 +1301,7 @@ class QaDept:
         passed = (checks["has_video"] and checks["has_audio"]
                   and checks.get("resolution_ok")
                   and checks.get("duration_ok")
+                  and checks.get("size_ok")
                   and checks.get("frames_vary"))
         rework = ""
         if not passed:
@@ -1267,6 +1322,7 @@ class QaDept:
             import numpy as np
             marks = (0.1, 0.5, 0.9) if duration_s > 3 else (0.0, 1.0, 2.0)
             means: list[float] = []
+            stds: list[float] = []
             for frac in marks:
                 t = frac * duration_s if duration_s > 3 else frac
                 proc = subprocess.run(
@@ -1277,12 +1333,20 @@ class QaDept:
                 raw = proc.stdout or b""
                 if len(raw) < 64 * 64:
                     continue
-                means.append(float(np.frombuffer(
-                    raw[:64 * 64], dtype=np.uint8).astype(float).mean()))
+                frame = np.frombuffer(
+                    raw[:64 * 64], dtype=np.uint8).astype(float)
+                means.append(float(frame.mean()))
+                stds.append(float(frame.std()))
             if len(means) < 2:
                 return True  # probe failure must not fail a good video
+            # Mean-over-time alone fails the fast renderer honestly
+            # rendered: solid lighting field + white type barely moves
+            # the mean, and a dark palette sits under the brightness
+            # floor.  Within-frame spread is the real signal — type on
+            # a field has it, a flat/black failure does not.
             return (max(means) - min(means) > 1.0
-                    or max(means) > 8.0)
+                    or max(means) > 8.0
+                    or max(stds) > 4.0)
         except Exception:
             return True  # probe failure must not fail a good video
 
@@ -1463,6 +1527,7 @@ def build_lyric_video(audio_path: str, title: str, artist: str = "", *,
                       lighting: str = "neon", typography: str = "karaoke",
                       performer: bool = False, language: str = "",
                       fmt: str = "9:16", allow_write: bool = True,
+                      lyrics_text: str = "",
                       context: Any = None, brain: Any = None,
                       backend: str = "auto",
                       progress_cb: Callable[[int, int], None] | None = None,
@@ -1483,7 +1548,8 @@ def build_lyric_video(audio_path: str, title: str, artist: str = "", *,
                      out=out or "", quality=quality, language=language,
                      lighting=lighting, typography=typography,
                      performer=performer, fmt=fmt,
-                     allow_write=allow_write, context=context, brain=brain)
+                     allow_write=allow_write, lyrics_text=lyrics_text,
+                     context=context, brain=brain)
     return LyricVideoPipeline(job).run(
         backend=backend, progress_cb=progress_cb, cancel_cb=cancel_cb,
         deadline_s=deadline_s, stall_s=stall_s)
