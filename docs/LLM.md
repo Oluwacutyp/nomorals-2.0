@@ -59,9 +59,15 @@ Assistant tool calls and images round-trip through
   ocr, `openrouter/free`, any `:free` model. Anthropic/DeepSeek/Gemini
   have real token prices (previously a flat per-call estimate).
   Override any provider with `NM_LLM_PRICE_<PROVIDER>="in,out"` (per 1M).
-- Budget gate: `budget_mode="required"` blocks spendable chains until
-  a daily budget is set (`NM_DAILY_BUDGET_USD`); zero-cost-only chains
-  are never blocked. `budget_mode="unlimited"` is the explicit opt-in.
+- Budget gate is a **filter, not a wall**: when spend is not allowed
+  (no budget in required mode, or daily cap reached), spendable
+  providers are removed and zero-cost providers keep serving; only a
+  chain with no free route is blocked. `NM_DAILY_BUDGET_USD` works in
+  `.env` (settings field `llm.daily_budget_usd`), and
+  `NM_LLM_BUDGET_MODE=unlimited` is the explicit uncapped opt-in.
+- Per-role house models are binding: a persona provisioned onto
+  `provider:model` routes preferentially to that provider
+  (`route={"prefer": [...]}`), with fallback if it is down.
 - Stored `/model` override (kv `llm.provider_override`) beats `.env`
   at boot; a keyless cloud override falls back to the mock floor when
   mock fallback is opted in, instead of booting model-less.

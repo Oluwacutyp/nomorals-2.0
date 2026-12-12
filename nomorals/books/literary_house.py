@@ -710,10 +710,23 @@ class LiteraryHouse:
                 temperature=self._TIER_TEMP[route["tier"]],
                 max_tokens=max_tokens)
             brain = brain_for(self.context)
+            # Concrete provisioned model ("provider:model") is binding:
+            # route only to that provider (fallback allowed if it is
+            # down, so the house never goes silent). Previously only
+            # tier/quality were passed and any provider could serve.
+            _route: dict[str, Any] = {}
+            _model = str(route.get("model") or "")
+            if ":" in _model:
+                _provider = _model.split(":", 1)[0].strip().lower()
+                if _provider:
+                    _route = {"prefer": [_provider],
+                              "allow_fallbacks": True,
+                              "model": _model}
             try:
                 resp = brain.chat(
                     msgs, params, task_kind=route["task_kind"],
                     tier=route["tier"], quality=route["quality"],
+                    route=_route or None,
                     constraints={"min_quality": route["quality"],
                                  **({"tags_any": ["fast", "cheap"]}
                                     if route["tier"] == "small" else {})})

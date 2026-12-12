@@ -101,6 +101,7 @@ class OCRProvider(LLMProvider):
     """The offline vision floor. ``describe_image`` = tesseract on the bytes."""
 
     name = "ocr"
+    zero_cost = True  # local tesseract spends nothing
 
     def __init__(
         self,

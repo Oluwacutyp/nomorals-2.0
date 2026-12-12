@@ -1307,7 +1307,7 @@ class LLMRouter:
             yield StreamChunk(error="no providers registered",
                               provider="", model="")
             return
-        blocked = self._budget_block("chat", chain)
+        chain, blocked = self._budget_filter("chat", chain)
         if blocked is not None:
             yield StreamChunk(error=blocked.error, provider="",
                               model="", response=blocked)
@@ -1344,7 +1344,7 @@ class LLMRouter:
                                 (self._clock() - started) * 1000.0)
                             log_llm_call(
                                 provider.name,
-                                getattr(provider, "model_id", "") or "",
+                                resp.model or getattr(provider, "model_id", "") or "",
                                 resp, tier=tier or "", operation="chat",
                                 path=self._cost_log_path)
                             if failed:
@@ -1440,7 +1440,7 @@ class LLMRouter:
             self.last_embed_error = error
             self.last_embed_failure_class = FailureClass.CONFIG.value
             return [], error
-        blocked = self._budget_block("embed", chain)
+        chain, blocked = self._budget_filter("embed", chain)
         if blocked is not None:
             self.last_embed_error = blocked.error
             self.last_embed_failure_class = (
@@ -1610,6 +1610,11 @@ class LLMRouter:
         out = [p for p in chain
                if (not names_only or p.name in names_only)
                and p.name not in names_ignore]
+        prefer = route.get("prefer")
+        names_prefer = [prefer] if isinstance(prefer, str) else list(prefer or ())
+        if names_prefer:
+            rank = {name: i for i, name in enumerate(names_prefer)}
+            out.sort(key=lambda p: rank.get(p.name, len(rank)))
         max_price = route.get("max_price")
         if max_price is not None:
             try:
@@ -1727,9 +1732,9 @@ class LLMRouter:
         if self.budget_mode == "unlimited":
             return None
         if not self._budget_configured:
-            if chain and all(
+            if chain and any(
                     getattr(p, "zero_cost", False) for p in chain):
-                return None  # nothing spendable in the chain
+                return None  # free route exists; _budget_filter trims paid
             return LLMResponse(
                 text="",
                 error=("no daily LLM budget configured (budget_mode="
@@ -1749,6 +1754,9 @@ class LLMRouter:
                 self._budget_checked_at = now
                 self._budget_cached_spent = spent
             if spent >= self.daily_budget_usd:
+                if chain and any(getattr(p, "zero_cost", False)
+                                 for p in chain):
+                    return None  # free routes keep serving past the cap
                 self.stats["budget_blocks"] += 1
                 return LLMResponse(
                     text="",
@@ -1770,6 +1778,39 @@ class LLMRouter:
         except Exception:  # noqa: BLE001 — budget must never break routing
             _log.debug("budget check failed", exc_info=True)
         return None
+
+    def _budget_filter(
+        self, operation: str, chain: list[LLMProvider]
+    ) -> tuple[list[LLMProvider], LLMResponse | None]:
+        """Budget gate as a filter, not a wall.
+
+        When spend is not allowed (no budget configured in required
+        mode, or the daily cap is reached), spendable providers are
+        removed and zero-cost providers keep serving. Only when no
+        zero-cost provider remains is the call blocked."""
+        blocked = self._budget_block(operation, chain)
+        if blocked is not None:
+            return [], blocked
+        if self.budget_mode == "unlimited":
+            return chain, None
+        spend_allowed = self._budget_configured
+        if spend_allowed:
+            try:
+                now = time.time()
+                if now - self._budget_checked_at < 30.0:
+                    spent = self._budget_cached_spent
+                else:
+                    day_start = now - (now % 86400)
+                    spent = self._cost_log().total_spend(day_start)
+                    self._budget_checked_at = now
+                    self._budget_cached_spent = spent
+                spend_allowed = spent < self.daily_budget_usd
+            except Exception:  # noqa: BLE001
+                spend_allowed = True
+        if spend_allowed:
+            return chain, None
+        free = [p for p in chain if getattr(p, "zero_cost", False)]
+        return free, None
 
     def _dispatch(
         self,
@@ -1843,7 +1884,7 @@ class LLMRouter:
         # a typed error instead of spending, and an unconfigured budget
         # in required mode blocks spendable chains (zero-cost chains
         # are exempt — see _budget_block).
-        blocked = self._budget_block(operation, chain)
+        chain, blocked = self._budget_filter(operation, chain)
         if blocked is not None:
             return blocked
         allow_fallbacks = True if route is None \
@@ -1918,7 +1959,7 @@ class LLMRouter:
                 # it must never add latency or break the hot path.
                 log_llm_call(
                     provider.name,
-                    getattr(provider, "model_id", "") or "",
+                    response.model or getattr(provider, "model_id", "") or "",
                     response,
                     tier=tier or "",
                     operation=operation,

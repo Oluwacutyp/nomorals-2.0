@@ -230,3 +230,31 @@ class LlmControlToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BudgetFilterTests(unittest.TestCase):
+    def test_free_serves_paid_filtered_without_budget(self):
+        from nomorals.llm.providers.deepseek import DeepSeekProvider
+        router = LLMRouter()  # required, no budget
+        router.add(DeepSeekProvider(api_key="x"), primary=True)
+        router.add(MockProvider())
+        resp = router.chat([Message.user("hello")])
+        self.assertTrue(resp.ok, resp.error)
+
+    def test_ocr_zero_cost(self):
+        from nomorals.llm.providers.ocr import OCRProvider
+        self.assertTrue(OCRProvider.zero_cost)
+
+    def test_budget_env_map(self):
+        from nomorals.core.config import _ENV_MAP, LLMSettings
+        self.assertEqual(_ENV_MAP["NM_DAILY_BUDGET_USD"],
+                         "llm.daily_budget_usd")
+        self.assertEqual(LLMSettings().budget_mode, "required")
+
+    def test_route_prefer_reorders(self):
+        router = LLMRouter(budget_mode="unlimited")
+        a = MockProvider(); a.name = "aaa"
+        b = MockProvider(); b.name = "bbb"
+        router.add(a, primary=True); router.add(b)
+        out = router._apply_route([a, b], {"prefer": ["bbb"]})
+        self.assertEqual([p.name for p in out], ["bbb", "aaa"])

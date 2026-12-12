@@ -775,7 +775,14 @@ def build_router(settings: Settings, bus: EventBus, *, db: Any | None = None,
             _adaptive_config = _cfg
     except Exception:  # noqa: BLE001 - budget never breaks boot
         _adaptive_config = None
-    router = LLMRouter(bus=bus, daily_budget_usd=daily_budget_from_env(),
+    _budget = daily_budget_from_env()
+    if _budget is None and getattr(llm, "daily_budget_usd", 0):
+        _budget = float(llm.daily_budget_usd)
+    _budget_mode = (getattr(llm, "budget_mode", "") or "required").strip().lower()
+    if _budget_mode not in ("required", "unlimited"):
+        _budget_mode = "required"
+    router = LLMRouter(bus=bus, daily_budget_usd=_budget,
+                       budget_mode=_budget_mode,
                        adaptive_config=_adaptive_config)
     registered: set[str] = set()
 
