@@ -5196,6 +5196,17 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "calibration loop job not registered: %s", exc)
+                # Living-learning organ (ASI rung): hourly lesson
+                # extraction from graded action outcomes.
+                try:
+                    from ...cognition.living_learning import (
+                        ensure_learning_job,
+                    )
+
+                    ensure_learning_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "living learning job not registered: %s", exc)
                 # Agents+cognition round: golden-missions weekly,
                 # mission-health self-heal, braineval weekly, and
                 # the organ-bus drain (defensive import — its
@@ -12529,6 +12540,19 @@ class PartnerRuntime(
             session_edit=bool(getattr(reply, "session_edit", False)),
             media=getattr(reply, "media", None))
 
+    def _record_command_outcome(self, kind: str, success: bool,
+                                latency_s: float) -> None:
+        """Living-learning journal: one row per finished command.
+
+        Fail-open — learning telemetry never eats a reply."""
+        try:
+            from ...cognition.living_learning import record_action
+            record_action(self.context, kind="command", name=kind,
+                          success=success, latency_s=latency_s,
+                          surface="chat")
+        except Exception:  # noqa: BLE001
+            pass
+
     def handle_control(self, text: str, chat_key: str,
                        message: Any = None, _no_stack: bool = False) -> str:
         """Control-command entry point: every PARSED command answers.
@@ -12551,6 +12575,7 @@ class PartnerRuntime(
         # final render; a command that answered by sending during
         # dispatch settles the working message here instead.
         _command = _parse(text)
+        _ll_started = time.monotonic()
         _progress_armed = False
         if _command is not None and _command.kind != "error" \
                 and message is not None:
@@ -12563,6 +12588,10 @@ class PartnerRuntime(
             if _progress_armed:
                 self._finish_command_progress(
                     chat_key, ok=False, summary="interrupted")
+            if _command is not None and _command.kind != "error":
+                self._record_command_outcome(
+                    _command.kind, False,
+                    time.monotonic() - _ll_started)
             raise
         # Brain-gate central post-processing (H-1 / H-2): this wrapper
         # is the ONE return point for parsed commands, so the honest
@@ -12640,6 +12669,8 @@ class PartnerRuntime(
             with contextlib.suppress(Exception):
                 reply = self._help_next_step(
                     reply, command.kind, chat_key, message)
+            self._record_command_outcome(
+                command.kind, True, time.monotonic() - _ll_started)
             return reply
         if _control_deliveries.get() > delivered_before:
             # The handler answered by SENDING during this dispatch
@@ -12666,6 +12697,8 @@ class PartnerRuntime(
                 # The answer is in the messages the handler sent;
                 # the working message gets its terminal line.
                 self._finish_command_progress(chat_key, ok=True)
+            self._record_command_outcome(
+                command.kind, True, time.monotonic() - _ll_started)
             return reply
         from ...social.chat.expression import (
             MEDIA_DELIVERED_KINDS,

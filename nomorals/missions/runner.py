@@ -1355,9 +1355,24 @@ class MissionRunner:
             )
         token = self._claim_run(mission)
         try:
-            return self._run_body(
+            result = self._run_body(
                 mission, max_iterations=max_iterations, reflect=reflect,
                 resumed_from=resumed_from)
+            # Living-learning journal: mission outcome graded with
+            # every other Devon action.  Fail-open.
+            try:
+                from ..cognition.living_learning import record_action
+                if result.success is not None:
+                    record_action(
+                    self.context, kind="mission",
+                    name=str(getattr(mission, "kind", "") or "mission"),
+                    success=float(result.success) >= 0.5,
+                    latency_s=float(result.seconds or 0.0),
+                    surface="missions",
+                    detail=str(result.status))
+            except Exception:  # noqa: BLE001
+                pass
+            return result
         finally:
             self._release_run_claim(mission.id, token)
 

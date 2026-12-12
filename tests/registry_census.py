@@ -35,6 +35,7 @@ feat/legacy-hygiene): tools 1041 → 1055 (+14: i18n/location/travel
 6, legacy/learn/impossible + ticks 5, anime/stream 3),
 needs-brain 79 → 79, control 755 → 760, public 330, listed 760
 (unlisted: none), dispatch branches 528 → 533.
+Living-learning lane 2026-12-12: tools 1055 → 1057 (+ living_learning, __living_learning__), needs-brain 79.
 
 * tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
@@ -53,7 +54,7 @@ needs-brain 79 → 79, control 755 → 760, public 330, listed 760
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 1055
+TOOL_CENSUS = 1057
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 79

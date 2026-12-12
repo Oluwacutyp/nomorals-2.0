@@ -635,6 +635,22 @@ def consult_brain(kind: str, runtime: Any, context: Any, *,
     handler_name = dispatch_kind_handlers().get(kind, "")
     handler = resolve_handler(handler_name) if handler_name else None
     decision = classify_command(kind, handler, registry=registry)
+    # Living-learning policy: a command slice graded weak/failing on
+    # its own journaled outcomes earns a brain pass.  Derived from
+    # the journal live — no hardcoded routing; inert below the
+    # evidence floor and never demotes a needs-brain kind.
+    if decision.mode == "standalone":
+        try:
+            from ...cognition.living_learning import (
+                policy_promotes_brain,
+            )
+            _promote, _why = policy_promotes_brain(
+                context, kind="command", name=kind)
+            if _promote:
+                decision.mode = "needs_brain"
+                decision.notes.append(_why)
+        except Exception:  # noqa: BLE001 - policy never breaks dispatch
+            pass
     decision.brain_available = brain_available(context)
     if decision.mode == "needs_brain" and not decision.brain_available:
         if NO_MODEL_BEHAVIOUR == "hold":

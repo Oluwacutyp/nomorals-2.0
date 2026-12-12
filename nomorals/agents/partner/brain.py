@@ -1678,6 +1678,17 @@ class PartnerBrain:
             digest = self._reasoning_digest(message.text)
             if digest:
                 continuity = list(continuity) + [digest]
+            # Living-learning lessons: graded from Devon's own action
+            # outcomes, digested by the brain — never dumped raw.
+            try:
+                from ...cognition.living_learning import (
+                    digest_for_brain as _ll_digest,
+                )
+                _ll = _ll_digest(self.context.db)
+                if _ll:
+                    continuity = list(continuity) + [_ll]
+            except Exception as e:  # noqa: never load-bearing
+                record_failure("brain.living_learning_digest", e)
         # ── THE SPINE: brain-driven tool-calling loop ──────────────────
         # The owner gets the full loop: the LLM sees every tool and uses
         # them dynamically from plain language. Restricted chats keep the

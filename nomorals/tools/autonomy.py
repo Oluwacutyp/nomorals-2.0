@@ -746,6 +746,54 @@ def register(registry: Any) -> None:
                 pass
 
     @registry.register(
+        "__living_learning__",
+        description="Run one living-learning pass: grade Devon's own "
+        "action outcomes (commands, missions, tools) from the "
+        "journal, extract persisted lessons, report weak/failing/"
+        "strong slices. Scheduler-internal; runs every ~1h. Routine "
+        "and silent — lessons feed brain dispatch policy and the "
+        "brain's context digest.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _living_learning_tool() -> dict[str, Any]:
+        from ..cognition.living_learning import run_learning_pass
+
+        try:
+            db = getattr(_context, "db", None) or _db(_context)
+            return {"ok": True, **run_learning_pass(db)}
+        except Exception as exc:  # noqa: BLE001 - one bad pass never kills the job
+            return {"ok": False,
+                    "error": f"living learning pass failed: {exc}"}
+
+    @registry.register(
+        "living_learning",
+        description="Devon's living-learning organ: graded outcomes "
+        "of her own actions and the lessons extracted from them. "
+        "action=lessons (latest lesson per slice), action=grades "
+        "(every slice graded), action=digest (the compact digest "
+        "the brain reads), action=pass (run one extraction pass now).",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _living_learning(action: str = "lessons") -> dict[str, Any]:
+        from ..cognition.living_learning import (
+            digest_for_brain,
+            grade_slices,
+            lessons,
+            run_learning_pass,
+        )
+
+        db = getattr(_context, "db", None) or _db(_context)
+        if action == "grades":
+            return {"ok": True, "grades": grade_slices(db)}
+        if action == "digest":
+            return {"ok": True, "digest": digest_for_brain(db)}
+        if action == "pass":
+            return {"ok": True, **run_learning_pass(db)}
+        return {"ok": True, "lessons": lessons(db)}
+
+    @registry.register(
         "__calibration_loop__",
         description="Run one calibration -> abstention -> learning-"
         "targets pass: replay trajectory rows into a fresh "

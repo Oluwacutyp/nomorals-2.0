@@ -1,0 +1,335 @@
+"""Living-learning organ: journal -> grade -> lesson -> policy.
+
+Devon learns from what it does (owner ASI rung, 2026-12-12).  The
+pieces existed as separate organs — ``cog_trajectories`` fed by LLM
+serving, calibration replay, failure KB proposals — but Devon's own
+ACTIONS (slash commands, missions, tool calls) were never graded as
+one general population, no lesson was extracted from them, and no
+learned weight ever reached brain dispatch.  This module is that
+general mechanism, not a one-off:
+
+1. **Journal.**  :func:`record_action` is the one call any organ
+   makes when an action finishes — command, mission, tool, job.
+   Rows land in ``cog_trajectories`` under ``task_kind='action:<kind>'``
+   so calibration/failure machinery reads them with everything else.
+   Fail-open, async, never blocks the caller.
+2. **Grade.**  :func:`grade_slices` scores every (kind, name) slice
+   recency-weighted with a Wilson lower bound — small samples grade
+   as unknown, never as failure.  Tool-call outcomes are graded from
+   the existing ``tool_calls`` audit ledger too, so tools learn even
+   where no organ journaled them.
+3. **Lesson.**  :func:`extract_lessons` turns graded slices and
+   failure clusters into persisted lesson records (``cog_lessons``):
+   verdict (strong / weak / failing), the evidence (n, rate, bound),
+   and guidance generated FROM the numbers.  Lessons are journaled
+   data the brain digests — never a raw dump served to the owner.
+4. **Policy.**  :func:`policy_weight` is the dynamic adjustment brain
+   dispatch consumes: a slice with enough evidence and a poor bound
+   earns a brain pass (standalone promotes to needs-brain); a strong
+   slice keeps its derived mode.  No hardcoded routing — the weight
+   is the journal's own track record, recomputed live, bounded, and
+   inert below the evidence floor.
+
+The hourly pass (:func:`run_learning_pass`, durable job like the
+calibration loop) extracts lessons so the digest the brain reads is
+always current.  Nothing here auto-edits code; policy movement is
+bounded and reversible by the next outcomes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from typing import Any
+
+from ..core.ids import new_short_id
+from ..core.logging_setup import get_logger
+from .trajectories import TrajectoryStore, wilson_lower
+
+__all__ = [
+    "LEARNING_JOB",
+    "MIN_EVIDENCE",
+    "record_action",
+    "grade_slices",
+    "extract_lessons",
+    "lessons",
+    "policy_weight",
+    "policy_promotes_brain",
+    "digest_for_brain",
+    "run_learning_pass",
+    "ensure_learning_job",
+]
+
+_log = get_logger(__name__)
+
+LEARNING_JOB = "living learning tick"
+
+#: Outcomes needed before a slice's grade may move policy.  Below
+#: this the slice is unknown — the prior rules, nothing promotes.
+MIN_EVIDENCE = 8
+#: Wilson lower bound under which a slice is failing its owner.
+WEAK_BOUND = 0.55
+#: Bound at/above which a slice is proven strong.
+STRONG_BOUND = 0.80
+_HALF_LIFE_DAYS = 14.0
+
+_LESSONS_DDL = """
+CREATE TABLE IF NOT EXISTS cog_lessons (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    verdict     TEXT NOT NULL,
+    n           INTEGER NOT NULL DEFAULT 0,
+    rate        REAL NOT NULL DEFAULT 0.0,
+    bound       REAL NOT NULL DEFAULT 0.0,
+    guidance    TEXT NOT NULL DEFAULT '',
+    evidence    TEXT NOT NULL DEFAULT '{}',
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cog_lessons_kind_name
+    ON cog_lessons(kind, name, created_at);
+"""
+
+
+def _db_of(context_or_db: Any) -> Any:
+    """Accept a Database, a path, or a context carrying ``.db``."""
+    if context_or_db is None:
+        return None
+    db = getattr(context_or_db, "db", None)
+    return db if db is not None else context_or_db
+
+
+def record_action(context_or_db: Any, *, kind: str, name: str,
+                  success: bool, latency_s: float = 0.0,
+                  surface: str = "", detail: str = "") -> bool:
+    """Journal one finished Devon action.  Fail-open, never raises.
+
+    ``kind`` is the action family (command / mission / tool / job /
+    any organ's own word); ``name`` the specific action.  This is
+    the general seam — new organs learn by calling this once.
+    """
+    db = _db_of(context_or_db)
+    if db is None or not kind or not name:
+        return False
+    try:
+        TrajectoryStore(db).record(
+            task_kind=f"action:{kind}",
+            capability=surface or kind,
+            tool=name,
+            success=bool(success),
+            latency_s=float(latency_s or 0.0),
+            error="" if success else (detail or "action failed")[:500],
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - journaling never breaks work
+        _log.debug("living_learning record_action failed: %s", exc)
+        return False
+
+
+def _rows(db: Any, sql: str, params: tuple = ()) -> list:
+    try:
+        return [tuple(r.values()) if isinstance(r, dict) else tuple(r)
+                for r in db.query(sql, params)]
+    except Exception:  # noqa: BLE001 - grading degrades to empty
+        return []
+
+
+def _grade(n: int, weighted_rate: float) -> dict:
+    bound = wilson_lower(weighted_rate * n, n) if n else 0.0
+    if n < MIN_EVIDENCE:
+        verdict = "unknown"
+    elif bound >= STRONG_BOUND:
+        verdict = "strong"
+    elif bound < WEAK_BOUND:
+        verdict = "failing" if weighted_rate < 0.5 else "weak"
+    else:
+        verdict = "weak"
+    return {"n": n, "rate": round(weighted_rate, 4),
+            "bound": round(float(bound), 4), "verdict": verdict}
+
+
+def grade_slices(context_or_db: Any, *, kind: str | None = None,
+                 now: float | None = None) -> list[dict]:
+    """Grade every journaled action slice, worst bound first.
+
+    Recency-weighted (14-day half-life, same ruler as trajectories).
+    Tool slices also fold in the ``tool_calls`` audit ledger when it
+    exists — decision='allow' with no error counts as success.
+    """
+    db = _db_of(context_or_db)
+    if db is None:
+        return []
+    now = time.time() if now is None else now
+    sql = ("SELECT task_kind, tool, success, created_at "
+           "FROM cog_trajectories WHERE task_kind LIKE 'action:%'")
+    rows = _rows(db, sql)
+    agg: dict[tuple[str, str], list[float]] = {}
+    for task_kind, tool, success, created in rows:
+        k = str(task_kind)[len("action:"):]
+        if kind and k != kind:
+            continue
+        age_days = max(0.0, (now - float(created or now)) / 86400.0)
+        w = math.pow(0.5, age_days / _HALF_LIFE_DAYS)
+        slot = agg.setdefault((k, str(tool)), [0.0, 0.0, 0])
+        slot[0] += w * (1.0 if success else 0.0)
+        slot[1] += w
+        slot[2] += 1
+    if kind in (None, "tool"):
+        for tool, decision, created in _rows(
+                db, "SELECT tool, decision, created_at FROM tool_calls"):
+            age_days = max(0.0, (now - float(created or now)) / 86400.0)
+            w = math.pow(0.5, age_days / _HALF_LIFE_DAYS)
+            slot = agg.setdefault(("tool", str(tool)), [0.0, 0.0, 0])
+            slot[0] += w * (1.0 if str(decision) == "allow" else 0.0)
+            slot[1] += w
+            slot[2] += 1
+    out = []
+    for (k, name), (wins, total_w, n) in agg.items():
+        rate = wins / total_w if total_w else 0.5
+        out.append({"kind": k, "name": name, **_grade(n, rate)})
+    out.sort(key=lambda g: (g["bound"], -g["n"]))
+    return out
+
+
+def _guidance(g: dict) -> str:
+    pct = round(g["rate"] * 100)
+    if g["verdict"] == "strong":
+        return (f"{g['kind']} {g['name']} is proven ({pct}% over "
+                f"{g['n']} outcomes) — trust its deterministic path.")
+    if g["verdict"] in ("weak", "failing"):
+        return (f"{g['kind']} {g['name']} is {g['verdict']} ({pct}% "
+                f"over {g['n']} outcomes) — brain pass promoted; "
+                f"digest its output, watch for its failure shape.")
+    return (f"{g['kind']} {g['name']} has only {g['n']} outcomes — "
+            f"unknown, no policy movement yet.")
+
+
+def extract_lessons(context_or_db: Any, *,
+                    now: float | None = None) -> list[dict]:
+    """Persist one lesson per graded slice with enough evidence."""
+    db = _db_of(context_or_db)
+    if db is None:
+        return []
+    now = time.time() if now is None else now
+    graded = [g for g in grade_slices(db, now=now)
+              if g["n"] >= MIN_EVIDENCE]
+    made: list[dict] = []
+    try:
+        db.executescript(_LESSONS_DDL)
+        for g in graded:
+            lesson = {**g, "guidance": _guidance(g),
+                      "created_at": now}
+            db.execute(
+                "INSERT INTO cog_lessons (id, kind, name, verdict,"
+                " n, rate, bound, guidance, evidence, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (new_short_id(), g["kind"], g["name"], g["verdict"],
+                 g["n"], g["rate"], g["bound"], lesson["guidance"],
+                 json.dumps(g), now))
+            made.append(lesson)
+    except Exception as exc:  # noqa: BLE001 - pass degrades, never dies
+        _log.debug("living_learning extract failed: %s", exc)
+        return made
+    return made
+
+
+def lessons(context_or_db: Any, *, limit: int = 20) -> list[dict]:
+    """Latest lesson per slice, worst first."""
+    db = _db_of(context_or_db)
+    if db is None:
+        return []
+    rows = _rows(
+        db,
+        "SELECT kind, name, verdict, n, rate, bound, guidance,"
+        " created_at FROM cog_lessons WHERE id IN ("
+        " SELECT id FROM cog_lessons c WHERE c.created_at = ("
+        "  SELECT MAX(created_at) FROM cog_lessons"
+        "  WHERE kind = c.kind AND name = c.name))"
+        " ORDER BY bound ASC LIMIT ?", (int(limit),))
+    return [{"kind": r[0], "name": r[1], "verdict": r[2], "n": r[3],
+             "rate": r[4], "bound": r[5], "guidance": r[6],
+             "created_at": r[7]} for r in rows]
+
+
+def policy_weight(context_or_db: Any, *, kind: str, name: str) -> float:
+    """Learned trust weight in [0.5, 1.5]; 1.0 = no evidence, inert.
+
+    Derived live from the journal slice — never a stored table that
+    can rot.  Strong slices weigh up, failing slices weigh down.
+    """
+    for g in grade_slices(context_or_db, kind=kind):
+        if g["name"] == name:
+            if g["n"] < MIN_EVIDENCE:
+                return 1.0
+            return round(max(0.5, min(1.5, 0.5 + g["bound"])), 4)
+    return 1.0
+
+
+def policy_promotes_brain(context_or_db: Any, *, kind: str,
+                          name: str) -> tuple[bool, str]:
+    """Should dispatch promote this slice to a brain pass?
+
+    True only with real evidence of weakness — the journal's verdict,
+    not a hardcoded list.  Returns (promote, reason-for-the-record).
+    """
+    for g in grade_slices(context_or_db, kind=kind):
+        if g["name"] == name:
+            if g["n"] >= MIN_EVIDENCE and g["bound"] < WEAK_BOUND:
+                return True, (
+                    f"living-learning: {kind} {name} graded "
+                    f"{g['verdict']} ({round(g['rate'] * 100)}% over "
+                    f"{g['n']} outcomes, bound {g['bound']}) — "
+                    f"brain pass promoted")
+            return False, ""
+    return False, ""
+
+
+def digest_for_brain(context_or_db: Any, *, limit: int = 8) -> str:
+    """Compact lesson digest for brain context.  Numbers, not dumps:
+    the brain reads this and digests it into its own judgment."""
+    rows = lessons(context_or_db, limit=limit)
+    if not rows:
+        rows = [g for g in grade_slices(context_or_db)
+                if g["n"] >= MIN_EVIDENCE][:limit]
+        rows = [{**g, "guidance": _guidance(g)} for g in rows]
+    if not rows:
+        return ""
+    lines = ["Living-learning lessons (graded from my own outcomes):"]
+    lines += [f"- {r['guidance']}" for r in rows]
+    return "\n".join(lines)
+
+
+def run_learning_pass(context_or_db: Any) -> dict:
+    """One hourly pass: grade, extract lessons, report the shape."""
+    made = extract_lessons(context_or_db)
+    graded = grade_slices(context_or_db)
+    return {
+        "slices": len(graded),
+        "lessons": len(made),
+        "failing": [f"{g['kind']}:{g['name']}" for g in graded
+                    if g["verdict"] == "failing"],
+        "weak": [f"{g['kind']}:{g['name']}" for g in graded
+                 if g["verdict"] == "weak"],
+        "strong": [f"{g['kind']}:{g['name']}" for g in graded
+                   if g["verdict"] == "strong"],
+    }
+
+
+LEARNING_TOOL = "__living_learning__"
+LEARNING_SPEC = "every 1h"
+
+
+def ensure_learning_job(scheduler: Any, *,
+                        spec: str = LEARNING_SPEC) -> Any:
+    """Durable hourly lesson-extraction job (calibration-loop shape)."""
+    if scheduler is None:
+        return None
+    try:
+        from ..scheduler.ensure import ensure_job
+        return ensure_job(scheduler, LEARNING_JOB, spec, "tool",
+                          {"tool": LEARNING_TOOL, "args": {}},
+                          routine=True)
+    except Exception as exc:  # noqa: BLE001 - wiring degrades honestly
+        _log.debug("living_learning ensure job failed: %s", exc)
+        return None
