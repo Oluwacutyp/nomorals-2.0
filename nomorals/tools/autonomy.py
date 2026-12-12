@@ -368,6 +368,50 @@ def register(registry: Any) -> None:
         return {"ok": True, "tick": tick}
 
     @registry.register(
+        "__learn_due_tick__",
+        description="Run one learn due-reminder tick: count FSRS "
+        "flashcards due in the mistake notebook and, when any are "
+        "due, nudge the owner via the Notifier. Scheduler-internal; "
+        "runs daily 08:00 local. Routine and silent — nothing due "
+        "publishes nothing.",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _learn_due_tick_tool() -> dict[str, Any]:
+        from ..agents.notifier import Notifier
+        from ..learn.jobs import run_learn_due_tick_once
+
+        try:
+            return run_learn_due_tick_once(
+                context=_context, notifier=Notifier(_context))
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"learn due tick failed: {exc}"}
+
+    @registry.register(
+        "__legacy_watch_tick__",
+        description="Run one legacy dead-man's-watch tick: when the "
+        "owner has been silent past the watch window, nudge the owner "
+        "once per overdue episode via the Notifier. Scheduler-"
+        "internal; runs daily 09:00 local. Routine and silent — "
+        "within window publishes nothing. Never contacts the "
+        "executor and never releases the sealed body (that needs the "
+        "owner's vault key; no key escrow exists).",
+        capability=Capability.SOCIAL_POST,
+        result_protocol="dict_ok",
+    )
+    def _legacy_watch_tick_tool() -> dict[str, Any]:
+        from ..agents.notifier import Notifier
+        from ..legacy.jobs import run_legacy_watch_tick_once
+
+        try:
+            return run_legacy_watch_tick_once(
+                context=_context, notifier=Notifier(_context))
+        except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
+            return {"ok": False,
+                    "error": f"legacy watch tick failed: {exc}"}
+
+    @registry.register(
         "__agency_shift__",
         description="Run one agency worker shift: observe every system, "
         "fire proactive triggers, work them through the rotation, "

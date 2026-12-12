@@ -33,6 +33,7 @@ __all__ = [
     "FSRS_DEFAULT_W",
     "card_from_mistake",
     "grade_for_verdict",
+    "max_interval_days",
     "notebooks_dir",
 ]
 
@@ -70,6 +71,26 @@ _DECAY = -0.5                     # FSRS-4.5 forgetting-curve exponent
 _FACTOR = 0.9 ** (1.0 / _DECAY) - 1.0   # = 19/81; R == 0.9 exactly when t == S
 _MAX_INTERVAL_DAYS = 36500.0
 _MIN_INTERVAL_DAYS = 1.0
+
+
+def max_interval_days() -> float:
+    """FSRS interval ceiling in days — configurable, unlimited by default.
+
+    ``NM_LEARN_MAX_INTERVAL_DAYS`` overrides the 36500-day default;
+    0 (or a non-positive value) means unlimited (no ceiling — the
+    forgetting curve runs free). The no-caps rule: a limit that
+    remains must be user-configurable with unlimited as the default.
+    """
+    import os
+
+    raw = os.environ.get("NM_LEARN_MAX_INTERVAL_DAYS")
+    if raw is None or raw == "":
+        return _MAX_INTERVAL_DAYS
+    try:
+        val = float(raw)
+    except ValueError:
+        return _MAX_INTERVAL_DAYS
+    return float("inf") if val <= 0 else val
 
 
 def grade_for_verdict(verdict: str, *, easy: bool = False) -> int:
@@ -144,10 +165,10 @@ class FSRS:
 
     def next_interval(self, stability: float) -> float:
         """Inverse of the forgetting curve at the requested retention,
-        clamped to [1, 36500] days."""
+        clamped to [1, max] days (max is configurable, unlimited = inf)."""
         r = self.request_retention
         interval = (stability / _FACTOR) * (r ** (1.0 / _DECAY) - 1.0)
-        return min(_MAX_INTERVAL_DAYS, max(_MIN_INTERVAL_DAYS, interval))
+        return min(max_interval_days(), max(_MIN_INTERVAL_DAYS, interval))
 
     def initial_stability(self, grade: int) -> float:
         return self.w[max(1, min(4, grade)) - 1]

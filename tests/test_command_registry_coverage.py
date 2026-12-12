@@ -377,7 +377,8 @@ class RuntimeProbeRoutingTests(unittest.TestCase):
             reply = self.runtime.handle_control(
                 "/say trump hello there", "telegram:1", message=None)
         self.assertEqual(reply, "spoken")
-        tts.assert_called_once_with("trump", "hello there", "telegram:1")
+        tts.assert_called_once_with("trump", "hello there", "telegram:1",
+                                    message=None)
 
     def test_say_routes_rich_voice_bracket(self):
         with mock.patch.object(

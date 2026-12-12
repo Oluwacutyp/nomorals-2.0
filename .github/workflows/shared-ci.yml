@@ -297,3 +297,29 @@ jobs:
 
       - name: Committed-secret gate
         run: python3 -m nomorals.tools.secret_scan
+
+  # Benchmark evidence (evidence/run_benches.py): the HybridExecutor
+  # true-speedup benches are evidence, not tests — they measure wall
+  # clock, so they run in their own job rather than inside the pytest
+  # shards. bench_speedup exits 1 when defaults miss 1.5x true
+  # speedup; the control bench proves the runner itself can
+  # parallelize, so a failure is the executor's, not the hardware's.
+  # Kept non-gating for now (no `needs:` from ci) because wall-clock
+  # thresholds are host-sensitive; promote to a gate once the runner
+  # baseline is stable. See docs/CI_GATES.md.
+  bench:
+    name: "bench (evidence)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: ./.github/actions/ci-setup
+        with:
+          python-version: "3.11"
+          dev-deps: "true"
+          with-ffmpeg: "false"
+
+      - name: Run evidence benches
+        run: python3 evidence/run_benches.py

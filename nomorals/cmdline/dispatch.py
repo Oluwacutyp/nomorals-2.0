@@ -119,6 +119,7 @@ from .commands.finance_commerce import (
     _cmd_commerce, _cmd_ledger, _cmd_marketing, _cmd_property)
 from .commands.immune import _cmd_immune
 from .commands.impossible import _cmd_impossible
+from .commands.legacy import _cmd_legacy
 from .commands.media import _cmd_media, _cmd_studio, _cmd_trendops
 from .commands.memory import _cmd_memory
 from .commands.meta import _cmd_commands, _cmd_connectors, _cmd_deliver, _cmd_help, _cmd_integrations, _cmd_zip
@@ -747,6 +748,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "property": _CommandSpec(_cmd_property),
     "immune": _CommandSpec(_cmd_immune),
     "impossible": _CommandSpec(_cmd_impossible),
+    "legacy": _CommandSpec(_cmd_legacy),
     "audio": _CommandSpec(_cmd_audio),
     "room": _CommandSpec(_cmd_room),
     "briefing": _CommandSpec(_cmd_briefing),

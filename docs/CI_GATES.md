@@ -90,6 +90,19 @@ owner-owned `nomorals/memory/persona.py`, or adding secret-shaped
 lines. Reviewer annotations are echoed in the report and never change
 the score — the tool measures the diff, not the commentary.
 
+## 3b. Benchmark evidence — the `bench` job (non-gating)
+
+The HybridExecutor true-speedup benches in `evidence/` run in their
+own CI job (`bench` in `.github/workflows/shared-ci.yml`), not inside
+the pytest shards — they measure wall clock. `evidence/run_benches.py`
+runs `bench_speedup.py` (exit 1 when defaults miss 1.5x true speedup
+against a serial baseline) and `bench_control_multiprocessing.py`
+(proves the runner itself can parallelize, so a failure is the
+executor's, not the hardware's). The job is non-gating: wall-clock
+thresholds are host-sensitive. Promote it to a gate only once the
+runner baseline is stable; until then a red bench job is a signal to
+investigate, not a merge block.
+
 ## 4. Verify-then-install
 
 `UpdateManager` verifies what a pull actually landed before the update

@@ -228,6 +228,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     # Tier 0 wiring: CLI mirrors of the /learn and /legal chat commands.
     "learn": [],
     "legal": [],
+    "legacy": [],
     "file": [],
     "matching": [],
     "ledger": [],
@@ -8557,6 +8558,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     legal.add_argument("task", nargs="*", default=[], help="verb and arguments")
     legal.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # Tier 0 wiring: CLI mirror of the /legacy chat command
+    # (legacy-hygiene). Same control as chat (legacy/control.py) — CLI
+    # and chat stay in sync by delegating to the same function. The
+    # sealed body travels only through the accounts vault; the watch
+    # never contacts the executor and never releases the sealed body.
+    legacy = sub.add_parser("legacy", aliases=CLI_ALIASES["legacy"],
+        help="digital will — sealed, owner-only, with a dead-man's watch",
+        description=("nm legacy show | create <owner> | <executor> [| contact | backup]\\n"
+                     "nm legacy executor <name> [| contact | backup] | beneficiary <name> [| relationship | share note]\\n"
+                     "nm legacy asset <label> [| kind | location hint | instruction] | instruction <text> | witness <name>\\n"
+                     "nm legacy seal <text> | reveal | checkin | watch [days|off] | reset yes"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    legacy.add_argument("task", nargs="*", default=[], help="verb and arguments")
+    legacy.add_argument("--json", action="store_true", help="Output as JSON")
 
     # Tier 0 wiring: CLI mirror of the /match chat command (doc 14 #3).
     # Same control as chat (matching/chat.py) — CLI and chat stay in sync

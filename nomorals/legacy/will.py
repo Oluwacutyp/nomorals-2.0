@@ -321,6 +321,10 @@ class WillStore:
     def __init__(self, path: str | None = None) -> None:
         self.path = path
         self.will: Will | None = None
+        #: Dead-man's watch state (``{"days", "last_checkin",
+        #: "enabled", "nudged_for"}``) — sidecar to the will in the
+        #: same file, never part of the sealed body.
+        self.watch: dict[str, Any] = {}
         if path is not None:
             self._load()
 
@@ -341,12 +345,16 @@ class WillStore:
         if raw["will"] is None:
             return
         self.will = Will.from_dict(raw["will"])
+        raw_watch = raw.get("watch")
+        if isinstance(raw_watch, dict):
+            self.watch = raw_watch
 
     def _save(self) -> None:
         assert self.path is not None
         parent = Path(self.path).parent
         parent.mkdir(parents=True, exist_ok=True)
-        payload = {"will": self.will.to_dict() if self.will else None}
+        payload = {"will": self.will.to_dict() if self.will else None,
+                   "watch": self.watch}
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, indent=2))
@@ -360,7 +368,14 @@ class WillStore:
         if self.path is not None:
             self._save()
 
+    def put_watch(self, watch: dict[str, Any]) -> None:
+        """Replace the dead-man's watch state and persist it."""
+        self.watch = dict(watch or {})
+        if self.path is not None:
+            self._save()
+
     def clear(self) -> None:
         self.will = None
+        self.watch = {}
         if self.path is not None:
             self._save()

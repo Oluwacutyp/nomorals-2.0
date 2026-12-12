@@ -4403,6 +4403,24 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning("impossible digest job not registered: %s",
                                  exc)
+                # Learn due reminders (legacy-hygiene): one durable daily
+                # job (08:00 local) nudging the owner when FSRS flashcards
+                # are due. Idempotent by name.
+                try:
+                    from ...learn.jobs import ensure_learn_due_job
+                    ensure_learn_due_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("learn due job not registered: %s", exc)
+                # Legacy dead-man's watch (legacy-hygiene): one durable
+                # daily job (09:00 local) nudging the owner when the
+                # silence window passes without a check-in. Idempotent
+                # by name; never contacts the executor, never releases
+                # the sealed body.
+                try:
+                    from ...legacy.jobs import ensure_legacy_watch_job
+                    ensure_legacy_watch_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("legacy watch job not registered: %s", exc)
                 # Scheduled backups (gapfix 2): the encrypted offsite
                 # 3-2-1 pipeline — daily generation at 02:00 + monthly
                 # restore drill on the 1st at 03:00. Idempotent by name;

@@ -84,3 +84,17 @@ vault*
 # MagicMock/); they are prove artifacts, never source.
 music-label/
 MagicMock/
+
+# Repo-hygiene (feat/legacy-hygiene): top-level runtime state that must
+# never be committed again — the runtime writes it under the repo cwd
+# when Devon runs from a checkout. Wisdom blobs are a re-fetchable
+# cache (index maps URLs; ingestor.py resolves against the runtime
+# workspace_dir, never this path); track.mp3 was an 11-byte stub;
+# the tmp MIDI is a dj_live test-run artifact.
+# Committed copies were removed from the tree 2026-12-12.
+/workspace/
+# DJ mix output — mixdrop.py / dj_long.py write mix_<ts>/ and
+# long_<ts>/ here at runtime; the WAVs are regenerable session
+# output, never source. README.md is the tracked pointer.
+/dj_mixes/*
+!/dj_mixes/README.md

@@ -55,6 +55,7 @@ __all__ = [
     "get_trait",
     "lesson",
     "list_lessons",
+    "max_gametes",
     "parse_genotype",
     "parse_ratios",
     "predict",
@@ -65,7 +66,24 @@ __all__ = [
 #: Gamete enumeration cap per parent — realistic crosses use 1-3
 #: traits (<= 8 gametes); beyond this the exact table is a wall of
 #: noise, so the engine refuses by name instead of stalling.
+#: Configurable: NM_LEARN_MAX_GAMETES overrides the default; 0 (or a
+#: non-positive value) means unlimited. The no-caps rule: a limit that
+#: remains must be user-configurable with unlimited as the default.
 MAX_GAMETES = 4096
+
+
+def max_gametes() -> float:
+    """Gamete cap for one cross — the env override, or the default."""
+    import os
+
+    raw = os.environ.get("NM_LEARN_MAX_GAMETES")
+    if raw is None or raw == "":
+        return MAX_GAMETES
+    try:
+        val = float(raw)
+    except ValueError:
+        return MAX_GAMETES
+    return float("inf") if val <= 0 else val
 
 
 class GeneticsError(Exception):
@@ -459,10 +477,11 @@ def _gametes(parent: Genotype) -> dict[tuple[tuple[str, Allele | None], ...], Fr
                     (pairs[i][0], hap[i]) for i in range(len(pairs)))
                 new[gamete + loci] = new.get(gamete + loci, Fraction(0)) + prob * hprob
         combined = new
-        if len(combined) > MAX_GAMETES:
+        cap = max_gametes()
+        if len(combined) > cap:
             raise GeneticsError(
                 "too_many_loci",
-                f"more than {MAX_GAMETES} gametes — cross fewer traits at once")
+                f"more than {int(cap) if cap != float('inf') else 'unlimited'} gametes — cross fewer traits at once")
     return combined
 
 

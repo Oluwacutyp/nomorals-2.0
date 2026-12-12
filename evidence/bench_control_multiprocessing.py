@@ -9,6 +9,11 @@ import os
 import sys
 import time
 
+# Both bench scripts live in evidence/; make the sibling importable
+# no matter which directory the bench is launched from (before this
+# fix `python3 evidence/bench_control_multiprocessing.py` from the
+# repo root failed: only the repo root, not evidence/, was on path).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from bench_speedup import _burn, _serial_wall

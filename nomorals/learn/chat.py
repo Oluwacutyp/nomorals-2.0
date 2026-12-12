@@ -16,9 +16,10 @@ Usage:
     /learn genetics chisq <LABEL:count ...> | history
 
 Every verb delegates to nomorals.learn functions — nothing is
-re-implemented here. ``quiz start`` is honestly unavailable: ExamSim
-needs caller-supplied questions and learn/ ships no question bank,
-so this command refuses to fabricate one.
+re-implemented here. ``quiz start`` runs a timed mock exam off the
+seed question bank (``learn/questions.py``) through ExamSim; an
+exam/subject with no bank coverage still says so honestly instead
+of fabricating questions.
 """
 
 from __future__ import annotations
@@ -39,7 +40,9 @@ def LEARN_USAGE() -> str:
         "  /learn tutor [guide me] <topic> — start a session\n"
         "  /learn tutor answer <text> | hint | status | stop\n"
         "  /learn quiz formats — exam formats learn/ knows\n"
-        "  /learn quiz start <exam> <subject> — mock exam (needs a question bank)\n"
+        "  /learn quiz bank — question-bank coverage\n"
+        "  /learn quiz start <exam> <subject> — mock exam from the bank\n"
+        "  /learn quiz answer <n> <letter|text> | finish | status\n"
         "  /learn flashcards due [n] | stats | list | review <id> <1-4> | export <path>\n"
         "  /learn mastery [weakest] — BKT mastery snapshot\n"
         "  /learn waec <subject> | waec grade <pct>\n"
@@ -70,7 +73,7 @@ def _control_learn(tail: str, *, chat_key: str = "") -> str:
     if verb == "tutor":
         return _tutor(rest, chat_key=chat_key)
     if verb == "quiz":
-        return _quiz(rest)
+        return _quiz(rest, chat_key=chat_key)
     if verb == "flashcards":
         return _flashcards(rest, chat_key=chat_key)
     if verb == "mastery":
@@ -179,9 +182,15 @@ def _tutor(rest: str, *, chat_key: str = "") -> str:
 
 # ── quiz ─────────────────────────────────────────────────────────────────
 
+#: Live mock exams, keyed by chat (same shape as the tutor sessions in
+#: tutor.py — in-memory, one exam per chat; a restart drops them, and
+#: the next /learn quiz start begins a fresh one).
+_QUIZ_SESSIONS: dict[str, Any] = {}
 
-def _quiz(rest: str) -> str:
-    from .curriculum import EXAM_FORMATS
+
+def _quiz(rest: str, *, chat_key: str = "") -> str:
+    from .curriculum import EXAM_FORMATS, SUBJECTS, ExamSim
+    from .questions import bank_summary, questions_for
 
     low = rest.lower()
     if low == "formats" or not rest:
@@ -192,13 +201,84 @@ def _quiz(rest: str) -> str:
                          f"negative marking: {fmt.get('negative_marking', False)}")
         lines.append("Start one: /learn quiz start <exam> <subject>")
         return "\n".join(lines)
+    if low == "bank":
+        lines = ["📝 Question bank (seed — grow it in learn/questions.py):"]
+        total = 0
+        for exam, subjects in sorted(bank_summary().items()):
+            for subject, count in sorted(subjects.items()):
+                lines.append(f"  • {exam} {subject}: {count} questions")
+                total += count
+        lines.append(f"Total: {total} questions.")
+        return "\n".join(lines)
+    if low == "status":
+        sim = _QUIZ_SESSIONS.get(chat_key)
+        if sim is None:
+            return "no mock exam running — /learn quiz start <exam> <subject>."
+        answered = len(getattr(sim, "_answers", []))
+        return (f"📝 {sim.exam} {sim.subject}: {answered}/"
+                f"{len(sim.questions)} answered — "
+                "/learn quiz answer <n> <letter|text>, /learn quiz finish.")
+    if low == "finish":
+        sim = _QUIZ_SESSIONS.pop(chat_key, None)
+        if sim is None:
+            return "no mock exam running — /learn quiz start <exam> <subject>."
+        return sim.report_text()
+    if low.startswith("answer "):
+        sim = _QUIZ_SESSIONS.get(chat_key)
+        if sim is None:
+            return "no mock exam running — /learn quiz start <exam> <subject>."
+        parts = rest[len("answer"):].strip().split(None, 1)
+        if len(parts) < 2:
+            return ("usage: /learn quiz answer <n> <letter|text> — "
+                    "e.g. /learn quiz answer 1 B")
+        try:
+            index = int(parts[0]) - 1
+        except ValueError:
+            return "the question number must be a number."
+        try:
+            out = sim.answer(index, parts[1])
+        except (IndexError, ValueError) as exc:
+            return f"couldn't grade that: {exc}"
+        left = len(sim.questions) - len(getattr(sim, "_answers", []))
+        return (f"Q{index + 1}: {out['verdict']} — {out['detail']} "
+                f"({left} left; /learn quiz finish when done.)")
     if low.startswith("start"):
-        return ("Quiz start is not available: a mock exam needs a question "
-                "bank, and learn/ ships no question bank — ExamSim grades "
-                "caller-supplied questions only. This command will not "
-                "fabricate questions. Use /learn quiz formats to see the "
-                "formats, or /learn waec <subject> for the syllabus.")
-    return ("usage: /learn quiz formats | /learn quiz start <exam> <subject>")
+        args = rest[len("start"):].strip().split()
+        if len(args) < 2:
+            return ("usage: /learn quiz start <exam> <subject> — "
+                    "e.g. /learn quiz start JAMB Mathematics")
+        exam = args[0].upper()
+        subject_raw = " ".join(args[1:])
+        # "Use of English" is the JAMB paper name; the bank files it
+        # under the SUBJECTS name "English".
+        subject = "English" if subject_raw.lower() in (
+            "english", "use of english") else subject_raw
+        known = [s for s in SUBJECTS
+                 if s.lower() == subject.lower()]
+        if not known:
+            return ("unknown subject — try: " + ", ".join(SUBJECTS))
+        subject = known[0]
+        rows = questions_for(exam, subject)
+        if not rows:
+            return (f"no bank questions for {exam} {subject} yet — "
+                    "the seed bank covers JAMB + WAEC × Mathematics + "
+                    "English (/learn quiz bank). Nothing fabricated.")
+        sim = ExamSim(exam=exam, subject=subject, questions=rows)
+        info = sim.start()
+        _QUIZ_SESSIONS[chat_key] = sim
+        lines = [f"📝 {exam} {subject} mock — {info['questions']} questions, "
+                 f"{info['minutes']:.0f} minutes "
+                 f"({info['seconds_per_question']}s each)"]
+        letters = "ABCD"
+        for i, q in enumerate(rows, 1):
+            lines.append(f"{i}. {q['q']}")
+            for j, opt in enumerate(q.get("options") or []):
+                lines.append(f"   {letters[j]}. {opt}")
+        lines.append("Answer: /learn quiz answer <n> <letter|text> — "
+                     "finish with /learn quiz finish.")
+        return "\n".join(lines)
+    return ("usage: /learn quiz formats | bank | start <exam> <subject> | "
+            "answer <n> <letter|text> | finish | status")
 
 
 # ── flashcards ───────────────────────────────────────────────────────────

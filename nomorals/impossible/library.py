@@ -30,9 +30,43 @@ _log = logging.getLogger(__name__)
 #: provenance marker on every node the reader shelves
 PROVENANCE = "impossible_digest"
 #: cap per shelve call so one digestion pass cannot flood the graph
+#: (default 40). Configurable: NM_IMPOSSIBLE_MAX_SHELVE_PER_CALL
+#: overrides; 0 means unlimited (shelve every hit). The no-caps rule:
+#: a limit that remains must be user-configurable with unlimited as
+#: the default.
 MAX_SHELVE_PER_CALL = 40
 #: abstract cap — enough to ground an answer, not a full paper dump
+#: (default 500 chars). Configurable: NM_IMPOSSIBLE_ABSTRACT_CAP
+#: overrides; 0 means unlimited (store the full abstract).
 ABSTRACT_CAP = 500
+
+
+def max_shelve_per_call() -> float:
+    """Shelve cap for one digestion pass — the env override, or default."""
+    import os
+
+    raw = os.environ.get("NM_IMPOSSIBLE_MAX_SHELVE_PER_CALL")
+    if raw is None or raw == "":
+        return MAX_SHELVE_PER_CALL
+    try:
+        val = float(raw)
+    except ValueError:
+        return MAX_SHELVE_PER_CALL
+    return float("inf") if val <= 0 else val
+
+
+def abstract_cap() -> float:
+    """Abstract cap in chars — the env override, or the default."""
+    import os
+
+    raw = os.environ.get("NM_IMPOSSIBLE_ABSTRACT_CAP")
+    if raw is None or raw == "":
+        return ABSTRACT_CAP
+    try:
+        val = float(raw)
+    except ValueError:
+        return ABSTRACT_CAP
+    return float("inf") if val <= 0 else val
 
 
 def _domain_for(source: str, explicit: str | None) -> str:
@@ -81,15 +115,21 @@ def shelve_digestion(graph: Any, *, claim_id: str, problem: str,
     node_ids: list[str] = []
     edge_count = 0
     digested_at = datetime.now(UTC).isoformat()
+    shelve_cap = max_shelve_per_call()
+    shelve_hits = hits if shelve_cap == float("inf") else hits[:int(shelve_cap)]
+    abs_cap = abstract_cap()
     try:
         claim_node = graph.upsert_node(
             claim_id, type="claim",
             properties={"problem": (problem or "")[:500],
                         "provenance": PROVENANCE})
-        for hit in hits[:MAX_SHELVE_PER_CALL]:
+        for hit in shelve_hits:
             source = str(hit.get("source") or "unknown")
             hit_domain = _domain_for(source, domain)
             title = (hit.get("title") or hit.get("url") or "untitled").strip()
+            abstract = str(hit.get("abstract") or "")
+            if abs_cap != float("inf"):
+                abstract = abstract[:int(abs_cap)]
             fact = graph.upsert_node(
                 title, type="fact",
                 properties={
@@ -97,7 +137,7 @@ def shelve_digestion(graph: Any, *, claim_id: str, problem: str,
                     "url": hit.get("url") or "",
                     "doi": hit.get("doi") or "",
                     "year": str(hit.get("year") or ""),
-                    "abstract": str(hit.get("abstract") or "")[:ABSTRACT_CAP],
+                    "abstract": abstract,
                     "domain": hit_domain,
                     "digested_at": digested_at,
                     "claim_id": claim_id,

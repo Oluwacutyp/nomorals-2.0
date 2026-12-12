@@ -3565,6 +3565,8 @@ class ToolRegistry:
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
             "scheduling",  # Devon schedules/inspects her own jobs + reminders
             "impossible",  # Impossible-class reader: brain-wieldable digest/Library/physics
+            "learn",  # tutoring + mock exams + flashcards + mastery + WAEC/JAMB + genetics (learn/chat control)
+            "legacy",  # digital will — show/create/seal/reveal/checkin/watch (legacy/control)
             "helpdesk",  # help + tools_list: the core tools the ranked listing promises
             "plugin_control",  # plugin system brain tool (plugins.bridge)
             "skill_package",  # executable skill packages (skills.service)
