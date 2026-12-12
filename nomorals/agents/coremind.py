@@ -3207,13 +3207,28 @@ class CoreMind:
                                                    job_id=job_id)
                 if video is not None:
                     return video
-            from ..tools import media
+            # Canonical download service. The old fallback called
+            # media.download(..., max_mb=) — a parameter that never
+            # existed, so every non-video NL download died with
+            # TypeError. The cap is now the service's size policy.
+            from ..media.download_service import (
+                DownloadRequest,
+                download_media,
+            )
 
             dest = self.context.settings.resolve("data/downloads")
-            result = media.download(target, dest, max_mb=max_mb)
-            size = int(result.get("bytes", 0))
-            return (f"💾 saved {result.get('title') or target[:60]} — "
-                    f"{size / 1048576:.1f} MB at {result.get('path')}")
+            result = download_media(DownloadRequest(
+                url=target, want="file", dest_dir=dest,
+                delivery="save", route="raw",
+                size_policy="refuse" if max_mb else "none",
+                max_bytes=(int(max_mb * 1048576) if max_mb else None),
+                context=self.context, source_door="coremind"))
+            if not result.ok:
+                return (f"❌ couldn't download {target[:80]}: "
+                        f"{result.likely_cause or result.failure}")
+            size = int(result.size_bytes or 0)
+            return (f"💾 saved {result.title or target[:60]} — "
+                    f"{size / 1048576:.1f} MB at {result.path}")
 
         return self._send_async(
             chat_key, job, job_id,
@@ -4204,15 +4219,25 @@ def _dispatch_inline(mind: CoreMind, fn: Callable, intent: Intent, job_id: str) 
         mind._job_done(job_id, not text.startswith("❌"))
         return text
     if intent.kind == "download":
-        from ..tools import media
+        from ..media.download_service import (
+            DownloadRequest,
+            download_media,
+        )
 
         tune = mind._tune()
         max_mb = getattr(tune, "max_download_mb", 0) or 0
-        result = media.download(intent.target,
-                                mind.context.settings.resolve("data/downloads"),
-                                max_mb=max_mb)
-        mind._job_done(job_id, True)
-        return f"💾 saved {result.get('title') or intent.target[:60]} at {result.get('path')}"
+        result = download_media(DownloadRequest(
+            url=intent.target, want="file",
+            dest_dir=mind.context.settings.resolve("data/downloads"),
+            delivery="save", route="raw",
+            size_policy="refuse" if max_mb else "none",
+            max_bytes=(int(max_mb * 1048576) if max_mb else None),
+            context=mind.context, source_door="coremind_inline"))
+        mind._job_done(job_id, result.ok)
+        if not result.ok:
+            return (f"❌ couldn't download {intent.target[:80]}: "
+                    f"{result.likely_cause or result.failure}")
+        return f"💾 saved {result.title or intent.target[:60]} at {result.path}"
     if intent.kind == "multi":
         from .orchestrator import MasterOrchestrator
 

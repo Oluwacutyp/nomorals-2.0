@@ -36,9 +36,14 @@
  *     {"id":"<req>","cmd":"send","chat":"<jid>","text":"...","reply_to":"",
  *      "buttons":[[["label","command"],…],…] (optional; sent as an
  *      InteractiveMessage/NativeFlow quick_reply set — the legacy
- *      ButtonsMessage no longer renders on current clients — up to
- *      WhatsApp's 3-button cap, the rest as text action lines; the
- *      reply's "buttons_form" names the form used)}
+ *      ButtonsMessage no longer renders on current clients —
+ *      paginated at WhatsApp's 3-button cap, or as ListMessages
+ *      paginated at the 10-row cap with "buttons_style":"list",
+ *      or whole-keyboard text lines with "buttons_style":"text";
+ *      "buttons_overflow":"paginate|text" and
+ *      "buttons_page_size":n tune the paging; the reply's
+ *      "buttons_form"/"buttons_pages"/"message_ids" name what
+ *      went out)}
  *     {"id":"<req>","cmd":"send_media","chat":"<jid>","path":"...","caption":"...","ptt":false,
  *      "view_once":false,"ptv":false}  (view_once: one-look photo/video;
  *      ptv: round video note — parity bundle #10)
@@ -1563,14 +1568,24 @@ function extOf(p) {
 // on BOTH bridges (the Go bridge builds the same shapes): rows of
 // [label, command] flatten in authored order; the quick_reply form
 // is an InteractiveMessage carrying a NativeFlow button set — at
-// most three native buttons, the overflow rendered as
-// "• label — /cmd" body lines; the list form
-// (buttons_style === 'list') is a ListMessage whose rows carry
-// the commands as row ids, taps returning through the same
-// ListResponseMessage mapping as everything else. A refused
-// interactive send degrades the WHOLE keyboard to text lines and
-// the reply's buttons_form names what actually went out
-// ("interactive" / "list" / "text") — never a silent drop.
+// most three native buttons per message; the list form
+// (buttons_style === 'list') is a ListMessage — at most ten rows
+// TOTAL per message (Meta's cap, not ten per section) — whose
+// rows carry the commands as row ids, taps returning through the
+// same ListResponseMessage mapping as everything else. A keyboard
+// wider than its form's ceiling PAGINATES (button pagination,
+// 2026-12-11): several messages, each inside the ceiling, titled
+// "Actions i/n", the body on page one and "continued i/n" after —
+// a 44-button shop is five ListMessages (10,10,10,10,4), never
+// one 44-row ListMessage. buttons_overflow === 'text' keeps the
+// old shape (first page tappable, overflow as "• label — /cmd"
+// body lines) and buttons_page_size pages more finely, clamped
+// to the ceiling. buttons_style === 'text' degrades the WHOLE
+// keyboard to copyable text lines on purpose — the evidence
+// ladder's last rung. A refused first page likewise degrades the
+// WHOLE keyboard to text lines, and the reply names what
+// actually went out: buttons_form, buttons_pages, message_ids
+// (every page) and message_id (the first) — never a silent drop.
 function flattenButtons(buttons) {
   const flat = [];
   for (const row of buttons || []) {
@@ -1591,16 +1606,169 @@ const buttonLines = (items) => items
     `• ${label} — \`\`\`/${String(id).replace(/^\//, '')}\`\`\``)
   .join('\n');
 
-// The NativeFlow quick_reply message for (body, flat). An
+// The per-message ceilings WhatsApp imposes, mirrored from
+// nomorals/social/chat/button_pagination.py.
+const LIST_PAGE_MAX = 10; // ListMessage rows TOTAL (Meta's cap)
+const NATIVE_PAGE_MAX = 3; // NativeFlow quick_reply buttons
+
+// The effective page size for a form: the caller's
+// buttons_page_size clamped to the ceiling, absent/0/garbage
+// meaning the ceiling itself.
+function buttonPageSize(form, req) {
+  const ceiling = form === 'list' ? LIST_PAGE_MAX : NATIVE_PAGE_MAX;
+  const size = parseInt(req?.buttons_page_size, 10);
+  if (!Number.isFinite(size) || size <= 0 || size > ceiling) {
+    return ceiling;
+  }
+  return size;
+}
+
+// 'text' only when explicitly asked; else 'paginate'.
+function buttonOverflow(req) {
+  return req?.buttons_overflow === 'text' ? 'text' : 'paginate';
+}
+
+function chunkButtons(flat, size) {
+  const pages = [];
+  const step = Math.max(1, size || 1);
+  for (let start = 0; start < flat.length; start += step) {
+    pages.push(flat.slice(start, start + step));
+  }
+  return pages;
+}
+
+const pageTitle = (index, total) => `Actions ${index}/${total}`;
+const continuedBody = (index, total) => `continued ${index}/${total}`;
+
+// Stamp the pagination verdict on the primary sent message;
+// the reply handler surfaces it as buttons_form /
+// buttons_pages / message_ids.
+function attachButtonsMeta(sent, form, pages, ids) {
+  if (!sent) return sent;
+  sent.buttonsForm = form;
+  sent.buttonsPages = pages;
+  sent.messageIds = ids;
+  return sent;
+}
+
+// Relay one generated content message (interactive/list/edit
+// shapes Baileys' sendMessage does not build directly).
+async function relayContent(chat, content, opts) {
+  const waMsg = await generateWAMessageFromContent(
+    chat, content, opts || {});
+  await wa.relayMessage(chat, waMsg.message, {
+    messageId: waMsg.key.id,
+  });
+  return waMsg;
+}
+
+// Send one keyboard in its requested form, paging past the
+// form's ceiling. Returns {first, ids, pages, form}. A failure
+// on the FIRST page throws (nothing landed; the caller degrades
+// the whole keyboard to text). A failure on a later page sends
+// the remaining buttons as text lines instead — earlier pages
+// already landed, so failing would invite a duplicate retry.
+async function sendButtonPages(chat, {
+  body, flat, style, overflow, pageSize, opts,
+  startIndex = 1, totalPages = null,
+}) {
+  if (style === 'text') {
+    const text = (body || '') + (body ? '\n' : '')
+      + buttonLines(flat);
+    const sent = await wa.sendMessage(chat, { text }, opts || {});
+    return {
+      first: sent, ids: [sent?.key?.id || ''], pages: 1,
+      form: 'text',
+    };
+  }
+  const form = style === 'list' ? 'list' : 'interactive';
+  if (form === 'interactive' && overflow === 'text') {
+    const sent = await relayContent(chat, {
+      interactiveMessage: buildInteractive(
+        body || '', flat.slice(0, pageSize), null,
+        flat.slice(pageSize)),
+    }, opts);
+    return {
+      first: sent, ids: [sent?.key?.id || ''], pages: 1, form,
+    };
+  }
+  const chunks = chunkButtons(flat, pageSize);
+  const total = totalPages || (startIndex + chunks.length - 1);
+  const ids = [];
+  let first = null;
+  for (let i = 0; i < chunks.length; i++) {
+    const index = startIndex + i;
+    const pageBody = i === 0 ? (body || '')
+      : continuedBody(index, total);
+    const content = form === 'list'
+      ? {
+        listMessage: buildListMessage(
+          pageBody, chunks[i], pageTitle(index, total)),
+      }
+      : {
+        interactiveMessage: buildInteractive(pageBody, chunks[i]),
+      };
+    try {
+      const sent = await relayContent(
+        chat, content, i === 0 ? opts : {});
+      if (!first) first = sent;
+      ids.push(sent?.key?.id || '');
+    } catch (err) {
+      // Nothing landed AND this call owns page one: throw so
+      // the caller degrades the whole keyboard. A continuation
+      // call (startIndex > 1) must never throw — page one
+      // already landed (a media header, an edit), so its
+      // remainder degrades to text lines here instead.
+      if (!ids.length && startIndex <= 1) throw err;
+      const rest = flat.slice(i * pageSize);
+      try {
+        const sent = await wa.sendMessage(
+          chat, { text: buttonLines(rest) });
+        ids.push(sent?.key?.id || '');
+      } catch { /* landed pages stand; remainder is lost loudly in the log below */ }
+      log('button page', index, 'of', total, 'failed (',
+        String(err?.message || err),
+        '); remainder sent as text lines');
+      break;
+    }
+  }
+  return { first, ids, pages: total, form };
+}
+
+// A media send's list-form keyboard follow-up: paginated
+// ListMessages, degrading the whole keyboard to text lines if
+// the first page is refused (the media already landed).
+async function sendListFollowups(chat, body, flat, req) {
+  try {
+    return await sendButtonPages(chat, {
+      body, flat, style: 'list',
+      overflow: buttonOverflow(req),
+      pageSize: buttonPageSize('list', req),
+    });
+  } catch {
+    const sent = await wa.sendMessage(
+      chat, { text: buttonLines(flat) });
+    return {
+      first: sent, ids: [sent?.key?.id || ''], pages: 1,
+      form: 'text',
+    };
+  }
+}
+
+// The NativeFlow quick_reply message for (body, flat page). An
 // optional headerMedia ({imageMessage|videoMessage|
 // documentMessage}, from prepareWAMessageMedia) attaches the
 // uploaded media as the interactive header — media sends.
-function buildInteractive(body, flat, headerMedia) {
+// overflowButtons ride the body as text lines (the
+// buttons_overflow === 'text' shape); a page wider than three
+// likewise folds its excess into lines rather than dropping it.
+function buildInteractive(body, flat, headerMedia, overflowButtons) {
   const IM = proto.Message.InteractiveMessage;
   const native = flat.slice(0, 3);
+  const overflow = [...(overflowButtons || []), ...flat.slice(3)];
   let text = body || '';
-  if (flat.length > 3) {
-    text += (text ? '\n' : '') + buttonLines(flat.slice(3));
+  if (overflow.length) {
+    text += (text ? '\n' : '') + buttonLines(overflow);
   }
   const flowButtons = native.map(([label, id]) =>
     IM.NativeFlowMessage.NativeFlowButton.create({
@@ -1623,30 +1791,30 @@ function buildInteractive(body, flat, headerMedia) {
   return IM.create(fields);
 }
 
-// The LIST form of a keyboard: sections of ten rows, row titles
-// truncated at 24 chars (the client's row title budget), the
-// body text as the list description.
-function buildListMessage(body, flat) {
+// ONE page of the LIST form: a single section of at most ten
+// rows (Meta's cap is 10 rows TOTAL — callers chunk first),
+// row titles truncated at 24 chars (the client's row title
+// budget), the body text as the list description, the page's
+// "Actions i/n" title on the message and its section.
+function buildListMessage(body, flat, title) {
   const LM = proto.Message.ListMessage;
-  const sections = [];
-  for (let start = 0; start < flat.length; start += 10) {
-    sections.push({
-      title: 'Actions',
-      rows: flat.slice(start, start + 10).map(([label, id]) => ({
-        rowId: id, title: [...label].slice(0, 24).join(''),
-      })),
-    });
-  }
+  const heading = title || pageTitle(1, 1);
   return LM.create({
-    title: 'Actions',
+    title: heading,
     description: body || '',
     buttonText: 'Choose',
     listType: LM.ListType.SINGLE_SELECT,
-    sections,
+    sections: [{
+      title: heading,
+      rows: flat.map(([label, id]) => ({
+        rowId: id, title: [...label].slice(0, 24).join(''),
+      })),
+    }],
   });
 }
 
-async function cmdSend({ chat, text, reply_to, buttons, buttons_style, mentions }) {
+async function cmdSend(req) {
+  const { chat, text, reply_to, buttons, buttons_style, mentions } = req;
   const opts = {};
   if (reply_to && msgCache.has(reply_to)) {
     opts.quoted = msgCache.get(reply_to); // raw WAMessage -> quoted reply
@@ -1661,34 +1829,40 @@ async function cmdSend({ chat, text, reply_to, buttons, buttons_style, mentions 
   // NativeFlow quick_reply set — the form clients render today;
   // a tap returns as an interactive response whose params carry
   // the button id, re-entering as "/<id>" exactly like a legacy
-  // button tap. Cap: 3 native buttons; the rest degrade to text
-  // action lines in the same message. If the interactive send
-  // fails, ALL actions degrade to text lines and the reply names
-  // the degraded form (buttons_form) so the Python side journals
-  // it — actions are never silently dropped. The adapter may ask
-  // for the LIST form instead (buttons_style === 'list') when
-  // the account's probe / degradation evidence says quick_reply
-  // does not render on its client — same commands, ListMessage
-  // shape.
+  // button tap. Cap: 3 native buttons per message — a wider
+  // keyboard paginates into further interactive messages (or,
+  // buttons_overflow === 'text', degrades its overflow to text
+  // action lines in the same message, the old shape). If the
+  // first page's send fails, ALL actions degrade to text lines
+  // and the reply names the degraded form (buttons_form) so the
+  // Python side journals it — actions are never silently
+  // dropped. The adapter may ask for the LIST form instead
+  // (buttons_style === 'list', paginated at Meta's 10-row cap)
+  // when the account's probe / degradation evidence says
+  // quick_reply does not render on its client, or the TEXT form
+  // (buttons_style === 'text') when list evidence failed too —
+  // same commands, other shapes.
   const flat = flattenButtons(buttons);
   if (flat.length) {
     try {
-      const content = buttons_style === 'list'
-        ? { listMessage: buildListMessage(text || '', flat) }
-        : { interactiveMessage: buildInteractive(text || '', flat) };
-      const waMsg = await generateWAMessageFromContent(chat, content, opts);
-      await wa.relayMessage(chat, waMsg.message, {
-        messageId: waMsg.key.id,
+      const style = buttons_style === 'list' ? 'list'
+        : buttons_style === 'text' ? 'text' : 'interactive';
+      const sent = await sendButtonPages(chat, {
+        body: text || '', flat, style,
+        overflow: buttonOverflow(req),
+        pageSize: buttonPageSize(
+          style === 'list' ? 'list' : 'native', req),
+        opts,
       });
-      waMsg.buttonsForm = buttons_style === 'list' ? 'list' : 'interactive';
-      return waMsg;
+      return attachButtonsMeta(
+        sent.first, sent.form, sent.pages, sent.ids);
     } catch {
       const lines = buttonLines(flat);
       const sent = await wa.sendMessage(
         chat, { text: (text || '') + (text ? '\n' : '') + lines },
         opts);
-      if (sent) sent.buttonsForm = 'text';
-      return sent;
+      return attachButtonsMeta(
+        sent, 'text', 1, [sent?.key?.id || '']);
     }
   }
   // Mentions (chat & privacy wave — /tagall): Baileys takes the
@@ -1700,7 +1874,8 @@ async function cmdSend({ chat, text, reply_to, buttons, buttons_style, mentions 
   return wa.sendMessage(chat, payload, opts);
 }
 
-async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_style, view_once, ptv, media_kind, audio_path, audio_seconds }) {
+async function cmdSendMedia(req) {
+  const { chat, path: p, caption, ptt, buttons, buttons_style, view_once, ptv, media_kind, audio_path, audio_seconds } = req;
   if (!p || !fs.existsSync(p)) throw new Error(`media file not found: ${p}`);
   const ext = extOf(p);
   const mime = EXT_MIME[ext];
@@ -1717,18 +1892,61 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
   // Buttons (buttons completion, 2026-11-08): an image / video /
   // document heads an InteractiveMessage whose Header carries
   // the uploaded media (prepareWAMessageMedia does the upload) —
-  // the photo itself gets the buttons, same NativeFlow form as
-  // text sends. Audio has no interactive header form, so its
-  // actions ride as a follow-up text message and the form
-  // reports 'text'. A refused interactive send falls back to the
-  // plain media with every action as a caption line. Either way
-  // the sent message's buttonsForm names the form that went out.
-  // The LIST form (buttons_style === 'list') cannot head media
-  // — a ListMessage has no media header — so the media goes out
-  // bare and the keyboard follows as a ListMessage, buttonsForm
-  // 'list'; the interactive header is never built for that send.
+  // the photo itself gets page one of the buttons, same
+  // NativeFlow form as text sends, further pages following as
+  // interactive messages. Audio has no interactive header form,
+  // so its actions ride as a follow-up text message and the
+  // form reports 'text'. A refused interactive send falls back
+  // to the plain media with every action as a caption line.
+  // Either way the sent message's buttonsForm/buttonsPages/
+  // messageIds name what went out. The LIST form
+  // (buttons_style === 'list') cannot head media — a
+  // ListMessage has no media header — so the media goes out
+  // bare and the keyboard follows as paginated ListMessages
+  // (≤10 rows each), buttonsForm 'list'; the TEXT form
+  // (buttons_style === 'text') likewise never heads media: the
+  // whole keyboard rides as copyable caption/follow-up lines.
   const flat = flattenButtons(buttons);
   const listForm = buttons_style === 'list' && flat.length > 0;
+  const textForm = buttons_style === 'text' && flat.length > 0;
+  const overflowMode = buttonOverflow(req);
+  const nativePageSize = buttonPageSize('native', req);
+  const nativeChunks = chunkButtons(flat, nativePageSize);
+  // Page one of a header keyboard (overflow lines folded in
+  // when buttons_overflow === 'text').
+  const headerKeyboard = () => (overflowMode === 'text'
+    ? [flat.slice(0, nativePageSize), flat.slice(nativePageSize)]
+    : [nativeChunks[0] || [], []]);
+  // After the header page lands, send any continuation pages
+  // and stamp the verdict on the media message.
+  const finishHeaderPages = async (waMsg) => {
+    if (overflowMode === 'text' || nativeChunks.length <= 1) {
+      return attachButtonsMeta(
+        waMsg, 'interactive', 1, [waMsg?.key?.id || '']);
+    }
+    const rest = await sendButtonPages(chat, {
+      body: continuedBody(2, nativeChunks.length),
+      flat: flat.slice(nativePageSize), style: 'interactive',
+      overflow: overflowMode, pageSize: nativePageSize,
+      startIndex: 2, totalPages: nativeChunks.length,
+    });
+    return attachButtonsMeta(
+      waMsg, 'interactive', nativeChunks.length,
+      [waMsg?.key?.id || '', ...rest.ids]);
+  };
+  // The list-form follow-up, stamped on the media message.
+  const followWithList = async (sent, body) => {
+    const r = await sendListFollowups(chat, body, flat, req);
+    return attachButtonsMeta(
+      sent, r.form, r.pages, [sent?.key?.id || '', ...r.ids]);
+  };
+  // A text-lines follow-up, stamped on the media message.
+  const followWithText = async (sent, body) => {
+    const follow = await wa.sendMessage(chat, { text: body });
+    return attachButtonsMeta(
+      sent, 'text', 1,
+      [sent?.key?.id || '', follow?.key?.id || '']);
+  };
   const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
   const isVideo = ['.mp4', '.mov', '.gif'].includes(ext);
   const isAudio = ['.mp3', '.ogg', '.oga', '.wav', '.m4a'].includes(ext);
@@ -1776,13 +1994,8 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
       messageId: waMsg.key.id,
     });
     if (flat.length) {
-      if (listForm) {
-        await wa.sendMessage(chat, { listMessage: buildListMessage('', flat) });
-        waMsg.buttonsForm = 'list';
-      } else {
-        await wa.sendMessage(chat, { text: buttonLines(flat) });
-        waMsg.buttonsForm = 'text';
-      }
+      if (listForm) return followWithList(waMsg, '');
+      return followWithText(waMsg, buttonLines(flat));
     }
     return waMsg;
   }
@@ -1792,14 +2005,22 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
   // lines below, like audio's.
   if (flat.length && (isImage || isVideo) && !viewOnce && !asNote) {
     if (listForm) {
-      // The media goes out bare; the keyboard follows as a
-      // ListMessage (the caption as its description).
+      // The media goes out bare; the keyboard follows as
+      // paginated ListMessages (the caption as page one's
+      // description).
       const sent = isImage
         ? await wa.sendMessage(chat, { image: { url: p }, caption: cap, mimetype: mime })
         : await wa.sendMessage(chat, { video: { url: p }, caption: cap, mimetype: mime });
-      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
-      if (sent) sent.buttonsForm = 'list';
-      return sent;
+      return followWithList(sent, cap);
+    }
+    if (textForm) {
+      // The whole keyboard as copyable caption lines.
+      const full = cap + (cap ? '\n' : '') + buttonLines(flat);
+      const sent = isImage
+        ? await wa.sendMessage(chat, { image: { url: p }, caption: full, mimetype: mime })
+        : await wa.sendMessage(chat, { video: { url: p }, caption: full, mimetype: mime });
+      return attachButtonsMeta(
+        sent, 'text', 1, [sent?.key?.id || '']);
     }
     try {
       const mediaKey = isImage ? 'image' : 'video';
@@ -1809,50 +2030,49 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
       const headerMedia = isImage
         ? { imageMessage: prepared.imageMessage }
         : { videoMessage: prepared.videoMessage };
-      const waMsg = await generateWAMessageFromContent(
-        chat,
-        { interactiveMessage: buildInteractive(cap, flat, headerMedia) },
-        {});
-      await wa.relayMessage(chat, waMsg.message, {
-        messageId: waMsg.key.id,
-      });
-      waMsg.buttonsForm = 'interactive';
-      return waMsg;
+      const [page, overflow] = headerKeyboard();
+      const waMsg = await relayContent(chat, {
+        interactiveMessage: buildInteractive(
+          cap, page, headerMedia, overflow),
+      }, {});
+      return finishHeaderPages(waMsg);
     } catch {
       const full = cap + (cap ? '\n' : '') + buttonLines(flat);
       const sent = isImage
         ? await wa.sendMessage(chat, { image: { url: p }, caption: full, mimetype: mime })
         : await wa.sendMessage(chat, { video: { url: p }, caption: full, mimetype: mime });
-      if (sent) sent.buttonsForm = 'text';
-      return sent;
+      return attachButtonsMeta(
+        sent, 'text', 1, [sent?.key?.id || '']);
     }
   }
   if (flat.length && !isAudio) {
     // Documents: the same header form, fileName riding along.
     if (listForm) {
       const sent = await wa.sendMessage(chat, { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name, caption: cap });
-      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
-      if (sent) sent.buttonsForm = 'list';
-      return sent;
+      return followWithList(sent, cap);
+    }
+    if (textForm) {
+      const full = cap + (cap ? '\n' : '') + buttonLines(flat);
+      const sent = await wa.sendMessage(chat, { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name, caption: full });
+      return attachButtonsMeta(
+        sent, 'text', 1, [sent?.key?.id || '']);
     }
     try {
       const prepared = await prepareWAMessageMedia(
         { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name },
         { upload: wa.waUploadToServer });
-      const waMsg = await generateWAMessageFromContent(
-        chat,
-        { interactiveMessage: buildInteractive(cap, flat, { documentMessage: prepared.documentMessage }) },
-        {});
-      await wa.relayMessage(chat, waMsg.message, {
-        messageId: waMsg.key.id,
-      });
-      waMsg.buttonsForm = 'interactive';
-      return waMsg;
+      const [page, overflow] = headerKeyboard();
+      const waMsg = await relayContent(chat, {
+        interactiveMessage: buildInteractive(
+          cap, page, { documentMessage: prepared.documentMessage },
+          overflow),
+      }, {});
+      return finishHeaderPages(waMsg);
     } catch {
       const full = cap + (cap ? '\n' : '') + buttonLines(flat);
       const sent = await wa.sendMessage(chat, { document: { url: p }, mimetype: mime || 'application/octet-stream', fileName: name, caption: full });
-      if (sent) sent.buttonsForm = 'text';
-      return sent;
+      return attachButtonsMeta(
+        sent, 'text', 1, [sent?.key?.id || '']);
     }
   }
   if (isImage) {
@@ -1860,8 +2080,11 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
     if (viewOnce) content.viewOnce = true;
     const sent = await wa.sendMessage(chat, content);
     if (flat.length && sent) {
-      await wa.sendMessage(chat, { text: buttonLines(flat) });
-      sent.buttonsForm = 'text';
+      // View-once media goes out bare; a list keyboard still
+      // follows as paginated ListMessages, anything else as
+      // text lines.
+      if (listForm) return followWithList(sent, cap);
+      return followWithText(sent, buttonLines(flat));
     }
     return sent;
   }
@@ -1883,26 +2106,22 @@ async function cmdSendMedia({ chat, path: p, caption, ptt, buttons, buttons_styl
     if (flat.length) follow.push(buttonLines(flat));
     if (listForm && flat.length && sent) {
       // View-once / video-note media goes out bare; its keyboard
-      // follows as a ListMessage (the caption as its
-      // description) rather than text lines.
-      await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
-      sent.buttonsForm = 'list';
+      // follows as paginated ListMessages (the caption as page
+      // one's description) rather than text lines.
+      return followWithList(sent, cap);
     } else if (follow.length && sent) {
+      if (flat.length) {
+        return followWithText(sent, follow.join('\n'));
+      }
       await wa.sendMessage(chat, { text: follow.join('\n') });
-      if (flat.length) sent.buttonsForm = 'text';
     }
     return sent;
   }
   if (isAudio) {
     const sent = await wa.sendMessage(chat, { audio: { url: p }, mimetype: mime || 'audio/ogg', ptt: !!ptt });
     if (flat.length && sent) {
-      if (listForm) {
-        await wa.sendMessage(chat, { listMessage: buildListMessage(cap, flat) });
-        sent.buttonsForm = 'list';
-      } else {
-        await wa.sendMessage(chat, { text: buttonLines(flat) });
-        sent.buttonsForm = 'text';
-      }
+      if (listForm) return followWithList(sent, cap);
+      return followWithText(sent, buttonLines(flat));
     }
     return sent;
   }
@@ -1935,18 +2154,31 @@ async function handleCommand(sock, req) {
         // The real WhatsApp message id — the Python adapter keys
         // delivery receipts off it. (The reply's own "id" field is
         // just the request id echoed back.) buttons_form rides
-        // along when the send carried buttons: "interactive" when
-        // the native form landed, "text" when the actions had to
-        // degrade to text lines — the adapter journals a degraded
-        // form, so it is never a silent drop.
+        // along when the send carried buttons: "interactive" /
+        // "list" when a tappable form landed, "text" when the
+        // actions had to degrade to text lines — the adapter
+        // journals a degraded form, so it is never a silent
+        // drop. A paginated keyboard also reports buttons_pages
+        // and message_ids (every page; message_id stays the
+        // first page for compatibility).
         const out = { ok: true, message_id: sent?.key?.id || '' };
-        if (sent?.buttonsForm) out.buttons_form = sent.buttonsForm;
+        if (sent?.buttonsForm) {
+          out.buttons_form = sent.buttonsForm;
+          out.buttons_pages = sent.buttonsPages || 1;
+          out.message_ids = sent.messageIds?.length
+            ? sent.messageIds : [out.message_id];
+        }
         return reply(sock, id, out);
       }
       case 'send_media': {
         const sent = await cmdSendMedia(req);
         const out = { ok: true, message_id: sent?.key?.id || '' };
-        if (sent?.buttonsForm) out.buttons_form = sent.buttonsForm;
+        if (sent?.buttonsForm) {
+          out.buttons_form = sent.buttonsForm;
+          out.buttons_pages = sent.buttonsPages || 1;
+          out.message_ids = sent.messageIds?.length
+            ? sent.messageIds : [out.message_id];
+        }
         return reply(sock, id, out);
       }
       case 'typing': {
@@ -2334,23 +2566,66 @@ async function handleCommand(sock, req) {
           const flat = flattenButtons(req.buttons);
           if (flat.length) {
             const text = String(req.text || '');
-            const inner = req.buttons_style === 'list'
-              ? { listMessage: buildListMessage(text, flat) }
-              : { interactiveMessage: buildInteractive(text, flat) };
+            const style = req.buttons_style === 'list' ? 'list'
+              : req.buttons_style === 'text' ? 'text'
+                : 'interactive';
+            if (style === 'text') {
+              // The whole keyboard as copyable lines in the
+              // edited body.
+              const full = text + (text ? '\n' : '')
+                + buttonLines(flat);
+              await wa.sendMessage(
+                jid, { text: full, edit: cached.key });
+              return reply(sock, id, {
+                ok: true, message_id: mid,
+                buttons_form: 'text', buttons_pages: 1,
+                message_ids: [mid],
+              });
+            }
+            // An edit replaces ONE message: page one rides the
+            // edit, further pages follow as new messages — the
+            // same pagination a fresh send gets. Native
+            // overflow === 'text' folds into the edited body.
+            const overflow = buttonOverflow(req);
+            const pageSize = buttonPageSize(
+              style === 'list' ? 'list' : 'native', req);
+            const chunks = (style === 'interactive'
+              && overflow === 'text')
+              ? [flat.slice(0, pageSize)]
+              : chunkButtons(flat, pageSize);
+            const pages = chunks.length;
+            const inner = style === 'list'
+              ? {
+                listMessage: buildListMessage(
+                  text, chunks[0], pageTitle(1, pages)),
+              }
+              : {
+                interactiveMessage: buildInteractive(
+                  text, chunks[0], null,
+                  overflow === 'text'
+                    ? flat.slice(pageSize) : []),
+              };
             const protocolMessage = proto.Message.ProtocolMessage.create({
               key: cached.key,
               editedMessage: proto.Message.create(inner),
               timestampMs: Date.now(),
               type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
             });
-            const waMsg = await generateWAMessageFromContent(
-              jid, { protocolMessage }, {});
-            await wa.relayMessage(jid, waMsg.message, {
-              messageId: waMsg.key.id,
-            });
+            await relayContent(jid, { protocolMessage }, {});
+            const ids = [mid];
+            if (pages > 1) {
+              const rest = await sendButtonPages(jid, {
+                body: continuedBody(2, pages),
+                flat: flat.slice(pageSize), style,
+                overflow, pageSize,
+                startIndex: 2, totalPages: pages,
+              });
+              ids.push(...rest.ids);
+            }
             return reply(sock, id, {
               ok: true, message_id: mid,
-              buttons_form: req.buttons_style === 'list' ? 'list' : 'interactive',
+              buttons_form: style, buttons_pages: pages,
+              message_ids: ids,
             });
           }
         }

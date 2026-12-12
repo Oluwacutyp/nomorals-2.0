@@ -48,6 +48,10 @@ from ...community.group_conflict import (
     WarBook,
 )
 from ...community.group_exchange import EXCHANGE_DEFAULTS, GroupExchange
+from ...community.group_growth import (
+    GROWTH_SETTING_DEFAULTS,
+    merge_growth_settings,
+)
 from ...community.group_gangs import (
     GANGS36_DEFAULTS,
     GangRegistry,
@@ -134,6 +138,13 @@ from .group_defense import (
     render_warning,
 )
 from .group_scamlink import check_scamlink
+from .moderation_store import (
+    ModerationStore,
+    legacy_warn_view,
+    migrate_ladder_config,
+    save_json_merged,
+    sync_legacy_warns,
+)
 
 AUDIT_RING = 500
 NOTICE_RING = 100
@@ -160,7 +171,7 @@ DELETED_RING = 200
 BOT_PLATFORMS = ("telegram-bot", "telegram-personal")
 _ACTION_RANK = {"allow": 0, "warn": 1, "delete": 2, "mute": 3,
                 "acceptance_restrict": 3, "kick": 4, "ban": 5,
-                "tban": 5, "tmute": 3}
+                "tban": 5, "tmute": 3, "admins_only": 3}
 
 #: Log channels (pull-only, Rose §4): the categories a
 #: group's pull view filters by.  Every designation shows the
@@ -193,6 +204,7 @@ _LOG_CATEGORY_KINDS: dict[str, frozenset[str]] = {
         "member_appealed", "message_pinned", "message_unpinned",
         "message_purged", "slowmode_changed", "slowmode",
         "cleanup_removal", "cleanup_report", "undonotice",
+        "muted_message_deleted", "sanction",
     }),
     "defense": frozenset({
         "anticrash", "anticrash_flag", "antichannel", "antitag",
@@ -316,6 +328,15 @@ def _default_settings() -> dict[str, Any]:
         "economy_enabled": True,        # consumed by P2
         "transfer_tax_pct": 2,          # /pay fee to the treasury
         "warn_threshold": 3,            # warns before an auto-mute
+                                        # (derived from the ladder's
+                                        # first mute step on read —
+                                        # migrate_ladder_config)
+        "wa_mute_mode": "delete_on_sight",
+                                        # WhatsApp has no per-member
+                                        # mute: delete_on_sight |
+                                        # admins_only | remove |
+                                        # refuse (the group's chosen
+                                        # equivalent)
         "mute_default_s": 0,            # standing mute length when
                                         # a name is given without
                                         # one (0 = ask each time)
@@ -496,6 +517,12 @@ def _default_settings() -> dict[str, Any]:
                                         # war escrow + round
                                         # clock, territory rates,
                                         # the police faction
+        "growth": copy.deepcopy(GROWTH_SETTING_DEFAULTS),
+                                        # welcome quests, referrals,
+                                        # directory visibility,
+                                        # member of the week,
+                                        # add-the-bot preset —
+                                        # caps None = unlimited
         "state": "discovered",          # discovered|configured|
                                         # active|dormant
     }
@@ -511,10 +538,25 @@ class GroupStore:
 
     path: Path
     data: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: Snapshot of the file as last loaded/saved by THIS instance
+    #: (JSON text + stat stamp): the three-way merge base that
+    #: stops bot+userbot whole-file saves clobbering each other.
+    _base_json: str = field(default="", repr=False, compare=False)
+    _disk_stamp: tuple[int, int] | None = field(
+        default=None, repr=False, compare=False)
+
+    def _stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
 
     def load(self) -> "GroupStore":
         if not self.path.exists():
             self.data = {}
+            self._base_json = "{}"
+            self._disk_stamp = None
             return self
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -533,16 +575,37 @@ class GroupStore:
                 f"{quarantine} — refusing to start from empty "
                 f"state") from exc
         self.data = raw
+        self._base_json = json.dumps(raw, ensure_ascii=False)
+        self._disk_stamp = self._stamp()
         return self
 
     def save(self) -> None:
         # WinError 32 (owner report 2026-12-06): the bot and the
-        # userbot share this file, and the old fixed-".tmp" +
-        # replace died when the sibling held it. One shared
-        # atomic writer (unique tmp + retry on a held file).
+        # userbot share this file — one shared atomic writer
+        # (unique tmp + retry on a held file).  Moderation
+        # unification adds lock + reload-merge: when a sibling
+        # wrote since this instance loaded (stamp moved), the
+        # save three-way merges per group/member instead of
+        # clobbering, and adopts the merged state.  The stamp
+        # check keeps the single-writer hot path at the old cost.
         from ...storage.atomic_write import atomic_write_json
 
-        atomic_write_json(self.path, self.data)
+        if self._disk_stamp is not None \
+                and self._stamp() == self._disk_stamp:
+            atomic_write_json(self.path, self.data)
+        elif not self.path.exists() and not self._base_json:
+            atomic_write_json(self.path, self.data)
+        else:
+            try:
+                base = json.loads(self._base_json) \
+                    if self._base_json else {}
+            except ValueError:
+                base = {}
+            self.data = save_json_merged(
+                self.path, self.data,
+                base if isinstance(base, dict) else {})
+        self._base_json = json.dumps(self.data, ensure_ascii=False)
+        self._disk_stamp = self._stamp()
 
     def group(self, group_key: str) -> dict[str, Any]:
         entry = self.data.get(group_key)
@@ -586,7 +649,8 @@ class GroupStore:
                                      "conflict", "rhythm",
                                      "channel", "boards",
                                      "exchange", "gangs",
-                                     "cleanup", "backup")})
+                                     "cleanup", "backup",
+                                     "growth")})
         mod = dict(merged["moderation"])
         mod.update((stored.get("moderation") or {}))
         merged["moderation"] = mod
@@ -641,6 +705,44 @@ class GroupStore:
         merged["p5"] = _deep_merge(
             copy.deepcopy(P5_DEFAULTS),
             stored.get("p5") or {})
+        merged["growth"] = merge_growth_settings(
+            stored.get("growth"))
+        # Ladder unification: a stored room whose escalation
+        # block is absent derives it from warn_threshold +
+        # defense.escalation; a present block re-syncs the legacy
+        # warn_threshold to its first mute step (the dead
+        # /gsettings warns knob now reads/writes the ladder).
+        # Only rooms with stored settings pay the migration —
+        # a fresh room's defaults already agree.
+        if stored:
+            # Migrate from the STORED shape, not the merged
+            # defaults: a legacy room (warn_threshold +
+            # defense.escalation, no escalation block) must
+            # derive ITS ladder, not the shipped default one.
+            probe = {
+                "warn_threshold": stored.get("warn_threshold") or 3,
+                "defense": stored.get("defense") or {},
+                "escalation": stored.get("escalation"),
+                "wa_mute_mode": stored.get("wa_mute_mode"),
+            }
+            if not isinstance(probe["escalation"], dict) \
+                    or not probe["escalation"]:
+                probe.pop("escalation")
+            migrated, _changed = migrate_ladder_config(probe)
+            esc = _deep_merge(copy.deepcopy(ESCALATION_DEFAULTS),
+                              migrated.get("escalation") or {})
+            merged["escalation"] = esc
+            if isinstance(stored.get("escalation"), dict) \
+                    and stored.get("escalation"):
+                # Present block wins; legacy knob re-syncs to it.
+                if migrated.get("warn_threshold"):
+                    merged["warn_threshold"] = \
+                        migrated["warn_threshold"]
+            elif stored.get("warn_threshold"):
+                merged["warn_threshold"] = \
+                    stored["warn_threshold"]
+            if migrated.get("wa_mute_mode"):
+                merged["wa_mute_mode"] = migrated["wa_mute_mode"]
         return merged
 
 
@@ -739,6 +841,9 @@ class GroupSurface:
                  federations: FederationStore | None = None) -> None:
         self.store = store
         self.bans = ban_list or BanList()
+        #: The unified sanction ledger over bans.json (mute
+        #: records, auto-ban records, brain-tool bans, outcomes).
+        self.moderation = ModerationStore(ban_list=self.bans)
         # Federations (Rose build 3): the fed records beside the
         # ban list — None = a fresh in-memory store (bare rigs).
         self.feds = federations or FederationStore()
@@ -1093,12 +1198,261 @@ class GroupSurface:
                     filter_action=str(
                         cfg.get("filter_action") or "delete"),
                 ))
+            # Flood/repeat/warned windows survive restart: seed
+            # from the group extras the last instance persisted.
+            mod.restore_windows(
+                group_key, self._extras(group_key))
             self._moderators[group_key] = mod
         return mod
 
+    def _persist_moderator_windows(self, group_key: str, *,
+                                   now: float | None = None
+                                   ) -> None:
+        """Write the group's live Moderator windows into extras
+        (pruned).  The caller saves the store; this only stages."""
+        mod = self._moderators.get(group_key)
+        if mod is None:
+            return
+        extras = self._extras(group_key)
+        extras.update(mod.snapshot_windows(group_key, now=now))
+
     def refresh_moderator(self, group_key: str) -> None:
-        """Drop a group's cached Moderator (settings changed)."""
+        """Drop a group's cached Moderator (settings changed).
+        Windows persist first, so a settings refresh does not
+        forgive a flooder mid-episode."""
+        if group_key in self._moderators:
+            self._persist_moderator_windows(group_key)
+            self.store.save()
         self._moderators.pop(group_key, None)
+
+    # ---- unified sanctions (moderation_store) -------------------
+    def apply_sanction(self, group_key: str, user_id: str,
+                       kind: str, *, minutes: int = 0,
+                       until: float | None = None,
+                       reason: str = "", by: str = "",
+                       source: str = "manual",
+                       scope: str = "group",
+                       execute: Any = None,
+                       record_strike: bool = True,
+                       now: float | None = None
+                       ) -> dict[str, Any]:
+        """THE single executor seam for sanctions.
+
+        Records intent (pending) in the sanction ledger, runs
+        ``execute(action_dict)`` when the caller supplies the
+        platform verb (bool, or {"ok":..., "error":...}, or
+        None for ok; an exception is a refusal with its text),
+        then records the outcome.  Bans also land in the
+        BanList (auto/escalation/brain bans included — no more
+        platform-only bans), mutes become listable local records
+        (``muted_until``), unban/unmute lift the local records,
+        warn lands on the strike spine.  Without ``execute`` the
+        sanction is local-only and counts as executed ``ok``
+        (delete-on-sight WhatsApp mutes, record-only paths) —
+        except WhatsApp mute modes that need the platform
+        (admins_only/remove/refuse), which return a
+        ``platform_action`` hint for the runtime and stay
+        pending/refused honestly.
+
+        Coordinator wiring: runtime_group._execute_group_action
+        should route ban/mute/kick through here with its adapter
+        verb as ``execute``, or call note_sanction_outcome with
+        the action's sanction_id after executing."""
+        when = now if now is not None else time.time()
+        kind = str(kind or "").lower()
+        if until is None and minutes:
+            until = when + int(minutes) * 60
+        platform = group_key.split(":", 1)[0]
+        wa_mute = kind in ("mute", "tmute", "restrict") \
+            and platform == "whatsapp"
+        wa_mode = self.defense_config(group_key).wa_mute_mode \
+            if wa_mute else ""
+        row = self.moderation.record_sanction(
+            group=group_key, user=str(user_id), kind=kind,
+            until=until, reason=reason, by=by, source=source,
+            executed="pending", ts=when)
+        action = {"kind": kind, "user_id": str(user_id),
+                  "group_id": group_key, "reason": reason,
+                  "minutes": int(minutes or 0),
+                  "sanction_id": row["id"], "rule": source}
+        platform_action: dict[str, Any] | None = None
+        executed, detail = "ok", ""
+        if wa_mute and execute is None:
+            if wa_mode == "delete_on_sight":
+                detail = ("whatsapp delete_on_sight mute "
+                          "(no per-member mute on WhatsApp)")
+            elif wa_mode == "admins_only":
+                executed = "pending"
+                detail = "whatsapp admins_only mute"
+                platform_action = {"kind": "admins_only",
+                                   "user_id": str(user_id),
+                                   "group_id": group_key,
+                                   "sanction_id": row["id"]}
+            elif wa_mode == "remove":
+                executed = "pending"
+                detail = "whatsapp remove-mode mute"
+                platform_action = {"kind": "kick",
+                                   "user_id": str(user_id),
+                                   "group_id": group_key,
+                                   "sanction_id": row["id"]}
+            else:  # refuse
+                executed = "refused"
+                detail = ("whatsapp has no per-member mute and "
+                          "wa_mute_mode=refuse")
+        elif execute is not None:
+            try:
+                out = execute(action)
+            except Exception as exc:  # noqa: BLE001 - refusal
+                out = {"ok": False, "error": str(exc)[:300]}
+            if isinstance(out, dict):
+                if out.get("ok") is False:
+                    executed = "refused"
+                    detail = str(out.get("error")
+                                 or "platform refused")[:300]
+                else:
+                    detail = str(out.get("detail") or "")[:300]
+            elif out is False:
+                executed, detail = "refused", "platform refused"
+        ban_id = ""
+        if executed != "refused":
+            if kind in ("ban", "tban"):
+                existing = self.bans.is_banned(
+                    str(user_id), group_key,
+                    fed_ids=self.fed_ids_for(group_key))
+                if existing is None:
+                    ban = self.bans.ban(
+                        str(user_id), reason=reason or source,
+                        group_id=group_key, scope=scope,
+                        banned_by=by,
+                        expires_at=until if kind == "tban"
+                        else None)
+                    ban_id = ban.id
+                else:
+                    ban_id = existing.id
+            elif kind == "unban":
+                for ban in self.bans.bans_for(str(user_id)):
+                    if ban.active and (ban.scope == "global"
+                                       or ban.group_id
+                                       == group_key):
+                        self.bans.lift(ban.id, by=by)
+                for other in self.moderation.active_sanctions(
+                        group=group_key, user=str(user_id),
+                        kinds=("ban", "tban")):
+                    self.moderation.lift_sanction(
+                        other["id"], by=by)
+            elif kind == "unmute":
+                self.moderation.clear_mutes(
+                    group_key, str(user_id), by=by)
+            elif kind == "warn" and record_strike:
+                self.record_warn(group_key, str(user_id), by=by,
+                                 reason=reason)
+        row = self.moderation.update_sanction(
+            row["id"], executed=executed,
+            platform_detail=detail, ban_id=ban_id) or row
+        audit_kind = {
+            "ban": "member_banned", "tban": "member_banned",
+            "unban": "member_unbanned", "mute": "member_muted",
+            "tmute": "member_muted", "restrict": "member_muted",
+            "unmute": "member_unmuted", "kick": "member_kicked",
+            "warn": "warn",
+        }.get(kind, "sanction")
+        self._audit(group_key, audit_kind, user_id=str(user_id),
+                    sanction=row["id"], source=source,
+                    executed=executed, reason=reason[:200],
+                    **({"detail": detail} if detail else {}))
+        self.store.save()
+        if executed == "ok" and kind in ("ban", "tban", "kick"):
+            self._apply_on_final(group_key, str(user_id),
+                                 source=source)
+        out_row = dict(row)
+        if platform_action is not None:
+            out_row["platform_action"] = platform_action
+        return out_row
+
+    def _apply_on_final(self, group_key: str, user_id: str, *,
+                        source: str = "") -> bool:
+        """Uniform on_final: when a final-action sanction
+        (escalation ban/kick) has EXECUTED ok and the ladder
+        says clear, the strike ledger + legacy warns reset.
+        Pending/refused finals never clear — the ladder stands
+        until the platform actually acted.  Returns cleared."""
+        if source not in ("escalation", "ladder", "manual_warn"):
+            return False
+        esc = self.escalation_config(group_key)
+        if esc.on_final != "clear":
+            return False
+        member = self.store.group(group_key)["members"].get(
+            user_id)
+        if not member or not member.get("strikes"):
+            return False
+        member["strikes"] = []
+        sync_legacy_warns(member, window_days=esc.window_days)
+        self._audit(group_key, "escalation", user_id=user_id,
+                    on_final="clear", source=source)
+        self.store.save()
+        return True
+
+    def apply_ladder_final(self, group_key: str, user_id: str, *,
+                           executed_ok: bool = True) -> bool:
+        """Public on_final hook for the manual-warn runtime path:
+        call after the final ladder action executes."""
+        if not executed_ok:
+            return False
+        return self._apply_on_final(group_key, user_id,
+                                    source="manual_warn")
+
+    def note_sanction_outcome(self, group_key: str,
+                              sanction_id: str, *, ok: bool,
+                              detail: str = "") -> dict[str, Any] | None:
+        """Executor outcome callback: the runtime executed (or
+        was refused) an action carrying ``sanction_id``."""
+        row = self.moderation.update_sanction(
+            sanction_id,
+            executed="ok" if ok else "refused",
+            platform_detail=detail)
+        if row is not None:
+            self._audit(group_key,
+                        "moderation_executed" if ok
+                        else "moderation_unexecuted",
+                        user_id=row.get("user", ""),
+                        sanction=sanction_id,
+                        sanction_kind=row.get("kind", ""),
+                        detail=detail[:200])
+            self.store.save()
+            if ok and row.get("kind") in ("ban", "tban", "kick"):
+                self._apply_on_final(
+                    group_key, str(row.get("user") or ""),
+                    source=str(row.get("source") or ""))
+        return row
+
+    def muted_until(self, group_key: str, user_id: str, *,
+                    now: float | None = None) -> float | None:
+        return self.moderation.muted_until(
+            group_key, str(user_id), now=now)
+
+    def is_muted(self, group_key: str, user_id: str, *,
+                 now: float | None = None) -> bool:
+        return self.moderation.is_muted(
+            group_key, str(user_id), now=now)
+
+    def sanctions_for(self, group_key: str, user_id: str = "", *,
+                      active_only: bool = False,
+                      limit: int = 100) -> list[dict[str, Any]]:
+        if active_only:
+            return self.moderation.active_sanctions(
+                group=group_key, user=str(user_id or ""))
+        return self.moderation.list_sanctions(
+            group=group_key,
+            user=str(user_id) if user_id else None, limit=limit)
+
+    def warn_view(self, group_key: str, user_id: str, *,
+                  now: float | None = None) -> dict[str, Any]:
+        """Legacy warns as a derived view of the strike spine."""
+        member = self.store.group(group_key)["members"].get(
+            user_id) or {}
+        esc = self.escalation_config(group_key)
+        return legacy_warn_view(member, now=now,
+                                window_days=esc.window_days)
 
     def update_settings(self, group_key: str, **changes: Any
                         ) -> dict[str, Any]:
@@ -1107,6 +1461,32 @@ class GroupSurface:
         for key, value in changes.items():
             if key in settings:
                 settings[key] = value
+        # The legacy warn_threshold knob writes the LADDER now:
+        # setting it moves the first mute interval, instead of
+        # drifting as a dead knob the next settings read would
+        # silently re-sync away.
+        if "warn_threshold" in changes \
+                and "escalation" not in changes:
+            try:
+                at = int(changes["warn_threshold"] or 0)
+            except (TypeError, ValueError):
+                at = 0
+            if at >= 1:
+                esc = dict(settings.get("escalation") or {})
+                intervals = [dict(step) for step
+                             in esc.get("intervals") or []]
+                mute = next((step for step in intervals
+                             if step.get("action") == "mute"),
+                            None)
+                if mute is None:
+                    intervals.append({"at": at, "action": "mute",
+                                      "minutes": 60})
+                else:
+                    mute["at"] = at
+                esc["intervals"] = sorted(
+                    intervals, key=lambda step: step["at"])
+                settings["escalation"] = esc
+                settings["warn_threshold"] = at
         entry["settings"] = settings
         if settings.get("state") == "discovered":
             settings["state"] = "configured"
@@ -2818,6 +3198,73 @@ class GroupSurface:
             text=text, sticker_key=(env.sticker or {}).get("key")
             or "", now=now, username=username, name=name)
 
+        # ── muted-member enforcement (unified sanctions) ───────
+        # A live mute record is enforced HERE, in the pipeline,
+        # not left to whichever platform verb happens to exist:
+        # WhatsApp has no per-member mute, so delete_on_sight
+        # (default) deletes the muted member's messages and
+        # audits each one; remove kicks; admins_only emits the
+        # group-lock action once per mute for the runtime;
+        # refuse records nothing here (the mute itself was
+        # refused at apply time).  Telegram/Discord mutes are
+        # platform-enforced, so a message arriving anyway means
+        # the platform mute lapsed — the record is not a second
+        # delete rule there.
+        if not privileged and not suppressed \
+                and group_key.startswith("whatsapp:") \
+                and self.moderation.is_muted(
+                    group_key, user_id, now=now):
+            mode = cfg.wa_mute_mode
+            if mode in ("delete_on_sight", "remove"):
+                kind = "delete" if mode == "delete_on_sight" \
+                    else "kick"
+                self._audit(group_key, "muted_message_deleted"
+                            if kind == "delete"
+                            else "member_kicked",
+                            user_id=user_id, rule="wa_mute",
+                            mode=mode,
+                            muted_until=self.moderation
+                            .muted_until(group_key, user_id,
+                                         now=now))
+                self._persist_moderator_windows(group_key, now=now)
+                self.store.save()
+                return {"changes": changes,
+                        "actions": [{"kind": kind,
+                                     "rule": "wa_mute",
+                                     "reason": "muted member "
+                                     f"({mode})",
+                                     "user_id": user_id,
+                                     "group_id": group_key}],
+                        "notices": [], "suppressed": 0,
+                        "muted": True}
+            if mode == "admins_only":
+                extras = self._extras(group_key)
+                announced = extras.setdefault(
+                    "wa_admins_only_announced", {})
+                live = self.moderation.active_sanctions(
+                    group=group_key, user=user_id,
+                    kinds=("mute", "tmute", "restrict"), now=now)
+                fresh = [r for r in live
+                         if r["id"] not in announced]
+                if fresh:
+                    for r in fresh:
+                        announced[r["id"]] = now
+                    self._audit(group_key, "member_muted",
+                                user_id=user_id, rule="wa_mute",
+                                mode=mode)
+                    self.store.save()
+                    return {"changes": changes,
+                            "actions": [{"kind": "admins_only",
+                                         "rule": "wa_mute",
+                                         "reason": "whatsapp "
+                                         "admins_only mute",
+                                         "user_id": user_id,
+                                         "group_id": group_key,
+                                         "sanction_id":
+                                         fresh[0]["id"]}],
+                            "notices": [], "suppressed": 0,
+                            "muted": True}
+
         actions: list[dict[str, Any]] = []
         strike_counts: dict[str, int] = {}
         struck: set[str] = set()
@@ -2870,7 +3317,89 @@ class GroupSurface:
         # below (the acceptance notice) — the rhythm beat reads
         # the message through this alias.
 
+        def record_action_sanctions() -> None:
+            """Auto actions land in the sanction ledger (+
+            BanList for bans, mute record for mutes) as PENDING
+            intents carrying sanction_id; the runtime executor
+            reports the outcome via note_sanction_outcome.
+            WhatsApp mutes transform per wa_mute_mode here, at
+            the one choke point every stage's actions pass."""
+            if suppressed:
+                return
+            for action in actions:
+                kind = str(action.get("kind") or "")
+                if kind not in ("mute", "tmute", "ban", "tban",
+                                "kick", "acceptance_restrict"):
+                    continue
+                if action.get("sanction_id"):
+                    continue
+                target = str(action.get("user_id") or user_id)
+                minutes = int(action.get("minutes") or 0)
+                if kind == "tmute" and not minutes:
+                    minutes = max(1, int(action.get("seconds")
+                                         or 3600) // 60)
+                if kind == "mute" and not minutes:
+                    minutes = cfg.mute_minutes
+                if kind in ("mute", "tmute") \
+                        and group_key.startswith("whatsapp:"):
+                    mode = cfg.wa_mute_mode
+                    row = self.apply_sanction(
+                        group_key, target, "mute",
+                        minutes=minutes,
+                        reason=str(action.get("reason") or ""),
+                        source=str(action.get("rule")
+                                   or "auto"),
+                        now=now)
+                    action["sanction_id"] = row["id"]
+                    if mode == "delete_on_sight":
+                        action["kind"] = "delete"
+                        action["rule"] = "wa_mute"
+                    elif mode == "admins_only":
+                        action["kind"] = "admins_only"
+                    elif mode == "remove":
+                        action["kind"] = "kick"
+                    else:  # refuse: honest unexecuted, no verb
+                        action["kind"] = "warn"
+                        action["rule"] = "wa_mute_refused"
+                    continue
+                sanction_kind = ("restrict" if kind
+                                 == "acceptance_restrict"
+                                 else kind)
+                # Record intent only — platform execution is
+                # the runtime's, outcome via sanction_id.  Ban
+                # records land now (local enforcement on join /
+                # next message) even while execution pends.
+                row = self.moderation.record_sanction(
+                    group=group_key, user=target,
+                    kind=sanction_kind,
+                    until=(now + minutes * 60 if minutes
+                           and sanction_kind in ("mute", "tmute",
+                                                 "tban")
+                           else None),
+                    reason=str(action.get("reason") or ""),
+                    source=str(action.get("rule") or "auto"),
+                    executed="pending", ts=now)
+                if sanction_kind in ("ban", "tban") \
+                        and self.bans.is_banned(
+                            target, group_key,
+                            fed_ids=self.fed_ids_for(
+                                group_key)) is None:
+                    ban = self.bans.ban(
+                        target,
+                        reason=str(action.get("reason")
+                                   or "auto ban"),
+                        group_id=group_key,
+                        banned_by="auto",
+                        expires_at=(now + minutes * 60
+                                    if sanction_kind == "tban"
+                                    and minutes else None))
+                    self.moderation.update_sanction(
+                        row["id"], ban_id=ban.id)
+                if action.get("rule") != "acceptance":
+                    action["sanction_id"] = row["id"]
+
         def finish(blocked: bool) -> dict[str, Any]:
+            record_action_sanctions()
             # A designed fine step is collected BEFORE the
             # warning is composed, so the notice only ever claims
             # what was actually charged.  It is a punishment, not
@@ -2894,11 +3423,12 @@ class GroupSurface:
                 count = top.get("_strike_count") \
                     or strike_counts.get(rule, 0)
                 if top.get("kind") in ("warn", "delete", "mute",
-                                       "kick", "ban",
+                                       "kick", "ban", "admins_only",
                                        "acceptance_restrict"):
                     executed = "restrict" if (
                         top["kind"] == "acceptance_restrict"
-                    ) else top["kind"]
+                    ) else "mute" if top["kind"] == "admins_only" \
+                        else top["kind"]
                     live = recent_strikes(
                         member, now=now,
                         window_days=esc.window_days)
@@ -2927,7 +3457,8 @@ class GroupSurface:
                         limit=esc.warn_limit,
                         strike_ts=strike_ts, strike_rule=rule,
                         minutes=int(top.get("minutes") or 0)
-                        if top["kind"] == "mute" else 0,
+                        if top["kind"] in ("mute", "admins_only")
+                        else 0,
                         fine=paid_fine, text=top["warning"],
                         now=now)
             for action in actions:
@@ -3071,6 +3602,11 @@ class GroupSurface:
                         f"{acc_event.get('grace_minutes', 60)} "
                         f"minutes or you'll be muted until you "
                         f"do."), user_id))
+            # Acceptance-cycle actions appended above get their
+            # sanction records too; Moderator windows persist
+            # so flood/repeat state survives restart.
+            record_action_sanctions()
+            self._persist_moderator_windows(group_key, now=now)
             self.store.save()
             return {"changes": changes, "actions": out_actions,
                     "notices": notices, "suppressed": n_suppressed}
@@ -3136,9 +3672,25 @@ class GroupSurface:
         #   real room state — a live room, the sender seated, the
         #   text a move the game recognises): solicited play is
         #   not spam, so the counting stages do not count it.
-        if text:
+        # Media messages count too (flood + ban-check): a
+        # captionless photo/video/document burst used to sail
+        # past the Moderator entirely.  The surrogate is unique
+        # per message (repeat/word/link stages stay text-only in
+        # effect); stickers are excluded — the anticrash
+        # velocity sensor owns those.
+        mod_text = text
+        if not mod_text:
+            media = env.media or {}
+            media_kind = str(media.get("kind") or "").lower()
+            if media_kind and media_kind != "sticker":
+                mod_text = (f"[media:{media_kind}:"
+                            f"{message_id or now}]")
+            elif env.game or env.poll:
+                mod_text = (f"[{'game' if env.game else 'poll'}:"
+                            f"{message_id or now}]")
+        if mod_text:
             for action in self._moderator(group_key).check_message(
-                    group_key, user_id, text, ts=now,
+                    group_key, user_id, mod_text, ts=now,
                     exempt=privileged, uncounted=game_input,
                     fed_ids=self.fed_ids_for(group_key)):
                 self._audit(group_key, "moderation",
@@ -3156,7 +3708,27 @@ class GroupSurface:
                 actions.append(action.to_dict())
                 if action.kind in ("warn", "delete", "mute", "ban",
                                    "kick", "tban", "tmute"):
-                    strike("moderator", action.rule, action.kind)
+                    if action.rule == "flood" \
+                            and cfg.flood_strike == "episode":
+                        # One strike per flood EPISODE: a burst
+                        # is one offence.  The episode stamp
+                        # lives in extras so it survives restart
+                        # with the windows; a flood after a quiet
+                        # window is a new episode, a new strike.
+                        extras = self._extras(group_key)
+                        episodes = extras.setdefault(
+                            "flood_episodes", {})
+                        last = float(episodes.get(user_id) or 0)
+                        flood_window = float(
+                            (settings.get("moderation") or {})
+                            .get("flood_window_s") or 10.0)
+                        episodes[user_id] = now
+                        if now - last > flood_window:
+                            strike("moderator", action.rule,
+                                   action.kind)
+                    else:
+                        strike("moderator", action.rule,
+                               action.kind)
 
         # ── stage 3: envelope sensors ──────────────────────────
         # The group's own linked channel is exempt from the
@@ -3523,6 +4095,205 @@ class GroupSurface:
                 "oldest_ts": min(
                     (float(s.get("ts") or 0) for s in strikes),
                     default=0.0)}
+
+    # ---- growth: welcome quests / referrals / directory / MOTW ----
+    def growth_settings(self, group_key: str) -> dict[str, Any]:
+        return merge_growth_settings(
+            self.store.settings(group_key).get("growth"))
+
+    def referral_records(self, group_key: str) -> list[dict[str, Any]]:
+        rows = self._extras(group_key).get("referrals") or []
+        return [dict(r) for r in rows if isinstance(r, dict)]
+
+    def _save_referral_records(self, group_key: str,
+                               rows: list[dict[str, Any]]) -> None:
+        self._extras(group_key)["referrals"] = rows
+        self.store.save()
+
+    def attribute_join_referral(self, group_key: str, invitee: str,
+                                *, inviter: str = "", code: str = "",
+                                source: str = "",
+                                now: float | None = None,
+                                ) -> dict[str, Any] | None:
+        """Attribute one join to an inviter from a real signal
+        (adder id, or a referral code resolved against the member
+        ledger). First attribution wins; refusals are silent
+        no-ops here (the organ names the reason for surfaces)."""
+        from ...community.group_growth import (
+            attribute_referral, make_referral_code)
+        code_owner = ""
+        if code and not inviter:
+            members = self.store.group(group_key).get(
+                "members") or {}
+            for member_id in members:
+                if make_referral_code(group_key,
+                                      str(member_id)) == code:
+                    code_owner = str(member_id)
+                    break
+        record, _reason = attribute_referral(
+            self.referral_records(group_key), group_key, invitee,
+            inviter=inviter, code=code, source=source, now=now,
+            settings=self.growth_settings(group_key),
+            code_owner=code_owner)
+        if record is None:
+            return None
+        rows = self.referral_records(group_key)
+        rows.append(record)
+        self._save_referral_records(group_key, rows)
+        return record
+
+    def claim_referral_code(self, group_key: str, invitee: str,
+                            code: str, *, now: float | None = None,
+                            ) -> dict[str, Any] | None:
+        """The code-claim attribution mode (the WhatsApp path,
+        where invite links are shared): the joiner names the code
+        they were invited with, inside the vesting window."""
+        return self.attribute_join_referral(
+            group_key, invitee, code=str(code or "").strip(),
+            source="code_claim", now=now)
+
+    def growth_cycle(self, group_key: str, *,
+                     now: float | None = None) -> list[str]:
+        """Referral vesting/clawback + weekly MOTW crown. Returns
+        announcement lines for the caller to post (claimed rooms
+        only — the caller gates). Idempotent: paid records carry
+        their status, MOTW crowns once per ISO week."""
+        from ...community.group_growth import (
+            member_of_the_week, referral_transition)
+        now = now if now is not None else time.time()
+        cfg = self.growth_settings(group_key)
+        notices: list[str] = []
+        rows = self.referral_records(group_key)
+        if rows:
+            members = self.store.group(group_key).get(
+                "members") or {}
+            activities = []
+            try:
+                activities = self.economy.activities(group_key)
+            except Exception:  # noqa: BLE001 - vesting waits
+                activities = []
+            changed = False
+            for index, record in enumerate(rows):
+                invitee = str(record.get("invitee") or "")
+                member = members.get(invitee) or {}
+                present = bool(member) and not member.get("left_ts")
+                activity = sum(
+                    1 for row in activities
+                    if str(row.get("member")) == invitee)
+                verdict = referral_transition(
+                    record, now=now, invitee_present=present,
+                    invitee_activity=activity, settings=cfg)
+                action = verdict["action"]
+                if action == "none":
+                    continue
+                rows[index] = verdict["record"]
+                changed = True
+                inviter = str(record.get("inviter") or "")
+                reward = int(record.get("reward") or 0)
+                if action == "pay":
+                    # The earn lands only now, at vesting — the
+                    # signal-backed invite_joined the earn table
+                    # was waiting for.
+                    self.economy.record_activity(
+                        group_key, inviter, "invite_joined",
+                        now=now)
+                    notices.append(
+                        f"🎁 referral vested: {inviter} invited a "
+                        f"member who stayed — +{reward} sparks.")
+                elif action == "clawback" and reward:
+                    # Reverse the actual vesting earn entry (the
+                    # ledger's own reversal, never a guessed
+                    # debit): latest unreversed invite_joined earn
+                    # for this inviter.
+                    target = None
+                    for entry in self.economy.ledger_entries(
+                            group_key):
+                        if (entry.member == inviter
+                                and entry.ref == "invite_joined"
+                                and entry.amount == reward
+                                and not entry.reversed_by):
+                            target = entry
+                    if target is not None:
+                        self.economy.reverse(
+                            group_key, target.id,
+                            "referral clawback: invitee left "
+                            "inside the clawback window", now=now)
+                    notices.append(
+                        "🎁 referral clawed back: the invitee left "
+                        "inside the clawback window.")
+            if changed:
+                self._save_referral_records(group_key, rows)
+        # Member of the week: crown once per ISO week.
+        if cfg.get("motw_enabled"):
+            import datetime as _dt
+            iso = _dt.datetime.fromtimestamp(
+                now, _dt.timezone.utc).isocalendar()
+            week = f"{iso[0]}-W{iso[1]:02d}"
+            extras = self._extras(group_key)
+            state = dict(extras.get("motw_state") or {})
+            if state.get("week") != week:
+                verdict = member_of_the_week(
+                    self.economy.activities(group_key),
+                    self.economy.ledger_entries(group_key),
+                    now=now, settings=cfg)
+                winner = verdict.get("winner")
+                state = {"week": week,
+                         "winner": (winner or {}).get("member", ""),
+                         "score": (winner or {}).get("score", 0),
+                         "board": verdict.get("board") or []}
+                extras["motw_state"] = state
+                self.store.save()
+                if winner:
+                    notices.append(
+                        f"🏆 Member of the Week: "
+                        f"{winner['member']} "
+                        f"({winner['score']} pts) — /motw shows "
+                        "the board.")
+        return notices
+
+    def welcome_chain_view(self, group_key: str, user_id: str, *,
+                           now: float | None = None,
+                           ) -> list[dict[str, Any]]:
+        from ...community.group_growth import evaluate_welcome_chain
+        joined = 0.0
+        member = (self.store.group(group_key).get("members")
+                  or {}).get(str(user_id)) or {}
+        joined = float(member.get("joined_ts") or 0.0)
+        claimed = [str(b.get("badge") or "")
+                   for b in self.economy.badges(group_key, user_id)]
+        progress = self.economy.quest_progress(group_key, user_id)
+        if isinstance(progress, dict):
+            claimed += [str(qid) for qid, q in progress.items()
+                        if isinstance(q, dict) and q.get("claimed")]
+        return evaluate_welcome_chain(
+            self.economy.activities(group_key), str(user_id),
+            joined_ts=joined, claimed=claimed,
+            settings=self.growth_settings(group_key), now=now)
+
+    def directory_entries(self) -> list[dict[str, Any]]:
+        """Public directory rows for claimed, opted-in groups."""
+        from ...community.group_growth import (
+            directory_entry, is_directory_listed)
+        entries = []
+        for key in list(self.store.data.keys()):
+            settings = self.store.peek_settings(key)
+            growth = merge_growth_settings(settings.get("growth"))
+            claim = settings.get("system_claim") or {}
+            if not claim.get("designated"):
+                continue
+            members = (self.store.data.get(key) or {}).get(
+                "members") or {}
+            entry = directory_entry(
+                key, title=str(settings.get("community_name")
+                               or key),
+                blurb=growth["directory_blurb"],
+                tags=growth["directory_tags"],
+                join_link=growth["directory_join_link"],
+                visibility=growth["visibility"],
+                members=len(members))
+            if is_directory_listed(entry):
+                entries.append(entry)
+        return entries
 
     # ---- economy (P2: the country, wired live) --------------------
     @property
@@ -5202,14 +5973,15 @@ class GroupSurface:
         entry = self.store.group(group_key)
         member = entry["members"].setdefault(
             user_id, {"user_id": user_id, "message_count": 0})
-        member["warn_count"] = int(member.get("warn_count") or 0) + 1
-        member.setdefault("warns", []).append(
-            {"ts": time.time(), "by": by, "reason": reason[:200]})
-        member["warns"] = member["warns"][-20:]
         cfg = self.defense_config(group_key)
         count = add_strike(member, rule="manual_warn",
                            action="warn", now=time.time(),
-                           window_days=cfg.window_days)
+                           window_days=cfg.window_days,
+                           by=by, reason=reason)
+        # Legacy counters are a derived view of the spine now —
+        # rewritten from it, never incremented independently
+        # (the census drift).
+        sync_legacy_warns(member, window_days=cfg.window_days)
         self._audit(group_key, "warn", user_id=user_id, by=by,
                     count=count, reason=reason[:200])
         self.store.save()
@@ -5312,12 +6084,10 @@ class GroupSurface:
             removed = strikes.pop(idx)
             member["strikes"] = strikes
             if removed.get("rule") == "manual_warn":
-                member["warn_count"] = max(
-                    0, int(member.get("warn_count") or 0) - 1)
-                warns = member.get("warns") or []
-                if warns:
-                    warns.pop()
-                    member["warns"] = warns
+                sync_legacy_warns(
+                    member,
+                    window_days=self.defense_config(
+                        group_key).window_days)
             self.store.save()
             return removed
         return None

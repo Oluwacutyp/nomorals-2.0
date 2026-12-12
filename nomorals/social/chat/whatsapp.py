@@ -101,6 +101,10 @@ from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, 
 from .baileys_guard import (
     BURST_MAX, BURST_WINDOW_S, BaileysPacer,
     WarningDetector)
+from .button_pagination import (
+    button_overflow_from_env, button_page_size_from_env,
+    clamp_page_size, list_unverified_threshold_from_env,
+    plan_pages)
 from .platform_limits import for_platform
 from .failures import record_failure
 from .live_edit import LiveEditQueue
@@ -182,6 +186,17 @@ STALE_INBOUND_S = 180.0
 #: (any button, on any send) resets the count and proves the
 #: form; a "text" reply still flips immediately, as before.
 BUTTONS_UNVERIFIED_THRESHOLD = 3
+#: The list form's own evidence leash (button pagination,
+#: 2026-12-11): consecutive list-form sends with NO tap coming
+#: back before the preference flips to "text" — the whole
+#: keyboard then rides as copyable text lines, the one form
+#: every client renders. Longer than the native leash (wide
+#: keyboards like the 44-button shop are legitimately tapped
+#: rarely) and user-configurable through
+#: NM_WA_LIST_UNVERIFIED_THRESHOLD (see button_pagination);
+#: this constant is only the default the env helper falls
+#: back to.
+BUTTONS_LIST_UNVERIFIED_THRESHOLD = 10
 
 
 def _jittered_backoff(base: float, attempt: int, *, cap: float = 60.0,
@@ -766,14 +781,19 @@ class WhatsAppAdapter(ChatAdapter):
         self._last_inbound_was_command: dict[str, bool] = {}
         #: The interactive form this account's button sends use:
         #: "" = NativeFlow quick_reply (the default), "list" = a
-        #: ListMessage. The value is EVIDENCE, never a guess: it
+        #: ListMessage, "text" = the whole keyboard as copyable
+        #: text lines. The value is EVIDENCE, never a guess: it
         #: flips to "list" when a send comes back
         #: buttons_form=text (the bridge had to degrade the
         #: quick_reply form), when enough consecutive sends come
         #: back buttons_form=interactive with no tap proving the
-        #: form renders (see BUTTONS_UNVERIFIED_THRESHOLD), or
-        #: when the owner pins it through /pair buttons; the
-        #: render probe reads it back.
+        #: form renders (see BUTTONS_UNVERIFIED_THRESHOLD), and
+        #: on to "text" when list sends likewise go unacked past
+        #: their threshold (NM_WA_LIST_UNVERIFIED_THRESHOLD;
+        #: list sends that degrade to text count toward it too)
+        #: — or when the owner pins it through /pair buttons;
+        #: the render probe
+        #: reads it back.
         self._buttons_form_pref: str = ""
         #: The buttons_form the bridge reported for the most recent
         #: button-carrying send ("" = none yet / not reported).
@@ -790,6 +810,16 @@ class WhatsAppAdapter(ChatAdapter):
         #: account to the list form. Persisted with the form
         #: evidence so a restart does not unlearn it.
         self._buttons_unacked_interactive: int = 0
+        #: The list form's twin count: consecutive list-form
+        #: sends with no tap observed since. At the list
+        #: threshold the account flips to the text form — a
+        #: ListMessage the client silently swallows (or
+        #: truncates past Meta's 10-row cap, the shape the
+        #: bridges used to send) produces no error and no tap,
+        #: exactly like an unrendered interactive message.
+        #: A tap resets BOTH counts. Persisted with the rest
+        #: of the form evidence.
+        self._buttons_unacked_list: int = 0
         #: True once a button tap has come back for the form in
         #: force — the only honest proof the form renders. A tap
         #: sets it; pinning a form through /pair buttons clears
@@ -921,7 +951,12 @@ class WhatsAppAdapter(ChatAdapter):
         its callback data) and from the /pair buttons probe tap
         branch. Never raises."""
         try:
+            # A tap proves whichever form carried it — both
+            # evidence counts reset, whichever rung the account
+            # is on (a copied text command counts too: the text
+            # form working is still the form working).
             self._buttons_unacked_interactive = 0
+            self._buttons_unacked_list = 0
             self._buttons_form_proven = True
             form = str(form or "").strip().lower()
             if form in ("interactive", "list", "text"):
@@ -966,7 +1001,8 @@ class WhatsAppAdapter(ChatAdapter):
                 "whatsapp.WhatsAppAdapter._record_sent_button_data",
                 exc)
 
-    def _note_buttons_form(self, form: str, jid: str) -> None:
+    def _note_buttons_form(self, form: str, jid: str,
+                           requested_form: str = "") -> None:
         """Record what form a button-carrying send actually went
         out in — and, for the interactive form, whether anything
         ever proved it rendered.
@@ -987,6 +1023,25 @@ class WhatsAppAdapter(ChatAdapter):
         list form on its own, loudly. A tap (see
         :meth:`note_button_tap`) resets the count and proves the
         form.
+
+        The list form carries the same loop one rung down
+        (button pagination, 2026-12-11): a "list" report only
+        means WhatsApp accepted the ListMessage(s), so unacked
+        list sends count toward
+        ``NM_WA_LIST_UNVERIFIED_THRESHOLD`` (default 10) and
+        flip the preference to "text" — the whole keyboard as
+        copyable lines, the form every client renders. A list
+        send that degrades to "text" counts toward the same
+        threshold: one transient refusal does not abandon a
+        form that may render, repeated ones do.
+        ``requested_form`` names the form THIS
+        send asked for ("quick" / "list" / "text", from
+        :meth:`_buttons_requested_form`) so a degradation is
+        read against what was attempted — a wide keyboard
+        asked for list even with no list preference pinned —
+        and a "text" report on a send that ASKED for text is
+        the form working as ordered, not a degradation: no
+        ledger entry, no flip. A tap resets both counts.
 
         NO form at all ("" — a bridge that predates the buttons
         contract) is journaled explicitly as "unknown" instead of
@@ -1018,7 +1073,24 @@ class WhatsAppAdapter(ChatAdapter):
             return
         self._last_buttons_form = form
         self._save_buttons_form()
+        # What this send ASKED for decides what a degradation
+        # proves. Callers pass it; the preference is the
+        # fallback for any path that cannot name it.
+        requested = str(requested_form or "").strip().lower()
+        if requested not in ("quick", "list", "text"):
+            requested = (self._buttons_form_pref
+                         if self._buttons_form_pref in ("list", "text")
+                         else "quick")
         if form == "text":
+            if requested == "text" \
+                    or self._buttons_form_pref == "text":
+                # Text was ordered (the evidence ladder's last
+                # rung, or the owner's pin) and text is what
+                # went out — the form working, not degrading.
+                # No ledger entry, no flip, counts untouched:
+                # only a tap (a copied command coming back)
+                # proves or resets anything here.
+                return
             self._buttons_unacked_interactive = 0
             record_failure(
                 "whatsapp.WhatsAppAdapter.send.buttons",
@@ -1028,6 +1100,13 @@ class WhatsAppAdapter(ChatAdapter):
                     "buttons_form=text; the actions ride "
                     "the message body as “label — /command” "
                     "lines"))
+            # The ladder: a degraded send flips the preference
+            # to list (the form that has not failed yet). A
+            # degraded LIST send is additionally evidence
+            # against the list form itself, so it counts
+            # toward the list threshold — repeated list
+            # degradations flip on to text, while one transient
+            # refusal does not abandon a form that may render.
             if self._buttons_form_pref != "list":
                 self._buttons_form_pref = "list"
                 self._save_buttons_form()
@@ -1035,14 +1114,31 @@ class WhatsAppAdapter(ChatAdapter):
                           "account's sends now use the list form "
                           "(evidence, /pair buttons can pin it back)",
                           jid)
+            if requested == "list":
+                self._count_unacked_list(jid)
+            return
+        if form == "list":
+            # A list report is acceptance, not rendering —
+            # the same unverified shape as interactive, one
+            # rung down. Count unacked list sends (whether the
+            # list form came from the pinned preference or a
+            # keyboard too wide for native) and flip to text
+            # at the threshold. A text-pinned account never
+            # asks for list, so a list report there is a stale
+            # bridge answering a different request — it counts
+            # for nothing and must not unpin text.
+            if self._buttons_form_pref == "text":
+                return
+            self._count_unacked_list(jid)
             return
         if form != "interactive":
             return
         # An interactive report with no tap since is unverified
         # rendering, not proof — count it, and flip at the
-        # threshold. (A list-pinned account never sends native,
-        # so an interactive report there counts for nothing.)
-        if self._buttons_form_pref == "list":
+        # threshold. (A list- or text-pinned account never
+        # sends native, so an interactive report there counts
+        # for nothing.)
+        if self._buttons_form_pref in ("list", "text"):
             return
         self._buttons_unacked_interactive += 1
         self._save_buttons_form()
@@ -1068,6 +1164,41 @@ class WhatsAppAdapter(ChatAdapter):
             "accepted the send); sends now use the list form "
             "(a tap proves a form — /pair buttons can pin it "
             "back)", BUTTONS_UNVERIFIED_THRESHOLD, jid)
+
+    def _count_unacked_list(self, jid: str) -> None:
+        """Count one list-form send with no tap proving it
+        rendered — a "list" report (acceptance, not rendering)
+        or a list send that degraded to text — and flip the
+        preference to "text" at the env-configurable threshold
+        (NM_WA_LIST_UNVERIFIED_THRESHOLD, default 10), loudly
+        and ledgered. A tap resets the count before it can
+        flip (see :meth:`note_button_tap`)."""
+        self._buttons_unacked_list += 1
+        self._save_buttons_form()
+        threshold = list_unverified_threshold_from_env()
+        if self._buttons_unacked_list < threshold:
+            return
+        self._buttons_unacked_list = 0
+        self._buttons_unacked_interactive = 0
+        self._buttons_form_pref = "text"
+        self._save_buttons_form()
+        record_failure(
+            "whatsapp.WhatsAppAdapter.send.buttons"
+            ".list_unverified",
+            RuntimeError(
+                f"{threshold} consecutive button-carrying "
+                "sends went out in the list form with no "
+                f"button tap coming back for {jid} — the list "
+                "form is unverified on this account; sends "
+                "now use the text form"))
+        _log.warning(
+            "whatsapp: %d consecutive button-carrying sends "
+            "in the list form with no button tap for %s — the "
+            "list form is UNVERIFIED on this account (the "
+            "bridge's 'list' only means WhatsApp accepted "
+            "the ListMessage); sends now use the text form "
+            "(a tap proves a form — /pair buttons can pin "
+            "it back)", threshold, jid)
 
     def _buttons_journal_path(self) -> str:
         """Where the button-delivery journal lives: beside the
@@ -1096,6 +1227,15 @@ class WhatsAppAdapter(ChatAdapter):
                     continue
                 rows.append([[str(label), str(data)]
                              for label, data in row])
+            # The paginated shape this send asked for: the form
+            # plus how many messages the plan spreads it over
+            # (a 44-button shop keyboard is list over 5 pages,
+            # never one 44-row ListMessage).
+            requested = self._buttons_requested_form(buttons)
+            pages = plan_pages(
+                buttons, requested,
+                page_size=button_page_size_from_env(),
+                overflow=button_overflow_from_env())
             entry = {
                 "ts": time.time(),
                 "adapter": "whatsapp",
@@ -1107,14 +1247,22 @@ class WhatsAppAdapter(ChatAdapter):
                 "buttons": rows,
                 "form": str(form or ""),
                 # The form this send ASKED for (the adapter's one
-                # policy: list-pinned or over-wide → "list", else
-                # native "quick") — beside the form the bridge
-                # REPORTED, so a flip to the list form is visible
-                # in the journal even when the bridge misreports
-                # or reports nothing at all ("unknown").
-                "requested_form": ("list" if
-                                   self._buttons_list_form(buttons)
-                                   else "quick"),
+                # policy: text-pinned → "text", list-pinned or
+                # over-wide → "list", else native "quick") —
+                # beside the form the bridge REPORTED, so a flip
+                # is visible in the journal even when the bridge
+                # misreports or reports nothing at all
+                # ("unknown"). A multi-page plan names its page
+                # count in the form itself ("list:5pages") so
+                # the pagination is visible at a glance, with
+                # the exact plan beside it.
+                "requested_form": (
+                    requested if len(pages) <= 1 else
+                    f"{requested}:{len(pages)}pages"),
+                "requested_pages": len(pages),
+                "requested_page_size": clamp_page_size(
+                    requested, button_page_size_from_env()),
+                "requested_overflow": button_overflow_from_env(),
                 "bridge_program": str(self.bridge_program or ""),
                 "bridge_build": dict(self.bridge_build or {}),
             }
@@ -1149,23 +1297,60 @@ class WhatsAppAdapter(ChatAdapter):
           owner's pin, or the learned evidence that quick_reply
           degrades on this account (see :meth:`_note_buttons_form`);
         * the keyboard carries more buttons than WhatsApp's
-          native quick_reply set holds. Both bridges cap that
-          set at three and demote the overflow to inert body
-          text (``splitNative`` in bridge/gobridge/messages.go,
-          ``buildInteractive`` in bridge/whatsapp-bridge.mjs),
-          so a wider keyboard in the native form silently stops
-          being buttons past #3 — the draft card's Edit/Discard
-          and the session menu's sections were that bug. In the
-          list form every row stays tappable.
+          native quick_reply set holds (three). A wider
+          keyboard goes list — paginated by the bridges into
+          ListMessages of at most 10 rows TOTAL each (Meta's
+          cap), so every row stays tappable however wide the
+          keyboard is; the draft card's Edit/Discard and the
+          session menu's sections were the demotion bug this
+          policy ends.
 
-        Keyboards of three or fewer with no list preference in
-        force keep the native quick_reply form, byte-identically.
+        A "text" preference outranks both grounds: the evidence
+        ladder already walked past list on this account, so
+        even a wide keyboard rides as copyable lines.
+
+        Keyboards of three or fewer with no preference in
+        force keep the native quick_reply form — the same
+        single InteractiveMessage as before pagination.
         """
+        return self._buttons_requested_form(buttons) == "list"
+
+    def _buttons_requested_form(self, buttons: Any) -> str:
+        """The form a keyboard goes out in — the adapter's ONE
+        policy, named: "text" when the evidence ladder (or the
+        owner's pin) put the account there, "list" when the
+        preference is list or the keyboard is wider than
+        native's three, else native "quick"."""
         if not buttons:
-            return False
+            return "quick"
+        if self._buttons_form_pref == "text":
+            return "text"
         if self._buttons_form_pref == "list":
-            return True
-        return sum(len(row) for row in buttons if row) > 3
+            return "list"
+        return ("list"
+                if sum(len(row) for row in buttons if row) > 3
+                else "quick")
+
+    def _buttons_wire_fields(self, buttons: Any) -> dict[str, Any]:
+        """The bridge-request fields that carry the form policy
+        for one keyboard: ``buttons_style`` when the form is
+        not native, plus the pagination contract —
+        ``buttons_overflow`` (paginate|text, env-configured)
+        and ``buttons_page_size`` (env-configured, clamped to
+        the form's platform ceiling: list ≤ 10, native ≤ 3) —
+        so both bridges page identically to the planner in
+        :mod:`.button_pagination`. A ≤3 native keyboard with
+        no preference still produces the identical single
+        InteractiveMessage; the fields only name the defaults
+        the bridges already apply."""
+        requested = self._buttons_requested_form(buttons)
+        fields: dict[str, Any] = {}
+        if requested in ("list", "text"):
+            fields["buttons_style"] = requested
+        fields["buttons_overflow"] = button_overflow_from_env()
+        fields["buttons_page_size"] = clamp_page_size(
+            requested, button_page_size_from_env())
+        return fields
 
     def _buttons_form_store_path(self) -> str:
         """Where the button-form evidence persists: beside the
@@ -1194,7 +1379,7 @@ class WhatsAppAdapter(ChatAdapter):
                 "whatsapp.WhatsAppAdapter._load_buttons_form", exc)
             return
         pref = str((data or {}).get("preference") or "")
-        if pref in ("", "list"):
+        if pref in ("", "list", "text"):
             self._buttons_form_pref = pref
         last = str((data or {}).get("last_form") or "")
         if last:
@@ -1207,10 +1392,17 @@ class WhatsAppAdapter(ChatAdapter):
         except (TypeError, ValueError):
             unacked = 0
         self._buttons_unacked_interactive = max(0, unacked)
-        if self._buttons_form_pref == "list":
+        try:
+            unacked_list = int(
+                (data or {}).get("unacked_list") or 0)
+        except (TypeError, ValueError):
+            unacked_list = 0
+        self._buttons_unacked_list = max(0, unacked_list)
+        if self._buttons_form_pref in ("list", "text"):
             _log.info("whatsapp: restored the persisted button-form "
                       "preference — this account's button sends use "
-                      "the list form (learned evidence, not a guess)")
+                      "the %s form (learned evidence, not a guess)",
+                      self._buttons_form_pref)
 
     # ── Baileys safety guard (audit gap R1-19) ────────────────────
     # A personal number that cold-blasts or bursts looks like a bulk
@@ -1402,7 +1594,9 @@ class WhatsAppAdapter(ChatAdapter):
                            "last_form": self._last_buttons_form,
                            "proven": self._buttons_form_proven,
                            "unacked_interactive":
-                               self._buttons_unacked_interactive}, fh)
+                               self._buttons_unacked_interactive,
+                           "unacked_list":
+                               self._buttons_unacked_list}, fh)
             os.replace(tmp, path)
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             record_failure(
@@ -1418,18 +1612,26 @@ class WhatsAppAdapter(ChatAdapter):
                 "proven": self._buttons_form_proven,
                 "unacked_interactive":
                     self._buttons_unacked_interactive,
-                "unverified_threshold": BUTTONS_UNVERIFIED_THRESHOLD}
+                "unverified_threshold": BUTTONS_UNVERIFIED_THRESHOLD,
+                "unacked_list": self._buttons_unacked_list,
+                "list_unverified_threshold":
+                    list_unverified_threshold_from_env(),
+                "button_overflow": button_overflow_from_env(),
+                "button_page_size": button_page_size_from_env()}
 
     def set_buttons_form_preference(self, style: str) -> str:
-        """Pin the account's button form ("list" or "quick") —
-        the owner's explicit override of the evidence default,
-        via /pair buttons. Returns the preference now in force.
+        """Pin the account's button form ("list", "text" or
+        "quick") — the owner's explicit override of the
+        evidence default, via /pair buttons. Returns the
+        preference now in force.
 
-        A pin restarts the evidence: the unverified count and
+        A pin restarts the evidence: the unverified counts and
         any tap proof belonged to the old form."""
         style = str(style or "").strip().lower()
-        self._buttons_form_pref = "list" if style == "list" else ""
+        self._buttons_form_pref = (
+            style if style in ("list", "text") else "")
         self._buttons_unacked_interactive = 0
+        self._buttons_unacked_list = 0
         self._buttons_form_proven = False
         self._save_buttons_form()
         return self._buttons_form_pref or "quick"
@@ -1476,6 +1678,19 @@ class WhatsAppAdapter(ChatAdapter):
                     oldest = min(self._sent_ids,
                                  key=lambda k: self._sent_ids[k])
                     self._sent_ids.pop(oldest, None)
+
+    def _note_sent_ids(self, response: Any) -> None:
+        """Remember every id a send reply carries: ``message_id``
+        (the first page, the compat key) plus ``message_ids``
+        (all pages of a paginated keyboard), so every page's
+        own-echo is recognised, not just the first."""
+        if not isinstance(response, dict):
+            return
+        self._note_sent_id(str(response.get("message_id") or ""))
+        ids = response.get("message_ids")
+        if isinstance(ids, (list, tuple)):
+            for mid in ids:
+                self._note_sent_id(str(mid or ""))
 
     def _was_sent_by_me(self, message_id: str) -> bool:
         """True when *message_id* is one of this adapter's own sends
@@ -2702,14 +2917,15 @@ class WhatsAppAdapter(ChatAdapter):
             request["buttons"] = [
                 [[str(label), str(data)] for label, data in row]
                 for row in buttons if row]
-            # Form follows the adapter's one keyboard policy
-            # (_buttons_list_form): the persisted list preference,
-            # or a keyboard wider than the bridges' native
-            # quick_reply cap of 3 — whose overflow would demote
-            # to inert body text — goes out in the list form,
-            # where every row stays tappable.
-            if self._buttons_list_form(buttons):
-                request["buttons_style"] = "list"
+            # Form + pagination follow the adapter's one
+            # keyboard policy (_buttons_wire_fields): the
+            # persisted preference, or a keyboard wider than
+            # native's 3, goes out list/text; the overflow mode
+            # and clamped page size ride along so the bridges
+            # page a wide keyboard into ≤10-row ListMessages
+            # (or ≤3-button interactive pages) instead of one
+            # over-cap message.
+            request.update(self._buttons_wire_fields(buttons))
         for attempt in (1, 2):
             try:
                 response = self._send_cmd(request)
@@ -2744,7 +2960,9 @@ class WhatsAppAdapter(ChatAdapter):
                     # none — a stale pre-buttons binary, never a
                     # silent gap).
                     self._note_buttons_form(
-                        str(response.get("buttons_form") or ""), jid)
+                        str(response.get("buttons_form") or ""), jid,
+                        requested_form=self._buttons_requested_form(
+                            buttons))
                     self._last_send_buttons_form = str(
                         response.get("buttons_form") or "unknown")
                     # The dispatched datas are what a tap comes
@@ -2755,7 +2973,7 @@ class WhatsAppAdapter(ChatAdapter):
                 # WhatsApp message id rides in ``message_id`` (it is
                 # the key space delivery receipts use; the request id
                 # matched nothing and made receipts unresolvable).
-                self._note_sent_id(str(response.get("message_id") or ""))
+                self._note_sent_ids(response)
                 return SendResult(ok=True, platform=self.name,
                                   message_id=str(response.get("message_id") or ""),
                                   seconds=time.perf_counter() - started), True
@@ -3195,8 +3413,12 @@ class WhatsAppAdapter(ChatAdapter):
         headable = (send_kind in ("image", "photo", "video", "document",
                                   "file")
                     and not view_once and not video_note)
-        on_media = bool(wire_buttons) and headable and not \
-            self._buttons_list_form(buttons)
+        # On-media only in the native form: a list or text
+        # keyboard rides the follow-up text door instead (the
+        # bridges paginate the list there; text lines need no
+        # header), exactly as the list form always has.
+        on_media = bool(wire_buttons) and headable and \
+            self._buttons_requested_form(buttons) == "quick"
         ride_along = bool(wire_buttons) and not on_media
         if not self.connected.is_set():
             entry: dict[str, Any] = {
@@ -3251,6 +3473,7 @@ class WhatsAppAdapter(ChatAdapter):
             cmd["audio_seconds"] = audio_seconds
         if on_media:
             cmd["buttons"] = wire_buttons
+            cmd.update(self._buttons_wire_fields(buttons))
         if kind in ("voice", "ptt"):
             cmd["ptt"] = True  # voice-note bubble instead of an audio file
         if video_note:
@@ -3277,9 +3500,11 @@ class WhatsAppAdapter(ChatAdapter):
             if on_media:
                 self._note_buttons_form(
                     str(response.get("buttons_form") or ""),
-                    self._jid(chat))
+                    self._jid(chat),
+                    requested_form=self._buttons_requested_form(
+                        buttons))
                 self._record_sent_button_data(buttons)
-            self._note_sent_id(str(response.get("message_id") or ""))
+            self._note_sent_ids(response)
             if ride_along:
                 # The media is confirmed out; only now does the
                 # keyboard follow (an unconfirmed dispatch must
@@ -3653,23 +3878,36 @@ class WhatsAppAdapter(ChatAdapter):
                 [[str(label), str(data)] for label, data in row]
                 for row in buttons if row]
             # The same one form policy as every other delivery
-            # path (_buttons_list_form) — an edited card's
-            # overflow buttons must not demote to inert text
-            # either.
-            if self._buttons_list_form(buttons):
-                payload["buttons_style"] = "list"
+            # path (_buttons_wire_fields) — an edited card's
+            # overflow buttons paginate (the bridges put page
+            # one in the edit and follow with the rest) instead
+            # of demoting to inert text. A keyboard-CLEARING
+            # edit (empty list) carries no fields: nothing to
+            # page.
+            if buttons:
+                payload.update(self._buttons_wire_fields(buttons))
         verdict = self._admin_cmd("edit", payload, timeout=15)
         if verdict.get("ok") and buttons:
-            # The edit verdict carries no form report — the row
-            # names the declared keyboard and the edit, and the
-            # form stays honestly empty (the send journal holds
-            # the form evidence for sends). The edited keyboard
-            # is tappable too, so its datas join the tap watch.
+            # The bridges report the edited keyboard's form
+            # (and its page count / ids when paginated) — feed
+            # it to the same evidence loop as a send and name
+            # it in the journal; a bridge that reports nothing
+            # leaves the form honestly empty rather than
+            # counting an edit against a stale binary. The
+            # edited keyboard is tappable too, so its datas
+            # join the tap watch and its page ids the echo set.
+            reported = str(verdict.get("buttons_form") or "")
+            if reported:
+                self._note_buttons_form(
+                    reported, self._jid(chat),
+                    requested_form=self._buttons_requested_form(
+                        buttons))
+            self._note_sent_ids(verdict)
             self._record_sent_button_data(buttons)
             self._journal_buttons(
                 direction="edit", chat=chat, buttons=buttons,
                 declared=not derived, derived=derived,
-                output_kind=None, form="")
+                output_kind=None, form=reported)
         if verdict.get("ok") or buttons is None or len(buttons) > 0:
             return verdict
         # A keyboard-CLEARING edit the bridge refused: revoke the

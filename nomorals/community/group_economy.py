@@ -9,7 +9,11 @@ in every user-facing string, and the one place real money can appear
 
 Earning:
     Real activity earns: a helpful answer, hosting/attending an event,
-    inviting someone who joins, a daily streak, completing a quest.
+    inviting someone who joins *and stays* (the referral signal +
+    vesting live in :mod:`nomorals.community.group_growth`; the
+    surface records ``invite_joined`` only once a referral vests),
+    a daily streak, completing a quest — including the welcome
+    chain (period ``"welcome"``, keyed to the member's join epoch).
     Amounts live in :data:`QUESTS` / :data:`EARN_TABLE` as data, not
     scattered magic numbers.
 
@@ -67,6 +71,7 @@ from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from .group_growth import WELCOME_CHAIN, welcome_quest_id
 
 try:
     import fcntl
@@ -109,13 +114,17 @@ EARN_TABLE: dict[str, int] = {
     "event_attend": 10,     # showed up (RSVP yes + attended)
     "streak_day": 5,        # one more day on a daily streak
     "trivia_win": 10,       # party trivia correct answer (base)
+    # Signal-backed (restored 2026-12-11): the inviter signal now
+    # exists — join-message adder, per-member referral invite links
+    # (named ref:<code>), and chat_member updates carrying the link
+    # (telegram.py meta). The surface must record this ONLY when a
+    # referral vests (group_growth.referral_transition == "pay"):
+    # record_activity pays immediately, so recording at raw join
+    # would pay for drive-by joins the vesting exists to refuse.
+    "invite_joined": 25,    # invited someone who joined and stayed
     "quest": 0,             # quests pay their own table amount (see QUESTS)
     "mining_claim": 0,      # mining pays the decaying claim rate
 }
-# "invite_joined" was REMOVED 2026-12-11: no signal exists anywhere
-# for who invited a joiner (Telegram doesn't reliably provide one),
-# so the earn and its quest could never pay. An earn table entry
-# with no signal is a promise that never lands.
 
 #: Per-group economy limits (``economy_limits`` store, per group).
 #: Every limit is OPTIONAL — None means unlimited, and unlimited is
@@ -190,13 +199,20 @@ SLOTS_TRIPLE: dict[str, int] = {
 SLOTS_PAIR_PAYS = 1  # any pair returns the bet (push)
 
 #: Quest table: id → (name, period, activity kind, count needed, reward).
-#: ``period`` is "daily" or "weekly"; a quest is claimable once per period.
+#: ``period`` is "daily", "weekly", or "welcome"; a quest is
+#: claimable once per period. "welcome" is the join-epoch period:
+#: the welcome chain (group_growth.WELCOME_CHAIN, mirrored below as
+#: welcome_<step>) counts activity since the member joined and is
+#: claimable once ever, in chain order.
 QUESTS: dict[str, dict[str, Any]] = {
     "helpful_3": {"name": "Helpful Hands", "period": "daily",
                   "kind": "helpful_answer", "need": 3, "reward": 30,
                   "blurb": "3 helpful answers in a day"},
-    # "invite_1" was REMOVED 2026-12-11 with its earn-table entry:
-    # no inviter signal exists, so the quest could never complete.
+    # Signal-backed like its earn entry: completes only when the
+    # surface records invite_joined at referral vesting.
+    "invite_1": {"name": "Bring a Friend", "period": "weekly",
+                 "kind": "invite_joined", "need": 1, "reward": 25,
+                 "blurb": "Invite someone who joins and stays"},
     "streak_7": {"name": "Week Warrior", "period": "weekly",
                  "kind": "streak_day", "need": 7, "reward": 50,
                  "blurb": "Active 7 days in a week"},
@@ -207,6 +223,17 @@ QUESTS: dict[str, dict[str, Any]] = {
                      "kind": "quest", "need": 3, "reward": 100,
                      "blurb": "Finish 3 quests in a week"},
 }
+# The welcome chain, mirrored from the growth organ so the chain
+# definition lives in exactly one place. Insertion order is chain
+# order — quest_progress/claim_quest lock a step until every
+# earlier welcome step is complete.
+for _step in WELCOME_CHAIN:
+    QUESTS[welcome_quest_id(_step["id"])] = {
+        "name": _step["name"], "period": "welcome",
+        "kind": _step["kind"], "need": _step["need"],
+        "reward": _step["reward"], "blurb": _step["blurb"],
+        "welcome_step": _step["id"]}
+del _step
 
 #: Status shop: id → (name, cost, blurb). Status, not power.
 STATUS_SHOP: dict[str, dict[str, Any]] = {
@@ -276,6 +303,16 @@ def current_season(ts: float | None = None) -> str:
 
 
 def _period_key(period: str, ts: float) -> str:
+    """The claim-bucket key for a period at ``ts``.
+
+    daily/weekly bucket by calendar. ``"welcome"`` buckets by join
+    epoch: the caller passes the member's join timestamp (not
+    ``now``), so the key is stable for the member's whole life in
+    the group and the chain pays once ever. An unknown join epoch
+    (0 — a member who predates join records) buckets as
+    ``welcome:0`` and counts all their activity."""
+    if period == "welcome":
+        return f"welcome:{int(ts or 0)}"
     t = time.localtime(ts)
     if period == "daily":
         return time.strftime("%Y-%m-%d", t)
@@ -994,20 +1031,69 @@ class GroupEconomy:
                                   f"activity: {kind}", ref=kind, now=now)
             return None
 
+    def activities(self, group_id: str) -> list[dict[str, Any]]:
+        """The group's recorded activity rows (copies) — the raw
+        material welcome-chain / MOTW evaluation reads."""
+        return [dict(a) for a in
+                (self._load_json(group_id, "activities", []) or [])
+                if isinstance(a, dict)]
+
+    def ledger_entries(self, group_id: str) -> list[LedgerEntry]:
+        """The group's ledger entries — windowed scoring (MOTW)
+        reads these; balances stay recomputed, never stored."""
+        return list(self._ledger(group_id))
+
+    def member_join_epoch(self, group_id: str, member: str) -> float:
+        """When this member's life in the group began, as far as
+        the economy knows: their verification stamp (presence
+        verifies on first message / join handling), else their
+        earliest recorded activity, else 0.0 (predates records —
+        the welcome chain then counts everything)."""
+        verified = self._load_json(group_id, "verified", {}) or {}
+        rec = verified.get(str(member)) or {}
+        at = float(rec.get("at") or 0) if isinstance(rec, dict) else 0.0
+        stamps = [float(a.get("ts") or 0)
+                  for a in self.activities(group_id)
+                  if a.get("member") == member and float(a.get("ts") or 0) > 0]
+        # The earliest evidence wins: verification is stamped at
+        # first presence, but the activity that triggered it can
+        # carry a marginally earlier ts — the epoch must not hide
+        # the member's own first step from the welcome chain.
+        candidates = [t for t in [at, *stamps] if t > 0]
+        return min(candidates) if candidates else 0.0
+
     def activity_count(self, group_id: str, member: str, kind: str,
                        period: str, now: float | None = None) -> int:
         now = now if now is not None else time.time()
+        if period == "welcome":
+            # Join-epoch period: everything since the member joined
+            # (epoch 0 counts all — see _period_key).
+            epoch = self.member_join_epoch(group_id, member)
+            return sum(
+                1 for a in self.activities(group_id)
+                if a.get("member") == member and a.get("kind") == kind
+                and float(a.get("ts") or 0) >= epoch)
         key = _period_key(period, now)
         return sum(1 for a in (self._load_json(group_id, "activities", []) or [])
                    if a.get("member") == member and a.get("kind") == kind
                    and _period_key(period, float(a.get("ts") or 0)) == key)
 
     # ── quests ──
+    def _quest_period_key(self, group_id: str, member: str,
+                          period: str, now: float) -> str:
+        """The claim bucket for one member+period: calendar for
+        daily/weekly, the member's join epoch for welcome."""
+        if period == "welcome":
+            return _period_key(
+                "welcome", self.member_join_epoch(group_id, member))
+        return _period_key(period, now)
+
     def quest_progress(self, group_id: str, member: str,
                        now: float | None = None) -> dict[str, dict[str, Any]]:
         now = now if now is not None else time.time()
         claims = self._load_json(group_id, "quest_claims", {}) or {}
         out: dict[str, dict[str, Any]] = {}
+        welcome_earlier_complete = True
         for qid, q in QUESTS.items():
             have = self.activity_count(group_id, member, q["kind"],
                                        q["period"], now)
@@ -1016,11 +1102,24 @@ class GroupEconomy:
                            if e.member == member and e.kind == "earn"
                            and e.ref.startswith("quest:")
                            and _period_key(q["period"], e.ts) == _period_key(q["period"], now))
-            claimed = claims.get(f"{member}:{qid}:{_period_key(q['period'], now)}", False)
+            period_key = self._quest_period_key(
+                group_id, member, q["period"], now)
+            claimed = claims.get(f"{member}:{qid}:{period_key}", False)
+            complete = have >= q["need"]
+            # Welcome chain order: a step is locked until every
+            # earlier welcome step is complete (claimed or not).
+            locked = (q["period"] == "welcome"
+                      and not welcome_earlier_complete)
+            if q["period"] == "welcome":
+                welcome_earlier_complete = (
+                    welcome_earlier_complete and complete)
             out[qid] = {"name": q["name"], "blurb": q["blurb"],
                         "have": have, "need": q["need"],
-                        "reward": q["reward"], "complete": have >= q["need"],
-                        "claimed": bool(claimed)}
+                        "reward": q["reward"], "complete": complete,
+                        "claimed": bool(claimed),
+                        "period": q["period"], "locked": locked,
+                        "claimable": bool(complete and not claimed
+                                          and not locked)}
         return out
 
     def claim_quest(self, group_id: str, member: str, quest_id: str,
@@ -1041,15 +1140,28 @@ class GroupEconomy:
             return None
         with self._locked(group_id):
             prog = self.quest_progress(group_id, member, now).get(quest_id) or {}
-            if not prog.get("complete") or prog.get("claimed"):
+            if not prog.get("complete") or prog.get("claimed") \
+                    or prog.get("locked"):
                 return None
-            period = _period_key(q["period"], now)
-            paid = next(
-                (e for e in self._ledger(group_id)
-                 if e.member == member and e.kind == "earn"
-                 and e.ref == f"quest:{quest_id}"
-                 and _period_key(q["period"], e.ts) == period),
-                None)
+            period = self._quest_period_key(
+                group_id, member, q["period"], now)
+            if q["period"] == "welcome":
+                # The paid entry's own ts buckets by calendar, not
+                # by join epoch — for welcome, any prior payment of
+                # this quest to this member IS the payment (once
+                # ever), whenever it landed.
+                paid = next(
+                    (e for e in self._ledger(group_id)
+                     if e.member == member and e.kind == "earn"
+                     and e.ref == f"quest:{quest_id}"),
+                    None)
+            else:
+                paid = next(
+                    (e for e in self._ledger(group_id)
+                     if e.member == member and e.kind == "earn"
+                     and e.ref == f"quest:{quest_id}"
+                     and _period_key(q["period"], e.ts) == period),
+                    None)
             claims = self._load_json(group_id, "quest_claims", {}) or {}
             claim_key = f"{member}:{quest_id}:{period}"
             if paid is not None:
@@ -1948,8 +2060,13 @@ class GroupEconomy:
         activities = self._load_json(group_id, "activities", []) or []
         recent = [a for a in activities
                   if a.get("member") == member and float(a.get("ts") or 0) >= week_ago]
+        # invite_joined weighs here because it is a live,
+        # signal-backed earn kind again (recorded at referral
+        # vesting) — the same weights MOTW scoring uses
+        # (group_growth.MOTW_ACTIVITY_WEIGHTS).
         weights = {"helpful_answer": 3, "event_host": 5, "event_attend": 2,
-                   "invite_joined": 4, "quest": 4, "streak_day": 1}
+                   "invite_joined": 4, "quest": 4, "streak_day": 1,
+                   "game_play": 2, "trivia_win": 2, "message": 1}
         score = sum(weights.get(str(a.get("kind")), 1) for a in recent)
         return {"member": member, "hashrate": score,
                 "activity_7d": len(recent),

@@ -88,7 +88,7 @@ from .commands.hub import _cmd_hub
 from .commands.imggen import cmd_imggen
 from .commands.shorts import cmd_shorts
 from .commands.animato import cmd_animato
-from .commands.video import cmd_video
+from .commands.video import cmd_download, cmd_video
 from .commands.board import cmd_board
 from .commands.director import cmd_director
 from .commands.scene import cmd_scene
@@ -607,6 +607,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "shorts": _CommandSpec(cmd_shorts),
     "animato": _CommandSpec(cmd_animato),
     "video": _CommandSpec(cmd_video),
+    "download": _CommandSpec(cmd_download),
     "board": _CommandSpec(cmd_board),
     "director": _CommandSpec(cmd_director),
     "scene": _CommandSpec(cmd_scene),

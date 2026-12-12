@@ -12826,6 +12826,24 @@ class PartnerRuntime(
         if kind == "quests":
             return self._control_quests(command.tail, message)
 
+        if kind == "welcomequests":
+            return self._control_welcomequests(command.tail, message)
+
+        if kind == "referral":
+            return self._control_referral(command.tail, message)
+
+        if kind == "directory":
+            return self._control_directory(command.tail, message)
+
+        if kind == "motw":
+            return self._control_motw(command.tail, message)
+
+        if kind == "addbot":
+            return self._control_addbot(command.tail, message)
+
+        if kind == "modsync":
+            return self._control_modsync(command.tail, message)
+
         if kind == "tokens":
             return self._control_tokens(command.tail, message)
 

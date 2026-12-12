@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.policy import Capability
-from ..media.downloader import fetch_media, formats_for
+from ..media.downloader import formats_for
 
 __all__ = ["format_fetch_reply", "register"]
 
@@ -56,8 +56,12 @@ def register(registry: Any) -> None:
             "as 'grab me this video', 'download this as audio', 'make "
             "a gif of this', or 'save this photo'. url=<the pasted "
             "http(s) link>; want=<video | audio | image | gif, default "
-            "video>; quality=<best | 1080p | 720p | 480p | 360p, video "
-            "only, default best>; action=<fetch | formats — formats "
+            "video>; quality=<best | 1080p | 720p | 480p | 360p | "
+            "<height>p | custom with format_spec, default best>; "
+            "size_policy=<none | platform | step_down | shrink | "
+            "document | refuse, default none>; max_mb=<cap, 0 or "
+            "absent = unlimited>; playlist=<single | all>; swarm; "
+            "action=<fetch | formats — formats "
             "lists what the link's service offers, with its licence, "
             "health and whether it serves downloads>. Returns ok, "
             "service, licence, service_health, kind, format, path, "
@@ -70,7 +74,14 @@ def register(registry: Any) -> None:
     )
     def fetch_media_tool(url: str = "", action: str = "fetch",
                          want: str = "video",
-                         quality: str = "best") -> dict[str, Any]:
+                         quality: str = "best",
+                         format_spec: str = "",
+                         size_policy: str = "",
+                         max_mb: float = 0,
+                         playlist: str = "single",
+                         playlist_cap: int = 0,
+                         swarm: bool = False,
+                         delivery: str = "save") -> dict[str, Any]:
         url = str(url or "")
         action = str(action or "fetch").strip().lower()
         if action == "formats":
@@ -83,9 +94,21 @@ def register(registry: Any) -> None:
                    else " — this service does not serve downloads")
                 + f" (health: {info.get('service_health')})")
             return {**info, "reply": reply}
-        result = fetch_media(
-            url, want=str(want or "video"),
-            quality=str(quality or "best"), context=context)
+        # Canonical download service: same chain, unified knobs,
+        # platform routing and size policy included.
+        from ..media.download_service import (
+            DownloadRequest,
+            download_media,
+        )
+
+        result = download_media(DownloadRequest(
+            url=url, want=str(want or "video"),
+            quality=str(quality or "best"), format_spec=format_spec,
+            size_policy=size_policy or None,
+            max_bytes=(int(max_mb * 1024 * 1024) if max_mb else None),
+            playlist=playlist, playlist_cap=(playlist_cap or None),
+            swarm=swarm, delivery=delivery or "save",
+            context=context, source_door="fetch_media_tool"))
         out = result.to_dict()
         out["reply"] = format_fetch_reply(out)
         return out

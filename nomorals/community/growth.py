@@ -27,6 +27,12 @@ Inputs accept dicts (``{"joined_ts", "left_ts", "is_bot",
 messages) or objects with the same attributes, so callers can pass
 their own group shapes without this module importing them.
 
+Growth *mechanics* (welcome quests, referrals, directory,
+member-of-the-week, add-the-bot) live in
+:mod:`nomorals.community.group_growth`; this module is the
+analytics half. :func:`growth_snapshot` joins the two for a
+one-call health+growth read.
+
 Isolation: stdlib only. No owner-data imports.
 """
 
@@ -42,6 +48,7 @@ __all__ = [
     "WINDOW_DAYS",
     "churn_and_growth",
     "topic_clusters",
+    "growth_snapshot",
 ]
 
 #: The churn/activity window, in days — the same window the
@@ -323,4 +330,34 @@ def topic_clusters(
         "clusters": clusters,
         "messages_scanned": len(rows),
         "unclustered": unclustered,
+    }
+
+
+def growth_snapshot(
+    members: Iterable[Any] = (),
+    messages: Iterable[Any] = (),
+    activities: Iterable[Any] = (),
+    ledger_rows: Iterable[Any] = (),
+    *,
+    window_days: int = WINDOW_DAYS,
+    now: float | None = None,
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One-call growth read: churn/growth + topic clusters +
+    member-of-the-week over the same window.
+
+    Pure aggregation over caller-supplied rows, like everything
+    here. The MOTW window follows the growth settings
+    (``motw_window_days``) when given, else ``window_days``."""
+    from .group_growth import member_of_the_week
+
+    now = now if now is not None else time.time()
+    motw_settings = dict(settings or {})
+    motw_settings.setdefault("motw_window_days", float(window_days))
+    return {
+        "churn": churn_and_growth(members, window_days=window_days,
+                                  now=now),
+        "topics": topic_clusters(messages),
+        "motw": member_of_the_week(activities, ledger_rows, now=now,
+                                   settings=motw_settings),
     }

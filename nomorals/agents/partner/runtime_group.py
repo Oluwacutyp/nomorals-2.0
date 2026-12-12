@@ -130,6 +130,14 @@ class RuntimeGroupMixin:
             ws_dir = getattr(self.context.settings, "workspace_dir", ".")
             surface = default_surface(ws_dir)
             self._group_surface_obj = surface
+            # Brain-tool parity: group_warn/mute/strikes/
+            # sanctions act on THIS surface instance, so a
+            # brain ban and a chat ban share one ledger.
+            try:
+                from ...tools.social import set_group_surface
+                set_group_surface(surface)
+            except Exception:  # noqa: BLE001 - tools fall back honestly
+                pass
         # §19: ONE owner record per process — the surface's
         # pipeline reads the same registry object the owner's
         # DM surface edits (seeded once, below).
@@ -1578,6 +1586,21 @@ class RuntimeGroupMixin:
         adapters = getattr(gateway, "adapters", {}) or {}
         return adapters.get(platform)
 
+    def _attribute_referral_join(self, surface, key, meta,
+                                 user_id) -> None:  # type: ignore[no-untyped-def]
+        """Referral attribution from the join's real signals:
+        who added them, or the per-member invite link they came
+        through. No signal, no attribution — never guessed."""
+        try:
+            surface.attribute_join_referral(
+                key, user_id,
+                inviter=str(meta.get("adder") or ""),
+                code=str(meta.get("referral_code") or ""),
+                source=("invite_link"
+                        if meta.get("referral_code") else "adder"))
+        except Exception:  # noqa: BLE001 - never blocks a join
+            pass
+
     def _reputation_join_hook(self, surface, key, message, *,  # type: ignore[no-untyped-def]
                               user_id, username="", name="",
                               held=False):
@@ -1920,6 +1943,8 @@ class RuntimeGroupMixin:
                         continue
                     if text:
                         welcomed.append((text, user_id))
+                    self._attribute_referral_join(
+                        surface, key, meta, user_id)
                     self._reputation_join_hook(
                         surface, key, message, user_id=user_id,
                         username=str(member.get("username") or ""),
@@ -1980,6 +2005,8 @@ class RuntimeGroupMixin:
                 # declined/kicked arrivals never reach it.
                 if out.get("welcome") \
                         or out.get("verdict") == "restricted":
+                    self._attribute_referral_join(
+                        surface, key, meta, user_id)
                     held = bool((surface.member(key, user_id)
                                  or {}).get("acceptance"))
                     self._reputation_join_hook(
@@ -7248,6 +7275,45 @@ class RuntimeGroupMixin:
                 "unlimited" if value is None else value)
         return f"economy limit {name} is now {show}."
 
+    def _gsettings_growth(self, key, rest, surface) -> str:  # type: ignore[no-untyped-def]
+        """``/gsettings growth [key value]`` — welcome quests,
+        referrals, directory visibility, MOTW, add-the-bot
+        preset. Caps accept ``unlimited`` (= None, the default)."""
+        from ...community.group_growth import (
+            GROWTH_SETTING_DEFAULTS, merge_growth_settings)
+        cfg = surface.growth_settings(key)
+        text = str(rest or "").strip()
+        if not text:
+            lines = [f"`{k}` = {v!r}" for k, v in cfg.items()]
+            return ("🌱 growth settings:\n" + "\n".join(lines)
+                    + "\nchange one: " +
+                    cmd("/gsettings growth <key> <value>") +
+                    " — caps take `unlimited`.")
+        parts = text.split(None, 1)
+        name = parts[0].lower()
+        value = parts[1].strip() if len(parts) > 1 else ""
+        if name not in GROWTH_SETTING_DEFAULTS or not value:
+            return ("usage: " +
+                    cmd("/gsettings growth <key> <value>") +
+                    " — keys: " +
+                    ", ".join(GROWTH_SETTING_DEFAULTS))
+        if value.lower() in ("unlimited", "none", "off-cap"):
+            parsed = None
+        elif value.lower() in ("on", "true", "yes"):
+            parsed = True
+        elif value.lower() in ("off", "false", "no"):
+            parsed = False
+        else:
+            try:
+                parsed = float(value)
+                if parsed == int(parsed):
+                    parsed = int(parsed)
+            except ValueError:
+                parsed = value
+        merged = merge_growth_settings({**cfg, name: parsed})
+        surface.update_settings(key, growth=merged)
+        return f"🌱 growth `{name}` = {merged[name]!r}."
+
     def _control_gsettings(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key = self._group_key_or_none(message)
         if key is None:
@@ -7256,7 +7322,10 @@ class RuntimeGroupMixin:
             return "group settings are for admins."
         surface = self._group_surface()
         text = str(tail or "").strip()
-        if text.split(None, 1)[0].lower() == "economy_limits":
+        if text.lower().startswith("growth"):
+            return self._gsettings_growth(key, text[6:].strip(),
+                                          surface)
+        if text and text.split(None, 1)[0].lower() == "economy_limits":
             rest = text.split(None, 1)[1] if len(
                 text.split(None, 1)) > 1 else ""
             return self._gsettings_economy_limits(key, rest,
@@ -18214,6 +18283,17 @@ class RuntimeGroupMixin:
             if seconds is None or rest:
                 return None
             return self._control_mute(f"{token} {text}", message)
+        if kind == "gshop_arg":
+            # The shop asked for the item's argument (track,
+            # nickname, sticker idea…): any plain text from the
+            # buyer completes the buy through the shop's own
+            # gates. One-shot: cleared before re-entry.
+            if sender != str(ask.get("by") or ""):
+                return None
+            extras["pending_ask"] = {}
+            surface.store.save()
+            return self._control_gshop(
+                f"buy {ask.get('item_id')} {text}", message)
         if kind == "flag_category":
             from ...social.chat.group_reputation import CATEGORIES
 
@@ -21020,13 +21100,26 @@ class RuntimeGroupMixin:
             # but no live party is NOT refused — the buy banks a
             # priority token for the next party (the token is the
             # value; _gshop_dj_request banks it, never loses it).
-            if item_id == "dj_request":
-                if not arg:
-                    return ("DJ Request needs a track: "
-                            "`gshop buy dj_request <track title>`.")
-            if item_id == "nickname_change" and not arg:
-                return ("Nickname Change needs a name: "
-                        "`gshop buy nickname_change <name>`.")
+            _ARG_PROMPTS = {
+                "dj_request": "which track should jump the party queue?",
+                "nickname_change": "what should your group nickname be?",
+                "custom_sticker": "what should the sticker show?",
+                "custom_emoji": "what should the emoji be?",
+                "party_theme_vote": "which party theme gets your double vote?",
+            }
+            if item_id in _ARG_PROMPTS and not arg:
+                # A bare buy tap on an arg-gated item asks for
+                # the argument instead of refusing: the buyer's
+                # plain-text reply completes the buy (pending
+                # ask), and the copyable command stays visible.
+                self._note_pending_ask(surface, key, {
+                    "kind": "gshop_arg", "item_id": item_id,
+                    "by": user_id, "user_id": user_id,
+                    "at": time.time()})
+                return (_ARG_PROMPTS[item_id] + " Reply with it "
+                        "— or send " +
+                        cmd(f"/gshop buy {item_id} <your answer>") +
+                        ".")
             # Arg-gated items refuse BEFORE the charge: a sticker,
             # emoji or theme vote with nothing to make/vote on must
             # never take sparks for nothing.
@@ -21365,6 +21458,272 @@ class RuntimeGroupMixin:
         card.block_lines(together,
                          title="Group quests — everyone together")
         buttons.append([("🪙 My balance", "balance")])
+        return self._card(message, card, buttons)
+
+    # ---- growth: welcome quests / referrals / directory / MOTW ----
+    def _control_welcomequests(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        user_id = str(message.sender_id or message.sender or "")
+        text = str(tail or "").strip()
+        if text.lower().startswith("claim "):
+            quest_id = text[6:].strip().lower()
+            entry = surface.economy.claim_quest(key, user_id, quest_id)
+            if entry is None:
+                return ("that welcome step isn't claimable yet — "
+                        "finish it first, in order. " +
+                        cmd("/welcomequests") + " shows the chain.")
+            from ...social.chat.typography import Card, sparks
+            card = Card("economy", title="Welcome step claimed",
+                        icon="🌱")
+            card.line(f"**+{sparks(entry.amount)}**")
+            return self._card(message, card,
+                              [[("🌱 Welcome chain", "welcomequests")],
+                               [("🪙 My balance", "balance")]])
+        from ...social.chat.typography import Card
+        card = Card("economy", title="Welcome quests", icon="🌱")
+        buttons = []
+        lines = []
+        for step in surface.welcome_chain_view(key, user_id):
+            mark = ("✅ claimed" if step["claimed"] else
+                    "🎁 claimable" if step["claimable"] else
+                    "🔒 locked" if step["locked"] else
+                    f"{step['have']}/{step['need']}")
+            lines.append(
+                f"`{step['quest_id']}` — **{step['name']}**: "
+                f"{step['blurb']} · {mark} · {step['reward']} sparks")
+            if step["claimable"]:
+                buttons.append(
+                    [(f"🎁 Claim {step['name']}",
+                      f"welcomequests claim {step['quest_id']}")])
+        card.block_lines(lines, title="Your welcome chain")
+        card.note("steps unlock in order; rewards pay once")
+        buttons.append([("🛒 Shop", "gshop"),
+                        ("🏠 Home", "menu")])
+        return self._card(message, card, buttons)
+
+    def _control_referral(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        user_id = str(message.sender_id or message.sender or "")
+        text = str(tail or "").strip()
+        from ...community.group_growth import (
+            make_referral_code, referral_summary)
+        if text.lower().startswith("code "):
+            code = text[5:].strip()
+            record = surface.claim_referral_code(key, user_id, code)
+            if record is None:
+                return ("that code didn't attribute — it may be "
+                        "yours, already claimed, or unknown. " +
+                        cmd("/referral") + " shows your own code.")
+            return ("🎁 referral noted — when you've stayed and "
+                    "taken part, your inviter's reward vests.")
+        from ...social.chat.typography import Card
+        card = Card("economy", title="Referrals", icon="🎁")
+        if text.lower() == "top":
+            rows = surface.referral_records(key)
+            inviters = sorted({str(r.get("inviter") or "")
+                               for r in rows})
+            board = sorted(
+                (referral_summary(rows, key, inv)
+                 for inv in inviters),
+                key=lambda r: (-r["paid"], -r["total"]))
+            lines = [f"{i}. {row['member']} — {row['paid']} "
+                     f"vested, {row['pending']} pending, "
+                     f"{row['earned']} sparks earned"
+                     for i, row in enumerate(board, 1)]
+            card.block_lines(lines or ["no referrals yet — "
+                                       "be the first."],
+                             title="Top inviters")
+            return self._card(message, card,
+                              [[("🎁 My referral", "referral")],
+                               [("🏠 Home", "menu")]])
+        summary = referral_summary(
+            surface.referral_records(key), key, user_id)
+        code = make_referral_code(key, user_id)
+        cfg = surface.growth_settings(key)
+        card.line(f"your code: `{code}` — a joiner can send " +
+                  cmd(f"/referral code {code}") +
+                  " here, or join through your personal invite "
+                  "link where the platform mints one.")
+        card.stats([
+            ("Invited", str(summary["total"])),
+            ("Pending vesting", str(summary["pending"])),
+            ("Vested", str(summary["paid"])),
+            ("Earned", f"{summary['earned']} sparks", True),
+        ])
+        card.note(
+            f"rewards ({cfg['referral_reward']} sparks) vest "
+            f"after {cfg['referral_vest_days']:g} days + "
+            "participation; leaving inside the clawback window "
+            "reverses them")
+        return self._card(message, card,
+                          [[("🏆 Top inviters", "referral top")],
+                           [("🌱 Welcome chain", "welcomequests")],
+                           [("🏠 Home", "menu")]])
+
+    def _control_directory(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        surface = self._group_surface()
+        text = str(tail or "").strip()
+        query, tag = "", ""
+        if text.lower().startswith("search "):
+            query = text[7:].strip()
+        elif text.lower().startswith("tag "):
+            tag = text[4:].strip().lstrip("#")
+        elif text:
+            query = text
+        from ...community.group_growth import search_directory
+        entries = search_directory(
+            surface.directory_entries(), query=query, tag=tag)
+        from ...social.chat.typography import Card
+        card = Card("community", title="Group directory",
+                    icon="🗂️")
+        buttons = []
+        lines = []
+        for entry in entries:
+            tags = " ".join(f"#{t}" for t in entry.get("tags")
+                            or [])
+            lines.append(
+                f"**{entry['title']}** · "
+                f"{entry.get('members', 0)} members"
+                + (f" · {tags}" if tags else "")
+                + (f"\n{entry['blurb']}"
+                   if entry.get("blurb") else ""))
+            if entry.get("join_link"):
+                buttons.append(
+                    [(f"Join {entry['title']}"[:40],
+                      str(entry["join_link"]))])
+        card.block_lines(
+            lines or ["no public groups listed yet — admins "
+                      "opt in with " +
+                      cmd("/gsettings growth visibility public") +
+                      "."],
+            title="Public groups")
+        card.note("only groups that opted in are listed")
+        buttons.append([("➕ Add Devon to a group", "addbot"),
+                        ("🏠 Home", "menu")])
+        return self._card(message, card, buttons)
+
+    def _control_motw(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        key, err = self._economy_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        surface.growth_cycle(key)
+        from ...community.group_growth import member_of_the_week
+        verdict = member_of_the_week(
+            surface.economy.activities(key),
+            surface.economy.ledger_entries(key),
+            settings=surface.growth_settings(key))
+        from ...social.chat.typography import Card
+        card = Card("economy", title="Member of the Week",
+                    icon="🏆")
+        winner = verdict.get("winner")
+        if winner:
+            card.line(f"🏆 **{winner['member']}** leads this "
+                      f"week with {winner['score']} pts")
+        lines = [f"{row['rank']}. {row['member']} — "
+                 f"{row['score']} pts "
+                 f"({row['activities']} activities, "
+                 f"{row['earned']} sparks earned)"
+                 for row in verdict["board"][:10]]
+        card.block_lines(lines or ["no scored activity this "
+                                   "week yet."],
+                         title="This week's standings")
+        return self._card(message, card,
+                          [[("📊 Boards", "boards")],
+                           [("🏠 Home", "menu")]])
+
+    def _control_addbot(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        from ...community.group_growth import (
+            ADMIN_RIGHTS_PRESETS, addbot_links)
+        preset = str(tail or "").strip().lower() or "recommended"
+        if preset not in ADMIN_RIGHTS_PRESETS:
+            preset = "recommended"
+        adapter = self._group_adapter("telegram-bot")
+        username = ""
+        fn = getattr(adapter, "bot_username", None)
+        if callable(fn):
+            try:
+                username = str(fn() or "")
+            except Exception:  # noqa: BLE001 - honest fallback
+                username = ""
+        from ...social.chat.typography import Card
+        card = Card("community", title="Add Devon to your group",
+                    icon="➕")
+        if not username:
+            card.line(
+                "I can't read my bot username on this surface "
+                "right now — open my profile and add me to "
+                "your group, then make me an admin. On "
+                "WhatsApp there is no add-a-bot: add my number "
+                "to the group instead.")
+            return self._card(message, card,
+                              [[("🗂️ Directory", "directory")],
+                               [("🏠 Home", "menu")]])
+        links = addbot_links(username)
+        card.line(
+            "tap a preset — Telegram shows the rights "
+            "pre-ticked and you can untick any of them. "
+            "Recommended is the sensible default.")
+        buttons = [[(f"{name.title()} preset", url)]
+                   for name, url in links.items()]
+        buttons.append([("🗂️ Directory", "directory"),
+                        ("🏠 Home", "menu")])
+        return self._card(message, card, buttons)
+
+    def _control_modsync(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        key = self._group_key_or_none(message)
+        if key is None:
+            return "that's a group command — run it inside the group."
+        if not self._group_admin_ok(message):
+            return "the sanction ledger is for admins."
+        surface = self._group_surface()
+        text = str(tail or "").strip()
+        if text.lower().startswith("retry "):
+            sanction_id = text[6:].strip()
+            rows = [r for r in surface.sanctions_for(key)
+                    if str(r.get("id")) == sanction_id]
+            if not rows:
+                return "no such sanction in this group."
+            row = rows[0]
+            adapter = self._group_adapter(
+                str(key).split(":", 1)[0])
+            action = {"kind": row.get("kind"),
+                      "user_id": row.get("user"),
+                      "rule": row.get("source"),
+                      "sanction_id": sanction_id,
+                      "minutes": 60}
+            ok = self._execute_group_action(
+                surface, key, adapter, message, action)
+            return ("✅ sanction executed." if ok else
+                    "still refused by the platform — it stays "
+                    "pending in " + cmd("/modsync") + ".")
+        rows = surface.sanctions_for(key)
+        pending = [r for r in rows
+                   if r.get("executed") in ("pending", "refused")]
+        from ...social.chat.typography import Card
+        card = Card("moderation", title="Sanction ledger",
+                    icon="🛡️")
+        lines = [
+            f"`{r.get('id')}` — {r.get('kind')} "
+            f"{r.get('user')} · {r.get('executed')}"
+            + (f" · {r.get('platform_detail')}"
+               if r.get("platform_detail") else "")
+            for r in pending[:20]]
+        card.block_lines(
+            lines or ["no pending or refused sanctions — "
+                      "the ledger is clean."],
+            title=f"Pending/refused ({len(pending)} of "
+                  f"{len(rows)} recorded)")
+        buttons = [[(f"↻ Retry {r.get('kind')} {r.get('user')}"[:40],
+                     f"modsync retry {r.get('id')}")]
+                   for r in pending[:10]]
+        buttons.append([("🏠 Home", "menu")])
         return self._card(message, card, buttons)
 
     def _control_treasury(self, message) -> str:  # type: ignore[no-untyped-def]
@@ -25855,6 +26214,25 @@ class RuntimeGroupMixin:
 
     def _execute_group_action(self, surface, key, adapter, message,
                               action) -> bool:  # type: ignore[no-untyped-def]
+        """Execute + report the outcome to the sanction ledger:
+        an action carrying ``sanction_id`` flips pending →
+        ok/refused with the platform truth, so /modsync retries
+        and the ladder's on_final point see reality."""
+        ok = self._execute_group_action_inner(
+            surface, key, adapter, message, action)
+        sanction_id = str(action.get("sanction_id") or "")
+        if sanction_id:
+            try:
+                surface.note_sanction_outcome(
+                    key, sanction_id, ok=bool(ok),
+                    detail="" if ok else "platform refused or "
+                    "adapter missing the verb")
+            except Exception:  # noqa: BLE001 - ledger never breaks enforcement
+                pass
+        return ok
+
+    def _execute_group_action_inner(self, surface, key, adapter,
+                                    message, action) -> bool:  # type: ignore[no-untyped-def]
         """Execute one moderation action through the adapter's
         admin surface; audit the outcome either way.  Returns True
         only when the platform actually performed it."""

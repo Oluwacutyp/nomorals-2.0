@@ -18,6 +18,11 @@
     nm video formats [list|show <name>|scaffold <name>]
     nm video capability
     nm video list [--json]
+    nm video download <url> [video|audio|image|gif] [720p] [--swarm]
+                      [--out DIR] [--max-mb N] [--size-policy P]
+                      [--playlist all] [--json]
+    nm download <url> …   (same handler; parser/dispatch registration
+                           lives outside this file — see cmd_download)
 
 Neural generation needs CUDA ≥ 8GB VRAM (LTX) / ≥ 16GB (Wan) plus the
 ``diffusers`` package; otherwise generation routes honestly to the
@@ -519,6 +524,65 @@ _MOTION_DISPATCH = {
 }
 
 
+def _cmd_download(args: argparse.Namespace, context) -> int:
+    """``nm download <url> …`` / ``nm video download <url> …``.
+
+    The canonical download service on the command line: same want /
+    quality / size-policy / playlist vocabulary as /download in chat.
+    Positional tail words (``audio``, ``720p``, ``--swarm`` …) ride
+    ``args.tail`` when the parser collects them; named flags win.
+    """
+    from ...media.download_service import (
+        DownloadRequest,
+        download_media,
+        parse_download_tail,
+    )
+
+    url = (getattr(args, "url", "") or "").strip()
+    tail_words = list(getattr(args, "tail", None) or [])
+    parsed = parse_download_tail(" ".join([url] + tail_words))
+    url = url or str(parsed.get("url") or "")
+    if not url:
+        return _err("usage: nm download <url> [video|audio|image|gif] "
+                    "[best|1080p|720p|480p|360p|<height>p] [--swarm] "
+                    "[--out DIR] [--max-mb N] [--size-policy P] "
+                    "[--playlist single|all] [--json]")
+    max_mb = float(getattr(args, "max_mb", 0) or 0)
+    result = download_media(DownloadRequest(
+        url=url,
+        want=(getattr(args, "want", "") or parsed.get("want") or "video"),
+        quality=(getattr(args, "quality", "") or parsed.get("quality")
+                 or "best"),
+        format_spec=(getattr(args, "format", "")
+                     or parsed.get("format_spec") or ""),
+        dest_dir=(getattr(args, "out", "") or None),
+        size_policy=(getattr(args, "size_policy", "")
+                     or parsed.get("size_policy") or None),
+        max_bytes=(int(max_mb * 1024 * 1024) if max_mb
+                   else parsed.get("max_bytes")),
+        playlist=(getattr(args, "playlist", "")
+                  or parsed.get("playlist") or "single"),
+        swarm=bool(getattr(args, "swarm", False) or parsed.get("swarm")),
+        delivery="save", context=context, source_door="cli"))
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+        return 0 if result.ok else 1
+    if not result.ok:
+        return _err(result.likely_cause or result.failure
+                    or "download failed")
+    size_mb = result.size_bytes / 1048576
+    return _ok(f"⬇️ {result.title or url} — {size_mb:.1f} MB "
+               f"({result.kind}, {result.quality}) → {result.path}")
+
+
+def cmd_download(args: argparse.Namespace, context) -> int:
+    """Top-level ``nm download`` entry (registration: parser.py adds
+    the subparser, dispatch.py maps ``"download"`` here — both files
+    are outside this change's edit list, so the handler ships ready
+    and ``nm video download`` works once its subparser lands)."""
+    return _cmd_download(args, context)
+
+
 def cmd_video(args: argparse.Namespace, context) -> int:
     action = getattr(args, "video_action", "")
     if action == "generate":
@@ -545,4 +609,6 @@ def cmd_video(args: argparse.Namespace, context) -> int:
         return _cmd_capability(args, context)
     if action == "list":
         return _cmd_list(args, context)
-    return _err("usage: nm video generate|code|explain|motion|chain|qc|capability|list ...")
+    if action == "download":
+        return _cmd_download(args, context)
+    return _err("usage: nm video generate|code|explain|motion|chain|qc|capability|list|download ...")

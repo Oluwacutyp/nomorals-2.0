@@ -383,6 +383,9 @@ def run_pipeline(
     max_mb: float | None = None,
     caption: str = "",
     download_timeout: float = 1800.0,
+    want: str = "",
+    quality: str = "best",
+    size_policy: str = "",
     downloader: Callable[..., dict[str, Any]] | None = None,
     sender: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -430,6 +433,11 @@ def run_pipeline(
         max_mb = _env_float("NM_MEDIA_MAX_MB", DEFAULT_MAX_MB)
     if max_mb <= 0:
         raise ToolError(f"pipeline max_mb must be positive, got {max_mb}")
+    # Unified size vocabulary: the pipeline gate is size_policy=shrink
+    # (one shrink, then refuse) at max_mb by default; size_policy=none
+    # lifts the gate entirely (unlimited), document/platform send
+    # over-cap files as documents instead of refusing.
+    policy = (size_policy or "shrink").strip().lower().replace("-", "_")
 
     started_all = time.perf_counter()
     stages: list[dict[str, Any]] = []
@@ -437,18 +445,48 @@ def run_pipeline(
 
     # ── stage 1: download ─────────────────────────────────────────────
     stage_start = time.perf_counter()
-    from .media import download as _download
     from .filesend import send_file as _send_file
 
-    fetch = downloader or _download
     dest_dir = safe_path(context, "media/pipeline")
     dest_dir.mkdir(parents=True, exist_ok=True)
     try:
-        downloaded = fetch(url, dest_dir, format_spec=format_spec,
-                           audio_only=audio_only, timeout=download_timeout)
-    except TypeError:
-        # injected fakes may not accept the full keyword surface
-        downloaded = fetch(url, dest_dir)
+        if downloader is not None:
+            # Injected seam (tests): the historical call shape.
+            try:
+                downloaded = downloader(
+                    url, dest_dir, format_spec=format_spec,
+                    audio_only=audio_only, timeout=download_timeout)
+            except TypeError:
+                downloaded = downloader(url, dest_dir)
+        else:
+            # Canonical download service (chain strategy) — no longer
+            # a raw-seam bypass of platform routing/quality/size.
+            from ..media.download_service import (
+                DownloadRequest,
+                download_media,
+            )
+
+            custom = format_spec if format_spec and format_spec != \
+                "bestvideo*+bestaudio/best" else ""
+            svc = download_media(DownloadRequest(
+                url=url,
+                want=want or ("audio" if audio_only else "file"),
+                quality="custom" if custom else quality,
+                format_spec=custom, dest_dir=dest_dir,
+                timeout=download_timeout, context=context,
+                delivery="both", route="chain",
+                source_door="media_pipeline"))
+            if not svc.ok:
+                raise MediaError(
+                    svc.likely_cause or svc.failure or "download failed")
+            downloaded = {
+                "path": svc.path, "paths": svc.paths,
+                "bytes": svc.size_bytes, "title": svc.title,
+                "extractor": svc.service or svc.route,
+                "kind": svc.kind, "quality": svc.quality,
+                "format_spec": svc.format_spec, "route": svc.route,
+                "platform": svc.platform,
+            }
     except Exception as exc:  # noqa: BLE001 - fail fast, but name the stage
         raise MediaError(f"pipeline download failed: {exc}") from exc
     path = Path(downloaded["path"])
@@ -462,11 +500,21 @@ def run_pipeline(
 
     # ── size gate: one shrink attempt for over-cap files, else refuse ──
     intermediates: list[Path] = []
-    gate_path, gate = _size_gate(
-        path, cap_bytes=cap_bytes, cap_mb=max_mb,
-        image_max_width=image_max_width, image_quality=image_quality,
-        video_crf=video_crf, video_preset=video_preset,
-        audio_bitrate=audio_bitrate)
+    if policy == "none":
+        gate_path, gate = path, {"cap_mb": max_mb, "cap_bytes": cap_bytes,
+                                 "input_bytes": path.stat().st_size,
+                                 "shrunk": False, "policy": "none"}
+    elif policy in ("document", "platform"):
+        gate_path, gate = path, {"cap_mb": max_mb, "cap_bytes": cap_bytes,
+                                 "input_bytes": path.stat().st_size,
+                                 "shrunk": False, "policy": policy,
+                                 "over_cap": path.stat().st_size > cap_bytes}
+    else:
+        gate_path, gate = _size_gate(
+            path, cap_bytes=cap_bytes, cap_mb=max_mb,
+            image_max_width=image_max_width, image_quality=image_quality,
+            video_crf=video_crf, video_preset=video_preset,
+            audio_bitrate=audio_bitrate)
     if gate["shrunk"]:
         stage["size_gate"] = {
             "input_bytes": gate["input_bytes"],
@@ -505,7 +553,8 @@ def run_pipeline(
         _log.info("pipeline compress skipped: %s", report.get("reason"))
 
     # ── stage 3: send ─────────────────────────────────────────────────
-    if Path(send_path).stat().st_size > cap_bytes:
+    if policy not in ("none", "document", "platform") and \
+            Path(send_path).stat().st_size > cap_bytes:
         # unreachable after the size gate, but never send a huge file silently
         raise ToolError(
             f"pipeline send refused: {Path(send_path).name} is "
@@ -542,6 +591,9 @@ def run_pipeline(
         "bytes_sent": Path(send_path).stat().st_size,
         "compressed": bool(report.get("ok")),
         "size_gate_shrunk": bool(gate["shrunk"]),
+        "size_policy": policy,
+        "delivery_hint": ("document" if policy in ("document", "platform")
+                          and gate.get("over_cap") else ""),
         "seconds": round(time.perf_counter() - started_all, 2),
     }
 
@@ -590,6 +642,9 @@ def register(registry: Any) -> None:
             "video_preset": "str (optional, 'veryfast'; NM_MEDIA_VIDEO_PRESET)",
             "audio_bitrate": "str (optional, '128k'; NM_MEDIA_AUDIO_BITRATE) — ffmpeg -b:a",
             "max_mb": "float (optional, 200; NM_MEDIA_MAX_MB) — refuse inputs over this",
+            "want": "str (optional) — video|audio|image|gif|file",
+            "quality": "str (optional, best) — best|1080p|720p|480p|360p|<height>p",
+            "size_policy": "str (optional, shrink) — none|platform|shrink|document|refuse",
             "caption": "str (optional)",
             "download_timeout": "float (optional, 1800)",
         },
@@ -605,7 +660,9 @@ def register(registry: Any) -> None:
                        audio_bitrate: str = "128k",
                        max_mb: float | None = None,
                        caption: str = "",
-                       download_timeout: float = 1800.0) -> dict[str, Any]:
+                       download_timeout: float = 1800.0,
+                       want: str = "", quality: str = "best",
+                       size_policy: str = "") -> dict[str, Any]:
         return run_pipeline(
             context, url, platform, chat_id, audio_only=audio_only,
             format_spec=format_spec, compress=compress,
@@ -613,4 +670,5 @@ def register(registry: Any) -> None:
             video_crf=video_crf, video_preset=video_preset,
             audio_bitrate=audio_bitrate, max_mb=max_mb,
             caption=caption, download_timeout=download_timeout,
+            want=want, quality=quality, size_policy=size_policy,
         )

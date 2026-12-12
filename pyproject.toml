@@ -65,8 +65,12 @@ docs = ["python-docx>=1.1,<2", "openpyxl>=3.1,<4", "pytesseract>=0.3,<1",
 # Voice: TTS/STT engines.
 voice = ["edge-tts>=6.1,<7", "openai-whisper>=20231117,<2027",
          "sounddevice>=0.4,<1"]
-# Chat adapters.
-chat = ["telethon>=1.36,<2", "discord.py>=2.3,<3"]
+# Chat adapters. The QR-login deps serve
+# social/chat/discord_qr_login.py (owner DM flow); without them
+# that surface reports its missing deps instead of failing.
+chat = ["telethon>=1.36,<2", "discord.py>=2.3,<3",
+        "cryptography>=42,<46", "websocket-client>=1.7,<2",
+        "qrcode>=7.4,<9", "Pillow>=10.0,<12"]
 # Cloud connectors.
 cloud = ["boto3>=1.34,<2", "paramiko>=3.4,<4"]
 # MongoDB document-store backend (storage/docstore.py). Optional by the

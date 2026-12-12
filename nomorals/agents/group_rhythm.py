@@ -379,6 +379,13 @@ def run_group_rhythm_tick_once(*, context: Any = None,
             notices.extend(surface.estate_cycle(key, now=now))
             notices.extend(surface.group_quest_notices(key, now=now))
             notices.extend(surface.rhythm_cycle(key, now=now))
+            # Growth: referral vesting/clawback + weekly MOTW
+            # crown run on the same claimed-group beat, so a
+            # quiet group still vests and crowns on time.
+            try:
+                notices.extend(surface.growth_cycle(key, now=now))
+            except Exception:  # noqa: BLE001 - one cycle never kills the tick
+                pass
             if notices and surface.rhythm_silent(key, now=now):
                 for held_text, _held_uid in notices:
                     surface.rhythm_hold(key, "cycle", held_text,

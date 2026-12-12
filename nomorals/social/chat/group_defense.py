@@ -59,6 +59,10 @@ DEFAULTS: dict[str, Any] = {
                  "young_days": 30},
     "escalation": {"window_days": 7, "mute_minutes": 60,
                    "kick_at": 5, "ban_at": 7},
+    # One strike per flood EPISODE (default) or per flooding
+    # message: a 30-message burst is one offence, not thirty
+    # ladder rungs, unless the group asks for per-message.
+    "flood_strike": "episode",      # episode | message
 }
 
 
@@ -143,6 +147,11 @@ _MIME_KIND_MAP: dict[str, str] = {
 ESCALATION_DEFAULTS: dict[str, Any] = {
     "warn_limit": 7,
     "final_action": "ban",              # kick | ban
+    # What happens to the strike ledger when the final action
+    # fires: clear (default — the ladder served its purpose, a
+    # rejoin starts clean) or keep (history stands, the next
+    # offence re-fires the final action at once).
+    "on_final": "clear",                # clear | keep
     "window_days": 7,
     "intervals": [
         {"at": 3, "action": "mute", "minutes": 60},
@@ -195,6 +204,7 @@ class EscalationConfig:
     warn_limit: int = 7
     final_action: str = "ban"
     window_days: int = 7
+    on_final: str = "clear"             # clear | keep
     intervals: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
@@ -215,6 +225,11 @@ class EscalationConfig:
                 else "ban",
                 window_days=max(1, int(merged.get("window_days")
                                        or 7)),
+                on_final=(str(merged.get("on_final") or "clear")
+                          .lower()
+                          if str(merged.get("on_final") or "")
+                          .lower() in ("clear", "keep")
+                          else "clear"),
                 intervals=_normalize_intervals(
                     merged.get("intervals")))
         defense = _merge(DEFAULTS,
@@ -375,6 +390,13 @@ class DefenseConfig:
     mute_minutes: int = 60
     kick_at: int = 5
     ban_at: int = 7
+    flood_strike: str = "episode"       # episode | message
+    # WhatsApp has no per-member mute: the group's equivalent —
+    # delete_on_sight (persisted mute, messages deleted),
+    # admins_only (group locked to admins), remove, or refuse
+    # (honest unexecuted).  Read from top-level settings
+    # wa_mute_mode, falling back to defense.wa_mute_mode.
+    wa_mute_mode: str = "delete_on_sight"
 
     @classmethod
     def from_settings(cls, settings: dict[str, Any]) -> "DefenseConfig":
@@ -387,6 +409,17 @@ class DefenseConfig:
         ml = raw["media_locks"]
         sl = raw["scamlink"]
         esc = raw["escalation"]
+        flood_strike = str(raw.get("flood_strike")
+                           or "episode").lower()
+        if flood_strike not in ("episode", "message"):
+            flood_strike = "episode"
+        wa_mute_mode = str(
+            (settings or {}).get("wa_mute_mode")
+            or raw.get("wa_mute_mode")
+            or "delete_on_sight").lower()
+        if wa_mute_mode not in ("delete_on_sight", "admins_only",
+                                "remove", "refuse"):
+            wa_mute_mode = "delete_on_sight"
         # The §30 ladder is the source of truth when the group
         # has an escalation block: the flat fields below are
         # DERIVED from it (window, first mute's minutes, the
@@ -437,7 +470,9 @@ class DefenseConfig:
                 mute_minutes=ladder.mute_minutes(),
                 kick_at=int(kick_step["at"]) if kick_step else 0,
                 ban_at=ladder.warn_limit
-                if ladder.final_action == "ban" else 0)
+                if ladder.final_action == "ban" else 0,
+                flood_strike=flood_strike,
+                wa_mute_mode=wa_mute_mode)
         action = str(ac.get("action") or "delete").lower()
         return cls(
             autonomy=bool(raw.get("autonomy", True)),
@@ -477,6 +512,8 @@ class DefenseConfig:
             mute_minutes=max(1, int(esc.get("mute_minutes") or 60)),
             kick_at=max(0, int(esc.get("kick_at") or 0)),
             ban_at=max(0, int(esc.get("ban_at") or 0)),
+            flood_strike=flood_strike,
+            wa_mute_mode=wa_mute_mode,
         )
 
 
@@ -820,14 +857,23 @@ def check_media_locks(env: MessageEnvelope, cfg: DefenseConfig, *,
 # ── the escalation spine ────────────────────────────────────────
 
 def add_strike(member: dict[str, Any], *, rule: str, action: str,
-               now: float, window_days: int) -> int:
+               now: float, window_days: int, by: str = "",
+               reason: str = "") -> int:
     """Append one strike to the member ledger (pruning entries
-    outside the window first) and return the live count."""
+    outside the window first) and return the live count.
+    ``by``/``reason`` ride the strike so the legacy warn view
+    can be DERIVED from the spine without losing who/why."""
     strikes = [s for s in (member.get("strikes") or [])
                if isinstance(s, dict)
                and now - float(s.get("ts") or 0)
                <= window_days * 86400]
-    strikes.append({"rule": rule, "action": action, "ts": now})
+    row: dict[str, Any] = {"rule": rule, "action": action,
+                           "ts": now}
+    if by:
+        row["by"] = by
+    if reason:
+        row["reason"] = reason[:200]
+    strikes.append(row)
     member["strikes"] = strikes
     return len(strikes)
 

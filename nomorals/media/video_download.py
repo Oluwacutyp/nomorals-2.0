@@ -308,7 +308,8 @@ def download_video(url: str, dest_dir: str | Path, *,
                    progress: Callable[[str], None] | None = None,
                    download_fn: Callable | None = None,
                    compress_fn: Callable | None = None,
-                   cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES
+                   cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
+                   quality: str = "best"
                    ) -> VideoResult:
     """Download *url* as a video that fits the send cap.  Never raises.
 
@@ -356,6 +357,13 @@ def download_video(url: str, dest_dir: str | Path, *,
     else:
         result.title = u
     start = pick_start_height(info, cap_bytes)
+    # Unified quality vocabulary: a named height caps the ladder's
+    # start rung (stepping down from there still applies); "best"
+    # keeps the probe-picked start.
+    _qm = re.fullmatch(r"(\d{3,4})p", str(quality or "").strip().lower())
+    if _qm:
+        wanted = int(_qm.group(1))
+        start = wanted if start is None else min(start, wanted)
     fn = download_fn
     if fn is None:
         from ..tools import media as media_tools
@@ -478,7 +486,9 @@ def deliver_video(url: str, *, base_dir: str | Path, user_id: str,
                   progress: Callable[[str], None] | None = None,
                   download_fn: Callable | None = None,
                   compress_fn: Callable | None = None,
-                  cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES
+                  cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
+                  quality: str = "best",
+                  size_policy: str = "step_down"
                   ) -> VideoDelivery:
     """Download *url* and hand the video to *send* — or, with no
     sender (console), just save it and say where.  ``send(path,
@@ -492,10 +502,37 @@ def deliver_video(url: str, *, base_dir: str | Path, user_id: str,
         # failed delivery, honestly reported
         delivery.receipt = f"❌ couldn't download {url[:80]}: {exc}"
         return delivery
-    result = download_video(
-        url, dest, info=info, progress_event=progress_event,
-        progress=progress, download_fn=download_fn,
-        compress_fn=compress_fn, cap_bytes=cap_bytes)
+    # Canonical download service, video-organ strategy: the ladder
+    # above is the strategy, the service is the contract every door
+    # shares (quality/size vocabulary included). Injected fakes keep
+    # their historical call shape through the video_fn seam.
+    from .download_service import DownloadRequest, download_media
+
+    def _video_fn(req, dest_dir, cap):
+        return download_video(
+            req.url, dest_dir, info=req.info,
+            progress_event=req.progress_event, progress=req.progress,
+            download_fn=download_fn, compress_fn=compress_fn,
+            cap_bytes=cap, quality=quality)
+
+    svc = download_media(
+        DownloadRequest(
+            url=url, want="video", quality=quality, dest_dir=dest,
+            delivery="send" if send is not None else "save",
+            size_policy=size_policy, max_bytes=cap_bytes,
+            info=info, progress_event=progress_event,
+            progress=progress, route="video",
+            source_door="video_organ"),
+        video_fn=_video_fn)
+    result = VideoResult(
+        ok=svc.ok, path=svc.path, title=svc.title,
+        size_bytes=svc.size_bytes,
+        duration_s=float(svc.duration_s or 0),
+        downscaled=svc.downscaled,
+        format_label=str(svc.metadata.get("format_label") or ""),
+        attempts=list(svc.attempts),
+        errors=[] if svc.ok else [svc.likely_cause or svc.failure],
+        hint=svc.hint or ("" if svc.ok else svc.likely_cause))
     delivery.path = result.path
     delivery.title = result.title
     delivery.size_bytes = result.size_bytes

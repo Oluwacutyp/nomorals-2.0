@@ -35,7 +35,7 @@ from ..core.policy import Capability
 
 _log = get_logger(__name__)
 
-__all__ = ["VideoFinder", "register"]
+__all__ = ["VideoFinder", "register", "video_details"]
 
 #: (source, compiled URL pattern) — order = rank weight
 _VIDEO_SOURCES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -206,15 +206,28 @@ class VideoFinder:
         return m.group(1) if m else ""
 
     # ── download ──────────────────────────────────────────────────────────
-    def download(self, url: str, *, audio_only: bool = False) -> dict[str, Any]:
-        tools = getattr(self.context, "tools", None)
-        call = getattr(tools, "call", None) if tools else None
-        if call is None:
-            raise ToolError("video download needs the tool registry")
-        out = call("media_download", url=url, audio_only=audio_only)
-        if not out.ok:
-            raise ToolError(f"download failed: {out.error}")
-        return out.unwrap()
+    def download(self, url: str, *, audio_only: bool = False,
+                 want: str = "", quality: str = "best",
+                 size_policy: str = "", max_bytes: int | None = None,
+                 swarm: bool = False) -> dict[str, Any]:
+        """Download via the canonical download service (platform
+        routing, quality vocabulary and size policy included) — the
+        old shape (dict with path/bytes/title) is kept, service
+        fields ride along."""
+        from .download_service import DownloadRequest, download_media
+
+        result = download_media(DownloadRequest(
+            url=url, want=want or ("audio" if audio_only else "video"),
+            quality=quality, size_policy=size_policy or None,
+            max_bytes=max_bytes, swarm=swarm, context=self.context,
+            delivery="save", source_door="video_finder"))
+        if not result.ok:
+            raise ToolError(
+                f"download failed: {result.likely_cause or result.failure}")
+        out = result.to_dict()
+        out["bytes"] = result.size_bytes
+        out["extractor"] = result.service or result.route
+        return out
 
 
 def web_search_impl(query: str, *, max_results: int = 8, site: str = "",
@@ -252,6 +265,62 @@ def web_search_impl(query: str, *, max_results: int = 8, site: str = "",
     return []
 
 
+def video_details(url: str) -> dict[str, Any]:
+    """A YouTube link's own record — title, author, thumbnail.
+
+    This is the lookup ``downloader._fetch_youtube_thumbnail`` always
+    imported but which never existed (the image route was dead).
+    oEmbed first (the link's own poster, never a guessed URL), then
+    the yt-dlp probe summary's thumbnail fields. Never raises;
+    ``{}`` when neither rung knows the video.
+    """
+    vid = VideoFinder._youtube_id(str(url or ""))
+    if not vid and "youtube" not in str(url or "") \
+            and "youtu.be" not in str(url or ""):
+        return {}
+    details: dict[str, Any] = {"id": vid, "url": str(url or "")}
+    if vid:
+        try:
+            import json as _json
+
+            oembed = ("https://www.youtube.com/oembed?url="
+                      f"https://www.youtube.com/watch?v={vid}&format=json")
+            resp = HttpClient().get(oembed, timeout=8.0)
+            if getattr(resp, "ok", False):
+                data = _json.loads(
+                    resp.text or resp.body.decode("utf-8", "ignore"))
+                if isinstance(data, dict):
+                    details["title"] = str(data.get("title") or "")
+                    details["author"] = str(data.get("author_name") or "")
+                    details["thumbnail_url"] = str(
+                        data.get("thumbnail_url") or "")
+        except Exception as exc:  # noqa: BLE001 - probe rung next
+            _log.debug("video_details oembed failed: %s", exc)
+    if not details.get("thumbnail_url"):
+        try:
+            from ..tools import media as media_tools
+
+            probed = media_tools.probe(str(url or ""), timeout=30.0)
+            thumb = str((probed or {}).get("thumbnail") or "")
+            if not thumb:
+                thumbs = (probed or {}).get("thumbnails") or []
+                if thumbs and isinstance(thumbs[-1], dict):
+                    thumb = str(thumbs[-1].get("url") or "")
+            if thumb:
+                details["thumbnail_url"] = thumb
+            if not details.get("title"):
+                details["title"] = str((probed or {}).get("title") or "")
+            if not details.get("author"):
+                details["author"] = str(
+                    (probed or {}).get("uploader") or "")
+            details["duration"] = float(
+                (probed or {}).get("duration") or 0)
+        except Exception as exc:  # noqa: BLE001 - honest empty record
+            _log.debug("video_details probe failed: %s", exc)
+    return details if details.get("thumbnail_url") or \
+        details.get("title") else {}
+
+
 def register(registry: Any) -> None:
     context = registry.context
 
@@ -262,20 +331,30 @@ def register(registry: Any) -> None:
             "video-URL confidence + query relevance, enriched with oEmbed "
             "(author/thumbnail) and yt-dlp metadata (duration) when "
             "available. action=find (query, max_results, platform, "
-            "freshness) | download (url, as_audio) | platforms."
+            "freshness) | download (url, audio_only, want, quality="
+            "best|1080p|720p|480p|360p|<height>p, size_policy, "
+            "max_mb, swarm — via the canonical download service) | "
+            "platforms."
         ),
         capability=Capability.NET_OUT,
     )
     def video_finder(action: str = "find", query: str = "", url: str = "",
                      max_results: int = 10, platform: str = "",
-                     freshness: str = "", audio_only: bool = False) -> dict[str, Any]:
+                     freshness: str = "", audio_only: bool = False,
+                     want: str = "", quality: str = "best",
+                     size_policy: str = "", max_mb: float = 0,
+                     swarm: bool = False) -> dict[str, Any]:
         finder = VideoFinder(context)
         if action == "platforms":
             return {"platforms": sorted(_PLATFORM_SITES)}
         if action == "download":
             if not url:
                 raise ToolError("video_finder download needs url=")
-            return finder.download(url, audio_only=audio_only)
+            return finder.download(
+                url, audio_only=audio_only, want=want, quality=quality,
+                size_policy=size_policy,
+                max_bytes=(int(max_mb * 1024 * 1024) if max_mb else None),
+                swarm=swarm)
         if action == "find":
             return finder.find(query, max_results=max_results,
                                platform=platform, freshness=freshness)

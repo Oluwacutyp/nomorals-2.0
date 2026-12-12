@@ -46,6 +46,23 @@ def get_gateway() -> Any:
     return _gateway
 
 
+#: The group surface, when the runtime binds one (coordinator
+#: wiring: set_group_surface(surface) at boot).  Brain sanction
+#: tools record through it; without it they resolve the default
+#: store path from the registry context, and say so honestly
+#: when neither is available.
+_group_surface: Any = None
+
+
+def set_group_surface(surface: Any) -> None:
+    global _group_surface
+    _group_surface = surface
+
+
+def get_group_surface() -> Any:
+    return _group_surface
+
+
 def _require_gateway() -> Any:
     gw = get_gateway()
     if gw is None:
@@ -283,6 +300,104 @@ def register(registry: Any) -> None:
             "error": result.error,
         }
 
+    # ── unified sanction recording for brain admin tools ────────
+    # A brain ban/mute used to be platform-only: no BanList row,
+    # no mute record, no audit.  Now every sanction tool records
+    # intent -> execute -> outcome through the surface's
+    # apply_sanction seam when a surface is bound, else writes
+    # the ledger at the default store path when the workspace
+    # resolves, else says plainly in the result that it could
+    # not record (never a silent platform-only action).
+    def _resolve_surface() -> Any:
+        if _group_surface is not None:
+            return _group_surface
+        gw = get_gateway()
+        for attr in ("group_surface", "surface",
+                     "_group_surface_obj"):
+            surface = getattr(gw, attr, None)
+            if surface is not None and hasattr(
+                    surface, "apply_sanction"):
+                return surface
+        context = getattr(registry, "context", None)
+        settings = getattr(context, "settings", None)
+        ws_dir = getattr(settings, "workspace_dir", None)
+        if ws_dir:
+            try:
+                from ..social.chat.group_surface import \
+                    default_surface
+
+                return default_surface(ws_dir)
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("default_surface failed: %s", exc)
+        return None
+
+    def _default_store() -> Any:
+        context = getattr(registry, "context", None)
+        settings = getattr(context, "settings", None)
+        ws_dir = getattr(settings, "workspace_dir", None)
+        if not ws_dir:
+            return None
+        from pathlib import Path
+
+        from ..social.chat.moderation_store import ModerationStore
+
+        return ModerationStore(
+            bans_path=Path(ws_dir) / "data" / "social"
+            / "bans.json")
+
+    def _sanctioned(chat_key: str, user_id: str, kind: str,
+                    run: Any, *, minutes: int = 0,
+                    until: float | None = None,
+                    reason: str = "",
+                    source: str = "brain_tool") -> dict[str, Any]:
+        """Run the platform verb ``run()`` as a recorded sanction."""
+        surface = _resolve_surface()
+        if surface is not None:
+            captured: dict[str, Any] = {}
+
+            def _execute(_action: Any) -> Any:
+                out = run()
+                captured["out"] = out
+                return out
+
+            row = surface.apply_sanction(
+                chat_key, str(user_id), kind, minutes=minutes,
+                until=until, reason=reason, by="brain",
+                source=source, execute=_execute)
+            result = captured.get("out")
+            if not isinstance(result, dict):
+                result = {"ok": row.get("executed") == "ok"}
+            result = dict(result)
+            result["sanction"] = row
+            result["recorded"] = True
+            return result
+        result = run()
+        if not isinstance(result, dict):
+            result = {"ok": bool(result)}
+        result = dict(result)
+        store = _default_store()
+        if store is not None:
+            row = store.record_sanction(
+                group=chat_key, user=str(user_id), kind=kind,
+                until=until, reason=reason, by="brain",
+                source=source,
+                executed=("ok" if result.get("ok") is not False
+                          else "refused"),
+                platform_detail=str(result.get("error")
+                                    or "")[:300])
+            result["sanction"] = row
+            result["recorded"] = True
+            result["record_note"] = (
+                "recorded to the default sanction ledger "
+                "(no group surface bound)")
+        else:
+            result["recorded"] = False
+            result["record_note"] = (
+                "NOT recorded: no group surface bound and no "
+                "workspace to resolve the default store path — "
+                "this sanction is platform-only")
+        return result
+
     # ── Telegram group admin power tools ─────────────────────────
     # Owner-only, enforced by capability (SOCIAL_BULK is confirmable).
     # The brain checks admin_my_rights first — honest capability, never
@@ -360,12 +475,18 @@ def register(registry: Any) -> None:
             "properties": {
                 "chat_key": {"type": "string"},
                 "user_id": {"type": "string", "description": "Numeric user ID"},
+                "reason": {"type": "string", "description": "Ban reason (recorded)"},
             },
             "required": ["chat_key", "user_id"],
         },
     )
-    def telegram_ban(chat_key: str, user_id: str) -> dict[str, Any]:
-        return _tg_admin(chat_key, "admin_ban", user_id=user_id)
+    def telegram_ban(chat_key: str, user_id: str,
+                     reason: str = "") -> dict[str, Any]:
+        return _sanctioned(
+            chat_key, user_id, "ban",
+            lambda: _tg_admin(chat_key, "admin_ban",
+                              user_id=user_id),
+            reason=reason, source="brain:telegram_ban")
 
     @registry.register(
         "telegram_unban",
@@ -381,7 +502,11 @@ def register(registry: Any) -> None:
         },
     )
     def telegram_unban(chat_key: str, user_id: str) -> dict[str, Any]:
-        return _tg_admin(chat_key, "admin_unban", user_id=user_id)
+        return _sanctioned(
+            chat_key, user_id, "unban",
+            lambda: _tg_admin(chat_key, "admin_unban",
+                              user_id=user_id),
+            source="brain:telegram_unban")
 
     @registry.register(
         "telegram_promote",
@@ -447,8 +572,12 @@ def register(registry: Any) -> None:
     )
     def telegram_restrict(chat_key: str, user_id: str,
                           minutes: int = 60) -> dict[str, Any]:
-        return _tg_admin(chat_key, "admin_restrict", user_id=user_id,
-                         minutes=minutes)
+        return _sanctioned(
+            chat_key, user_id, "mute",
+            lambda: _tg_admin(chat_key, "admin_restrict",
+                              user_id=user_id, minutes=minutes),
+            minutes=int(minutes or 0),
+            source="brain:telegram_restrict")
 
     @registry.register(
         "telegram_delete",
@@ -584,12 +713,19 @@ def register(registry: Any) -> None:
             "properties": {
                 "chat_key": {"type": "string"},
                 "user_id": {"type": "string"},
+                "reason": {"type": "string",
+                           "description": "Ban reason (recorded)"},
             },
             "required": ["chat_key", "user_id"],
         },
     )
-    def tgbot_ban(chat_key: str, user_id: str) -> dict[str, Any]:
-        return _tgbot_admin(chat_key, "admin_ban", user_id=user_id)
+    def tgbot_ban(chat_key: str, user_id: str,
+                  reason: str = "") -> dict[str, Any]:
+        return _sanctioned(
+            chat_key, user_id, "ban",
+            lambda: _tgbot_admin(chat_key, "admin_ban",
+                                 user_id=user_id),
+            reason=reason, source="brain:tgbot_ban")
 
     @registry.register(
         "tgbot_unban",
@@ -605,8 +741,11 @@ def register(registry: Any) -> None:
         },
     )
     def tgbot_unban(chat_key: str, user_id: str) -> dict[str, Any]:
-        return _tgbot_admin(chat_key, "admin_unban",
-                                        user_id=user_id)
+        return _sanctioned(
+            chat_key, user_id, "unban",
+            lambda: _tgbot_admin(chat_key, "admin_unban",
+                                 user_id=user_id),
+            source="brain:tgbot_unban")
 
     @registry.register(
         "tgbot_restrict",
@@ -629,8 +768,12 @@ def register(registry: Any) -> None:
     )
     def tgbot_restrict(chat_key: str, user_id: str,
                        until: int = 0) -> dict[str, Any]:
-        return _tgbot_admin(chat_key, "admin_restrict",
-                                        user_id=user_id, until=until)
+        return _sanctioned(
+            chat_key, user_id, "restrict",
+            lambda: _tgbot_admin(chat_key, "admin_restrict",
+                                 user_id=user_id, until=until),
+            until=float(until) if until else None,
+            source="brain:tgbot_restrict")
 
     @registry.register(
         "tgbot_promote",
@@ -1105,3 +1248,162 @@ def register(registry: Any) -> None:
         context = registry.context
         manager = SocialManager(context).register_builtins()
         return poll_engagement(manager, limit=int(limit or 200))
+
+
+    # ── unified group moderation brain tools ────────────────────
+    # The brain's hands on the strike spine + sanction ledger,
+    # platform-agnostic (Telegram / WhatsApp / Discord group
+    # keys): warn lands on the shared spine, mute records a
+    # listable local mute (WhatsApp delete-on-sight included),
+    # strikes/sanctions read the one ledger back.
+
+    def _need_surface() -> Any:
+        surface = _resolve_surface()
+        if surface is None:
+            return None
+        return surface
+
+    _NO_SURFACE = {
+        "ok": False,
+        "error": "no group surface bound and no workspace to "
+                 "resolve the default store — bind one with "
+                 "tools.social.set_group_surface()",
+        "recorded": False,
+    }
+
+    @registry.register(
+        "group_warn",
+        description=(
+            "Warn a group member: lands on the shared strike "
+            "spine (same ladder as sensor strikes), recorded in "
+            "the sanction ledger. chat_key is the group key "
+            "(telegram:/telegram-bot:/whatsapp:/discord:…). "
+            "Owner only."
+        ),
+        capability=Capability.SOCIAL_BULK,
+        parameters={
+            "type": "object",
+            "properties": {
+                "chat_key": {"type": "string"},
+                "user_id": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+            "required": ["chat_key", "user_id"],
+        },
+    )
+    def group_warn(chat_key: str, user_id: str,
+                   reason: str = "") -> dict[str, Any]:
+        surface = _need_surface()
+        if surface is None:
+            return dict(_NO_SURFACE)
+        row = surface.apply_sanction(
+            chat_key, str(user_id), "warn", reason=reason,
+            by="brain", source="brain:group_warn")
+        return {"ok": True, "sanction": row, "recorded": True,
+                "strikes": surface.strikes_for(chat_key,
+                                               str(user_id))}
+
+    @registry.register(
+        "group_mute",
+        description=(
+            "Mute a group member for N minutes (0 = indefinite) "
+            "as a recorded local sanction. On WhatsApp (no "
+            "per-member mute) the group's wa_mute_mode applies — "
+            "delete_on_sight by default. Owner only."
+        ),
+        capability=Capability.SOCIAL_BULK,
+        parameters={
+            "type": "object",
+            "properties": {
+                "chat_key": {"type": "string"},
+                "user_id": {"type": "string"},
+                "minutes": {"type": "integer",
+                            "description": "0 = indefinite"},
+                "reason": {"type": "string"},
+            },
+            "required": ["chat_key", "user_id"],
+        },
+    )
+    def group_mute(chat_key: str, user_id: str, minutes: int = 60,
+                   reason: str = "") -> dict[str, Any]:
+        surface = _need_surface()
+        if surface is None:
+            return dict(_NO_SURFACE)
+        row = surface.apply_sanction(
+            chat_key, str(user_id), "mute",
+            minutes=int(minutes or 0), reason=reason, by="brain",
+            source="brain:group_mute")
+        return {"ok": row.get("executed") != "refused",
+                "sanction": row, "recorded": True,
+                "muted_until": surface.muted_until(
+                    chat_key, str(user_id))}
+
+    @registry.register(
+        "group_strikes",
+        description=(
+            "Read a member's live strike ledger + legacy warn "
+            "view (derived from the spine) + ladder position."
+        ),
+        capability=Capability.SOCIAL_READ,
+        parameters={
+            "type": "object",
+            "properties": {
+                "chat_key": {"type": "string"},
+                "user_id": {"type": "string"},
+            },
+            "required": ["chat_key", "user_id"],
+        },
+    )
+    def group_strikes(chat_key: str,
+                      user_id: str) -> dict[str, Any]:
+        surface = _need_surface()
+        if surface is None:
+            return dict(_NO_SURFACE)
+        return {"ok": True,
+                "strikes": surface.strikes_for(chat_key,
+                                               str(user_id)),
+                "warns": surface.warn_view(chat_key,
+                                           str(user_id)),
+                "muted_until": surface.muted_until(
+                    chat_key, str(user_id))}
+
+    @registry.register(
+        "group_sanctions",
+        description=(
+            "List recorded sanctions (bans/mutes/warns/kicks "
+            "with platform outcomes) for a group, optionally one "
+            "member, optionally only those still in force."
+        ),
+        capability=Capability.SOCIAL_READ,
+        parameters={
+            "type": "object",
+            "properties": {
+                "chat_key": {"type": "string"},
+                "user_id": {"type": "string"},
+                "active_only": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["chat_key"],
+        },
+    )
+    def group_sanctions(chat_key: str, user_id: str = "",
+                        active_only: bool = False,
+                        limit: int = 100) -> dict[str, Any]:
+        surface = _need_surface()
+        if surface is None:
+            store = _default_store()
+            if store is None:
+                return dict(_NO_SURFACE)
+            rows = (store.active_sanctions(
+                        group=chat_key, user=str(user_id or ""))
+                    if active_only else store.list_sanctions(
+                        group=chat_key,
+                        user=str(user_id) if user_id else None,
+                        limit=int(limit or 100)))
+            return {"ok": True, "count": len(rows),
+                    "sanctions": rows}
+        rows = surface.sanctions_for(
+            chat_key, str(user_id or ""),
+            active_only=bool(active_only),
+            limit=int(limit or 100))
+        return {"ok": True, "count": len(rows), "sanctions": rows}

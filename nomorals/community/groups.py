@@ -19,6 +19,9 @@ Geneva-grade upgrades (mined 2026-10-10):
 * **Reputation** — per-member reliability from event history (+1 showed,
   −1 no-showed; the real Meetup attendance-guideline pattern).
 * **Icebreakers** — quiet-group nudges suggest a random icebreaker prompt.
+* **Visibility + directory** — public / unlisted / private. Only
+  public groups appear in the directory listing; existing groups
+  default to unlisted so nobody is published by surprise.
 
 Isolation: this module imports stdlib + ``nomorals.core`` only —
 plus ``nomorals.i18n`` (Wave 7), whose catalogs are static string
@@ -65,6 +68,22 @@ ROLE_OWNER = "owner"
 ROLE_ADMIN = "admin"
 ROLE_MEMBER = "member"
 _ROLES = (ROLE_OWNER, ROLE_ADMIN, ROLE_MEMBER)
+
+#: Directory visibility (group_growth owns the same vocabulary for
+#: chat groups; kept as literals here so this module's isolation
+#: seam stays exactly as documented above).
+VISIBILITY_PUBLIC = "public"
+VISIBILITY_UNLISTED = "unlisted"
+VISIBILITY_PRIVATE = "private"
+VISIBILITIES = (VISIBILITY_PUBLIC, VISIBILITY_UNLISTED,
+                VISIBILITY_PRIVATE)
+DEFAULT_VISIBILITY = VISIBILITY_UNLISTED
+
+
+def normalize_visibility(value: Any) -> str:
+    """A visibility string, or the unlisted default for junk."""
+    v = str(value or "").strip().lower()
+    return v if v in VISIBILITIES else DEFAULT_VISIBILITY
 
 _ICEBREAKERS = (
     "What's everyone working on this week? 🚀",
@@ -140,6 +159,12 @@ class ThemedGroup:
     join_answers: dict[str, str] = field(default_factory=dict)
     pinned: list[str] = field(default_factory=list)  # post ids
     joined_at: dict[str, float] = field(default_factory=dict)  # member → join ts
+    # Directory visibility: public (listed) / unlisted (reachable
+    # by id, never listed — the default, incl. every group stored
+    # before this field existed) / private (never listed).
+    visibility: str = DEFAULT_VISIBILITY
+    blurb: str = ""  # directory blurb, shown when public
+    tags: list[str] = field(default_factory=list)  # directory tags
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -163,6 +188,11 @@ class ThemedGroup:
             pinned=[str(p) for p in (data.get("pinned") or [])],
             joined_at={str(k): float(v) for k, v in (data.get("joined_at") or {}).items()
                        if isinstance(v, (int, float))},
+            visibility=normalize_visibility(data.get("visibility")),
+            blurb=str(data.get("blurb", ""))[:500],
+            tags=[str(t).strip().lower().lstrip("#")[:32]
+                  for t in (data.get("tags") or [])
+                  if str(t).strip()],
         )
 
     def role_of(self, member: str) -> str:
@@ -318,7 +348,8 @@ class GroupStore:
 
     # ── groups ─────────────────────────────────────────────────────────
 
-    def create_group(self, name: str, topic: str, created_by: str = "") -> ThemedGroup | None:
+    def create_group(self, name: str, topic: str, created_by: str = "",
+                     visibility: str = DEFAULT_VISIBILITY) -> ThemedGroup | None:
         """Create a themed room. Returns None when the name is empty."""
         name = (name or "").strip()
         if not name:
@@ -333,6 +364,7 @@ class GroupStore:
             created_at=now,
             roles={created_by: ROLE_OWNER} if created_by else {},
             joined_at={created_by: now} if created_by else {},
+            visibility=normalize_visibility(visibility),
         )
         groups = self._load_groups()
         groups.append(group)
@@ -349,12 +381,72 @@ class GroupStore:
         return sorted(self._load_groups(), key=lambda g: g.created_at)
 
     def search(self, query: str) -> list[ThemedGroup]:
-        """Full-text search over group names and topics."""
+        """Full-text search over group names and topics.
+
+        This is the members' own discovery (it finds unlisted
+        groups you were told about); the public directory is
+        :meth:`directory_groups`, which respects visibility."""
         q = (query or "").strip().lower()
         if not q:
             return self.list_groups()
         return [g for g in self._load_groups()
                 if q in g.name.lower() or q in g.topic.lower()]
+
+    def directory_groups(self, query: str = "",
+                         tag: str = "") -> list[ThemedGroup]:
+        """The public directory: ONLY public groups, optionally
+        filtered by a name/topic/blurb query and/or a tag.
+        Unlisted and private groups never appear here."""
+        q = (query or "").strip().lower()
+        want_tag = (tag or "").strip().lower().lstrip("#")
+        out = []
+        for g in self._load_groups():
+            if normalize_visibility(g.visibility) != VISIBILITY_PUBLIC:
+                continue
+            if want_tag and want_tag not in g.tags:
+                continue
+            if q and q not in g.name.lower() \
+                    and q not in g.topic.lower() \
+                    and q not in g.blurb.lower() \
+                    and not any(q in t for t in g.tags):
+                continue
+            out.append(g)
+        return sorted(out, key=lambda g: (-len(g.members),
+                                          g.name.lower()))
+
+    def set_visibility(self, group_id: str, actor: str,
+                       visibility: str) -> bool:
+        """Set directory visibility. Owner/admin only; an invalid
+        value refuses (returns False) rather than silently
+        unlisting a public group."""
+        vis = str(visibility or "").strip().lower()
+        if vis not in VISIBILITIES:
+            return False
+        outcome = {"ok": False}
+
+        def _set(g: ThemedGroup) -> None:
+            if g.role_of(actor) in (ROLE_OWNER, ROLE_ADMIN):
+                g.visibility = vis
+                outcome["ok"] = True
+
+        return self._mutate(group_id, _set) is not None and outcome["ok"]
+
+    def set_directory_listing(self, group_id: str, actor: str, *,
+                              blurb: str | None = None,
+                              tags: list[str] | None = None) -> bool:
+        """Set the directory blurb/tags. Owner/admin only."""
+        outcome = {"ok": False}
+
+        def _set(g: ThemedGroup) -> None:
+            if g.role_of(actor) in (ROLE_OWNER, ROLE_ADMIN):
+                if blurb is not None:
+                    g.blurb = str(blurb).strip()[:500]
+                if tags is not None:
+                    g.tags = [str(t).strip().lower().lstrip("#")[:32]
+                              for t in tags if str(t).strip()]
+                outcome["ok"] = True
+
+        return self._mutate(group_id, _set) is not None and outcome["ok"]
 
     def join_group(self, group_id: str, member: str, answer: str = "") -> str | None:
         """Add a member. Returns the welcome text (or gate question), or None.
@@ -693,6 +785,7 @@ def _usage() -> str:
         "/cgroup show <group_id> · pin <group_id> <post_id> · unpin …\n"
         "/cgroup role <group_id> <member> <owner|admin|member>\n"
         "/cgroup welcome <group_id> <text> · lang <group_id> <locale> · events <group_id>\n"
+        "/cgroup visibility <group_id> <public|unlisted|private> · directory [query]\n"
         "/cgroup rep <member> · nudge · discover <member>\n"
         "/cgroup memory <group_id> remember <key> = <value> · recall <key> · "
         "search <query> · list · forget <key> · persona\n"
@@ -1853,6 +1946,36 @@ def _control_cgroup(tail: str, context, chat,
         for g in groups[:10]:
             lines.append(f"· **{g.name}** `{g.id}` — {g.topic or 'no topic'} "
                          f"({len(g.members)})")
+        return "\n".join(lines)
+
+    if cmd == "visibility":
+        segs = rest.split(None, 1)
+        gid = segs[0] if segs else ""
+        g = store.get(gid)
+        if g is None:
+            return f"No group `{gid}`. /cgroup list to see them."
+        if len(segs) < 2:
+            return (f"Visibility: {normalize_visibility(g.visibility)}. "
+                    f"Set it: /cgroup visibility {gid} "
+                    "<public|unlisted|private> — only public groups "
+                    "appear in /cgroup directory.")
+        if store.set_visibility(gid, who, segs[1]):
+            return f"Visibility set to {segs[1].strip().lower()}."
+        return ("Only owners/admins can set visibility, and it must "
+                "be public, unlisted, or private.")
+
+    if cmd == "directory":
+        groups = store.directory_groups(rest)
+        if not groups:
+            return ("No public groups in the directory yet. Owners "
+                    "can list theirs: /cgroup visibility <group_id> "
+                    "public")
+        lines = ["📖 **Group directory:**"]
+        for g in groups[:20]:
+            blurb = g.blurb or g.topic or "no blurb yet"
+            tags = (" · " + " ".join(f"#{t}" for t in g.tags)) if g.tags else ""
+            lines.append(f"· **{g.name}** `{g.id}` — {blurb} "
+                         f"({len(g.members)} members){tags}")
         return "\n".join(lines)
 
     if cmd == "post":

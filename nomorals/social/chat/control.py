@@ -258,6 +258,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "removebg", "qr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "quests", "treasury",
+    "welcomequests", "referral", "directory", "motw", "addbot", "modsync",
     "tokens",
     "deposit", "withdraw", "rob", "bail", "coinflip",
     "top", "tax", "grant",
@@ -871,6 +872,12 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "pay": (0, None),         # /pay @member <amount> — transfer sparks; the tax % feeds the treasury (P2)
     "gshop": (0, None),       # /gshop [buy <item>] — the group status shop (P2; 'shop' is the shop GAME)
     "quests": (0, None),      # /quests [claim <id>] — group quests and their rewards (P2)
+    "welcomequests": (0, None),  # /welcomequests [claim <step>] — the new-member welcome chain
+    "referral": (0, None),    # /referral [code <code>|top] — your invite link, code and standing
+    "directory": (0, None),   # /directory [search <words>|tag <tag>] — public groups that opted in
+    "motw": (0, None),        # /motw — member of the week standings + past winner
+    "addbot": (0, None),      # /addbot [minimal|recommended|full] — add Devon to your group
+    "modsync": (0, None),     # /modsync — admins: retry pending sanctions, show the ledger
     "treasury": (0, 0),       # /treasury — the group's purse: balance, circulation, health (P2)
     "drop": (0, None),        # /drop <total> <per claim> — admin funds a giveaway pool (P2)
     "claim": (0, 0),          # /claim — take your share of the live drop (P2)
@@ -4279,6 +4286,30 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/quests | /quests claim <id>",
             "example": "/quests claim helpful_3",
             "related": "/balance /work"},
+    "welcomequests": {"what": "your welcome chain: the new-member quests (say hello, play, help, attend, invite) with spark rewards, claimable once.",
+            "usage": "/welcomequests | /welcomequests claim <step>",
+            "example": "/welcomequests claim welcome_say_hello",
+            "related": "/quests /referral"},
+    "referral": {"what": "your referral standing: invite code and link, pending and vested invites. Rewards vest when your invitee stays and takes part.",
+            "usage": "/referral | /referral code <code> | /referral top",
+            "example": "/referral",
+            "related": "/welcomequests /directory"},
+    "directory": {"what": "the public group directory: groups that opted in to be listed, searchable by name and tag, with join links.",
+            "usage": "/directory | /directory search <words> | /directory tag <tag>",
+            "example": "/directory search music",
+            "related": "/addbot /referral"},
+    "motw": {"what": "member of the week: this week's contribution standings and the crowned winner.",
+            "usage": "/motw",
+            "example": "/motw",
+            "related": "/boards /quests"},
+    "addbot": {"what": "add Devon to a group you admin, with an admin-rights preset you can adjust in the picker.",
+            "usage": "/addbot | /addbot minimal|recommended|full",
+            "example": "/addbot recommended",
+            "related": "/directory"},
+    "modsync": {"what": "the sanction ledger: pending/refused moderation actions and a retry for each (admins).",
+            "usage": "/modsync | /modsync retry <id>",
+            "example": "/modsync",
+            "related": "/perms /fedsync"},
     "treasury": {"what": "the group's treasury and economy health: what's in the pool, how much circulates, who holds it, how many members were active this week.",
             "usage": "/treasury",
             "example": "/treasury",

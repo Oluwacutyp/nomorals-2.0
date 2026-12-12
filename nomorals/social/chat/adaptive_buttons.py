@@ -26,12 +26,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .action_footers import infer_output_kind, is_tool_result
 from .expression import button_label
 from .tgbot_buttons import (HOME_BUTTON, buttons_for_text,
                             check_callback_data, grid_layout)
 from .failures import record_failure
 
-__all__ = ["adaptive_buttons_for", "OUTPUT_KINDS", "HOME_BUTTON"]
+__all__ = ["adaptive_buttons_for", "OUTPUT_KINDS", "HOME_BUTTON",
+           "infer_output_kind"]
 
 #: The output kinds the dispatcher below routes — the enumerable
 #: registry the surface manifest's drift test compares against
@@ -699,6 +701,35 @@ def _memory_buttons() -> Keyboard | None:
     return _with_home(grid_layout([r for r in rows if r]))
 
 
+#: Tool-result marker → the family strip that output earns when
+#: it arrived kindless. Only markers that name a family map;
+#: generic markers (✅ / "Result:" / "completed") earn nothing —
+#: a bare tool result has no generic action worth a button (F1).
+_TOOL_FAMILY_MARKERS: tuple[tuple[tuple[str, ...], list[tuple[str, str]]], ...] = (
+    (("🏆", "points and coins credited", "The House wins"),
+     [("🏆 Leaderboard", "game leaderboard"),
+      ("🎮 Games", "game list")]),
+    (("🎮", "modes & mastery"),
+     [("🎮 Games", "game list"),
+      ("🏆 Leaderboard", "game leaderboard")]),
+    (("📊", "commands probed"),
+     [("📊 Status", "status")]),
+    (("📋",),
+     [("📋 Digest", "digest")]),
+)
+
+
+def _tool_result_buttons(text: str) -> Keyboard | None:
+    """Buttons for a kindless output inferred to be a tool result:
+    the family its own markers name, or None when they name none."""
+    if not is_tool_result(text):
+        return None
+    for markers, pairs in _TOOL_FAMILY_MARKERS:
+        if any(marker in text for marker in markers):
+            return _nav_rows(pairs)
+    return None
+
+
 def adaptive_buttons_for(
     *,
     output_kind: str | None = None,
@@ -813,8 +844,11 @@ def adaptive_buttons_for(
 
     # No kind: content-pattern fallback (game results, play pick-lists,
     # confirm prompts, …) — those patterns ARE content-derived, not
-    # stale. When no pattern matches, the reply ships no buttons: an
-    # origin command alone never earns one.
+    # stale. When no pattern matches, infer the kind from the text
+    # (action_footers.is_tool_result): a tool result whose markers
+    # name a family earns that family's strip; plain chat and
+    # generic tool results ship no buttons — an origin command
+    # alone never earns one.
     try:
         kb = buttons_for_text(text or "")
     except Exception as exc:  # noqa: BLE001 - button derivation never breaks a send
@@ -822,4 +856,6 @@ def adaptive_buttons_for(
         kb = None
     if kb:
         return kb
+    if infer_output_kind(text or "") == "tool":
+        return _tool_result_buttons(text or "")
     return None

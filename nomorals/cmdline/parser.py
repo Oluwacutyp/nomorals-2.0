@@ -5030,6 +5030,22 @@ def _parser() -> argparse.ArgumentParser:
                        help="run even while stopped / slot not open")
     an_ap.add_argument("--json", action="store_true")
 
+    dl = sub.add_parser(
+        "download",
+        help="download media from a URL (video/audio/image/gif, "
+             "any platform — the unified download service)")
+    dl.add_argument("url")
+    dl.add_argument("tail", nargs="*", default=[])
+    dl.add_argument("--want", default="")
+    dl.add_argument("--quality", default="")
+    dl.add_argument("--format", default="")
+    dl.add_argument("--out", default="")
+    dl.add_argument("--max-mb", type=float, default=0)
+    dl.add_argument("--size-policy", default="")
+    dl.add_argument("--playlist", default="")
+    dl.add_argument("--swarm", action="store_true")
+    dl.add_argument("--json", action="store_true")
+
     video = sub.add_parser("video", aliases=CLI_ALIASES["video"],
         help="Devon Studio: neural + motion-graphics video generation",
         description=("nm video generate \"<prompt>\" [--backend auto|ltx|wan|motion|code]\n"
@@ -5051,6 +5067,20 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     v_sub = video.add_subparsers(dest="video_action", required=True)
+    v_dl = v_sub.add_parser(
+        "download",
+        help="download media from a URL (the unified download service)")
+    v_dl.add_argument("url")
+    v_dl.add_argument("tail", nargs="*", default=[])
+    v_dl.add_argument("--want", default="")
+    v_dl.add_argument("--quality", default="")
+    v_dl.add_argument("--format", default="")
+    v_dl.add_argument("--out", default="")
+    v_dl.add_argument("--max-mb", type=float, default=0)
+    v_dl.add_argument("--size-policy", default="")
+    v_dl.add_argument("--playlist", default="")
+    v_dl.add_argument("--swarm", action="store_true")
+    v_dl.add_argument("--json", action="store_true")
     v_gen = v_sub.add_parser("generate", help="generate a clip (neural or motion)")
     v_gen.add_argument("prompt", help="text prompt for the clip")
     v_gen.add_argument("--backend", default="auto",

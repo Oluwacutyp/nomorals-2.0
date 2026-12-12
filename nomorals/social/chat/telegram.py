@@ -6440,6 +6440,141 @@ _BOT_CHAT_TYPES = {
 }
 
 
+# ── join attribution (growth: referrals / add-the-bot) ─────────────
+# The inviter signal the referral organ needs lives in three Bot
+# API places, all previously dropped on the floor here: the sender
+# of a new_chat_members service message (the adder), the
+# invite_link on chat_join_request / chat_member updates (a
+# per-member referral link is named ref:<code>), and the
+# chat_member / my_chat_member updates themselves (member joins
+# with their link; the bot being added/promoted). These pure
+# parsers shape that signal into meta; the group surface decides
+# what it means (group_growth.attribute_referral).
+
+def _tg_user_shape(user: Any) -> dict[str, Any]:
+    """One Bot API User as the meta shape join events carry."""
+    if not isinstance(user, dict):
+        return {"id": "", "username": "", "name": "",
+                "first_name": "", "last_name": "", "is_bot": False}
+    return {
+        "id": str(user.get("id", "") or ""),
+        "username": str(user.get("username") or ""),
+        "name": str(user.get("first_name") or ""),
+        "first_name": str(user.get("first_name") or ""),
+        "last_name": str(user.get("last_name") or ""),
+        "is_bot": bool(user.get("is_bot")),
+    }
+
+
+def _invite_link_meta(link: Any) -> dict[str, Any] | None:
+    """A Bot API ChatInviteLink as meta, or None when absent.
+
+    Carries the parsed referral code when the link is one of ours
+    (named ``ref:<code>``) — that code is the attribution."""
+    if not isinstance(link, dict) or not link:
+        return None
+    name = str(link.get("name") or "")
+    code = None
+    if name:
+        try:
+            from ...community.group_growth import (
+                parse_referral_link_name)
+            code = parse_referral_link_name(name)
+        except Exception:  # noqa: BLE001 - attribution is best-effort
+            code = None
+    creator = link.get("creator") or {}
+    return {
+        "invite_link": str(link.get("invite_link") or ""),
+        "name": name,
+        "creator_id": str(creator.get("id", "") or "")
+        if isinstance(creator, dict) else "",
+        "creates_join_request": bool(
+            link.get("creates_join_request")),
+        "is_primary": bool(link.get("is_primary")),
+        "is_revoked": bool(link.get("is_revoked")),
+        "referral_code": code or "",
+    }
+
+
+def join_attribution_meta(msg: Any) -> dict[str, Any]:
+    """Attribution meta for a join service message: who added the
+    new members (the message sender — Telegram's adder signal;
+    a self-join has adder == the joiner) and the invite link when
+    the payload carries one. Pure; {} when there is no signal."""
+    if not isinstance(msg, dict):
+        return {}
+    out: dict[str, Any] = {}
+    adder = _tg_user_shape(msg.get("from"))
+    if adder["id"]:
+        out["adder"] = adder
+    link = _invite_link_meta(msg.get("invite_link"))
+    if link:
+        out["invite_link"] = link
+        if link["referral_code"]:
+            out["referral_code"] = link["referral_code"]
+    return out
+
+
+def parse_chat_member_update(
+        payload: Any, *, my: bool = False,
+        bot_id: Any = None) -> dict[str, Any] | None:
+    """A chat_member / my_chat_member update as service meta.
+
+    ``my=True`` is the bot's own membership changing (added,
+    promoted, demoted, removed — the add-the-bot landing signal);
+    ``my=False`` is a member's, carrying the invite link they
+    joined through when Telegram reports one (referral
+    attribution) and the actor who caused the change. Returns
+    None for a payload with no chat/member ids. Pure."""
+    if not isinstance(payload, dict):
+        return None
+    chat = payload.get("chat") or {}
+    if not isinstance(chat, dict):
+        return None
+    chat_id = str(chat.get("id", "") or "")
+    old = payload.get("old_chat_member") or {}
+    new = payload.get("new_chat_member") or {}
+    if not isinstance(old, dict):
+        old = {}
+    if not isinstance(new, dict):
+        new = {}
+    member = _tg_user_shape(new.get("user") or old.get("user"))
+    if not chat_id or not member["id"]:
+        return None
+    old_status = str(old.get("status") or "")
+    new_status = str(new.get("status") or "")
+    in_room = ("member", "administrator", "creator", "restricted")
+    joined = new_status in in_room and old_status not in in_room
+    left = old_status in in_room and new_status not in in_room
+    is_bot_self = bool(
+        bot_id is not None and str(bot_id) == member["id"])
+    meta: dict[str, Any] = {
+        "service": "bot_member_update" if my else "member_update",
+        "chat_id": chat_id,
+        "chat_title": str(chat.get("title") or ""),
+        "chat_type": str(chat.get("type") or ""),
+        "actor": _tg_user_shape(payload.get("from")),
+        "member": member,
+        "old_status": old_status,
+        "new_status": new_status,
+        "joined": joined,
+        "left": left,
+        "date": payload.get("date"),
+    }
+    link = _invite_link_meta(payload.get("invite_link"))
+    if link:
+        meta["invite_link"] = link
+        if link["referral_code"]:
+            meta["referral_code"] = link["referral_code"]
+    if my or is_bot_self:
+        meta["bot_added"] = bool(joined)
+        meta["bot_promoted"] = bool(
+            new_status == "administrator"
+            and old_status != "administrator")
+        meta["bot_removed"] = bool(left)
+    return meta
+
+
 def _chunk_text(text: str, limit: int) -> list[str]:
     """Split text into chunks of at most ``limit`` chars, preferring newlines."""
     if len(text) <= limit:
@@ -7255,6 +7390,11 @@ class TelegramBotAdapter(ChatAdapter):
                                                      "inline_query",
                                                      "message_reaction",
                                                      "chat_join_request",
+                                                     # Growth signals: member
+                                                     # joins w/ invite link +
+                                                     # the bot added/promoted.
+                                                     "chat_member",
+                                                     "my_chat_member",
                                                      "chat_boost",
                                                      "business_connection",
                                                      "removed_chat_boost",
@@ -7349,6 +7489,26 @@ class TelegramBotAdapter(ChatAdapter):
                                  type(request).__name__)
                     return
                 self._handle_join_request(request, handler)
+                return
+            # Membership changes (growth): chat_member carries a
+            # member join + the invite link they used (referral
+            # attribution); my_chat_member is the bot itself being
+            # added/promoted/removed (the add-the-bot landing).
+            # Both surface as service messages; neither converses.
+            if "chat_member" in update or "my_chat_member" in update:
+                _my = "my_chat_member" in update
+                _payload = update["my_chat_member" if _my
+                                  else "chat_member"]
+                if not isinstance(_payload, dict):
+                    _log.warning("telegram-bot: dropping non-dict %s %r",
+                                 "my_chat_member" if _my
+                                 else "chat_member",
+                                 type(_payload).__name__)
+                    return
+                converted = self._convert_chat_member(
+                    _payload, my=_my)
+                if converted is not None:
+                    self._deliver(handler, converted)
                 return
             # Inline queries (@BotName <query> in any chat).
             if "inline_query" in update:
@@ -7766,6 +7926,11 @@ class TelegramBotAdapter(ChatAdapter):
                  "last_name": str(m.get("last_name") or ""),
                  "is_bot": bool(m.get("is_bot"))}
                 for m in _members if isinstance(m, dict)]
+            # Who brought them: the service message's sender is
+            # the adder (== the joiner on a self-join via link).
+            # This is the referral attribution signal — it used to
+            # be dropped, which is why invite earns could not pay.
+            meta.update(join_attribution_meta(msg))
         _left = msg.get("left_chat_member")
         if isinstance(_left, dict) and _left:
             meta["service"] = "leave"
@@ -7773,6 +7938,11 @@ class TelegramBotAdapter(ChatAdapter):
                 "id": str(_left.get("id", "") or ""),
                 "username": str(_left.get("username") or ""),
                 "name": str(_left.get("first_name") or "")}
+            # The actor: the leaver themselves, or the admin who
+            # removed them (referral clawback cares which).
+            _actor = _tg_user_shape(sender)
+            if _actor["id"]:
+                meta["actor"] = _actor
         # Forum topics (§16 P5): a topic's birth is a service
         # message too.  Telegram flags auto-named topics with
         # is_name_implicit — "likely needs to be changed by
@@ -8056,6 +8226,44 @@ class TelegramBotAdapter(ChatAdapter):
         )
         self._deliver(handler, message)
 
+    def _convert_chat_member(self, payload: dict[str, Any], *,
+                             my: bool) -> ChatMessage | None:
+        """A chat_member / my_chat_member update → a service
+        ChatMessage (meta.service == "member_update" /
+        "bot_member_update") via :func:`parse_chat_member_update`.
+        Defensive: a malformed payload converts to None, never an
+        exception into the poll loop."""
+        try:
+            meta = parse_chat_member_update(
+                payload, my=my,
+                bot_id=getattr(self, "_bot_id", None))
+        except Exception as exc:  # noqa: BLE001 - never break polling
+            _log.warning("telegram-bot: chat_member parse failed: %s",
+                         exc)
+            return None
+        if meta is None:
+            return None
+        chat_type = meta.get("chat_type") or ""
+        kind = _BOT_CHAT_TYPES.get(
+            chat_type if isinstance(chat_type, str) else "",
+            ChatKind.GROUP)
+        actor = meta.get("actor") or {}
+        meta["partner_context"] = self.partner_context
+        meta["bot_role"] = "personal" if self.owner_only else "gated"
+        return ChatMessage(
+            chat=ChatRef(platform=self.name,
+                         chat_id=str(meta["chat_id"]), kind=kind,
+                         title=str(meta.get("chat_title") or ""),
+                         peer=""),
+            incoming=True, text="",
+            sender=str(actor.get("username")
+                       or actor.get("name") or ""),
+            sender_id=str(actor.get("id") or ""),
+            sender_username=str(actor.get("username") or ""),
+            media=[], reply_to="", mentioned=False,
+            ts=_safe_ts(meta.get("date") or time.time()),
+            message_id="", meta=meta)
+
     def _handle_join_request(self, request: dict[str, Any],
                              handler: IncomingHandler) -> None:
         """Deliver one chat_join_request update to the pipeline
@@ -8119,6 +8327,14 @@ class TelegramBotAdapter(ChatAdapter):
                   "join_query_id": str(
                       request.get("query_id") or "")},
         )
+        # The invite link the candidate came through — a
+        # per-member referral link (ref:<code>) attributes the
+        # eventual join to its owner.
+        _link = _invite_link_meta(request.get("invite_link"))
+        if _link:
+            message.meta["invite_link"] = _link
+            if _link["referral_code"]:
+                message.meta["referral_code"] = _link["referral_code"]
         self._deliver(handler, message)
 
     def _answer_callback(self, query_id: str, text: str = "") -> None:
@@ -10609,6 +10825,32 @@ class TelegramBotAdapter(ChatAdapter):
             return {"ok": False, "invite": "", "error": params}
         return self._invite_link_shape(
             self._admin("createChatInviteLink", chat, **params))
+
+    def admin_referral_invite_link(self, chat: ChatRef, code: str,
+                                   **kwargs: Any) -> dict[str, Any]:
+        """Mint one member's referral invite link: an additional
+        invite link named ``ref:<code>`` so joins through it
+        attribute back to that member (chat_member /
+        chat_join_request carry the link name)."""
+        from ...community.group_growth import referral_link_name
+
+        return self.admin_create_invite_link(
+            chat, name=referral_link_name(code), **kwargs)
+
+    def referral_invite_link_for(self, chat: ChatRef, member: str,
+                                 **kwargs: Any) -> dict[str, Any]:
+        """Mint ``member``'s referral link for this chat, deriving
+        their stable code from the group key
+        (``<adapter>:<chat_id>`` — the surface's group-key shape,
+        so the surface resolving the code must use the same key).
+        The result carries the ``code`` beside the link verdict."""
+        from ...community.group_growth import make_referral_code
+
+        code = make_referral_code(
+            f"{self.name}:{chat.chat_id}", str(member))
+        out = self.admin_referral_invite_link(chat, code, **kwargs)
+        out["code"] = code
+        return out
 
     def admin_edit_invite_link(self, chat: ChatRef,
                                invite_link: str, *,

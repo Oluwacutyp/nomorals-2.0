@@ -451,6 +451,14 @@ class BanList:
         self._bans: dict[str, Ban] = {}
         self._appeals: dict[str, Appeal] = {}
         self._seq = 0
+        #: The sanction ledger (bans.json v2 additive key) and any
+        #: other top-level keys a newer writer stored: preserved
+        #: verbatim across load/save so an old reader never eats a
+        #: new writer's state.  ModerationStore owns the ledger's
+        #: semantics; the BanList only carries it.
+        self.sanctions: dict[str, dict[str, Any]] = {}
+        self.extras: dict[str, Any] = {}
+        self._base: dict[str, Any] | None = None
         self.path = Path(path) if path is not None else None
         if self.path is not None:
             self.load()
@@ -473,6 +481,16 @@ class BanList:
                 k: _dataclass_from(v, Appeal)
                 for k, v in raw["appeals"].items()}
             self._seq = int(raw.get("seq") or 0)
+            sanctions = raw.get("sanctions")
+            self.sanctions = (
+                {str(k): dict(v) for k, v in sanctions.items()
+                 if isinstance(v, dict)}
+                if isinstance(sanctions, dict) else {})
+            self.extras = {
+                k: v for k, v in raw.items()
+                if k not in ("seq", "bans", "appeals", "sanctions")}
+            import copy as _copy
+            self._base = _copy.deepcopy(raw)
         except (OSError, ValueError) as exc:
             stamp = int(time.time())
             aside = self.path.with_suffix(f".corrupt-{stamp}")
@@ -488,17 +506,47 @@ class BanList:
     def save(self) -> None:
         if self.path is None:
             return
-        # WinError 32 (owner report 2026-12-06): same shared-file
-        # race as GroupStore.save — unique tmp + retry on a held
-        # file, via the one atomic writer.
-        from ..storage.atomic_write import atomic_write_json
+        # Lock + reload-merge (moderation unification): the bot
+        # and the userbot share bans.json; a whole-file save from
+        # a stale snapshot used to clobber the sibling's bans,
+        # appeals and sanctions.  save_json_merged three-way
+        # merges against the loaded snapshot under a lockfile,
+        # and the merged result is adopted back so this instance
+        # also SEES the sibling's rows.  (WinError 32 discipline
+        # lives in the atomic writer underneath, as before.)
+        from ..social.chat.moderation_store import save_json_merged
 
-        atomic_write_json(self.path, {
+        payload = dict(self.extras)
+        payload.update({
             "seq": self._seq,
             "bans": {k: v.to_dict() for k, v in self._bans.items()},
             "appeals": {k: v.to_dict()
                         for k, v in self._appeals.items()},
+            "sanctions": {k: dict(v)
+                          for k, v in self.sanctions.items()},
         })
+        merged = save_json_merged(self.path, payload, self._base)
+        self._base = merged
+        # Adopt sibling rows the merge brought in (never drop a
+        # local object identity a caller may hold: only add /
+        # refresh rows whose stored form differs).
+        for key, raw in (merged.get("bans") or {}).items():
+            if key not in self._bans or \
+                    self._bans[key].to_dict() != raw:
+                self._bans[key] = _dataclass_from(raw, Ban)
+        for key, raw in (merged.get("appeals") or {}).items():
+            if key not in self._appeals or \
+                    self._appeals[key].to_dict() != raw:
+                self._appeals[key] = _dataclass_from(raw, Appeal)
+        sanctions = merged.get("sanctions")
+        if isinstance(sanctions, dict):
+            self.sanctions = {str(k): dict(v)
+                              for k, v in sanctions.items()
+                              if isinstance(v, dict)}
+        self._seq = max(self._seq, int(merged.get("seq") or 0))
+        self.extras = {
+            k: v for k, v in merged.items()
+            if k not in ("seq", "bans", "appeals", "sanctions")}
 
     def _persist(self) -> None:
         self.save()
@@ -642,11 +690,81 @@ class Moderator:
         self.config = config or ModerationConfig()
         self._recent: dict[tuple[str, str], deque] = defaultdict(deque)
         self._recent_text: dict[tuple[str, str], deque] = defaultdict(deque)
-        self._warned: set[tuple[str, str]] = set()
+        # (group, user) -> warned-at ts: a repeat warning expires
+        # with its window instead of branding the member forever.
+        self._warned: dict[tuple[str, str], float] = {}
         self.log: list[dict[str, Any]] = []
 
     def _log(self, action: ModerationAction) -> None:
         self.log.append({**action.to_dict(), "ts": time.time()})
+
+    # ── window persistence (survive restart) ───────────────────
+    def snapshot_windows(self, group_id: str, *,
+                         now: float | None = None
+                         ) -> dict[str, dict[str, Any]]:
+        """This group's live flood/repeat/warned windows in the
+        extras shape moderation_store persists.  Pruned to the
+        configured windows; a warned mark whose repeat window
+        has emptied is dropped, never carried."""
+        when = now if now is not None else time.time()
+        cfg = self.config
+        flood: dict[str, Any] = {}
+        for (gid, uid), window in self._recent.items():
+            if gid != group_id:
+                continue
+            stamps = [float(t) for t in window
+                      if when - float(t) <= cfg.flood_window_s]
+            if stamps:
+                flood[uid] = stamps
+        repeat: dict[str, Any] = {}
+        for (gid, uid), bucket in self._recent_text.items():
+            if gid != group_id:
+                continue
+            rows = [[float(t), str(txt)] for t, txt in bucket
+                    if when - float(t) <= cfg.repeat_window_s]
+            if rows:
+                repeat[uid] = rows
+        warned = {uid: float(ts)
+                  for (gid, uid), ts in self._warned.items()
+                  if gid == group_id
+                  and when - float(ts) <= cfg.repeat_window_s
+                  and repeat.get(uid)}
+        return {"flood_windows": flood, "repeat_windows": repeat,
+                "repeat_warned_at": warned}
+
+    def restore_windows(self, group_id: str,
+                        extras: dict[str, Any] | None, *,
+                        now: float | None = None) -> None:
+        """Seed the windows from persisted extras (restart /
+        settings refresh).  Stale stamps prune on the way in, so
+        a long-dead episode never resurrects."""
+        when = now if now is not None else time.time()
+        cfg = self.config
+        extras = extras or {}
+        for uid, stamps in (extras.get("flood_windows")
+                            or {}).items():
+            live = [float(t) for t in (stamps or [])
+                    if isinstance(t, (int, float))
+                    and when - float(t) <= cfg.flood_window_s]
+            if live:
+                self._recent[(group_id, str(uid))] = deque(live)
+        for uid, rows in (extras.get("repeat_windows")
+                          or {}).items():
+            live_rows = [(float(r[0]), str(r[1]))
+                         for r in (rows or [])
+                         if isinstance(r, (list, tuple))
+                         and len(r) >= 2
+                         and when - float(r[0])
+                         <= cfg.repeat_window_s]
+            if live_rows:
+                self._recent_text[(group_id, str(uid))] = \
+                    deque(live_rows)
+        for uid, ts in (extras.get("repeat_warned_at")
+                        or {}).items():
+            if isinstance(ts, (int, float)) \
+                    and when - float(ts) <= cfg.repeat_window_s \
+                    and self._recent_text.get((group_id, str(uid))):
+                self._warned[(group_id, str(uid))] = float(ts)
 
     def check_message(
         self, group_id: str, user_id: str, text: str, ts: float | None = None,
@@ -764,8 +882,13 @@ class Moderator:
                 bucket.popleft()
             same = sum(1 for _, t in bucket if t == norm)
             if same >= cfg.repeat_threshold:
-                if cfg.warn_before_mute and key not in self._warned:
-                    self._warned.add(key)
+                warned_at = self._warned.get(key)
+                if warned_at is not None and \
+                        now - warned_at > cfg.repeat_window_s:
+                    del self._warned[key]
+                    warned_at = None
+                if cfg.warn_before_mute and warned_at is None:
+                    self._warned[key] = now
                     act = ModerationAction(
                         kind="warn", reason=f"repeated message ×{same}",
                         rule="repeat", user_id=user_id, group_id=group_id,

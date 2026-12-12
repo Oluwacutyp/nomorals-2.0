@@ -430,12 +430,16 @@ def test_property_card_carries_estate_manager(tmp_path):
 
 
 def test_quests_empty_list_carries_my_balance_only(tmp_path):
+    # "hi" is a first message: it completes welcome step 1
+    # (say_hello), so the list carries that claim + balance —
+    # and nothing else (no other quest is complete).
     rt, surface = _rig(tmp_path)
     surface.handle_message(KEY, "55", username="bola", name="Bola",
                            text="hi")
     out = rt._control_quests("", _msg())
     assert not isinstance(out, str), out
-    assert _cmds(out) == ["balance"], out
+    assert _cmds(out) == ["quests claim welcome_say_hello",
+                          "balance"], out
 
 
 def test_quests_complete_carries_claim_button(tmp_path):
