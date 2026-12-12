@@ -194,6 +194,68 @@ def digest_pass_kinds(context: Any = None) -> frozenset[str]:
     kinds = {k.strip() for k in text.split(",") if k.strip()}
     return frozenset(kinds)
 
+#: Reply shapes that are already the designed surface (cards,
+#: menus, stamped outputs) — digesting them would destroy the
+#: design the owner ordered, so the general pass leaves them.
+_CARD_MARKERS = ("Powered by peacethefirst", "<footer>", "🪙")
+
+
+def reply_is_raw_serving(reply: str) -> bool:
+    """True when a handler reply reads as raw served material —
+    long prose the brain should digest — rather than a designed
+    card/menu or a short deterministic answer."""
+    text = (reply or "").strip()
+    if len(text) < 400:
+        return False
+    if any(marker in text for marker in _CARD_MARKERS):
+        return False
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    # Mostly short structured rows = a listing/card, not prose.
+    structured = sum(
+        1 for ln in lines
+        if len(ln) < 90 and (ln.lstrip()[:1] in "-•·0123456789"
+                             or ":" in ln[:40]))
+    return structured < len(lines) * 0.6
+
+
+def digest_applies(kind: str, reply: str, context: Any = None,
+                   *, mode: str = "") -> bool:
+    """The general digest rule (embodiment doctrine): EVERY
+    needs-brain kind's raw-serving reply gets the brain's digest
+    pass — sorted generally by the live classification + reply
+    shape, never a hand-picked kind list. Kinds with their own
+    wired pass (DIGESTED_KINDS) and designed-card replies are
+    exempt by construction. Explicit NM_BRAIN_DIGEST_KINDS still
+    overrides: "none" disables, a kind list restricts to it,
+    "all"/"default" both mean the general rule (the old default
+    of four named kinds was the gap this closes)."""
+    if kind in DIGESTED_KINDS:
+        return False
+    raw = ""
+    try:
+        settings = getattr(context, "settings", None) \
+            if context is not None else None
+        value = getattr(settings, "brain_digest_kinds", None)
+        if value is not None:
+            raw = ",".join(value) if isinstance(
+                value, (list, tuple, set)) else str(value)
+    except Exception:  # noqa: BLE001
+        raw = ""
+    if not raw:
+        raw = os.environ.get("NM_BRAIN_DIGEST_KINDS", "")
+    text = (raw or "default").strip().lower()
+    if text in ("none", "off", ""):
+        return False
+    if text not in ("all", "default"):
+        kinds = {k.strip() for k in text.split(",") if k.strip()}
+        return kind in kinds and reply_is_raw_serving(reply)
+    if mode and mode != "needs_brain":
+        return False
+    return reply_is_raw_serving(reply)
+
+
 #: Verbatim-guard window: a passage counts as quoted when a stretch
 #: this long appears verbatim in the digested output.
 _VERBATIM_WINDOW = 60
@@ -991,8 +1053,13 @@ def pending_brain_kinds(*, registry: Any | None = None) -> list[str]:
     wired (``DIGESTED_KINDS`` / ``DIGEST_PASS_KINDS``).
     """
     survey = derived_kind_sets(registry=registry)
-    wired = set(DIGESTED_KINDS) | set(DIGEST_PASS_KINDS)
-    return [k for k in survey["needs_brain"] if k not in wired]
+    # The general digest rule covers every needs-brain kind's
+    # raw-serving reply; DIGESTED_KINDS carry their own pass.
+    # Nothing is pending unless the owner disabled the pass.
+    raw = os.environ.get("NM_BRAIN_DIGEST_KINDS", "").strip().lower()
+    if raw in ("none", "off"):
+        return list(survey["needs_brain"])
+    return []
 
 
 def brain_gate_status(*, registry: Any | None = None,
@@ -1001,8 +1068,10 @@ def brain_gate_status(*, registry: Any | None = None,
     survey = derived_kind_sets(registry=registry, refresh=refresh)
     # Pending is derived from THIS survey, not a second one — the
     # survey is the expensive part (hundreds of handler walks).
-    _wired = set(DIGESTED_KINDS) | set(DIGEST_PASS_KINDS)
-    pending = [k for k in survey["needs_brain"] if k not in _wired]
+    _raw = os.environ.get(
+        "NM_BRAIN_DIGEST_KINDS", "").strip().lower()
+    pending = (list(survey["needs_brain"])
+               if _raw in ("none", "off") else [])
     return {
         "mode": brain_gate_mode(),
         "effective_digest_pass_kinds": sorted(digest_pass_kinds()),
@@ -1028,7 +1097,8 @@ def apply_brain_pass(kind: str, runtime: Any, context: Any, reply: str, *,
     fails / quotes the raw output verbatim, the caller keeps the raw
     reply plus :func:`digest_failed_note`.
     """
-    if kind not in digest_pass_kinds(context) or not (reply or "").strip():
+    if not digest_applies(kind, reply, context,
+                          mode="needs_brain"):
         return None, False
     if brain_gate_mode(context) != "enforce":
         return None, False

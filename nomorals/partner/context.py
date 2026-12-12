@@ -281,8 +281,11 @@ class PartnerContextBuilder:
         not-her so the model can tell the difference.
         """
         try:
-            from ..social.chat.control import capability_brief
-            brief = capability_brief()
+            # Embodiment organ: identity + live catalog + tools +
+            # organs + state, one shared render for every surface
+            # (the catalog brief rides inside it).
+            from ..agents.embodiment import body_block
+            brief = body_block()
         except Exception:  # noqa: BLE001 — catalog unavailable
             return ""
         if not brief.strip():

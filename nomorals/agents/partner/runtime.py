@@ -12606,7 +12606,7 @@ class PartnerRuntime(
                 from .brain_dispatch import (
                     apply_brain_pass,
                     digest_failed_note,
-                    digest_pass_kinds,
+                    digest_applies,
                     gate_decision,
                     no_model_note,
                 )
@@ -12616,7 +12616,9 @@ class PartnerRuntime(
                         _note = no_model_note(_dec.kind)
                         if _note not in reply:
                             reply = f"{reply}\n\n{_note}"
-                    elif _dec.kind in digest_pass_kinds(self.context):
+                    elif digest_applies(_dec.kind, reply,
+                                        self.context,
+                                        mode=_dec.mode):
                         try:
                             _chat = self._ref_from_key(chat_key)
                         except Exception:  # noqa: BLE001 - chat ref is a bonus

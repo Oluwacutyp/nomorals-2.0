@@ -309,13 +309,25 @@ class GeneralAgent(Agent):
         capabilities = spec["capabilities"]
         if capabilities is None:
             capabilities = getattr(self.context, "capabilities", None)
+        # Embodiment: the general agent works inside the body —
+        # identity/catalog/tools/organs/state ride every run,
+        # caller persona notes append, never replace.
+        _body = ""
+        try:
+            from .embodiment import body_block
+            _body = body_block(self.context, registry,
+                               actor=spec["actor"])
+        except Exception:  # noqa: BLE001 — body never breaks work
+            _body = ""
         result = loop.run(
             goal,
             context_lines=context_lines,
             history=spec["history"],
             actor=spec["actor"],
             capabilities=capabilities,
-            persona_extra=spec["persona_extra"],
+            persona_extra="\n\n".join(
+                part for part in (_body, spec["persona_extra"])
+                if part),
             loop_ctx=spec["loop_ctx"] or None,
         )
         self.check_cancelled()

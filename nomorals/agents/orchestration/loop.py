@@ -101,6 +101,19 @@ CODE_USER_TEMPLATE = """AVAILABLE TOOL FUNCTIONS:
 Write the Python block to advance the task. Assign the outcome to `result`."""
 
 
+def _body_suffix(loop: Any) -> str:
+    """Embodiment block for the orchestrator's system prompt."""
+    try:
+        from ..embodiment import body_block
+        context = getattr(loop, "context", None)
+        registry = getattr(getattr(loop, "tools", None),
+                           "registry", None)
+        text = body_block(context, registry)
+        return "\n\n" + text if text else ""
+    except Exception:  # noqa: BLE001 — body never breaks the loop
+        return ""
+
+
 class AgenticLoop:
     """ReAct loop over Devon's tool registry."""
 
@@ -415,7 +428,7 @@ class AgenticLoop:
         )
         try:
             resp = self.llm.chat(
-                [Message.system(CODE_SYSTEM), Message.user(prompt)],
+                [Message.system(CODE_SYSTEM + _body_suffix(self)), Message.user(prompt)],
                 self.sampling,
             )
         except Exception as exc:  # noqa: BLE001
@@ -462,7 +475,7 @@ class AgenticLoop:
         try:
             resp = self.llm.chat(
                 [
-                    Message.system(THINK_SYSTEM),
+                    Message.system(THINK_SYSTEM + _body_suffix(self)),
                     Message.user(prompt),
                 ],
                 self.sampling,

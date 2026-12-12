@@ -35,13 +35,13 @@ NoMorals repo layout (repo-relative, always):
   nomorals/media/         music.py (composer), playback.py, library.py,
                           image/video editing + generation
   nomorals/books/         BookForge — writes real books, builds PDFs
-  nomorals/games/         game engine (40 games)
+  nomorals/games/         game engine (games registry is live — count from it, never from this map)
   nomorals/partner/       companion persona, mood, relationship, responder
   nomorals/tools/         shared tool registry (tools.call names live here)
   nomorals/core/          config, database, http client, logging
   nomorals/voice/         TTS / voice cloning
   nomorals/wisdom/        WisdomKeeper knowledge base
-  nomorals/media_edit/     image/video editing organs: cv_ops.py (35 ops),
+  nomorals/media_edit/     image/video editing organs: cv_ops.py (ops registry is live — count from it),
                           layers.py (LayerStack), images.py, videos.py,
                           generate.py. NEVER write raw PIL/OpenCV scripts —
                           use the media_edit tools.
@@ -77,6 +77,12 @@ def connector_catalog_block() -> str:
 
 def repo_orientation_block() -> str:
     """The full orientation block for an agent system prompt."""
+    body = ""
+    try:
+        from .embodiment import body_block
+        body = body_block()
+    except Exception:  # noqa: BLE001 — orientation is best-effort
+        body = ""
     return (
         "REPO ORIENTATION — you run INSIDE the NoMorals repo. "
         "Answer questions about Devon's own capabilities from this, "
@@ -84,4 +90,5 @@ def repo_orientation_block() -> str:
         + REPO_LAYOUT
         + "\n"
         + connector_catalog_block()
+        + ("\n\n" + body if body else "")
     )

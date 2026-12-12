@@ -208,6 +208,17 @@ class DevonResult:
         }
 
 
+
+def _body_suffix(context: Any) -> str:
+    """Embodiment block (live body) for Devon-agent prompts."""
+    try:
+        from .embodiment import body_block
+        text = body_block(context)
+        return "\n\n" + text if text else ""
+    except Exception:  # noqa: BLE001 — body never breaks planning
+        return ""
+
+
 class DevonAgent:
     """Plan → run tools → persist each step → digest → reply.
 
@@ -783,6 +794,7 @@ class DevonAgent:
             '{"steps":[{"tool":"<name>","args":{...},"why":"<short>"}]}. '
             "No prose outside the JSON."
             + ("\n\n" + orientation if orientation else "")
+            + _body_suffix(self.context)
         )
         mem_block = f"Prior memory (his earlier digests):\n{memory}\n\n" if memory else ""
         # task-type pre-classification (wave 65): tells the planner what KIND
@@ -1129,6 +1141,7 @@ class DevonAgent:
             "When the question is about Devon's own capabilities or integrations, ground your "
             "answer in the repo orientation below — never claim a connector doesn't exist."
             + ("\n\n" + orientation if orientation else "")
+            + _body_suffix(self.context)
         )
         user = f"{mem_block}Task: {task}\n\nTool output:\n{observations[:6000]}"
         try:

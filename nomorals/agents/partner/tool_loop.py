@@ -539,14 +539,27 @@ class ToolCallingLoop:
         capabilities: Any = None,
         persona_extra: str = "",
         query: str = "",
+        actor: str = "owner",
+        context: Any = None,
     ) -> str:
         listing = self._tool_listing(capabilities, query)
         n = listing.count("\n- ") + (1 if listing.strip() else 0)
+        # Embodiment (owner 2026-11-25): the model gets the body —
+        # identity, live catalog/tools/organs/state — not a name
+        # line. One shared organ renders it for every surface;
+        # restricted actors get the public shape only.
+        body = ""
+        try:
+            from ..embodiment import body_block
+            body = body_block(context, self.registry, actor=actor)
+        except Exception:  # noqa: BLE001 — body never breaks a turn
+            body = ""
+        extra = "\n\n".join(
+            part for part in (body, persona_extra.strip()) if part)
         return _SYSTEM_TEMPLATE.format(
             n_tools=n,
             tool_listing=listing,
-            persona_extra=(persona_extra.rstrip() + "\n"
-                           if persona_extra.strip() else ""),
+            persona_extra=(extra.rstrip() + "\n" if extra else ""),
         )
 
     def _invoke(
@@ -1016,7 +1029,8 @@ class ToolCallingLoop:
 
         system = self._system_prompt(
             capabilities=capabilities, persona_extra=persona_extra,
-            query=goal)
+            query=goal, actor=actor,
+            context=getattr(self.registry, "context", None))
 
         user_block = goal
         if context_lines:
