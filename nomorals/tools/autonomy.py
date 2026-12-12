@@ -351,10 +351,11 @@ def register(registry: Any) -> None:
         imp_ledger = HonestyLedger(base / "impossible_ledger.json")
         imp_queue = AttemptQueue(base / "impossible_queue.json")
 
-        def _shelve_fn(*, claim_id, problem, digest_result):
+        def _shelve_fn(*, claim_id, problem, digest_result, domain=None):
             return shelve_digestion(graph, claim_id=claim_id,
                                     problem=problem,
-                                    digest_result=digest_result)
+                                    digest_result=digest_result,
+                                    domain=domain)
 
         tick = digest_tick(queue=imp_queue, ledger=imp_ledger,
                            prior_art_fn=_prior_art.prior_art,

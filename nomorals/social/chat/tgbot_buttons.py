@@ -855,12 +855,53 @@ def personal_buttons_for(text: str, last_command: str = "") -> Keyboard | None:
         row = _personal_row(("📊 Providers", "providers"), ("📋 Commands", "list"))
         return [row] if row else None
 
-    # ── impossible / book — queue + examples / list + status ──
+    # ── impossible — the reader's next acts, derived from the verb
+    # and what the reply shows (digest → browse the shelf it just
+    # filled; empty physics → run the digest; solve → status/attempt
+    # on the claim it just created). Never a static strip.
     if kind == "impossible":
-        row = _personal_row(
-            ("📋 Queue", "impossible queue"),
-            ("📖 Examples", "impossible examples"),
-        )
+        verb = rest.split(None, 1)[0].lower() if rest else ""
+        body = text or ""
+        if verb == "digest":
+            row = _personal_row(
+                ("📚 Library", "impossible library"),
+                ("🔭 Sources", "impossible sources"),
+                ("📋 Queue", "impossible queue"),
+            )
+        elif verb == "physics":
+            pairs = [("⚛ Digest now", "impossible digest"),
+                     ("📚 Library", "impossible library physics")]
+            if "Nothing shelved" in body or "unavailable" in body:
+                pairs.insert(0, ("🔭 Physics sources",
+                                 "impossible sources physics"))
+            row = _personal_row(*pairs)
+        elif verb in ("ask", "read", "library"):
+            row = _personal_row(
+                ("📚 Library", "impossible library"),
+                ("⚛ Digest", "impossible digest"),
+                ("🔭 Sources", "impossible sources"),
+            )
+        elif verb == "solve":
+            import re as _re
+            m = _re.search(r"Claim id: (\S+)", body)
+            pairs = [("📋 Queue", "impossible queue")]
+            if m:
+                pairs = [("📊 Status", f"impossible status {m.group(1)}"),
+                         ("🧪 Attempt", f"impossible attempt {m.group(1)}"),
+                         ("🗺 Diagram", f"impossible diagram {m.group(1)}")]
+            row = _personal_row(*pairs)
+        elif verb == "sources":
+            row = _personal_row(
+                ("⚛ Digest", "impossible digest"),
+                ("📚 Library", "impossible library"),
+            )
+        else:
+            row = _personal_row(
+                ("⚛ Digest", "impossible digest"),
+                ("📚 Library", "impossible library"),
+                ("📋 Queue", "impossible queue"),
+                ("📖 Examples", "impossible examples"),
+            )
         return [row] if row else None
     if kind == "book":
         row = _personal_row(

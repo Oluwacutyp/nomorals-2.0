@@ -265,6 +265,71 @@ def register_source(key: str, entry: dict) -> dict:
     return SOURCES[key]
 
 
+#: Topic words -> registry domain. Digestion is question-led and
+#: domain-scoped: a physics topic reads physics sources, not ChEMBL and
+#: ClinicalTrials. Aliases fold the owner's plain words ("medicine",
+#: "computing") onto registry domains ("healthcare", "computer_science").
+_DOMAIN_SIGNALS: dict[str, tuple[str, ...]] = {
+    "physics": ("physics", "superconduct", "quantum entanglement",
+                "relativity", "particle", "photon", "thermodynamic",
+                "entropy", "gravity", "optics", "plasma", "qubit"),
+    "chemistry": ("chemistry", "chemical", "catalyst", "molecule",
+                  "compound", "electrolyte", "hydrogen", "reaction",
+                  "polymer", "acid", "battery chem"),
+    "biology": ("biology", "gene", "crispr", "photosynthesis", "protein",
+                "cell", "dna", "rna", "organism", "evolution", "enzyme"),
+    "healthcare": ("medicine", "medical", "vaccine", "mrna", "clinical",
+                   "disease", "therapy", "drug", "patient", "cancer",
+                   "health"),
+    "computer_science": ("computer science", "algorithm", "software",
+                         "quantum error correction", "machine learning",
+                         "neural network", "compiler", "cryptograph",
+                         "computing", "code"),
+    "computer_engineering": ("circuit", "chip", "semiconductor device",
+                             "embedded", "processor", "fpga", "sensor",
+                             "robot"),
+    "mathematics": ("mathematics", "theorem", "algebra", "geometry",
+                    "probability", "topology", "calculus"),
+    "materials": ("material", "perovskite", "alloy", "graphene",
+                  "nanomaterial", "ceramic", "composite", "solar cell"),
+    "energy": ("energy", "fusion", "solar", "battery", "grid",
+               "photovoltaic", "turbine", "storage"),
+    "manufacturing": ("manufacturing", "factory", "3d print", "machining",
+                      "assembly", "production line"),
+}
+
+_DOMAIN_ALIASES = {"medicine": "healthcare", "medical": "healthcare",
+                   "computing": "computer_science",
+                   "cs": "computer_science", "maths": "mathematics",
+                   "math": "mathematics", "bio": "biology"}
+
+
+def normalize_domain(domain: str) -> str:
+    """Fold a plain-word domain onto its registry domain (identity if
+    already one, lowercased otherwise)."""
+    d = (domain or "").strip().lower()
+    return _DOMAIN_ALIASES.get(d, d)
+
+
+def infer_domains(text: str) -> list[str]:
+    """Registry domains a topic/problem touches, strongest first.
+
+    Keyword evidence over the topic text — the same honest-signal shape
+    as classify.py. Empty list means no domain claimed: the caller then
+    reads the general free sources rather than guessing a domain.
+    """
+    t = (text or "").lower()
+    if not t.strip():
+        return []
+    scored: list[tuple[int, str]] = []
+    for domain, signals in _DOMAIN_SIGNALS.items():
+        hits = sum(1 for s in signals if s in t)
+        if hits:
+            scored.append((hits, domain))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [d for _hits, d in scored]
+
+
 # ------------------------------------------------------------- fetchers ------
 # New fetchers use prior_art's HTTP helpers (reused, never duplicated).
 

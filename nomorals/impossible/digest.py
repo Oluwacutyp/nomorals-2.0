@@ -20,6 +20,7 @@ queue — otherwise a fresh box reads nothing, ever.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from datetime import UTC, datetime
 from ..scheduler.ensure import ensure_job
 from .attempt import AttemptQueue
 from .ledger import HonestyLedger
+from .sources import infer_domains, normalize_domain
 
 _log = logging.getLogger(__name__)
 
@@ -41,8 +43,8 @@ STANDING_TOPICS: tuple[tuple[str, str], ...] = (
     ("biology", "photosynthesis efficiency"),
     ("materials", "perovskite solar cells"),
     ("energy", "fusion energy breakeven"),
-    ("medicine", "mRNA vaccine advances"),
-    ("computing", "quantum error correction"),
+    ("healthcare", "mRNA vaccine advances"),
+    ("computer_science", "quantum error correction"),
 )
 
 _EVERY_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -67,6 +69,36 @@ def _every_seconds(spec: str) -> float | None:
         return float(raw[:-1]) * _EVERY_UNITS[raw[-1]]
     except ValueError:
         return None
+
+
+def _accepts(fn, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _digest_scoped(digestion_fn, topic: str, domains: list[str]) -> dict:
+    """Read only the sources of the topic's domains when the digestion
+    function supports scoping (the real digest_sources does). Domain-
+    blind reading — every topic across all 14 free sources — polluted
+    the Library and burned the tick budget on irrelevant fetches."""
+    if domains and _accepts(digestion_fn, "domains"):
+        return digestion_fn(topic, domains=domains)
+    return digestion_fn(topic)
+
+
+def _shelve_scoped(shelve_fn, *, claim_id, problem, digest_result,
+                   domain: str | None):
+    """Shelve under the TOPIC's domain, not the source's first registry
+    domain (an arXiv hit on a chemistry topic is chemistry knowledge)."""
+    if domain and _accepts(shelve_fn, "domain"):
+        return shelve_fn(claim_id=claim_id, problem=problem,
+                         digest_result=digest_result, domain=domain)
+    return shelve_fn(claim_id=claim_id, problem=problem,
+                     digest_result=digest_result)
 
 
 def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None = None,
@@ -105,7 +137,9 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
         digestion_summary = ""
         if digestion_fn is not None:
             try:
-                dig = digestion_fn(item["problem"])
+                problem_domains = infer_domains(item["problem"])
+                dig = _digest_scoped(digestion_fn, item["problem"],
+                                     problem_domains)
                 digestion_sources = list(dig.get("sources_read") or [])
                 digestion_hits = sum(1 for v in (dig.get("results") or {}).values()
                                      for r in v if r.get("status") == "found")
@@ -116,9 +150,11 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
                 # hits and kept only counts, so nothing was retrievable.
                 if shelve_fn is not None and digestion_hits:
                     try:
-                        out = shelve_fn(claim_id=item["claim_id"],
-                                        problem=item["problem"],
-                                        digest_result=dig)
+                        out = _shelve_scoped(
+                            shelve_fn, claim_id=item["claim_id"],
+                            problem=item["problem"], digest_result=dig,
+                            domain=(problem_domains[0]
+                                    if problem_domains else None))
                         shelved_total += (out or {}).get("shelved", 0)
                     except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
                         _log.warning("impossible shelving failed for %s: %s",
@@ -157,15 +193,17 @@ def digest_tick(queue: AttemptQueue | None = None, ledger: HonestyLedger | None 
                              "skipped": "no digestion function wired"})
             continue
         try:
-            dig = digestion_fn(topic)
+            domain = normalize_domain(domain)
+            dig = _digest_scoped(digestion_fn, topic, [domain])
             sources = list(dig.get("sources_read") or [])
             hits = sum(1 for v in (dig.get("results") or {}).values()
                        for r in v if r.get("status") == "found")
             shelved = 0
             if shelve_fn is not None and hits:
                 try:
-                    out = shelve_fn(claim_id=f"standing:{domain}:{topic}",
-                                    problem=topic, digest_result=dig)
+                    out = _shelve_scoped(
+                        shelve_fn, claim_id=f"standing:{domain}:{topic}",
+                        problem=topic, digest_result=dig, domain=domain)
                     shelved = (out or {}).get("shelved", 0)
                 except Exception as exc:  # noqa: BLE001 — shelving never breaks a tick
                     _log.warning("impossible standing shelving failed for %s: %s",

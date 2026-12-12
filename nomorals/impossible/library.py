@@ -20,6 +20,8 @@ build ``KnowledgeGraph(db)`` and pass it in.
 from __future__ import annotations
 
 import logging
+import re
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
@@ -162,3 +164,112 @@ def retrieve_digested(graph: Any, query: str, limit: int = 5,
         if len(rows) >= limit:
             break
     return rows
+
+
+# ------------------------------------------------------- digested synthesis --
+# Shelving raw hits is storage, not digestion. The synthesis below is the
+# deterministic rung of digesting FOR REAL: each hit becomes a CLAIM (the
+# abstract's lead sentence — what the source actually asserts — never a
+# raw dump), and terms recurring across independent sources surface as
+# CONVERGENCE, so the brain (or the chat card) reworks digested claims
+# with provenance instead of parroting titles.
+
+_STOP = frozenset(
+    ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "at", "by", "from", "as", "is", "are", "was", "were", "be", "been", "being", "this", "that", "these", "those", "it", "its", "we", "our", "their", "they", "them", "than", "then", "into", "over", "under", "between", "using", "used", "use", "can", "could", "may", "might", "also", "however", "results", "study", "paper", "show", "shows", "showed", "found", "new", "high", "low", "based"])
+_WORD = re.compile(r"[a-z][a-z\-]{3,}")
+
+
+def _claim_of(row: dict[str, Any]) -> str:
+    abstract = " ".join(str(row.get("abstract") or "").split())
+    if abstract:
+        # Lead sentence: split on sentence-final punctuation followed by
+        # a capital/digit, so "99.5%" and "e.g." do not truncate early.
+        parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", abstract, maxsplit=1)
+        claim = parts[0].strip()
+        if len(claim) >= 20:
+            return claim[:320]
+    title = str(row.get("title") or "").strip()
+    return title[:320]
+
+
+def _convergence(rows: list[dict[str, Any]], limit: int = 6) -> list[str]:
+    """Significant terms asserted by 2+ independent hits — where sources
+    agree, stated as terms the brain can build on, not a fake consensus
+    sentence."""
+    counts: Counter[str] = Counter()
+    for row in rows:
+        text = f"{row.get('title') or ''} {row.get('abstract') or ''}".lower()
+        for term in set(_WORD.findall(text)):
+            if term not in _STOP:
+                counts[term] += 1
+    return [t for t, n in counts.most_common(limit * 2) if n >= 2][:limit]
+
+
+def summarize_digestion(digest_result: dict[str, Any] | None) -> dict[str, Any]:
+    """Digest one fetch pass into claims + convergence + verdict.
+
+    ``claims``: [{claim, title, source, year, url, doi}] — provenance on
+    every claim. ``verdict`` is verdict-first plain words for cards and
+    the brain; it claims only what was actually read.
+    """
+    rows: list[dict[str, Any]] = []
+    for hits in ((digest_result or {}).get("results") or {}).values():
+        for row in hits or []:
+            if isinstance(row, dict) and row.get("status") == "found":
+                rows.append(row)
+    claims = [{
+        "claim": _claim_of(r),
+        "title": str(r.get("title") or ""),
+        "source": str(r.get("source") or ""),
+        "year": str(r.get("year") or ""),
+        "url": str(r.get("url") or ""),
+        "doi": str(r.get("doi") or ""),
+    } for r in rows[:12]]
+    sources = sorted({c["source"] for c in claims if c["source"]})
+    convergence = _convergence(rows)
+    if not rows:
+        verdict = ("Nothing digested — no source returned a hit for this. "
+                   "Nothing is claimed from an empty read.")
+    else:
+        verdict = (f"Digested {len(rows)} hit(s) from "
+                   f"{len(sources)} source(s)"
+                   + (f"; sources converge on: {', '.join(convergence)}."
+                      if convergence else "."))
+    return {"hits": len(rows), "claims": claims, "sources": sources,
+            "convergence": convergence, "verdict": verdict,
+            "provenance": [c["url"] for c in claims if c["url"]]}
+
+
+def ask_library(graph: Any, question: str, *, domain: str | None = None,
+                limit: int = 5) -> dict[str, Any]:
+    """Answer a question FROM the shelved Library, any domain.
+
+    Returns digested claims (lead assertions with provenance), the
+    convergence across them, and an honest retrieval state:
+    ``library`` / ``empty`` / ``unavailable``. Never invents: an empty
+    shelf says so and names the next act (read the topic first).
+    """
+    question = (question or "").strip()
+    if graph is None:
+        return {"question": question, "retrieval": "unavailable",
+                "claims": [], "convergence": [], "provenance": [],
+                "verdict": "Library unavailable — no graph to read from."}
+    rows = retrieve_digested(graph, question, limit=limit, domain=domain)
+    if not rows:
+        return {"question": question, "retrieval": "empty", "claims": [],
+                "convergence": [], "provenance": [],
+                "verdict": "Nothing shelved yet on this — read the topic "
+                           "first, then ask again."}
+    claims = [{
+        "claim": _claim_of(r), "title": r["title"], "source": r["source"],
+        "year": r["year"], "url": r["url"], "doi": r["doi"],
+        "domain": r["domain"], "digested_at": r["digested_at"],
+    } for r in rows]
+    convergence = _convergence(rows)
+    verdict = (f"From the Library: {len(claims)} digested source(s)"
+               + (f" converging on {', '.join(convergence)}."
+                  if convergence else "."))
+    return {"question": question, "retrieval": "library",
+            "claims": claims, "convergence": convergence,
+            "provenance": [c["url"] for c in claims if c["url"]],
+            "verdict": verdict}

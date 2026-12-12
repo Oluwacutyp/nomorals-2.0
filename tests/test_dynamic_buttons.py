@@ -110,7 +110,11 @@ STATIC_KINDS: dict[str, list[str]] = {
     "task": ["task list", "list"],
     "mission": ["mission status", "mission list"],
     "book": ["book list", "book status"],
-    "impossible": ["impossible queue", "impossible examples"],
+    # impossible reader finish: bare /impossible earns the reader's
+    # acts (digest/library) alongside queue/examples; verb replies
+    # derive their own strips (test_impossible_reader_finish).
+    "impossible": ["impossible digest", "impossible library",
+                   "impossible queue", "impossible examples"],
     "search": ["search burna boy", "searchdeep burna boy",
                "remember burna boy", "list"],
 }

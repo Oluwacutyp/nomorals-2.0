@@ -3476,6 +3476,7 @@ class ToolRegistry:
             "goalclass",  # user goal classes (careers/finance/...) — L4, over goals
             "autonomy", "registry_inspect",  # Devon inspects her own registry/policy
             "scheduling",  # Devon schedules/inspects her own jobs + reminders
+            "impossible",  # Impossible-class reader: brain-wieldable digest/Library/physics
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).

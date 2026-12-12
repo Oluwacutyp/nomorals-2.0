@@ -563,6 +563,11 @@ MODULE_PINS: dict[str, int] = {
     # shape as tools/autonomy; registry loads it dynamically.
     "nomorals.tools.scheduling": 5,
     "nomorals.tools.finance": 5,
+    # tools/impossible is the same shape: a tool *surface* over the L5
+    # impossible organ + agents.kg Library, not an L4 foundation tool.
+    # The registry loads it dynamically by dotted name, never by static
+    # import.
+    "nomorals.tools.impossible": 5,
     # tools/visuals is the same shape: a tool *surface* over the L5
     # visuals organ (the scene spec + renderer ladder), not an L4
     # foundation tool. The registry loads it dynamically by dotted

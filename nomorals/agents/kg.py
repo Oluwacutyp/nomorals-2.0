@@ -496,17 +496,33 @@ class KnowledgeGraph:
     # ── recall / context ────────────────────────────────────────────────────
     def recall(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """Find nodes whose label/properties overlap the query, and return
-        each with its immediate neighborhood as context."""
-        q = (query or "").lower()
-        qtok = set(w for w in q.split() if len(w) >= 3)
-        rows = self.db.query("SELECT * FROM kg_nodes ORDER BY access_count DESC"
-                             " LIMIT 400")
+        each with its immediate neighborhood as context.
+
+        Candidates come from a LIKE prefilter over label+properties, NOT
+        a fixed access_count window: the old ``LIMIT 400`` scan silently
+        buried every shelved Library fact (access_count 0) once the
+        graph grew past 400 nodes, so the brain's retrieval died at
+        scale. Tokens are alphanumeric, so "superconductors?" matches
+        "superconductors"."""
+        qtok = {w for w in re.findall(r"[a-z0-9]+", (query or "").lower())
+                if len(w) >= 3}
+        if not qtok:
+            return []
+        clauses = " OR ".join(
+            "(LOWER(label) LIKE ? OR LOWER(properties) LIKE ?)"
+            for _ in qtok)
+        params: list[str] = []
+        for tok in sorted(qtok):
+            params.extend([f"%{tok}%", f"%{tok}%"])
+        rows = self.db.query(
+            f"SELECT * FROM kg_nodes WHERE {clauses} LIMIT 2000", params)
         scored = []
         for r in rows:
             node = GraphNode.from_row(r)
             text = (node.label + " " + json.dumps(node.properties, default=str)
                     ).lower()
-            overlap = len(qtok & set(text.split())) / len(qtok) if qtok else 0
+            overlap = len(qtok & set(re.findall(r"[a-z0-9]+", text))) \
+                / len(qtok)
             if overlap > 0:
                 scored.append((overlap * (1 + min(node.access_count, 10) / 10),
                                node))
@@ -559,7 +575,12 @@ class KnowledgeGraph:
         return out
 
     def context_for(self, query: str, *, limit: int = 4) -> str:
-        """A compact sub-graph context block for injection into a prompt."""
+        """A compact sub-graph context block for injection into a prompt.
+
+        Fact nodes carry their digested abstract + source + url: the
+        brain must receive material it can actually think with (the
+        Impossible Library shelves abstracts for exactly this), not bare
+        titles. Bounded per node so the block stays prompt-sized."""
         recalled = self.recall(query, limit=limit)
         if not recalled:
             return ""
@@ -571,6 +592,15 @@ class KnowledgeGraph:
                 else f"<-{e['relation']}" for e in edges[:4])
             lines.append(f"  - {node['label']} [{node['type']}]"
                          + (f" ({rels})" if rels else ""))
+            props = node.get("properties") or {}
+            abstract = " ".join(str(props.get("abstract") or "").split())
+            if abstract:
+                source = str(props.get("source") or "").strip()
+                url = str(props.get("url") or "").strip()
+                tail = " ".join(x for x in (f"[{source}]" if source else "",
+                                            url) if x)
+                lines.append(f"    {abstract[:280]}"
+                             + (f" {tail}" if tail else ""))
         return "\n".join(lines)
 
     def stats(self) -> dict[str, Any]:
