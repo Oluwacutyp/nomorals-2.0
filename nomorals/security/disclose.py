@@ -15,6 +15,8 @@ pairs, masked, with repro steps. Sending stays the owner's act.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, cap_text as _cap_text
+
 import json
 import re
 import urllib.parse
@@ -101,7 +103,7 @@ def find_contacts(domain: str, *, timeout: float = 15.0) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             continue
         if resp.ok:
-            for mail in _EMAIL.findall((resp.text or "")[:8_000]):
+            for mail in _EMAIL.findall(_cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")):
                 found.append({"email": mail, "source": url})
 
     try:
@@ -112,7 +114,7 @@ def find_contacts(domain: str, *, timeout: float = 15.0) -> dict[str, Any]:
                 if "abuse" not in (entity.get("roles") or []):
                     continue
                 blob = json.dumps(entity)
-                for mail in _EMAIL.findall(blob)[:2]:
+                for mail in _cap_seq(_EMAIL.findall(blob)):
                     found.append({"email": mail, "source": "rdap abuse entity"})
     except Exception:  # noqa: BLE001
         pass
@@ -140,14 +142,14 @@ def _repro(record: dict[str, Any]) -> list[str]:
             lines.append(f"   {k}: {v}")
         lines.append("   ```")
     if req.get("body"):
-        lines += ["   ```", f"   {req['body'][:800]}", "   ```"]
+        lines += ["   ```", f"   {_cap_text(req['body'])}", "   ```"]
     resp = record.get("response", {})
     lines.append(f"2. Observed: HTTP {resp.get('status', '?')} — "
                  f"{resp.get('body_bytes', 0)} bytes, "
                  f"sha256 `{str(resp.get('body_sha256', ''))[:32]}…`")
     excerpt = (resp.get("body_excerpt") or "").strip()
     if excerpt:
-        lines += ["   ```", *[f"   {ln}" for ln in excerpt.splitlines()[:12]],
+        lines += ["   ```", *[f"   {ln}" for ln in _cap_seq(excerpt.splitlines())],
                   "   ```"]
     return lines
 

@@ -41,6 +41,8 @@ says clean.
 
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, env_int as _env_int
+
 import hashlib
 import json
 import re
@@ -90,11 +92,15 @@ ENGINE_NAMES: tuple[str, ...] = (
 #: Content is loaded fully only up to this size; above it the
 #: hash + local-av (both streaming) still run and the content
 #: engines report unknown with the size named.
+# Protective default; NM_SECURITY_VERDICT_MAX_CONTENT_BYTES
+# overrides (0=unlimited) via limits.env_int at call time.
 MAX_CONTENT_BYTES = 64 * 1024 * 1024
 
 #: How much text the pattern battery reads (the audit organs
 #: scan page source and bundles the same way).
-TEXT_SCAN_CAP = 2 * 1024 * 1024
+# Former hard window; NM_SECURITY_VERDICT_TEXT_SCAN_BYTES
+# overrides, unlimited by default. Constant kept for compat.
+TEXT_SCAN_CAP = 0
 
 #: Bytes the structure engine sniffs for magic.
 MAGIC_SNIFF_BYTES = 4096
@@ -365,7 +371,7 @@ def _default_fetcher(url: str, *, timeout_s: float,
     if not resp.ok:
         raise ValueError(
             f"fetch failed: HTTP {resp.status} for {url}")
-    if len(resp.body) > max_bytes:
+    if max_bytes and len(resp.body) > max_bytes:
         raise ValueError(
             f"fetched {len(resp.body)} bytes, over the "
             f"{max_bytes}-byte cap")
@@ -424,7 +430,7 @@ def _resolve(subject: ScanSubject, *, fetcher: Any | None,
     with suppress(OSError):
         size = path.stat().st_size
     sha = _sha256_of_file(path)
-    if size > max_bytes:
+    if max_bytes and size > max_bytes:
         return _ScanInput(sha256=sha, path=path, filename=filename,
                           size=size, too_big=True)
     try:
@@ -509,7 +515,9 @@ def _engine_pattern_battery(inp: _ScanInput) -> EngineResult:
         return EngineResult(
             name="pattern-battery", verdict="unknown",
             detail=reason)
-    text = inp.data[:TEXT_SCAN_CAP].decode("utf-8", errors="replace")
+    _scan_cap = _env_int("NM_SECURITY_VERDICT_TEXT_SCAN_BYTES")
+    text = (inp.data[:_scan_cap] if _scan_cap else inp.data).decode(
+        "utf-8", errors="replace")
     hits = scan_text_for_secrets(text) + entropy_hits(text)
     seen: set[str] = set()
     named: list[str] = []
@@ -524,9 +532,10 @@ def _engine_pattern_battery(inp: _ScanInput) -> EngineResult:
             name="pattern-battery", verdict="clean",
             detail="no secret patterns matched in the scanned "
                    "text")
-    shown = ", ".join(named[:5])
-    if len(named) > 5:
-        shown += f", +{len(named) - 5} more"
+    _shown = _cap_seq(named)
+    shown = ", ".join(_shown)
+    if len(named) > len(_shown):
+        shown += f", +{len(named) - len(_shown)} more"
     return EngineResult(
         name="pattern-battery", verdict="flagged",
         detail=f"secret patterns matched: {shown} — values are "
@@ -658,7 +667,7 @@ def verdict_for(subject: ScanSubject | str, *,
                 sandbox_fn: SandboxFn | None = None,
                 fetcher: Any | None = None,
                 engine_fns: EngineFns | None = None,
-                max_bytes: int = MAX_CONTENT_BYTES,
+                max_bytes: int | None = None,
                 timeout_s: float = URL_TIMEOUT_S) -> VerdictReport:
     """Run the engines over one subject and return the report.
 
@@ -671,6 +680,9 @@ def verdict_for(subject: ScanSubject | str, *,
     if isinstance(subject, str):
         subject = ScanSubject.from_string(subject)
     now = time.time()
+    if max_bytes is None:
+        max_bytes = _env_int(
+            "NM_SECURITY_VERDICT_MAX_CONTENT_BYTES")
     inp = _resolve(subject, fetcher=fetcher, max_bytes=max_bytes,
                    timeout_s=timeout_s)
     try:

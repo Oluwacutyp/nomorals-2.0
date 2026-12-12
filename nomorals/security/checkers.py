@@ -9,6 +9,8 @@ tools/probe_checkers.py after a verdict collapse.
 """
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text
+
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -122,7 +124,7 @@ class EbayAdapter(ServiceAdapter):
         resp = client.post("https://signin.ebay.com/ws/eBayISAPI.dll?SignIn",
                            data=urllib.parse.urlencode(data),
                            headers={"Content-Type": "application/x-www-form-urlencoded"})
-        text = (resp.text or "")[:20_000]
+        text = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
         early = _scan(text, resp.status)
         if early:
             return Probe(early, f"http {resp.status}")
@@ -152,7 +154,7 @@ class NetflixAdapter(ServiceAdapter):
         resp = client.post("https://www.netflix.com/login",
                            data=urllib.parse.urlencode(data),
                            headers={"Content-Type": "application/x-www-form-urlencoded"})
-        text = (resp.text or "")[:20_000]
+        text = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
         early = _scan(text, resp.status)
         if early:
             return Probe(early, f"http {resp.status}")
@@ -198,7 +200,7 @@ class GoogleAdapter(ServiceAdapter):
         resp = client.post("https://accounts.google.com/ServiceLoginAuth",
                            data=urllib.parse.urlencode(data),
                            headers={"Content-Type": "application/x-www-form-urlencoded"})
-        text = (resp.text or "")[:20_000]
+        text = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
         early = _scan(text, resp.status)
         if early:
             return Probe(early, f"http {resp.status}")
@@ -245,7 +247,7 @@ class FormAdapter(ServiceAdapter):
             resp = client.post(url, data=urllib.parse.urlencode(payload),
                                headers={"Content-Type":
                                         "application/x-www-form-urlencoded"})
-        text = (resp.text or "")[:20_000]
+        text = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
         early = _scan(text, resp.status)
         if early:
             return Probe(early, f"http {resp.status}")

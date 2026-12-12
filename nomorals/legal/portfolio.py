@@ -31,6 +31,7 @@ from .contracts import (
     review_contract,
 )
 from .failures import record_failure
+from .limits import clip_doc as _clip_doc
 
 __all__ = [
     "DISCLAIMER",
@@ -430,7 +431,7 @@ class ContractPortfolio:
                     "score": contract.score,
                     "findings_count": contract.findings_count,
                     "created_at": contract.created_at,
-                    "doc_text": (doc_text or "")[:200000],
+                    "doc_text": _clip_doc(doc_text or ""),
                     "auto_renew": int(auto_renew),
                     "annual_value": annual_value, "supersedes": ""})
             else:
@@ -442,7 +443,7 @@ class ContractPortfolio:
                     (contract.id, contract.name, contract.contract_type,
                      contract.parties, contract.grade, contract.score,
                      contract.findings_count, contract.created_at,
-                     (doc_text or "")[:200000], int(auto_renew),
+                     _clip_doc(doc_text or ""), int(auto_renew),
                      annual_value, ""))
             if doc_text:
                 self._extract_obligations(cid, doc_text, review.contract_type)
@@ -1265,7 +1266,7 @@ def ensure_schedule(scheduler: Any) -> bool:
                 record_failure("portfolio.ensure_schedule._ensure", exc)
             for j in jobs or []:
                 params = getattr(j, "parameters", {}) or {}
-                if getattr(j, "action", "") == PORTFOLIO_CHECK_ACTION:
+                if (j.get("action") if isinstance(j, dict) else getattr(j, "action", "")) == PORTFOLIO_CHECK_ACTION:
                     return True
             await scheduler.schedule_cron(
                 task_id="contracts-portfolio-daily",

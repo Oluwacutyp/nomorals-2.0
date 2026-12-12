@@ -48,6 +48,8 @@ def LEGAL_USAGE() -> str:
         "  /legal aid [en|pcm|yo|ha|ig] <question> — plain-language aid (English/Pidgin/Yoruba/Hausa/Igbo)\n"
         "  /legal research <question> — grounded research with citations\n"
         "  /legal citations — why information-only (precedent citations)\n"
+        "  /legal status — live counts, daily jobs, failures\n"
+        "  /legal caps — every NM_LEGAL_* limit (0 = unlimited)\n"
         "  /legal [en|pcm|yo|ha|ig] <question> — ask directly (aid)\n"
         + DISCLAIMER
     )
@@ -69,7 +71,8 @@ CITATIONS_TEXT = (
 
 
 def control_legal_full(tail: str, context: Any = None, chat: Any = None,
-                       sender_id: str = "", sender: str = "") -> str:
+                       sender_id: str = "", sender: str = "",
+                       scheduler: Any = None) -> str:
     """``/legal`` router — subcommands + unchanged aid fallback. Never raises."""
     try:
         rest = (tail or "").strip()
@@ -80,6 +83,14 @@ def control_legal_full(tail: str, context: Any = None, chat: Any = None,
         sub = sub.strip()
         if verb == "citations":
             return CITATIONS_TEXT
+        if verb == "status":
+            from .status import format_status
+            scheduler = scheduler or getattr(context, "scheduler", None) or \
+                getattr(context, "_scheduler", None)
+            return format_status(scheduler=scheduler)
+        if verb == "caps":
+            from .limits import format_caps
+            return format_caps() + "\n\n" + DISCLAIMER
         if verb == "contract":
             from .contracts import control_contract
             return control_contract(sub, context=context, chat=chat,

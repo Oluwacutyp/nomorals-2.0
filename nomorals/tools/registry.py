@@ -3418,6 +3418,7 @@ class ToolRegistry:
             "software",  # software alternatives (AlternativeTo catalogue)
             "compute",  # computational answers (WolframAlpha + CAS ladder)
             "breach",  # breach exposure (Pwned Passwords + HIBP watcher)
+            "scam",  # general scam assessment (scam_assess over nomorals.scam)
             "soundtrack",  # soundtrack index (TuneFind core)
             "soundscape",  # soundscape machine (MyNoise core)
             "burn_note",  # burn-after-reading notes (Privnote build-new)
@@ -3646,6 +3647,22 @@ class ToolRegistry:
                     "module": _mod_name,
                     "error": f"{type(exc).__name__}: {exc}",
                 })
+        # Legal (nomorals/legal/) is the same shape as matching — an
+        # out-of-package organ loaded by dotted name. Its register()
+        # attaches the `legal` brain tool (contract / portfolio /
+        # regulatory / aid / research / citations / status / caps
+        # over the /legal controls) plus the two routine tick tools
+        # the daily legal jobs fire.
+        try:
+            _legal = _importlib.import_module("nomorals.legal.tools")
+            _legal.register(self)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("tool module 'legal' failed to register: %s: %s",
+                         type(exc).__name__, exc)
+            self._failed_modules.append({
+                "module": "legal",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
 
         # The universal music system (nomorals.music): search, download,
         # variants, lyrics, lyric video — one register() over the whole

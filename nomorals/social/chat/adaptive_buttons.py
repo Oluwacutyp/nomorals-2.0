@@ -58,6 +58,9 @@ OUTPUT_KINDS = frozenset({
     # Browser standalone round: /browser replies earn the browser
     # family strip (status/caps/engines/sessions/proxies/devon).
     "browser",
+    # Legal standalone round: obligation/regulatory tick pushes
+    # (kind "legal") earn the legal family's strip.
+    "legal",
 })
 
 # Button = (label, callback_data). Rows are lists of buttons.
@@ -424,6 +427,17 @@ def _commitment_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     return _nav_rows([
         ("📋 Due", "commitments due"),
         ("📊 Status", "status"),
+    ])
+
+
+def _legal_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
+    """Buttons for a legal push (obligation/regulatory tick): the
+    legal status view that shows both watch jobs, the portfolio,
+    and the regulatory watch — the family the push came from."""
+    return _nav_rows([
+        ("⚖️ Legal status", "legal status"),
+        ("📁 Portfolio", "legal portfolio"),
+        ("📰 Regwatch", "regwatch"),
     ])
 
 
@@ -826,6 +840,8 @@ def adaptive_buttons_for(
         return _proposal_buttons(payload)
     if kind == "commitment":
         return _commitment_buttons(payload)
+    if kind == "legal":
+        return _legal_buttons(payload)
     if kind == "motivation":
         return _motivation_buttons(payload)
     if kind == "search":

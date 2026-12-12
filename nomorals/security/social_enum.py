@@ -12,6 +12,8 @@ free — the same discipline the exposure scanner uses.
 """
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text
+
 import concurrent.futures
 import re
 from dataclasses import dataclass
@@ -76,7 +78,7 @@ def _probe(site: str, url: str, marker: str, target: str,
         resp = client.get(url)
     except Exception as exc:  # noqa: BLE001
         return Hit(site, target, "error", f"{type(exc).__name__}: {str(exc)[:60]}")
-    body = (resp.text or "")[:40_000]
+    body = _cap_text(resp.text or "", "NM_SECURITY_SCAN_TEXT_MAX")
     if resp.status == 404:
         return Hit(site, target, "free", "http 404")
     if resp.status == 200:

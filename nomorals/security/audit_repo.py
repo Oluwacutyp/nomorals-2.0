@@ -23,6 +23,8 @@ never carries a usable secret, even the repo owner's.
 
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, cap_text as _cap_text, env_int as _env_int
+
 import json
 import os
 import re
@@ -48,10 +50,12 @@ _BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
                 ".zip", ".gz", ".tgz", ".woff", ".woff2", ".mp4",
                 ".mp3", ".pyc", ".so", ".dll", ".exe", ".bin",
                 ".class", ".jar", ".wasm"}
-_MAX_FILE_BYTES = 1_000_000
-_MAX_FILES = 4000
-_MAX_HISTORY_COMMITS = 200
-_MAX_HISTORY_BYTES_PER_COMMIT = 400_000
+# Former hard ceilings, now NM_SECURITY_AUDIT_* knobs (limits.py),
+# unlimited by default; constants kept as names for compatibility.
+_MAX_FILE_BYTES = 0
+_MAX_FILES = 0
+_MAX_HISTORY_COMMITS = 0
+_MAX_HISTORY_BYTES_PER_COMMIT = 0
 
 
 def _finding(check: str, kind: str, title: str, location: str,
@@ -134,7 +138,7 @@ def _osv_query(deps: list[tuple[str, str, str]], *,
     answer (offline/blocked): the caller falls back to the seed
     and the report states which feed answered."""
     queries = []
-    for eco, name, version in deps[:100]:
+    for eco, name, version in _cap_seq(deps, "NM_SECURITY_AUDIT_DEPS_MAX"):
         queries.append({"package": {
             "name": name,
             "ecosystem": _OSV_ECOSYSTEMS.get(eco, eco)},
@@ -322,13 +326,15 @@ def _iter_text_files(root: Path):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
         for name in filenames:
-            if count >= _MAX_FILES:
+            _max_files = _env_int("NM_SECURITY_AUDIT_MAX_FILES")
+            if _max_files and count >= _max_files:
                 return
             path = Path(dirpath) / name
             if path.suffix.lower() in _BINARY_EXTS:
                 continue
             try:
-                if path.stat().st_size > _MAX_FILE_BYTES:
+                _max_bytes = _env_int("NM_SECURITY_AUDIT_MAX_FILE_BYTES")
+                if _max_bytes and path.stat().st_size > _max_bytes:
                     continue
                 text = path.read_text(encoding="utf-8",
                                       errors="strict")
@@ -361,10 +367,13 @@ def _snippet(text: str, offset: int, *, width: int = 160) -> str:
 
 class RepoAuditor:
     def __init__(self, *, osv_enabled: bool = True,
-                 history_commits: int = _MAX_HISTORY_COMMITS
+                 history_commits: int | None = None
                  ) -> None:
         self.osv_enabled = osv_enabled
-        self.history_commits = history_commits
+        # None = NM_SECURITY_AUDIT_HISTORY_COMMITS (0/unset=unlimited)
+        self.history_commits = (_env_int(
+            "NM_SECURITY_AUDIT_HISTORY_COMMITS")
+            if history_commits is None else history_commits)
 
     # ── secrets: tree ────────────────────────────────────────
     def scan_tree(self, root: Path, findings: list[dict[str, Any]]
@@ -405,8 +414,9 @@ class RepoAuditor:
             return 0
         if log.returncode != 0:
             return 0
-        commits = [c for c in log.stdout.split()
-                   if c][:self.history_commits]
+        commits = [c for c in log.stdout.split() if c]
+        if self.history_commits:
+            commits = commits[:self.history_commits]
         reported: set[str] = set()
         scanned = 0
         for commit in commits:
@@ -420,7 +430,8 @@ class RepoAuditor:
             if show.returncode != 0:
                 continue
             scanned += 1
-            diff = show.stdout[:_MAX_HISTORY_BYTES_PER_COMMIT]
+            diff = _cap_text(show.stdout,
+                             "NM_SECURITY_AUDIT_HISTORY_BYTES")
             current_file = ""
             new_line = 0
             for line in diff.splitlines():

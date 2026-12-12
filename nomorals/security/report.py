@@ -10,6 +10,8 @@ implies completeness it doesn't have is the usual failure.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import json
 import re
 import time
@@ -205,7 +207,7 @@ class EngagementReport:
         out.append("")
         wild = [h for h in inv.hosts if h.get("wildcard")]
         real_hosts = [h for h in inv.hosts if not h.get("wildcard")]
-        for host in real_hosts[:60]:
+        for host in _cap_seq(real_hosts):
             records = host.get("records") or {}
             addr = ",".join(records.get("A") or []) or \
                 ",".join(host.get("cname_chain") or [])

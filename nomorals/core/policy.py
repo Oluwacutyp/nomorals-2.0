@@ -583,6 +583,8 @@ DEFAULT_ROUTINE_ALLOWLIST: tuple[str, ...] = (
     "__dunning_tick__",
     "__wal_checkpoint__",
     "__storage_housekeeping_tick__",
+    "__legal_portfolio_tick__",
+    "__legal_regulatory_tick__",
 )
 
 

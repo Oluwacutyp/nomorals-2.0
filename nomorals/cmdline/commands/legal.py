@@ -22,6 +22,8 @@ def _cmd_legal(args: Any, context: Any) -> int:
               "       nm legal aid [en|pcm|yo|ha|ig] <question> — plain-language aid\n"
               "       nm legal research <question> — grounded research with citations\n"
               "       nm legal citations — why information-only (precedent citations)\n"
+              "       nm legal status — live counts, daily jobs, failures\n"
+              "       nm legal caps — every NM_LEGAL_* limit (0 = unlimited)\n"
               "       nm legal [en|pcm|yo|ha|ig] <question> — ask directly (aid)",
               file=sys.stderr)
         return 2

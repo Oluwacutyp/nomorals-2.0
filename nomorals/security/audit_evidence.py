@@ -28,6 +28,8 @@ database.
 
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq
+
 import re
 import time
 from typing import Any
@@ -49,12 +51,16 @@ __all__ = [
 #: pack.  Enforced in the fetch layer of the scanner: a
 #: third-party collection read never lands more rows than this
 #: in a pack.
+#: Protective default; NM_SECURITY_SAMPLE_MAX overrides (0=unlimited)
+#: via limits.sample_cap() — this constant stays for compatibility.
 DEFAULT_SAMPLE_CAP = 5
 
 #: The owner's own assets: his declaration, his data — the pack
 #: may carry a working sample three orders larger.  (Transport
 #: byte caps in the fetcher still apply: they are sanity, not
 #: policy.)
+#: Protective default; NM_SECURITY_OWN_SAMPLE_MAX overrides
+#: (0=unlimited) via limits.own_sample_cap().
 OWN_ASSET_SAMPLE_CAP = 1000
 
 
@@ -130,7 +136,7 @@ def mask_record(record: dict[str, Any]) -> dict[str, Any]:
             out[key] = mask_record(value)
         elif isinstance(value, list):
             out[key] = [mask_record(v) if isinstance(v, dict)
-                        else mask_value(v) for v in value[:5]]
+                        else mask_value(v) for v in _cap_seq(value)]
         else:
             out[key] = mask_value(value)
     return out

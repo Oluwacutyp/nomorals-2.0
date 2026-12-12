@@ -969,7 +969,7 @@ def ensure_schedule(scheduler: Any) -> bool:
                 pass
             for j in jobs or []:
                 params = getattr(j, "parameters", {}) or {}
-                if getattr(j, "action", "") == REGCHECK_ACTION:
+                if (j.get("action") if isinstance(j, dict) else getattr(j, "action", "")) == REGCHECK_ACTION:
                     return True
             await scheduler.schedule_cron(
                 task_id="regulatory-daily",
@@ -986,7 +986,7 @@ def ensure_schedule(scheduler: Any) -> bool:
         if loop is not None:
             loop.create_task(_ensure())
             return True
-        return False
+        return asyncio.run(_ensure())
     except Exception:  # noqa: BLE001
         return False
 

@@ -34,6 +34,8 @@ Public API:
 
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text, env_int as _env_int
+
 import binascii
 import io
 import os
@@ -438,13 +440,13 @@ def scan_metadata(data: bytes) -> dict:
                 elif ctype in ("tEXt", "zTXt"):
                     kw, _, val = cdata.partition(b"\x00")
                     k = kw.decode("latin1", "replace")
-                    out["png_text"][k] = val[:80].decode(
-                        "latin1", "replace")
+                    out["png_text"][k] = _cap_text(val.decode(
+                        "latin1", "replace"))
                 elif ctype == "iTXt":
                     parts = cdata.split(b"\x00", 4)
                     k = parts[0].decode("latin1", "replace")
-                    out["png_text"][k] = parts[-1][:80].decode(
-                        "utf8", "replace")
+                    out["png_text"][k] = _cap_text(parts[-1].decode(
+                        "utf8", "replace"))
                 elif ctype == "tIME":
                     out["png_text"]["tIME(modification-time)"] = "present"
             out["tags"] = dict(out["png_text"])
@@ -457,7 +459,9 @@ def scan_metadata(data: bytes) -> dict:
             out["has_c2pa"] = b"jumb" in low
     except Exception as exc:
         _log.debug("exif.scan_metadata failed", exc_info=True)
-    blob_text = data[:1_000_000].decode("latin1", "replace")
+    _scan = _env_int("NM_SECURITY_SCAN_TEXT_MAX")
+    blob_text = (data[:_scan] if _scan else data).decode(
+        "latin1", "replace")
     out["ai_signals"] = _ai_signals(data, blob_text + str(out["png_text"]))
     if out["has_c2pa"] and not any("C2PA" in s for s in out["ai_signals"]):
         out["ai_signals"].append("JUMBF/C2PA content-credential box present")
@@ -485,7 +489,7 @@ def _pil_exif_tags(data: bytes) -> dict:
             tags = {}
             for tag_id, value in exif.items():
                 try:
-                    tags[str(TAGS.get(tag_id, tag_id))] = str(value)[:80]
+                    tags[str(TAGS.get(tag_id, tag_id))] = _cap_text(str(value))
                 except Exception:  # noqa: BLE001
                     continue
             return tags

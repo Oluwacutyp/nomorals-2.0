@@ -12,6 +12,8 @@ bodies live in content-addressed blobs; the record holds the digest.
 """
 from __future__ import annotations
 
+from .limits import cap_text as _cap_text
+
 import hashlib
 import json
 import re
@@ -76,10 +78,10 @@ class Finding:
                    for k, v in (req.get("headers") or {}).items()}
         req["headers"] = headers
         if "body" in req:
-            req["body"] = mask(str(req["body"])[:4_000])
+            req["body"] = mask(_cap_text(str(req["body"])))
         resp = dict(self.response)
         body = str(resp.pop("body", "") or "")
-        resp["body_excerpt"] = mask(body[:1_200])
+        resp["body_excerpt"] = mask(_cap_text(body))
         resp["body_sha256"] = hashlib.sha256(body.encode()).hexdigest()
         resp["body_bytes"] = len(body)
         return {"module": self.module, "target": self.target,

@@ -9,6 +9,8 @@ callable on their own.
 """
 from __future__ import annotations
 
+from .limits import cap_seq as _cap_seq, cap_text as _cap_text
+
 import json
 import re
 import time
@@ -135,21 +137,21 @@ def render(d: Dossier) -> str:
         lines += ["## Handle free on", "", ", ".join(free), ""]
     if d.exposure.get("identities"):
         lines += ["## Identities seen in leaks", ""]
-        lines += [f"- `{i}`" for i in d.exposure["identities"][:20]] + [""]
+        lines += [f"- `{i}`" for i in _cap_seq(d.exposure["identities"])] + [""]
     if d.exposure.get("passwords"):
         lines += ["## Passwords seen", ""]
-        lines += [f"- `{p}`" for p in d.exposure["passwords"][:20]] + [""]
+        lines += [f"- `{p}`" for p in _cap_seq(d.exposure["passwords"])] + [""]
     if d.exposure.get("found_credentials"):
         lines += ["## Credentials found by attack", ""]
         lines += [f"- {c.get('username', '')} @ {c.get('host', '')} "
                   f"({c.get('protocol', '')})"
-                  for c in d.exposure["found_credentials"][:20]] + [""]
+                  for c in _cap_seq(d.exposure["found_credentials"])] + [""]
     if d.exposure.get("platforms"):
         lines += ["## Breached services", "",
-                  ", ".join(d.exposure["platforms"][:30]), ""]
+                  ", ".join(_cap_seq(d.exposure["platforms"])), ""]
     if d.profile:
         lines += ["## Profile", "", "```json",
-                  json.dumps(d.profile, indent=1)[:1500], "```", ""]
+                  _cap_text(json.dumps(d.profile, indent=1)), "```", ""]
     return "\n".join(lines)
 
 
