@@ -14,6 +14,7 @@ from .errors import (
     PluginTestFailed,
     PluginTimeout,
 )
+from .bridge import PluginBridge, conflict_policy, derive_capability
 from .loader import (
     HookCall,
     HookResults,
@@ -22,6 +23,7 @@ from .loader import (
     PluginConfig,
     PluginHookBus,
     call_entry,
+    call_with_timeout,
     load_plugin,
     unload_plugin,
 )
@@ -33,6 +35,9 @@ from .manifest import (
     ContributedCommand,
     ContributedTool,
     PluginDependency,
+    effective_limits,
+    env_limit,
+    validate_tool_schema,
     PluginHook,
     PluginManifest,
     load_manifest,
@@ -42,14 +47,22 @@ from .manifest import (
     validate_against_schema,
     version_key,
 )
-from .marketplace import Marketplace, run_plugin_tests
-from .registry import InstalledPlugin, PluginRegistry
+from .marketplace import Marketplace, run_plugin_tests, test_timeout_s
+from .registry import (
+    InstalledPlugin,
+    PluginRegistry,
+    consent_mode,
+    max_download_bytes,
+    max_plugin_bytes,
+)
 from .render import (
     THEMES,
     render_health,
     render_plugin_card,
+    render_status,
     render_plugin_table,
 )
+from .shipping import list_skill_packs
 from .wiring import (
     PluginKV,
     make_audit,
@@ -60,6 +73,19 @@ from .wiring import (
 )
 
 __all__ = [
+    "validate_tool_schema",
+    "test_timeout_s",
+    "render_status",
+    "max_plugin_bytes",
+    "max_download_bytes",
+    "list_skill_packs",
+    "env_limit",
+    "effective_limits",
+    "derive_capability",
+    "consent_mode",
+    "conflict_policy",
+    "call_with_timeout",
+    "PluginBridge",
     "AlreadyInstalled",
     "ContributedCommand",
     "ContributedTool",

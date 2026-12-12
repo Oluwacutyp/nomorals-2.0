@@ -130,6 +130,10 @@ FAMILY_META: dict[str, tuple[str, str, str, str]] = {
     "memory": ("🧠", "MEMORY", "recall", "bold"),
     "music-ask": ("🎵", "MUSIC", "search", "bold"),
     "travel": ("✈️", "TRAVEL", "search", "bold"),
+    "plugin": ("🧩", "PLUGINS", "providers", "bold"),
+    "plugins": ("🧩", "PLUGINS", "providers", "bold"),
+    "skills": ("🧠", "SKILLS", "recall", "bold"),
+    "skill": ("🧠", "SKILLS", "recall", "bold"),
 }
 
 #: The kinds this layer styles — the system-output families. A kind

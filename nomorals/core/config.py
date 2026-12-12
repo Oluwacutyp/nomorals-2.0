@@ -1397,6 +1397,76 @@ class WebSettings:
 
 
 @dataclass
+class PluginsSettings:
+    """The plugin system (nomorals/plugins/, docs/PLUGINS_SKILLS.md).
+
+    ``live`` loads/enables plugins in the running system (off = the
+    surfaces still list and inspect, nothing plugin-contributed
+    executes). ``conflict`` is the policy when two plugins claim the
+    same command kind or tool name: "refuse" (the later claimant is
+    refused and named; the rest of that plugin still lives),
+    "namespace" (register as ``<plugin>-<kind>``), "plugin_wins"
+    (the later claimant displaces the incumbent). ``consent`` gates
+    first activation: "manifest" (installing is the consent),
+    "prompt" (pending request; activation refuses until approved),
+    "deny_new" (refusal, no pending request recorded).
+    Caps are user-configurable with 0 = unlimited (the house rule:
+    no hard cap the owner cannot lift; defaults mirror the organs'): ``max_bytes`` (one plugin
+    package), ``max_download_bytes`` (one marketplace download),
+    ``fetch_bytes``/``fetch_calls`` (what a plugin may fetch per
+    run), ``chat_calls`` (chat sends per plugin run).
+    ``entry_timeout_s`` bounds one plugin entry/command call and
+    ``test_timeout_s`` one plugin self-test; 0 disables the bound.
+    Env: NM_PLUGINS_LIVE, NM_PLUGIN_CONFLICT, NM_PLUGIN_MAX_BYTES,
+    NM_PLUGIN_MAX_DOWNLOAD_BYTES, NM_PLUGIN_ENTRY_TIMEOUT_S,
+    NM_PLUGIN_FETCH_BYTES, NM_PLUGIN_FETCH_CALLS,
+    NM_PLUGIN_CHAT_CALLS, NM_PLUGIN_TEST_TIMEOUT_S,
+    NM_PLUGIN_CONSENT.
+    """
+
+    live: bool = True
+    conflict: str = "refuse"
+    max_bytes: int = 100 * 1024 * 1024
+    max_download_bytes: int = 100 * 1024 * 1024
+    entry_timeout_s: float = 60.0
+    fetch_bytes: int = 10 * 1024 * 1024
+    fetch_calls: int = 100
+    chat_calls: int = 50
+    test_timeout_s: float = 120.0
+    consent: str = "manifest"
+
+
+@dataclass
+class SkillsSettings:
+    """Executable skill packages (nomorals/skills/,
+    docs/PLUGINS_SKILLS.md). The flat-file skillbook keeps its own
+    behaviour; these knobs govern packages.
+
+    ``allow_env`` lets a package read environment variables at run
+    time via ``$env.VAR`` wiring (on by default for the owner's own
+    skills on the owner's box; the service still refuses it for
+    non-owner actors unless the env explicitly allows). ``max_retries`` bounds automatic
+    re-runs of a failed package step. ``max_description`` caps a
+    package description's length (0 = unlimited). ``bench_window``
+    is how many recent bench/run outcomes the bench verdict reads.
+    ``promote_after`` is the successful-run count that promotes a
+    draft package (mirrors the skillbook's two-mission rule).
+    ``route_limit`` caps how many packages routing offers for one
+    task (0 = unlimited).
+    Env: NM_SKILL_ALLOW_ENV, NM_SKILL_MAX_RETRIES,
+    NM_SKILL_MAX_DESCRIPTION, NM_SKILL_BENCH_WINDOW,
+    NM_SKILL_PROMOTE_AFTER, NM_SKILL_ROUTE_LIMIT.
+    """
+
+    allow_env: bool = True
+    max_retries: int = 2
+    max_description: int = 0
+    bench_window: int = 20
+    promote_after: int = 2
+    route_limit: int = 5
+
+
+@dataclass
 class Settings:
     """Root configuration object."""
 
@@ -1467,6 +1537,8 @@ class Settings:
     translate: "TranslateSettings" = field(
         default_factory=lambda: TranslateSettings())
     web: "WebSettings" = field(default_factory=lambda: WebSettings())
+    plugins: PluginsSettings = field(default_factory=PluginsSettings)
+    skills: SkillsSettings = field(default_factory=SkillsSettings)
 
     # -- path helpers --------------------------------------------------------
     @property
@@ -1762,6 +1834,22 @@ _ENV_MAP: dict[str, str] = {
     "NM_TAKEOVER_POLL_S": "takeover.poll_s",
     "NM_TAKEOVER_NO_PUBLIC_BASE": "takeover.no_public_base",
     "NM_DELEGATION_WORKER_TIMEOUT_S": "delegation.worker_timeout_s",
+    "NM_PLUGINS_LIVE": "plugins.live",
+    "NM_PLUGIN_CONFLICT": "plugins.conflict",
+    "NM_PLUGIN_MAX_BYTES": "plugins.max_bytes",
+    "NM_PLUGIN_MAX_DOWNLOAD_BYTES": "plugins.max_download_bytes",
+    "NM_PLUGIN_ENTRY_TIMEOUT_S": "plugins.entry_timeout_s",
+    "NM_PLUGIN_FETCH_BYTES": "plugins.fetch_bytes",
+    "NM_PLUGIN_FETCH_CALLS": "plugins.fetch_calls",
+    "NM_PLUGIN_CHAT_CALLS": "plugins.chat_calls",
+    "NM_PLUGIN_TEST_TIMEOUT_S": "plugins.test_timeout_s",
+    "NM_PLUGIN_CONSENT": "plugins.consent",
+    "NM_SKILL_ALLOW_ENV": "skills.allow_env",
+    "NM_SKILL_MAX_RETRIES": "skills.max_retries",
+    "NM_SKILL_MAX_DESCRIPTION": "skills.max_description",
+    "NM_SKILL_BENCH_WINDOW": "skills.bench_window",
+    "NM_SKILL_PROMOTE_AFTER": "skills.promote_after",
+    "NM_SKILL_ROUTE_LIMIT": "skills.route_limit",
     "NM_CHAT_MEDIA_IN_GROUPS": "chat.media_in_groups",
     "NM_CHAT_MEDIA_MAX_MB": "chat.media_max_mb",
     "NM_CHAT_TELEGRAM_ENABLED": "chat.telegram_enabled",

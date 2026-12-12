@@ -63,6 +63,12 @@ class AgentContext:
     # observations. Published here so the tools never construct their
     # own store against the live path in tests.
     agent_identity_store: Any = None
+    # Resident plugin host (plugins/bridge.py): enabled plugins live
+    # in this process — tools registered, commands dispatchable, hooks
+    # attached. Also published as extras["plugin_bridge"] for surfaces
+    # that only see extras. None when NM_PLUGINS_LIVE=off or boot of
+    # the bridge failed (recorded in extras, never sinks boot).
+    plugins_bridge: Any = None
     # True only when this context OPENED its database. A context handed a
     # database (explicit `db=` in build_context, or a child sharing its
     # parent's) must never close it: closing a shared handle kills the
@@ -163,6 +169,7 @@ class AgentContext:
             router=self.router,
             memory=self.memory,
             tools=self.tools,
+            plugins_bridge=self.plugins_bridge,
             blackboard=self.blackboard,
             started_at=time.time(),
             actor=actor or f"{self.actor}.child",
@@ -382,6 +389,32 @@ def build_context(
         # failed with "unknown tool 'web_search'; available: []" while the CLI
         # looked perfectly healthy. register_builtins() is idempotent.
         context.tools.register_builtins()
+
+        # Resident plugin host: enabled installed plugins go live —
+        # contributed tools register into context.tools, commands
+        # become dispatchable, hooks attach. NM_PLUGINS_LIVE=off
+        # disables; default on. Best-effort: a broken plugin (or a
+        # broken bridge) is recorded, never sinks boot.
+        if str(os.environ.get("NM_PLUGINS_LIVE", "on") or "on").strip().lower() \
+                not in ("off", "0", "false", "no"):
+            try:
+                from ..plugins.bridge import PluginBridge
+
+                _bridge = PluginBridge(context)
+                _sync = _bridge.sync()
+                context.plugins_bridge = _bridge
+                context.extras["plugin_bridge"] = _bridge
+                if _sync.get("activated"):
+                    _log.info("plugins live: %s",
+                              ", ".join(_sync["activated"]))
+                if _sync.get("failed"):
+                    _log.warning("plugins failed to go live: %s",
+                                 _sync["failed"])
+            except Exception as exc:  # noqa: BLE001 — plugins never sink boot
+                context.plugins_bridge = None
+                context.extras["plugin_bridge_error"] = \
+                    f"{type(exc).__name__}: {exc}"
+                _log.warning("plugin bridge failed to start: %s", exc)
 
         # Signed identity + peer reputation (AgentStamp): publish the
         # store on the context so the A2A tools read it instead of

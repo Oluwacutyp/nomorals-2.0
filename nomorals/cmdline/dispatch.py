@@ -437,7 +437,12 @@ def _dispatch_skill(args: argparse.Namespace, context: Any) -> int:
     """``nm skill`` — executable-skill verbs go to the skills package; the
     legacy knowledge-library verbs stay on the games handler."""
     if args.action in {"list", "install", "enable", "disable",
-                       "run", "benchmark", "library"}:
+                       "run", "dry-run", "benchmark", "library",
+                       "compile", "compiled", "retire-compiled",
+                       "pin", "versions", "diff", "verify", "export",
+                       "import", "uninstall", "search", "recommend",
+                       "tickets", "resolve-ticket", "scaffold",
+                       "validate", "status", "get"}:
         return _cmd_skill_pkg(args, context)
     return _cmd_skill(args, context)
 

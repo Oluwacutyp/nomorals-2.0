@@ -299,6 +299,34 @@ class CompiledSkillStore:
         except (ValueError, KeyError, OSError):
             return None
 
+    def retire(self, name: str) -> dict[str, Any]:
+        """Remove a compiled skill from the store entirely.
+
+        Before this, ``compiled.<name>`` loaded forever — there was no
+        way to retire a compiled pipeline short of deleting files by
+        hand.  Removes every compiled version directory for ``name``
+        (the interpreted package is untouched and can recompile).
+        Returns ``{"name", "retired", "removed_versions"}``; never
+        raises for a missing skill.  Refuses path-shaped names.
+        """
+        import shutil as _shutil
+
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return {"name": name, "retired": False,
+                    "removed_versions": [],
+                    "reason": f"invalid compiled skill name {name!r}"}
+        versions = self.versions(name)
+        skill_dir = self._skill_dir(name)
+        if not skill_dir.is_dir():
+            return {"name": name, "retired": False,
+                    "removed_versions": [],
+                    "reason": f"no compiled skill {name!r} in store"}
+        _shutil.rmtree(skill_dir, ignore_errors=True)
+        gone = not skill_dir.exists()
+        return {"name": name, "retired": gone,
+                "removed_versions": versions,
+                "reason": "" if gone else "store directory still present"}
+
     def list_skills(self) -> list[dict[str, Any]]:
         """One entry per compiled skill name (latest version)."""
         out = []
@@ -1015,11 +1043,13 @@ def register_compiled(tools: Any, store: CompiledSkillStore, name: str,
     """Register a compiled skill as the ``compiled.<name>`` tool on
     ``tools`` and return the tool name.
 
-    The tool adds no privilege of its own (capability ``""``): every
-    step re-dispatches through ``ToolRegistry.call`` with the
-    caller's capabilities, so the same gating and audit apply as the
-    interpreted runner.  Raises ValueError when the skill was never
-    compiled.
+    The tool adds no privilege of its own (capability ``"none"``,
+    read-only wrapper): every step re-dispatches through
+    ``ToolRegistry.call`` with the caller's capabilities, so the same
+    gating and audit apply as the interpreted runner.  (It previously
+    registered with an empty capability, which strict registries
+    reject — compiled tools could not register at all.)  Raises
+    ValueError when the skill was never compiled.
     """
     compiled = store.load(name, version)
     if compiled is None:
@@ -1045,5 +1075,24 @@ def register_compiled(tools: Any, store: CompiledSkillStore, name: str,
                           actor=f"compiled:{name}")
 
     tools.register(tool_name, _compiled_tool, description=description,
-                   capability="")
+                   capability="none",
+                   annotations={"read_only": True})
     return tool_name
+
+
+def unregister_compiled(tools: Any, name: str) -> bool:
+    """Remove the ``compiled.<name>`` tool from ``tools`` if present.
+
+    The other half of retiring: the store directory goes (see
+    :meth:`CompiledSkillStore.retire`) and the live tool registration
+    goes with it, so a retired pipeline stops being callable in this
+    process too.  Returns True when a tool was actually removed.
+    """
+    tool_name = f"compiled.{name}"
+    unregister = getattr(tools, "unregister", None)
+    if callable(unregister):
+        try:
+            return bool(unregister(tool_name))
+        except Exception:  # noqa: BLE001 — retire must not raise
+            return False
+    return False

@@ -1,4 +1,10 @@
-"""``nm plugin`` — install, list, enable/disable, remove, run plugins."""
+"""``nm plugin`` — install, list, enable/disable, remove, run plugins.
+
+Live verbs (health/search/upgrade/config/status/sync/approve) sit on
+the same registry; ``status``/``sync`` use the resident bridge when
+the context carries one and otherwise report the honest
+installed/enabled view (a CLI process is not the resident host).
+"""
 
 from __future__ import annotations
 
@@ -30,14 +36,83 @@ def _marketplace(context: Any) -> Any:
     return Marketplace(plugins_dir=base / "plugins")
 
 
+def _bridge(context: Any) -> Any:
+    """The resident bridge when this process has one, else None."""
+    bridge = getattr(context, "plugins_bridge", None)
+    if bridge is not None:
+        return bridge
+    extras = getattr(context, "extras", None) or {}
+    return extras.get("plugin_bridge")
+
+
+def _status_dict(context: Any) -> dict[str, Any]:
+    """Bridge status when live; honest registry view otherwise."""
+    bridge = _bridge(context)
+    if bridge is not None:
+        return bridge.status()
+    from ...plugins import consent_mode, list_skill_packs
+    from ...plugins.shipping import list_plugins as _shipping_list
+    reg = _registry(context)
+    plugins = []
+    for p in reg.list():
+        plugins.append({
+            "name": p.name, "version": p.version, "enabled": p.enabled,
+            "active": False,
+            "display_name": p.manifest.display_name,
+            "description": p.manifest.description,
+            "permissions": list(p.manifest.permissions),
+            "consent": reg.consent_status(p),
+            "contributes": p.manifest.contribution_summary(),
+            "contribution_detail": p.manifest.contribution_detail(),
+            "warnings": list(p.manifest.warnings),
+            "path": p.path,
+        })
+    commands: dict[str, Any] = {}
+    tools: list[dict[str, Any]] = []
+    for p in reg.list(enabled_only=True):
+        for cmd in p.manifest.commands:
+            commands.setdefault(cmd.name, {
+                "name": cmd.name, "plugin": p.name,
+                "title": cmd.title or cmd.name,
+                "description": cmd.description, "public": cmd.public,
+                "min_args": cmd.min_args, "max_args": cmd.max_args,
+                "callable": cmd.callable, "live": False})
+        for tool in p.manifest.tools:
+            tools.append({"name": tool.name, "plugin": p.name,
+                          "capability": tool.capability,
+                          "kind": tool.kind, "confirm": tool.confirm,
+                          "callable": tool.callable, "live": False})
+    return {
+        "live": False,
+        "note": "no resident bridge in this process; "
+                "installed/enabled view only",
+        "consent_mode": consent_mode(),
+        "plugins": plugins,
+        "active": [],
+        "commands": commands,
+        "tools": tools,
+        "failures": [],
+        "shipping": _shipping_list(reg.home),
+        "skill_packs": list_skill_packs(reg.home),
+    }
+
+
 def _cmd_plugin(args: Any, context: Any) -> int:
     """Route ``nm plugin <verb>``."""
     words = list(getattr(args, "task", None) or [])
     if not words:
         print("usage: nm plugin install <path|url|zip>\n"
+              "       nm plugin upgrade <path|url|zip>\n"
               "       nm plugin list [--json]\n"
               "       nm plugin listings [--json]\n"
+              "       nm plugin search <query> [--json]\n"
               "       nm plugin info <name> [--json]\n"
+              "       nm plugin health <name> [--json]\n"
+              "       nm plugin status [--json]\n"
+              "       nm plugin sync [--json]\n"
+              "       nm plugin config get <name> [key] [--json]\n"
+              "       nm plugin config set <name> <key> <json-value>\n"
+              "       nm plugin approve <name>\n"
               "       nm plugin review <name> <stars 1-5> [text]\n"
               "       nm plugin enable|disable <name>\n"
               "       nm plugin remove <name>\n"
@@ -47,6 +122,20 @@ def _cmd_plugin(args: Any, context: Any) -> int:
     verb, rest = words[0], words[1:]
     if verb == "install":
         return _pl_install(args, context, rest)
+    if verb == "upgrade":
+        return _pl_upgrade(args, context, rest)
+    if verb == "search":
+        return _pl_search(args, context, rest)
+    if verb == "health":
+        return _pl_health(args, context, rest)
+    if verb == "status":
+        return _pl_status(args, context)
+    if verb == "sync":
+        return _pl_sync(args, context)
+    if verb == "config":
+        return _pl_config(args, context, rest)
+    if verb == "approve":
+        return _pl_approve(args, context, rest)
     if verb == "list":
         return _pl_list(args, context)
     if verb == "listings":
@@ -93,6 +182,14 @@ def _pl_install(args: Any, context: Any, rest: list[str]) -> int:
         print("  tests: none found (vacuous pass)")
     if plugin.manifest.permissions:
         print("  permissions: " + ", ".join(plugin.manifest.permissions))
+    consent = reg.consent_status(plugin)
+    print(f"  consent: mode={consent['mode']} "
+          f"approved={consent['approved']} granted={consent['granted']}")
+    if not consent["approved"]:
+        print(f"  installed disabled — approve with: "
+              f"nm plugin approve {plugin.name}")
+    for warning in plugin.manifest.warnings:
+        print(f"  warning: {warning}")
     print("  entry points: " + ", ".join(
         f"{k}={v}" for k, v in plugin.manifest.entry_points.items()))
     return 0
@@ -106,10 +203,8 @@ def _pl_list(args: Any, context: Any) -> int:
     if not plugins:
         print("no plugins installed. `nm plugin install <path|url|zip>`")
         return 0
-    for p in plugins:
-        mark = "on " if p.enabled else "off"
-        print(f"  [{mark}] {p.name} {p.version}  "
-              f"{p.manifest.description[:60]}")
+    from ...plugins import render_plugin_table
+    print(render_plugin_table(plugins))
     return 0
 
 
@@ -195,6 +290,15 @@ def _pl_enable(args: Any, context: Any, rest: list[str]) -> int:
     if not rest:
         print("usage: nm plugin enable <name>", file=sys.stderr)
         return 2
+    bridge = _bridge(context)
+    if bridge is not None:
+        outcome = bridge.activate(rest[0])
+        if not outcome.get("ok"):
+            print(f"enable failed: {outcome.get('error')}",
+                  file=sys.stderr)
+            return 1
+        print(f"enabled {rest[0]} {outcome.get('version', '')} (live)")
+        return 0
     try:
         plugin = _registry(context).enable(rest[0])
     except PluginError as exc:
@@ -209,6 +313,15 @@ def _pl_disable(args: Any, context: Any, rest: list[str]) -> int:
     if not rest:
         print("usage: nm plugin disable <name>", file=sys.stderr)
         return 2
+    bridge = _bridge(context)
+    if bridge is not None:
+        outcome = bridge.deactivate(rest[0])
+        if not outcome.get("ok"):
+            print(f"disable failed: {outcome.get('error')}",
+                  file=sys.stderr)
+            return 1
+        print(f"disabled {rest[0]} {outcome.get('version', '')}")
+        return 0
     try:
         plugin = _registry(context).disable(rest[0])
     except PluginError as exc:
@@ -252,10 +365,20 @@ def _pl_run(args: Any, context: Any, rest: list[str]) -> int:
             print(f"plugin {name!r} is disabled; enable it first.",
                   file=sys.stderr)
             return 1
+        consent = reg.consent_status(plugin)
+        if not consent["approved"]:
+            print(f"plugin {name!r} needs consent approval first: "
+                  f"nm plugin approve {name}", file=sys.stderr)
+            return 1
+        from ...plugins import call_entry, effective_limits
         loaded = load_plugin(plugin.manifest, plugin.path)
         try:
-            caps = wire_capabilities(context, plugin)
-            result = loaded.entry(entry, caps)
+            caps = wire_capabilities(context, plugin,
+                                     granted=consent["granted"])
+            result = call_entry(
+                loaded, entry, caps,
+                timeout=effective_limits(
+                    plugin.manifest)["entry_timeout_s"])
         finally:
             unload_plugin(loaded)
     except PluginError as exc:
@@ -265,4 +388,154 @@ def _pl_run(args: Any, context: Any, rest: list[str]) -> int:
         print(json.dumps(result, indent=2, default=str))
     elif result is not None:
         print(result)
+    return 0
+
+
+def _pl_upgrade(args: Any, context: Any, rest: list[str]) -> int:
+    from ...plugins import PluginError
+    if not rest:
+        print("usage: nm plugin upgrade <path|url|zip>", file=sys.stderr)
+        return 2
+    reg = _registry(context)
+    try:
+        plugin = reg.upgrade(rest[0])
+    except PluginError as exc:
+        print(f"upgrade failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"upgraded {plugin.name} to {plugin.version}")
+    for warning in plugin.manifest.warnings:
+        print(f"  warning: {warning}")
+    bridge = _bridge(context)
+    if bridge is not None:
+        outcome = bridge.sync()
+        print(f"  sync: activated={outcome.get('activated')} "
+              f"failed={outcome.get('failed')}")
+    return 0
+
+
+def _pl_search(args: Any, context: Any, rest: list[str]) -> int:
+    if not rest:
+        print("usage: nm plugin search <query>", file=sys.stderr)
+        return 2
+    query = " ".join(rest)
+    hits = _registry(context).search(query)
+    listings = _marketplace(context).search(query)
+    if _as_json(args):
+        print(json.dumps({
+            "installed": [p.to_dict() for p in hits],
+            "marketplace": listings}, indent=2, default=str))
+        return 0
+    if not hits and not listings:
+        print(f"no plugins match {query!r}")
+        return 0
+    from ...plugins import render_plugin_table
+    if hits:
+        print(render_plugin_table(hits))
+    for row in listings:
+        print(f"  [marketplace] {row.get('name')} {row.get('version')} "
+              f"rating={row.get('average_rating')}")
+    return 0
+
+
+def _pl_health(args: Any, context: Any, rest: list[str]) -> int:
+    from ...plugins import PluginError, render_health
+    if not rest:
+        print("usage: nm plugin health <name>", file=sys.stderr)
+        return 2
+    try:
+        report = _registry(context).health(rest[0])
+    except PluginError as exc:
+        print(f"health failed: {exc}", file=sys.stderr)
+        return 1
+    if _as_json(args):
+        print(json.dumps(report, indent=2, default=str))
+    else:
+        print(render_health(report))
+    ok = report.get("loadable") and not report.get("load_error")
+    return 0 if ok else 1
+
+
+def _pl_status(args: Any, context: Any) -> int:
+    status = _status_dict(context)
+    if _as_json(args):
+        print(json.dumps(status, indent=2, default=str))
+        return 0
+    from ...plugins import render_status
+    print(render_status(status))
+    return 0
+
+
+def _pl_sync(args: Any, context: Any) -> int:
+    bridge = _bridge(context)
+    if bridge is None:
+        # Honest: a CLI process without the resident bridge cannot
+        # make plugins live in the running agent; report the view.
+        status = _status_dict(context)
+        payload = {"live": False, "synced": False,
+                   "note": status["note"],
+                   "enabled": [p["name"] for p in status["plugins"]
+                               if p["enabled"]]}
+        if _as_json(args):
+            print(json.dumps(payload, indent=2))
+        else:
+            print("no resident bridge in this process — nothing synced; "
+                  f"enabled plugins: {payload['enabled']}")
+        return 0
+    outcome = bridge.sync()
+    if _as_json(args):
+        print(json.dumps(outcome, indent=2, default=str))
+    else:
+        print(f"sync: activated={outcome.get('activated')} "
+              f"deactivated={outcome.get('deactivated')} "
+              f"unchanged={outcome.get('unchanged')} "
+              f"failed={outcome.get('failed')}")
+    return 0 if outcome.get("ok") else 1
+
+
+def _pl_config(args: Any, context: Any, rest: list[str]) -> int:
+    from ...plugins import PluginError
+    if len(rest) < 2 or rest[0] not in ("get", "set"):
+        print("usage: nm plugin config get <name> [key]\n"
+              "       nm plugin config set <name> <key> <json-value>",
+              file=sys.stderr)
+        return 2
+    verb, name = rest[0], rest[1]
+    reg = _registry(context)
+    try:
+        if verb == "get":
+            value = reg.config_get(name, rest[2] if len(rest) > 2 else "")
+            print(json.dumps(value, indent=2, default=str))
+            return 0
+        if len(rest) < 4:
+            print("usage: nm plugin config set <name> <key> <json-value>",
+                  file=sys.stderr)
+            return 2
+        raw = " ".join(rest[3:])
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = raw  # plain string value
+        updated = reg.config_set(name, rest[2], value)
+    except PluginError as exc:
+        print(f"config failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(updated, indent=2, default=str))
+    return 0
+
+
+def _pl_approve(args: Any, context: Any, rest: list[str]) -> int:
+    from ...plugins import PluginError
+    if not rest:
+        print("usage: nm plugin approve <name>", file=sys.stderr)
+        return 2
+    try:
+        consent = _registry(context).approve(rest[0])
+    except PluginError as exc:
+        print(f"approve failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"approved {rest[0]}: granted={consent['granted']}")
+    bridge = _bridge(context)
+    if bridge is not None:
+        outcome = bridge.activate(rest[0])
+        print(f"  live: {outcome.get('ok')} {outcome.get('error', '')}")
     return 0

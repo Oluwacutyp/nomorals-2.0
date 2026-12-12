@@ -19,10 +19,15 @@ modules. The manifest declares everything the loader needs::
       "lifecycle": {"on_install": "my_plugin:setup"},
       "hooks": {"on_message": {"entry": "my_plugin:on_msg", "priority": 10}},
       "contributes": {
-        "commands": [{"name": "shout", "title": "Shout", "description": "..."}],
+        "commands": [{"name": "shout", "title": "Shout",
+                      "description": "...", "entry": "my_plugin:shout_cmd",
+                      "aliases": ["yell"], "usage": "/shout <text>",
+                      "min_args": 1, "max_args": null, "public": true}],
         "tools": [{"name": "shout", "description": "...",
                    "schema": {"type": "object", "properties": {...}},
-                   "entry": "my_plugin:shout_tool"}]
+                   "entry": "my_plugin:shout_tool",
+                   "capability": "net.out", "kind": "net",
+                   "confirm": false}]
       },
       "config_schema": {"type": "object",
                         "properties": {"loud": {"type": "boolean"}},
@@ -47,11 +52,28 @@ Unknown permission strings are rejected at install — fail fast, no
 silent grants. Unknown *top-level* manifest keys are kept in
 :attr:`PluginManifest.extra` (forward-compat; the future may define
 them) rather than rejected.
+
+Contributed commands/tools are parsed into :class:`ContributedCommand`
+/ :class:`ContributedTool` dataclasses (``manifest.commands`` /
+``manifest.tools``); the raw ``contributes`` dict is kept in sync for
+back-compat. A command or tool without an ``entry`` is legacy-legal
+but *uncallable*: it is named in ``manifest.warnings`` and surfaced
+honestly in status/health instead of silently dropped. Names must
+match ``[a-z][a-z0-9_-]{0,63}`` and be unique within their kind
+(command aliases included); tool schemas are structurally validated
+as JSON-schema objects.
+
+Limits: ``0`` means *unlimited* everywhere (``entry_timeout_s``,
+``fetch_bytes``, ``fetch_calls``, ``chat_calls``). Owner env overrides
+win over manifest values at runtime (see :func:`effective_limits`):
+``NM_PLUGIN_ENTRY_TIMEOUT_S``, ``NM_PLUGIN_FETCH_BYTES``,
+``NM_PLUGIN_FETCH_CALLS``, ``NM_PLUGIN_CHAT_CALLS`` (``0`` = unlimited).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,15 +85,21 @@ __all__ = [
     "KNOWN_PERMISSIONS",
     "MANIFEST_FILENAME",
     "LIFECYCLE_HOOKS",
+    "DEFAULT_LIMITS",
+    "LIMIT_ENV_VARS",
     "PluginManifest",
     "PluginDependency",
     "PluginHook",
     "ContributedCommand",
     "ContributedTool",
+    "effective_limits",
+    "env_limit",
     "load_manifest",
     "load_manifest_file",
     "parse_version_spec",
     "satisfies_version",
+    "validate_against_schema",
+    "validate_tool_schema",
     "version_key",
 ]
 
@@ -97,7 +125,7 @@ LIFECYCLE_HOOKS = (
 )
 
 #: Defaults applied to a manifest's ``limits`` block. Budgets are per
-#: capabilities instance (i.e. per run), not global.
+#: capabilities instance (i.e. per run), not global. ``0`` = unlimited.
 DEFAULT_LIMITS: dict[str, float] = {
     "entry_timeout_s": 60.0,
     "fetch_bytes": 10 * 1024 * 1024,
@@ -105,7 +133,63 @@ DEFAULT_LIMITS: dict[str, float] = {
     "chat_calls": 50,
 }
 
+#: Owner env override per limit key. Set (incl. ``0`` = unlimited) wins
+#: over both the default and the manifest's declared value at runtime.
+LIMIT_ENV_VARS: dict[str, str] = {
+    "entry_timeout_s": "NM_PLUGIN_ENTRY_TIMEOUT_S",
+    "fetch_bytes": "NM_PLUGIN_FETCH_BYTES",
+    "fetch_calls": "NM_PLUGIN_FETCH_CALLS",
+    "chat_calls": "NM_PLUGIN_CHAT_CALLS",
+}
+
+
+def env_limit(env_name: str, default: float) -> float:
+    """Read a numeric env cap; ``0`` = unlimited, garbage/negative → default.
+
+    Shared by every plugin cap (sizes, timeouts, budgets) so the
+    ``0 = unlimited`` spelling is uniform. Never raises — a typo in
+    ``.env`` must not sink boot or an install.
+    """
+    raw = os.environ.get(env_name)
+    if raw is None or str(raw).strip() == "":
+        return float(default)
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return float(default)
+    return val if val >= 0 else float(default)
+
+
+def effective_limits(manifest: "PluginManifest | None" = None,
+                     declared: dict[str, float] | None = None
+                     ) -> dict[str, float]:
+    """Runtime limits: defaults ← manifest ← owner env (env wins).
+
+    Installed manifests persist their merged limits, so without the env
+    layer an owner could never raise/lower a cap after install. Env
+    presence (even ``0``) therefore overrides; unset env leaves the
+    manifest value standing.
+    """
+    out = dict(DEFAULT_LIMITS)
+    src = declared
+    if src is None and manifest is not None:
+        src = manifest.limits
+    if src:
+        for key, val in src.items():
+            if key in out:
+                out[key] = float(val)
+    for key, env_name in LIMIT_ENV_VARS.items():
+        if os.environ.get(env_name) not in (None, ""):
+            out[key] = env_limit(env_name, out[key])
+    return out
+
+
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
+#: Contributed command/tool names (and command aliases).
+_CONTRIB_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+#: Declared tool capability: dotted lowercase (``net.out``, ``plugin.x``).
+_CAPABILITY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _VERSION_RE = re.compile(
     r"^\d+\.\d+\.\d+(([ab]\d+)|([-+][0-9A-Za-z.-]+))?$")
 _SPEC_OP_RE = re.compile(r"^(>=|<=|==|~=|!=|>|<)\s*(.+)$")
@@ -283,6 +367,79 @@ def apply_schema_defaults(value: Any, schema: dict[str, Any]) -> Any:
     return value
 
 
+def validate_tool_schema(schema: Any, where: str = "schema") -> None:
+    """Structurally validate a contributed tool's JSON input schema.
+
+    The schema itself must be a well-formed JSON-schema *object*
+    (``type: object`` or typeless): known ``type`` values, ``properties``
+    mapping names to sub-schemas, ``required`` a list of strings,
+    ``items``/``additionalProperties`` sub-schemas, compilable
+    ``pattern``, numeric bounds. Raises :exc:`ManifestError` naming the
+    exact path — a malformed schema must fail at install, not when the
+    model first calls the tool.
+    """
+    if not isinstance(schema, dict):
+        raise ManifestError(f"{where} must be an object")
+    top_type = schema.get("type")
+    if top_type is not None and top_type != "object":
+        raise ManifestError(
+            f"{where}.type must be 'object' for a tool input schema, "
+            f"got {top_type!r}")
+    _validate_schema_node(schema, where)
+
+
+def _validate_schema_node(node: Any, where: str) -> None:
+    if not isinstance(node, dict):
+        raise ManifestError(f"{where} must be a schema object")
+    want = node.get("type")
+    if want is not None and want not in _SCHEMA_TYPES:
+        raise ManifestError(
+            f"{where}.type {want!r} unknown; want one of "
+            f"{sorted(_SCHEMA_TYPES)}")
+    if "enum" in node and not isinstance(node["enum"], list):
+        raise ManifestError(f"{where}.enum must be a list")
+    if "pattern" in node:
+        if not isinstance(node["pattern"], str):
+            raise ManifestError(f"{where}.pattern must be a string")
+        try:
+            re.compile(node["pattern"])
+        except re.error as exc:
+            raise ManifestError(
+                f"{where}.pattern does not compile: {exc}") from exc
+    for bound in ("minimum", "maximum", "exclusiveMinimum",
+                  "exclusiveMaximum"):
+        if bound in node and (isinstance(node[bound], bool)
+                              or not isinstance(node[bound], (int, float))):
+            raise ManifestError(f"{where}.{bound} must be a number")
+    for bound in ("minLength", "maxLength", "minItems", "maxItems"):
+        if bound in node and (isinstance(node[bound], bool)
+                              or not isinstance(node[bound], int)
+                              or node[bound] < 0):
+            raise ManifestError(
+                f"{where}.{bound} must be a non-negative integer")
+    required = node.get("required")
+    if required is not None:
+        if not isinstance(required, list) or not all(
+                isinstance(r, str) for r in required):
+            raise ManifestError(
+                f"{where}.required must be a list of strings")
+    props = node.get("properties")
+    if props is not None:
+        if not isinstance(props, dict):
+            raise ManifestError(f"{where}.properties must be an object")
+        for key, sub in props.items():
+            if not isinstance(key, str) or not key:
+                raise ManifestError(
+                    f"{where}.properties keys must be non-empty strings")
+            _validate_schema_node(sub, f"{where}.properties.{key}")
+    items = node.get("items")
+    if items is not None:
+        _validate_schema_node(items, f"{where}.items")
+    additional = node.get("additionalProperties")
+    if additional is not None and not isinstance(additional, bool):
+        _validate_schema_node(additional, f"{where}.additionalProperties")
+
+
 # ── manifest dataclasses ────────────────────────────────────────────
 
 @dataclass
@@ -305,19 +462,87 @@ class PluginHook:
 
 @dataclass
 class ContributedCommand:
-    """A command the plugin declares (visible without loading code)."""
+    """A chat command the plugin contributes.
+
+    ``entry`` is ``"module:attr"``; the bridge calls it as
+    ``fn(caps, arg, tail, message)`` (shorter signatures accepted).
+    An empty ``entry`` is legacy-legal but *uncallable* — surfaced in
+    ``manifest.warnings`` / status, never silently dropped.
+    ``min_args``/``max_args`` count whitespace tokens in arg+tail
+    (``max_args=None`` = unbounded); ``public`` marks commands safe
+    for non-owner chat users (surfaces decide, the bridge reports).
+    """
     name: str
     title: str = ""
     description: str = ""
+    entry: str = ""
+    aliases: list[str] = field(default_factory=list)
+    usage: str = ""
+    min_args: int = 0
+    max_args: int | None = None
+    public: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def callable(self) -> bool:  # noqa: A003 - domain term
+        return bool(self.entry)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "entry": self.entry,
+            "aliases": list(self.aliases),
+            "usage": self.usage,
+            "min_args": self.min_args,
+            "max_args": self.max_args,
+            "public": self.public,
+        }
+        out.update(self.extra)
+        return out
 
 
 @dataclass
 class ContributedTool:
-    """An agent tool the plugin contributes, with a JSON input schema."""
+    """An agent tool the plugin contributes, with a JSON input schema.
+
+    ``entry`` is ``"module:attr"``; the bridge registers a wrapper the
+    tool registry calls as ``fn(**kwargs)``, forwarded to the entry as
+    ``entry(caps, **kwargs)`` (``entry(caps)`` / ``entry(kwargs)`` /
+    ``entry()`` signatures also accepted). ``capability`` is the
+    policy capability the tool needs (dotted, e.g. ``net.out`` or a
+    ``plugin.<name>`` extension); empty means the bridge derives one
+    from the plugin's permissions. ``kind``/``confirm`` map straight
+    onto the tool registry spec.
+    """
     name: str
     description: str = ""
     schema: dict[str, Any] = field(default_factory=dict)
     entry: str = ""
+    capability: str = ""
+    kind: str = "io"
+    confirm: bool | str = False
+    title: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def callable(self) -> bool:  # noqa: A003 - domain term
+        return bool(self.entry)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "description": self.description,
+            "schema": dict(self.schema),
+            "entry": self.entry,
+            "capability": self.capability,
+            "kind": self.kind,
+            "confirm": self.confirm,
+            "title": self.title,
+        }
+        out.update(self.extra)
+        return out
 
 
 @dataclass
@@ -340,6 +565,12 @@ class PluginManifest:
     config_schema: dict[str, Any] = field(default_factory=dict)
     default_config: dict[str, Any] = field(default_factory=dict)
     contributes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: Parsed contributions (source of truth; ``contributes`` dict is
+    #: kept in sync from these for back-compat consumers).
+    commands: list[ContributedCommand] = field(default_factory=list)
+    tools: list[ContributedTool] = field(default_factory=list)
+    #: Non-fatal manifest problems (e.g. uncallable contributions).
+    warnings: list[str] = field(default_factory=list)
     hooks: list[PluginHook] = field(default_factory=list)
     lifecycle: dict[str, str] = field(default_factory=dict)
     limits: dict[str, float] = field(default_factory=dict)
@@ -352,6 +583,30 @@ class PluginManifest:
         merged = dict(DEFAULT_LIMITS)
         merged.update(self.limits)
         self.limits = merged
+        # Contributions: dataclasses are the source of truth. Direct
+        # construction with only the raw dict (legacy callers/tests)
+        # parses it; construction with dataclasses rebuilds the dict.
+        if not self.commands and not self.tools and self.contributes:
+            parsed_cmds, parsed_tools = _parse_contributes(self.contributes)
+            self.commands, self.tools = parsed_cmds, parsed_tools
+        self.contributes = {}
+        if self.commands:
+            self.contributes["commands"] = [c.to_dict()
+                                            for c in self.commands]
+        if self.tools:
+            self.contributes["tools"] = [t.to_dict() for t in self.tools]
+        warnings = list(self.warnings)
+        for cmd in self.commands:
+            note = (f"command {cmd.name!r} has no entry — uncallable "
+                    f"(declared only)")
+            if not cmd.entry and note not in warnings:
+                warnings.append(note)
+        for tool in self.tools:
+            note = (f"tool {tool.name!r} has no entry — uncallable "
+                    f"(declared only)")
+            if not tool.entry and note not in warnings:
+                warnings.append(note)
+        self.warnings = warnings
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -375,8 +630,13 @@ class PluginManifest:
                 {"name": h.name, "entry": h.entry, "priority": h.priority}
                 for h in self.hooks
             ],
-            "contributes": {k: [dict(c) for c in v]
-                            for k, v in self.contributes.items()},
+            "contributes": {
+                **({"commands": [c.to_dict() for c in self.commands]}
+                   if self.commands else {}),
+                **({"tools": [t.to_dict() for t in self.tools]}
+                   if self.tools else {}),
+            },
+            "warnings": list(self.warnings),
             "config_schema": dict(self.config_schema),
             "default_config": dict(self.default_config),
             "permissions": list(self.permissions),
@@ -391,11 +651,21 @@ class PluginManifest:
     def contribution_summary(self) -> dict[str, list[str]]:
         """What this plugin adds, without loading any code."""
         return {
-            "commands": [c.get("name", "") for c in
-                         self.contributes.get("commands", [])],
-            "tools": [t.get("name", "") for t in
-                      self.contributes.get("tools", [])],
+            "commands": [c.name for c in self.commands],
+            "tools": [t.name for t in self.tools],
             "hooks": [h.name for h in self.hooks],
+        }
+
+    def contribution_detail(self) -> dict[str, Any]:
+        """Full contribution records incl. callability (status/health)."""
+        return {
+            "commands": [{**c.to_dict(), "callable": c.callable}
+                         for c in self.commands],
+            "tools": [{**t.to_dict(), "callable": t.callable}
+                      for t in self.tools],
+            "hooks": [{"name": h.name, "entry": h.entry,
+                       "priority": h.priority} for h in self.hooks],
+            "warnings": list(self.warnings),
         }
 
 
@@ -515,54 +785,145 @@ def _parse_lifecycle(raw: Any,
     return lifecycle
 
 
-def _parse_contributes(raw: Any) -> dict[str, list[dict[str, Any]]]:
+def _contrib_name(value: Any, where: str) -> str:
+    if not isinstance(value, str) or not _CONTRIB_NAME_RE.match(value):
+        raise ManifestError(
+            f"{where} name {value!r} invalid: want "
+            f"[a-z][a-z0-9_-]{{0,63}} (lowercase, starts with a letter)")
+    return value
+
+
+def _contrib_str(item: dict[str, Any], key: str, where: str) -> str:
+    val = item.get(key, "")
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise ManifestError(f"{where}.{key} must be a string")
+    return val
+
+
+def _parse_contributes(
+        raw: Any) -> tuple[list[ContributedCommand], list[ContributedTool]]:
+    """Parse ``contributes`` into dataclasses, validating everything.
+
+    Unknown contribution kinds and unknown per-item keys are preserved
+    (forward-compat): kinds ride in each item's ``extra`` only for
+    known kinds; an unknown top kind is rejected so a typo
+    (``command`` for ``commands``) fails fast instead of vanishing.
+    """
     if raw is None:
-        return {}
+        return [], []
     if not isinstance(raw, dict):
         raise ManifestError("contributes must be a map")
-    out: dict[str, list[dict[str, Any]]] = {}
-    commands = raw.get("commands", [])
-    if not isinstance(commands, list):
+    unknown_kinds = [k for k in raw if k not in ("commands", "tools")]
+    if unknown_kinds:
+        raise ManifestError(
+            f"unknown contributes kinds {unknown_kinds}; "
+            f"known: ['commands', 'tools']")
+    commands_raw = raw.get("commands", [])
+    if not isinstance(commands_raw, list):
         raise ManifestError("contributes.commands must be a list")
-    parsed_commands: list[dict[str, Any]] = []
-    for cmd in commands:
+    commands: list[ContributedCommand] = []
+    seen_cmd: dict[str, str] = {}
+    for i, cmd in enumerate(commands_raw):
+        where = f"contributes.commands[{i}]"
         if not isinstance(cmd, dict) or not cmd.get("name"):
-            raise ManifestError(
-                f"contributes.commands entries need at least a name: "
-                f"{cmd!r}")
-        parsed_commands.append({
-            "name": str(cmd["name"]),
-            "title": str(cmd.get("title", "")),
-            "description": str(cmd.get("description", "")),
-        })
-    if parsed_commands:
-        out["commands"] = parsed_commands
-    tools = raw.get("tools", [])
-    if not isinstance(tools, list):
-        raise ManifestError("contributes.tools must be a list")
-    parsed_tools: list[dict[str, Any]] = []
-    for tool in tools:
-        if not isinstance(tool, dict) or not tool.get("name"):
-            raise ManifestError(
-                f"contributes.tools entries need at least a name: {tool!r}")
-        schema = tool.get("schema", {})
-        if not isinstance(schema, dict):
-            raise ManifestError(
-                f"contributes.tools[{tool.get('name')!r}].schema must be "
-                f"an object")
-        entry = tool.get("entry", "")
+            raise ManifestError(f"{where} needs at least a name: {cmd!r}")
+        name = _contrib_name(cmd["name"], where)
+        aliases_raw = cmd.get("aliases", [])
+        if not isinstance(aliases_raw, list) or not all(
+                isinstance(a, str) for a in aliases_raw):
+            raise ManifestError(f"{where}.aliases must be a list of strings")
+        aliases = [_contrib_name(a, f"{where}.aliases") for a in aliases_raw]
+        for token in [name, *aliases]:
+            if token in seen_cmd:
+                raise ManifestError(
+                    f"duplicate command name/alias {token!r} in one "
+                    f"plugin ({seen_cmd[token]} and {where})")
+            seen_cmd[token] = where
+        entry = _contrib_str(cmd, "entry", where)
         if entry:
-            _entry_target(entry,
-                          f"contributes.tools[{tool.get('name')!r}].entry")
-        parsed_tools.append({
-            "name": str(tool["name"]),
-            "description": str(tool.get("description", "")),
-            "schema": schema,
-            "entry": str(entry),
-        })
-    if parsed_tools:
-        out["tools"] = parsed_tools
-    return out
+            _entry_target(entry, f"{where}.entry")
+        # args spelling: min_args/max_args, or args:{min,max}.
+        args_block = cmd.get("args", {})
+        if args_block is None:
+            args_block = {}
+        if not isinstance(args_block, dict):
+            raise ManifestError(f"{where}.args must be an object")
+        min_args = cmd.get("min_args", args_block.get("min", 0))
+        max_args = cmd.get("max_args", args_block.get("max", None))
+        if isinstance(min_args, bool) or not isinstance(min_args, int) \
+                or min_args < 0:
+            raise ManifestError(
+                f"{where}.min_args must be a non-negative integer")
+        if max_args is not None and (
+                isinstance(max_args, bool)
+                or not isinstance(max_args, int) or max_args < min_args):
+            raise ManifestError(
+                f"{where}.max_args must be null or an integer >= min_args")
+        public = cmd.get("public", False)
+        if not isinstance(public, bool):
+            raise ManifestError(f"{where}.public must be a boolean")
+        known = {"name", "title", "description", "entry", "aliases",
+                 "usage", "min_args", "max_args", "args", "public"}
+        commands.append(ContributedCommand(
+            name=name,
+            title=_contrib_str(cmd, "title", where),
+            description=_contrib_str(cmd, "description", where),
+            entry=entry, aliases=aliases,
+            usage=_contrib_str(cmd, "usage", where),
+            min_args=min_args, max_args=max_args, public=public,
+            extra={k: v for k, v in cmd.items() if k not in known},
+        ))
+    tools_raw = raw.get("tools", [])
+    if not isinstance(tools_raw, list):
+        raise ManifestError("contributes.tools must be a list")
+    tools: list[ContributedTool] = []
+    seen_tool: set[str] = set()
+    for i, tool in enumerate(tools_raw):
+        where = f"contributes.tools[{i}]"
+        if not isinstance(tool, dict) or not tool.get("name"):
+            raise ManifestError(f"{where} needs at least a name: {tool!r}")
+        name = _contrib_name(tool["name"], where)
+        if name in seen_tool:
+            raise ManifestError(
+                f"duplicate tool name {name!r} in one plugin")
+        seen_tool.add(name)
+        schema = tool.get("schema", tool.get("parameters", {}))
+        if schema is None:
+            schema = {}
+        validate_tool_schema(schema, f"{where}.schema")
+        entry = _contrib_str(tool, "entry", where)
+        if entry:
+            _entry_target(entry, f"{where}.entry")
+        capability = _contrib_str(tool, "capability", where).strip()
+        if capability and capability != "none" \
+                and not _CAPABILITY_RE.match(capability):
+            raise ManifestError(
+                f"{where}.capability {capability!r} invalid: want a "
+                f"dotted lowercase capability like 'net.out' or "
+                f"'plugin.<name>'")
+        kind = _contrib_str(tool, "kind", where) or "io"
+        if not _KIND_RE.match(kind):
+            raise ManifestError(
+                f"{where}.kind {kind!r} invalid: lowercase token")
+        confirm = tool.get("confirm", False)
+        if not isinstance(confirm, bool) and confirm not in (
+                "text", "biometric", ""):
+            raise ManifestError(
+                f"{where}.confirm must be a boolean, 'text', or "
+                f"'biometric', got {confirm!r}")
+        known = {"name", "description", "schema", "parameters", "entry",
+                 "capability", "kind", "confirm", "title"}
+        tools.append(ContributedTool(
+            name=name,
+            description=_contrib_str(tool, "description", where),
+            schema=dict(schema), entry=entry, capability=capability,
+            kind=kind, confirm=confirm,
+            title=_contrib_str(tool, "title", where),
+            extra={k: v for k, v in tool.items() if k not in known},
+        ))
+    return commands, tools
 
 
 def _parse_limits(raw: Any) -> dict[str, float]:
@@ -576,9 +937,10 @@ def _parse_limits(raw: Any) -> dict[str, float]:
             raise ManifestError(
                 f"unknown limit {key!r}; known: {sorted(DEFAULT_LIMITS)}")
         if isinstance(val, bool) or not isinstance(val, (int, float)) \
-                or val <= 0:
+                or val < 0:
             raise ManifestError(
-                f"limit {key!r} must be a positive number, got {val!r}")
+                f"limit {key!r} must be a non-negative number "
+                f"(0 = unlimited), got {val!r}")
         out[key] = float(val)
     return out
 
@@ -588,7 +950,7 @@ _KNOWN_TOP_LEVEL = {
     "homepage", "icon", "tags", "requires_devon", "dependencies",
     "requirements", "entry_points", "lifecycle", "hooks", "contributes",
     "config_schema", "default_config", "permissions", "limits",
-    "purge_data_on_remove",
+    "purge_data_on_remove", "warnings",
 }
 
 
@@ -638,6 +1000,7 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
     if not isinstance(purge, bool):
         raise ManifestError("purge_data_on_remove must be a boolean")
     extra = {k: v for k, v in data.items() if k not in _KNOWN_TOP_LEVEL}
+    commands, tools = _parse_contributes(data.get("contributes"))
     return PluginManifest(
         name=name,
         version=str(version),
@@ -654,7 +1017,8 @@ def load_manifest(data: dict[str, Any]) -> PluginManifest:
         entry_points={str(k): str(v) for k, v in entry_points.items()},
         lifecycle=_parse_lifecycle(data.get("lifecycle"), entry_points),
         hooks=_parse_hooks(data.get("hooks")),
-        contributes=_parse_contributes(data.get("contributes")),
+        commands=commands,
+        tools=tools,
         config_schema=config_schema,
         default_config=default_config,
         permissions=[str(p) for p in permissions],

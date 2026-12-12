@@ -55,3 +55,6 @@
 ## ta
 
 - `trading-read` — Trading read — whole market, honest provenance: How a market read is taken: every timeframe independently, stale data named, never filled from another frame. (topics: trading, goldenswing, market, xauusd)
+## general
+
+- `bughunter` — Bughunter: Vendored skill bundle 'bughunter' — 162 companion files (scripts, references, examples) under bughunter/. (topics: bughunter, commands, disclosed-reports, skills)

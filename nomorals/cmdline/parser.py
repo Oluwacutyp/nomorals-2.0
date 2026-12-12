@@ -911,7 +911,11 @@ def _parser() -> argparse.ArgumentParser:
     skill.add_argument("action", nargs="?", default="list",
                       choices=["list", "install", "enable", "disable", "run",
                                "benchmark", "compile", "compiled", "library", "create", "show",
-                               "delete", "prune", "restore", "stats"],
+                               "delete", "prune", "restore", "stats",
+                               "get", "dry-run", "pin", "versions", "diff", "verify",
+                               "export", "import", "uninstall", "search", "recommend",
+                               "tickets", "resolve-ticket", "scaffold", "validate",
+                               "status", "retire-compiled"],
                       help="Action to perform")
     skill.add_argument("name", nargs="?", default="",
                        help="skill name (run/enable/disable/benchmark, "
@@ -936,6 +940,10 @@ def _parser() -> argparse.ArgumentParser:
                        help="compile: bench runs required (default 20)")
     skill.add_argument("--min-success-rate", type=float, default=0.95,
                        help="compile: bench success rate required (default 0.95)")
+    skill.add_argument("--to-version", default="",
+                       help="diff: second version to compare against")
+    skill.add_argument("--tools", default="",
+                       help="scaffold: comma-separated tool names for the chain")
     skill.add_argument("--json", action="store_true", help="Output as JSON")
 
     control = sub.add_parser("control",

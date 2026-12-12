@@ -60,8 +60,16 @@ CREATE TABLE IF NOT EXISTS plugin_kv (
 );
 """
 
-# A single plugin fetch shouldn't be able to eat the disk or hang the run.
+# A single plugin fetch shouldn't be able to eat the disk or hang the
+# run. Default only — NM_PLUGIN_FETCH_BYTES / the manifest limit
+# override it, and 0 means unlimited.
 FETCH_MAX_BYTES = 10 * 1024 * 1024
+
+
+def fetch_max_bytes(manifest: Any = None) -> int:
+    """Effective per-response fetch cap (0 = unlimited)."""
+    from .manifest import effective_limits
+    return int(effective_limits(manifest)["fetch_bytes"])
 
 
 class PluginKV:
@@ -135,12 +143,16 @@ def purge_plugin_data(db: Any, plugin_name: str) -> int:
 
 
 def make_fetcher(*, timeout: int = 30,
-                 max_bytes: int = FETCH_MAX_BYTES):
+                 max_bytes: int | None = None):
     """Build the ``fetch(url, timeout=...)`` callable for capabilities.
 
-    Plain urllib, Devon user-agent, hard size cap — a plugin can't
-    download the internet into memory.
+    Plain urllib, Devon user-agent, size cap (``max_bytes=None`` →
+    ``NM_PLUGIN_FETCH_BYTES`` env or the default; ``0`` = unlimited).
     """
+    if max_bytes is None:
+        max_bytes = fetch_max_bytes()
+    cap = int(max_bytes)
+
     def _fetch(url: str, *, timeout: int = timeout) -> bytes:
         if not str(url).startswith(("http://", "https://")):
             raise PluginError(f"fetch refuses non-http(s) url: {url!r}")
@@ -152,9 +164,9 @@ def make_fetcher(*, timeout: int = 30,
                 chunks: list[bytes] = []
                 for chunk in iter(lambda: resp.read(65536), b""):
                     total += len(chunk)
-                    if total > max_bytes:
+                    if cap and total > cap:
                         raise PluginError(
-                            f"fetch of {url!r} exceeds {max_bytes} bytes")
+                            f"fetch of {url!r} exceeds {cap} bytes")
                     chunks.append(chunk)
                 return b"".join(chunks)
         except PluginError:
@@ -312,13 +324,18 @@ def _make_chatter(specs: list[Any], context: Any = None) -> Any:
 
 
 def wire_capabilities(context: Any, plugin: Any,
-                      workspace_base: str | Path | None = None
-                      ) -> PluginCapabilities:
+                      workspace_base: str | Path | None = None,
+                      *, notifier: Any = None,
+                      granted: Any = None) -> PluginCapabilities:
     """Build :class:`PluginCapabilities` with real backends.
 
     ``plugin`` is an :class:`InstalledPlugin` (name, manifest, ...).
     ``workspace_base`` defaults to the context's workspace dir (same
-    layout ``nm plugin`` and ``nm datasci`` use).
+    layout ``nm plugin`` and ``nm datasci`` use). ``notifier`` lets
+    the resident bridge deliver ``notify.send`` itself (queue +
+    owner surface) instead of only publishing ``plugin.notify``;
+    ``granted`` overrides the manifest permission set with the
+    consent-recorded grant when the caller has one.
     """
     from ..storage.artifacts import ArtifactStore
     from ..storage.blob import BlobStore
@@ -346,17 +363,21 @@ def wire_capabilities(context: Any, plugin: Any,
         chatter = None
     else:
         chatter = _make_chatter(specs, context)
-    from .manifest import PluginManifest
+    from .manifest import PluginManifest, effective_limits
     manifest = plugin.manifest
+    manifest_obj = manifest if isinstance(manifest, PluginManifest) else None
+    limits = effective_limits(manifest_obj)
     return PluginCapabilities(
-        granted=frozenset(manifest.permissions),
+        granted=frozenset(
+            granted if granted is not None else manifest.permissions),
         plugin_name=plugin.name,
-        manifest=manifest if isinstance(manifest, PluginManifest) else None,
+        manifest=manifest_obj,
         artifacts=artifacts,
         kv=kv,
-        fetcher=make_fetcher(),
+        fetcher=make_fetcher(max_bytes=int(limits["fetch_bytes"])),
         chatter=chatter,
-        notifier=make_notifier(plugin.name),
+        notifier=notifier if notifier is not None
+        else make_notifier(plugin.name),
         audit=make_audit(plugin.name),
-        limits=dict(getattr(manifest, "limits", None) or {}),
+        limits=limits,
     )

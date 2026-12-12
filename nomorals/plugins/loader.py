@@ -37,7 +37,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .errors import LoadError, PermissionDenied, PluginTimeout
-from .manifest import DEFAULT_LIMITS, PluginManifest
+from .manifest import PluginManifest, effective_limits
 
 __all__ = [
     "PluginCapabilities",
@@ -49,6 +49,7 @@ __all__ = [
     "load_plugin",
     "unload_plugin",
     "call_entry",
+    "call_with_timeout",
 ]
 
 _log = get_logger(__name__)
@@ -165,10 +166,11 @@ class PluginCapabilities:
         self._chatter = chatter
         self._notifier = notifier
         self._audit = audit
-        self._limits = dict(DEFAULT_LIMITS)
-        if limits:
-            self._limits.update(limits)
-        self._usage: dict[str, int] = {"fetch_calls": 0, "chat_calls": 0}
+        # Owner env overrides (NM_PLUGIN_* , 0 = unlimited) win over
+        # declared limits — see manifest.effective_limits.
+        self._limits = effective_limits(manifest, limits)
+        self._usage: dict[str, int] = {
+            "fetch_calls": 0, "chat_calls": 0, "fetch_bytes": 0}
 
     def _check(self, perm: str) -> None:
         if perm not in self._granted:
@@ -202,8 +204,13 @@ class PluginCapabilities:
 
     @property
     def usage(self) -> dict[str, int]:
-        """Per-run capability counters (fetch_calls, chat_calls)."""
+        """Per-run capability counters (fetch_calls, chat_calls, fetch_bytes)."""
         return dict(self._usage)
+
+    @property
+    def limits(self) -> dict[str, float]:
+        """Effective per-run budgets (0 = unlimited)."""
+        return dict(self._limits)
 
     def artifacts(self) -> Any:
         """Artifact store (put/get). Needs ``artifacts.read`` to read,
@@ -219,13 +226,26 @@ class PluginCapabilities:
         return self._kv
 
     def fetch(self, url: str, *, timeout: int = 30) -> bytes:
-        """Fetch a URL. Needs ``network.fetch``."""
+        """Fetch a URL. Needs ``network.fetch``.
+
+        Enforces ``fetch_calls`` and cumulative ``fetch_bytes`` budgets
+        (either ``0`` = unlimited). The wired fetcher additionally caps
+        each single response at the same byte limit.
+        """
         self._check("network.fetch")
         self._budget("fetch_calls")
         self._record("fetch", "network.fetch", str(url)[:200])
         if self._fetcher is None:
             raise PermissionDenied("network.fetch: no fetcher wired")
-        return self._fetcher(url, timeout=timeout)
+        data = self._fetcher(url, timeout=timeout)
+        size = len(data) if isinstance(data, (bytes, bytearray)) else 0
+        limit = self._limits.get("fetch_bytes", 0)
+        if limit and self._usage.get("fetch_bytes", 0) + size > limit:
+            raise PermissionDenied(
+                f"plugin {self._plugin_name!r} exceeded its fetch_bytes "
+                f"budget ({int(limit)} per run)")
+        self._usage["fetch_bytes"] = self._usage.get("fetch_bytes", 0) + size
+        return data
 
     def chat(self, messages: list[dict[str, str]]) -> str:
         """Chat completion via the model broker. Needs ``llm.chat``."""
@@ -399,7 +419,12 @@ class PluginHookBus:
         results = HookResults()
         for impl in list(self._impls.get(hook, [])):
             try:
-                result = impl.fn(impl.caps, *args, **kwargs)
+                # entry_timeout_s bounds hook impls too (0 = unlimited).
+                timeout = impl.caps.limits.get("entry_timeout_s", 0)
+                result = call_with_timeout(
+                    impl.fn, timeout,
+                    f"plugin {impl.plugin!r} hook {hook!r}",
+                    impl.caps, *args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - isolate, record
                 _log.warning("plugin %s hook %s failed: %s",
                              impl.plugin, hook, exc)
@@ -493,39 +518,48 @@ class LoadedPlugin:
         return self.resolve(target)(caps)
 
 
-def call_entry(loaded: LoadedPlugin, key: str, caps: PluginCapabilities,
-               *, timeout: float | None = None) -> Any:
-    """Call an entry point with a wall-clock timeout.
+def call_with_timeout(fn: Callable[..., Any], timeout: float | None,
+                      label: str = "plugin call", *args: Any,
+                      **kwargs: Any) -> Any:
+    """Call ``fn(*args, **kwargs)`` with a wall-clock timeout.
 
-    Without ``timeout`` this is exactly ``loaded.entry(key, caps)``. With
-    one, the call runs on a daemon worker thread; when the budget
-    expires the *caller* gets :exc:`PluginTimeout` immediately while the
-    worker thread is abandoned (CPython cannot kill threads — the plugin
-    code keeps running in the background until it returns on its own).
-    Exceptions raised by the plugin propagate unchanged.
+    ``timeout`` of ``None``/``0`` = unlimited (direct call). Otherwise
+    the call runs on a daemon worker thread; on expiry the *caller*
+    gets :exc:`PluginTimeout` immediately while the worker is
+    abandoned (CPython cannot kill threads). Plugin exceptions
+    propagate unchanged. This is the enforcement behind the manifest
+    ``entry_timeout_s`` limit for tools, commands, and entries alike.
     """
     if timeout is None or timeout <= 0:
-        return loaded.entry(key, caps)
+        return fn(*args, **kwargs)
     box: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
 
     def _run() -> None:
         try:
-            box.put((True, loaded.entry(key, caps)))
+            box.put((True, fn(*args, **kwargs)))
         except Exception as exc:  # noqa: BLE001 - ferried back to caller
             box.put((False, exc))
 
-    worker = threading.Thread(
-        target=_run, name=f"plugin-{loaded.name}-{key}", daemon=True)
+    worker = threading.Thread(target=_run, name=f"plugin-{label}",
+                              daemon=True)
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
         raise PluginTimeout(
-            f"plugin {loaded.name!r} entry {key!r} exceeded {timeout:g}s "
+            f"{label} exceeded {timeout:g}s "
             f"(worker abandoned, not killed)")
     ok, payload = box.get_nowait()
     if ok:
         return payload
     raise payload
+
+
+def call_entry(loaded: LoadedPlugin, key: str, caps: PluginCapabilities,
+               *, timeout: float | None = None) -> Any:
+    """Call an entry point with a wall-clock timeout (0/None = unlimited)."""
+    return call_with_timeout(
+        loaded.entry, timeout, f"plugin {loaded.name!r} entry {key!r}",
+        key, caps)
 
 
 def _import_tree(root: Path, namespace: str) -> dict[str, ModuleType]:

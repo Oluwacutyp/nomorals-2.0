@@ -23,6 +23,7 @@ __all__ = [
     "render_plugin_card",
     "render_plugin_table",
     "render_health",
+    "render_status",
 ]
 
 THEMES = ("unicode", "plain", "compact", "markdown")
@@ -253,9 +254,80 @@ def render_health(report: dict[str, Any], theme: str = "unicode") -> str:
         have = ", ".join(dep["installed"]) or "not installed"
         _line(dep["satisfied"],
               f"dep {dep['name']}{dep['spec']} (have: {have})")
+    for kind in ("commands", "tools"):
+        for cname, info in (report.get(kind) or {}).items():
+            if info.get("ok"):
+                _line(True, f"{kind[:-1]} `{cname}` → {info.get('target')}")
+            else:
+                _line(False, f"{kind[:-1]} `{cname}`: "
+                             f"{info.get('error', 'broken')}")
+    for warning in report.get("warnings", []):
+        _line(None, f"warning: {warning}")
+    consent = report.get("consent") or {}
+    if consent:
+        _line(bool(consent.get("approved")),
+              f"consent: mode={consent.get('mode')} "
+              f"granted={consent.get('granted')}")
     eng = report.get("engine", {})
     _line(eng.get("ok"), f"engine: requires {eng.get('requires')}, "
                          f"running {eng.get('running')}")
+    if theme != "markdown":
+        lines.append(g.rule)
+    return "\n".join(lines)
+
+
+def render_status(status: dict[str, Any], theme: str = "unicode") -> str:
+    """Render a bridge/registry status dict (``nm plugin status``)."""
+    theme = _theme(theme)
+    g = _Glyphs(theme)
+    lines: list[str] = []
+    if theme == "markdown":
+        lines.append("## Plugin status")
+    else:
+        lines.append(g.rule)
+        lines.append("plugin status")
+    live = status.get("live")
+    lines.append(f"  {g.bullet}bridge: "
+                 + ("live" if live else "not running in this process "
+                    "(installed/enabled view)"))
+    if status.get("conflict_policy"):
+        lines.append(f"  {g.bullet}conflict policy: "
+                     f"{status['conflict_policy']}")
+    if status.get("consent_mode"):
+        lines.append(f"  {g.bullet}consent mode: {status['consent_mode']}")
+    for plugin in status.get("plugins", []):
+        mark = g.on if plugin.get("enabled") else g.off
+        active = " active" if plugin.get("active") else ""
+        lines.append(f"  {mark} {plugin.get('name')} "
+                     f"{plugin.get('version')}{active}")
+        perms = plugin.get("permissions") or []
+        if perms:
+            lines.append(f"      permissions: {', '.join(perms)}")
+        consent = plugin.get("consent") or {}
+        if consent and not consent.get("approved", True):
+            lines.append(f"      {g.warn} consent pending: "
+                         f"{consent.get('source', '')}")
+        for warning in plugin.get("warnings", []):
+            lines.append(f"      {g.warn} {warning}")
+    commands = status.get("commands") or {}
+    if commands:
+        lines.append(f"  {g.bullet}commands: "
+                     + ", ".join(sorted(commands)))
+    tools = status.get("tools") or []
+    if tools:
+        names = [t.get("name", "") if isinstance(t, dict) else str(t)
+                 for t in tools]
+        lines.append(f"  {g.bullet}tools: " + ", ".join(sorted(names)))
+    for pack in status.get("skill_packs", []):
+        lines.append(f"  {g.bullet}skill pack {pack.get('plugin')}: "
+                     f"{len(pack.get('skill_files', []))} skill file(s)")
+    for failure in status.get("failures", []):
+        lines.append(f"  {g.bad} {failure.get('plugin')}: "
+                     f"{failure.get('stage')}: {failure.get('error')}")
+    notes = status.get("notifications") or {}
+    queued = notes.get("queued") or []
+    if queued:
+        lines.append(f"  {g.bullet}queued notifications: {len(queued)}")
     if theme != "markdown":
         lines.append(g.rule)
     return "\n".join(lines)

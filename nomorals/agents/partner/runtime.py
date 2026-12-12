@@ -12370,6 +12370,25 @@ class PartnerRuntime(
 
         command = parse_control(text)
         if command is None:
+            # Plugin-contributed commands the bridge never registered
+            # into CONTROL_COMMANDS (register_dynamic_command is the
+            # bridge's sync-time option, not a requirement): if the
+            # bridge claims this /kind, it is a command, not chat.
+            _stripped = text.strip()
+            if _stripped.startswith("/"):
+                _rest = _stripped[1:].strip()
+                _words = _rest.split(None, 1)
+                if _words:
+                    _kind = _words[0].lower().partition("@")[0]
+                    _tail = _words[1].strip() if len(_words) > 1 else ""
+                    _arg = _tail.split()[0] if _tail else ""
+                    _is_owner = True if message is None \
+                        else self._is_operator(message)
+                    _reply = self._plugin_dispatch(
+                        _kind, _arg, _tail, message,
+                        is_owner=_is_owner)
+                    if _reply is not None:
+                        return _reply
             return ""  # not actually a control command; let normal flow handle it
         kind, arg = command.kind, command.arg
         if kind == "error":
@@ -13593,6 +13612,9 @@ class PartnerRuntime(
 
         if kind == "skills":
             return self._control_skillbook(command.tail or "", message)
+
+        if kind in {"plugin", "plugins"}:
+            return self._control_plugin(command.tail or "", message)
 
         if kind == "delegate":
             return self._control_delegate(command.tail or "", message)
@@ -15437,6 +15459,14 @@ class PartnerRuntime(
             return self._control_think(command.tail or arg, chat_key=chat_key)
         if kind == "benchmark":
             return self._control_benchmark(command.tail or arg)
+
+        # A dynamically registered plugin kind parses but has no
+        # built-in branch — the bridge that contributed it answers.
+        _plugin_reply = self._plugin_dispatch(
+            kind, arg, command.tail or "", message,
+            is_owner=is_owner)
+        if _plugin_reply is not None:
+            return _plugin_reply
 
         return f"unknown command /{kind}"
 

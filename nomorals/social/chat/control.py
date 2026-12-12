@@ -50,6 +50,7 @@ testable; dispatch happens in :mod:`nomorals.agents.partner_runtime`.
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass
 from .failures import record_failure
 
@@ -61,7 +62,8 @@ __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
            "GAME_START_COMMANDS",
            "PUBLIC_COMMANDS", "PUBLIC_GAME_COMMANDS", "caller_may_run",
            "callback_command_kind",
-           "public_menu_text", "menu_home_text",
+           "public_menu_text", "menu_home_text", "register_dynamic_command",
+           "unregister_dynamic_command", "dynamic_commands",
            "MAX_STACK_DEPTH", "NON_STACKABLE_COMMANDS", "STACK_DENIAL_REPLY",
            "split_command_stack", "expand_prev_placeholders", "stack_header",
            "WHATSAPP_UNSUPPORTED_KINDS", "TELEGRAM_CLEANUP_KINDS"]
@@ -418,7 +420,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "style": (0, None),  # /style | /style <field> <value> [target] | /style reset [target] | /style list — inspect + tune the mined style profile (owner-only); the target is a chat NAME (any length), a phone number, or a full key, so the tail is unbounded
     "stylepin": (0, None),  # /stylepin [set <global|family> <intent|font|theme|preset|trait> <value…> | clear <global|family> [field]] — pin a style (typography intent/face, theme traits) globally or per surface family; pins outrank semantic defaults at the one selection seam (owner-only)
     "pack": (0, None),      # /pack [open <id> | on|off <id> | act <id> <verb> …] — experience packs (Living Chat P4): the 25 journeys of the pack registry as living cards over the manifest/action/operations substrate; lifecycle persists, a disabled pack's surfaces stop resolving
-    "skills": (0, None),    # /skills [show <id> | search <task> | drafts | promote <id> | distill <mission id | lesson>] — the flat-file skillbook: seed library in the repo + distilled drafts at $NM_HOME/skills; drafts promote after 2 successful missions or by this verb. Owner-only.
+    "skills": (0, None),    # /skills [show <id> | search <task> | drafts | promote <id> | distill <mission id | lesson> | pkg <verb> …] — the flat-file skillbook (seed library + distilled drafts) plus executable skill packages under the pkg subverbs. Owner-only.
+    "plugin": (0, None),    # /plugin [list | status | info <name> | enable <name> | disable <name> | install <source> | remove <name> | run <kind> [args…] | sync | commands | tools | marketplace [query] | review <name>] — the plugin system. Owner-only.
+    "plugins": (0, None),   # alias of /plugin (aliases are separate kinds here, like /books and /wis)
     "delegate": (0, None),  # /delegate [show <id> | claims [id] | spawn <role> <goal> [--<field> <value> ...] | plan <goal> | runs [status | mission:<id>] | track <run> | steer <run> <direction> | resume <run> | resume-all | collect <run> | recover] — accountable delegation cockpit: work contracts, claim ledger, verification state, on living cards, plus the delegation manager's async spawn/track/steer/resume/collect. Owner-only.
     "workflow": (0, None),  # /workflow <task> | list | show <name> | status [<name>] | run <name> | cancel <name> | resume <name> — saved, reviewable workflow scripts: the brain drafts a short synchronous Python script coordinating roster agents, it is saved durably, shown in chat, and queued — the scheduler tick runs it in the background and delivers the summary here. No review-before-run gate (owner order 2026-11-16). Owner-only.
     "plan": (0, None),      # /plan <task> | list | show <id> | status [<id>] | cancel <id> — survey-first planning: the code graph is surveyed before anything is planned, the Implementation Plan is saved durably and shown in chat, and its delegation runs are spawned at once. No review-before-run gate (owner order 2026-11-16). Owner-only.
@@ -2538,10 +2542,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/pack  ·  /pack open <id>  ·  /pack on|off <id>  ·  /pack act <id> <verb> [args…]",
              "example": "/pack   ·   /pack open music-deck   ·   /pack act travel-board add Lagos | fly in Friday   ·   /pack off smart-digest",
              "related": "/stylepin /list /menu"},
-    "skills": {"what": "the flat-file skillbook: one Markdown file per topic, routed by an index the brain consults when it assembles task context — matching skills load on demand. The seed library ships in the repo; missions distill new drafts from what they learned, and a draft promotes after it has been loaded in two distinct missions that succeeded (or immediately, by /skills promote). distill writes a new draft from a finished mission (/skills distill <mission id>) or from a lesson in plain words (/skills distill <text>); a mission with nothing to teach writes nothing. /skills lists the library as a living card; show reads one file; search shows what a task text would route to; drafts shows unproven drafts with their promotion progress. Owner-only.",
-             "usage": "/skills  ·  /skills show <id>  ·  /skills search <task text>  ·  /skills drafts  ·  /skills promote <id>  ·  /skills distill <mission id | lesson>",
+    "skills": {"what": "the flat-file skillbook: one Markdown file per topic, routed by an index the brain consults when it assembles task context — matching skills load on demand. The seed library ships in the repo; missions distill new drafts from what they learned, and a draft promotes after it has been loaded in two distinct missions that succeeded (or immediately, by /skills promote). distill writes a new draft from a finished mission (/skills distill <mission id>) or from a lesson in plain words (/skills distill <text>); a mission with nothing to teach writes nothing. /skills lists the library as a living card; show reads one file; search shows what a task text would route to; drafts shows unproven drafts with their promotion progress. Executable skill PACKAGES live under /skills pkg: list/show/search/run/dry/enable/disable/pin/bench/tickets/compile/retire over the SkillService. Owner-only.",
+             "usage": "/skills  ·  /skills show <id>  ·  /skills search <task text>  ·  /skills drafts  ·  /skills promote <id>  ·  /skills distill <mission id | lesson>  ·  /skills pkg list|show <name>|search <task>|run <name>|dry <name>|enable <name>|disable <name>|pin <name> [version]|bench <name>|tickets|compile <name>|retire <name>",
              "example": "/skills   ·   /skills show mission-execution   ·   /skills search fix the whatsapp bridge   ·   /skills drafts   ·   /skills distill verify the remote tree after every ship",
              "related": "/delegate /mission /pack"},
+    "plugin": {"what": "the plugin system: installable units that contribute chat commands, brain tools and surfaces to Devon, loaded through the plugin bridge. Bare /plugin lists installed plugins as a designed card with enable/disable/info buttons per plugin; status reports the bridge (roots, loaded, conflicts, consent state); info reads one plugin's manifest; enable/disable activate or deactivate it live; install takes a path, url or marketplace name; remove uninstalls; run dispatches a plugin-contributed command by kind; sync rescans the plugin roots and re-registers contributed commands/tools; commands and tools list what plugins currently contribute; marketplace browses/searches installable plugins; review shows a plugin's review/consent state. A plugin-contributed command also runs directly as its own /kind once synced. Owner-only.",
+             "usage": "/plugin  ·  /plugin list  ·  /plugin status  ·  /plugin info <name>  ·  /plugin enable <name>  ·  /plugin disable <name>  ·  /plugin install <path|url|name>  ·  /plugin remove <name>  ·  /plugin run <kind> [args…]  ·  /plugin sync  ·  /plugin commands  ·  /plugin tools  ·  /plugin marketplace [query]  ·  /plugin review <name>",
+             "example": "/plugin   ·   /plugin status   ·   /plugin enable weather-pack   ·   /plugin marketplace radio   ·   /plugin sync",
+             "related": "/skills /registry /pack"},
+    "plugins": {"what": "alias of /plugin — the plugin system: list, status, info, enable, disable, install, remove, run, sync, commands, tools, marketplace, review. Owner-only.",
+             "usage": "/plugins [list|status|info <name>|enable <name>|disable <name>|install <source>|remove <name>|run <kind> [args…]|sync|commands|tools|marketplace [query]|review <name>]",
+             "example": "/plugins   ·   /plugins status",
+             "related": "/plugin /skills /registry"},
     "delegate": {"what": "accountable delegation cockpit: delegated work runs under work contracts — goal, scope, required evidence, named worker/witness/skeptic/verifier/integration-owner/recovery-supervisor/arbiter. Evidence lands in a durable claim ledger (who claimed what, verified by whom, with what verdict); a verifier independent of the worker must sign off before completion records; artifact writes are revision-fenced so a superseded worker cannot overwrite newer work. /delegate lists contracts with their verification state as a living card; show renders one contract with its ledger; claims reads the ledger. The delegation manager runs async work on top of the same contracts: spawn cuts a contract and runs a roster subagent (planner, implementer, reviewer, tester, refactorer, dep_hunter, api_designer) on a background thread and returns at once; plan decomposes a goal and spawns what the roster can run, naming the steps it cannot; runs/track read the durable run records across turns and restarts; steer records direction for the next run; resume re-runs an interrupted, failed, or gate-refused run (the old generation is fenced); collect delivers a finished run's result into the chat and the mission loop. Owner-only.",
              "usage": "/delegate  ·  /delegate show <contract id>  ·  /delegate claims [contract id]  ·  /delegate spawn <role> <goal> [--<field> <value> ...]  ·  /delegate plan <goal>  ·  /delegate runs [status | mission:<id>]  ·  /delegate track <run id>  ·  /delegate steer <run id> <direction>  ·  /delegate resume <run id>  ·  /delegate resume-all  ·  /delegate collect <run id>  ·  /delegate recover",
              "example": "/delegate   ·   /delegate show dc-1a2b3c4d5e6f   ·   /delegate claims   ·   /delegate spawn tester cover the new retry path   ·   /delegate plan test the retry path   ·   /delegate track dr-1a2b3c4d5e6f   ·   /delegate steer dr-1a2b3c4d5e6f try the other approach   ·   /delegate collect dr-1a2b3c4d5e6f",
@@ -5742,7 +5754,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["code", "py", "devon", "swarm", "task", "gen", "data", "evolve",
       "upgrade", "arena", "trial", "identity", "book", "exec", "apps", "fix", "structure",
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
-      "skills", "delegate", "workflow", "plan", "grill-me", "computer"]),
+      "skills", "plugin", "plugins", "delegate", "workflow", "plan", "grill-me", "computer"]),
     ("media system — music · playback · video · podcast",
      ["music", "play", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
@@ -6282,7 +6294,9 @@ LIST_ONELINERS: dict[str, str] = {
     "notify": "recent alerts",
     "proactive": "proactive push sends: switches + delivery states",
     "mission": "mission progress + ETA + stall reasons",
-    "skills": "the flat-file skillbook: /skills lists it, /skills show <id> reads one, /skills search routes a task, drafts + promote manage distilled skills, /skills distill writes a draft from a mission or a lesson",
+    "skills": "the flat-file skillbook + executable skill packages: /skills lists it, /skills show <id> reads one, /skills search routes a task, drafts + promote manage distilled skills, /skills distill writes a draft, /skills pkg list|run|dry|bench|tickets manages packages",
+    "plugin": "the plugin system: /plugin lists installed plugins, /plugin status|info|enable|disable|install|remove|run|sync|commands|tools|marketplace|review manages them and what they contribute",
+    "plugins": "alias of /plugin — installed plugins and their contributed commands/tools",
     "delegate": "accountable delegation: /delegate lists work contracts + verification state, /delegate show <id> reads the claim ledger, /delegate spawn <role> <goal> runs a roster subagent async, /delegate collect <run> brings the result back",
     "workflow": "saved, reviewable workflow scripts: /workflow <task> drafts a script, saves it, shows it, and queues it — the scheduler runs it in the background and delivers the summary here; /workflow run <name> re-runs a saved script",
     "plan": "survey-first planning: /plan <task> surveys the real code, saves the Implementation Plan, shows it, and runs it at once — no approval wait; /plan list shows saved plans, /plan show <id> renders one, /plan cancel <id> stops a running one",
@@ -6650,3 +6664,91 @@ def detailed_help(topic: str = "", *, public_only: bool = False) -> str:
     return (f"no help page for '{t}' — /help <command> for any command "
             "(e.g. /help devon), or /help budget|goals|builds|skills|"
             "missions|modes for topics.")
+
+
+# ── dynamic (plugin-contributed) commands ──────────────────────────
+# A plugin contributes chat commands at runtime; parse_control only
+# accepts kinds in CONTROL_COMMANDS, so a contributed kind must be
+# registered here before it can be typed as /kind. The plugin bridge
+# (nomorals/plugins/bridge.py) is the expected caller on sync; the
+# runtime ALSO consults bridge.commands() directly for kinds that
+# were never registered here, so a bridge that does not call these
+# helpers still works (its commands just have no help/list slot).
+# Built-in kinds can never be shadowed: registering over a kind that
+# is not itself dynamic is refused (False), which is the conflict
+# floor whatever NM_PLUGIN_CONFLICT says above it.
+_DYNAMIC_LOCK = threading.RLock()
+_DYNAMIC_COMMANDS: dict[str, dict] = {}
+_DYNAMIC_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_DYNAMIC_GROUP = "plugins — contributed commands"
+
+
+def dynamic_commands() -> dict[str, dict]:
+    """Snapshot of the dynamically registered kinds (kind -> spec)."""
+    with _DYNAMIC_LOCK:
+        return {k: dict(v) for k, v in _DYNAMIC_COMMANDS.items()}
+
+
+def register_dynamic_command(kind: str, min_args: int = 0,
+                             max_args: int | None = None, *,
+                             public: bool = False,
+                             details: dict | None = None,
+                             oneliner: str = "") -> bool:
+    """Register a plugin-contributed command kind so parse_control
+    accepts it, caller_may_run gates it (owner-only unless
+    ``public``), and /help + /list can show it. Returns False —
+    registering nothing — for a malformed kind or a kind that
+    collides with a built-in (non-dynamic) command. Re-registering
+    a dynamic kind updates its spec in place (bridge re-sync)."""
+    global PUBLIC_COMMANDS
+    kind = str(kind or "").strip().lstrip("/").lower()
+    if not _DYNAMIC_KIND_RE.match(kind):
+        return False
+    with _DYNAMIC_LOCK:
+        if kind in CONTROL_COMMANDS and kind not in _DYNAMIC_COMMANDS:
+            return False
+        CONTROL_COMMANDS[kind] = (int(min_args),
+                                  None if max_args is None
+                                  else int(max_args))
+        if public:
+            PUBLIC_COMMANDS = PUBLIC_COMMANDS | {kind}
+        else:
+            PUBLIC_COMMANDS = PUBLIC_COMMANDS - {kind}
+        page = dict(details or {})
+        page.setdefault("what", oneliner
+                        or f"plugin-contributed command /{kind}.")
+        page.setdefault("usage", f"/{kind}")
+        page.setdefault("example", f"/{kind}")
+        page.setdefault("related", "/plugin commands")
+        COMMAND_DETAILS[kind] = page
+        LIST_ONELINERS[kind] = oneliner or page["what"]
+        for _title, _kinds in LIST_GROUPS:
+            if _title == _DYNAMIC_GROUP:
+                if kind not in _kinds:
+                    _kinds.append(kind)
+                break
+        else:
+            LIST_GROUPS.append((_DYNAMIC_GROUP, [kind]))
+        _DYNAMIC_COMMANDS[kind] = {
+            "min_args": int(min_args), "max_args": max_args,
+            "public": bool(public)}
+        return True
+
+
+def unregister_dynamic_command(kind: str) -> bool:
+    """Remove a dynamic kind everywhere register put it. Built-ins
+    are never touched; unknown kinds return False."""
+    global PUBLIC_COMMANDS
+    kind = str(kind or "").strip().lstrip("/").lower()
+    with _DYNAMIC_LOCK:
+        if kind not in _DYNAMIC_COMMANDS:
+            return False
+        del _DYNAMIC_COMMANDS[kind]
+        CONTROL_COMMANDS.pop(kind, None)
+        PUBLIC_COMMANDS = PUBLIC_COMMANDS - {kind}
+        COMMAND_DETAILS.pop(kind, None)
+        LIST_ONELINERS.pop(kind, None)
+        for _title, _kinds in LIST_GROUPS:
+            if kind in _kinds:
+                _kinds.remove(kind)
+        return True

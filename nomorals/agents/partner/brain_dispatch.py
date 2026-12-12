@@ -76,6 +76,10 @@ NO_MODEL_BEHAVIOUR = "answer"
 #: up, because they are how a brain gets back up.
 BRAIN_ADMIN_KINDS = frozenset({
     "model", "providers", "doctor", "llmguard", "prompt",
+    # Plugin + skill-package control is system administration: it
+    # must run with no brain up (a broken plugin/skill must never be
+    # able to lock the owner out of disabling it).
+    "plugin", "plugins", "skills",
 })
 
 #: Brain-adjacent kinds (survey §3): handlers that already route
