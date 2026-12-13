@@ -188,7 +188,7 @@ def _mock_all_missing(monkeypatch, mp):
                      "steps": ["clamav: ok"]})
     monkeypatch.setattr(
         mp, "_char_provision_backends",
-        lambda backends=None: {
+        lambda backends=None, force=False: {
             "ok": True, "box": dict(BIG_BOX),
             "backends": {b: _char_report(b) for b in
                          (backends or ("xtts", "rvc", "faceswap"))}})
@@ -206,7 +206,7 @@ def _mock_all_missing(monkeypatch, mp):
             "detail": f"{entry.id} installed", "steps": []})
     monkeypatch.setattr(
         mp, "_delegate_install",
-        lambda name, entry, context=None, box=None: {
+        lambda name, entry, context=None, box=None, repair=False: {
             "ok": True, "status": "installed",
             "detail": f"{entry.id} installed", "steps": []})
     monkeypatch.setattr(
@@ -219,7 +219,7 @@ def _mock_all_missing(monkeypatch, mp):
                      "detail": "ace-step installed", "steps": []})
     monkeypatch.setattr(
         mp, "_provision_house_entry",
-        lambda context=None, box=None: {
+        lambda context=None, box=None, repair=False: {
             "ok": True, "status": "installed",
             "detail": "house installed", "steps": []})
 
@@ -229,7 +229,9 @@ def test_bare_provisions_all_missing(monkeypatch):
     _mock_all_missing(monkeypatch, mp)
     result = mp.provision_models()
     got = result["backends"]
-    assert sorted(got) == sorted(mp.ALL_IDS)
+    # Bare provision covers the default working set only: the 28
+    # opt-in entries install by explicit name, never by install-all.
+    assert sorted(got) == sorted(set(mp.ALL_IDS) - set(mp.OPT_IN_IDS))
     # Everything installable on this box installed; hardware-gated
     # items report unavailable/skipped honestly (ok=False then, with
     # the verdict naming why) instead of fake success.
@@ -283,7 +285,7 @@ def test_unmet_floor_refuses_with_numbers(monkeypatch):
     calls = []
     monkeypatch.setattr(
         mp, "_char_provision_backends",
-        lambda backends=None: calls.append("char") or {"ok": True,
+        lambda backends=None, force=False: calls.append("char") or {"ok": True,
                                                        "box": dict(TINY_BOX),
                                                        "backends": {}})
     monkeypatch.setattr(

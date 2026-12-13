@@ -243,6 +243,44 @@ def test_gshop_shortfall_carries_earn_pair(tmp_path):
     assert _cmds(out) == ["mine", "work"], out
 
 
+def test_gshop_shelf_buttons_cover_every_item_even_when_broke(
+        tmp_path):
+    # The shelf used to button only what the balance could cover:
+    # every other item was type-the-id only. Every buyable item
+    # now gets its Buy button — a tap on one the member cannot
+    # afford yet answers the shortfall (pinned above) instead of
+    # the id being typed. Admin-minted gear is the one exception:
+    # it has no buy path at all, so no button.
+    from nomorals.community.group_conflict import ARSENAL
+    from nomorals.community.group_economy import STATUS_SHOP
+    from nomorals.community.group_real_estate import PREMIUM_SHELF
+
+    rt, surface = _rig(tmp_path)
+    _mode(surface, "crime")
+    surface.handle_message(KEY, "55", username="bola", name="Bola",
+                           text="hi")
+    # Nearly broke (saying hi awards a few sparks): most of the
+    # shelf is unaffordable, which is exactly the case the old
+    # afford-gate left buttonless.
+    assert surface.economy.balance(KEY, "55") < 100
+    out = rt._control_gshop("", _msg())
+    assert not isinstance(out, str), out
+    cmds = _cmds(out)
+    for item_id in list(STATUS_SHOP) + list(PREMIUM_SHELF):
+        assert f"gshop buy {item_id}" in cmds, (item_id, cmds)
+    for item_id, item in ARSENAL.items():
+        if item.get("admin_mint"):
+            assert f"gshop buy {item_id}" not in cmds, item_id
+        else:
+            assert f"gshop buy {item_id}" in cmds, (item_id, cmds)
+    # The shelf still says plainly what the balance cannot
+    # cover yet (the card renders the "*not yet*" marker as
+    # italics, so the text carries the words, not the stars),
+    # and the screen keeps its way back.
+    assert "not yet" in out.text, out
+    assert "balance" in cmds and "gear" in cmds, cmds
+
+
 # ── empty boards / unknown items ─────────────────────────────────
 
 
@@ -424,6 +462,28 @@ def test_property_card_carries_estate_manager(tmp_path):
     out = rt._control_property("", _msg())
     assert not isinstance(out, str), out
     assert "property manager" in _cmds(out), out
+
+
+def test_property_card_buttons_cover_every_tier(tmp_path):
+    # The property screen used to button only the cheapest
+    # affordable tier per district: every other tier was
+    # type-the-id only. Every tier of every district now gets
+    # its Buy button — a tap on one the wallet cannot cover yet
+    # answers the shortfall (pinned by the buyproperty funds
+    # tests) instead of the id being typed.
+    from nomorals.community.group_real_estate import (
+        DISTRICTS, TIERS)
+
+    rt, surface = _rig(tmp_path)
+    surface.handle_message(KEY, "55", username="bola", name="Bola",
+                           text="hi")
+    out = rt._control_property("", _msg())
+    assert not isinstance(out, str), out
+    cmds = _cmds(out)
+    for district in DISTRICTS:
+        for tier in TIERS:
+            assert f"buyproperty {district} {tier}" in cmds, (
+                district, tier, cmds)
 
 
 # ── quests: the screenshotted surface ────────────────────────────

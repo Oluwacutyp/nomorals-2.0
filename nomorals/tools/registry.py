@@ -3251,63 +3251,116 @@ class ToolRegistry:
             spec.needs_brain = flag
         return flag
 
+    def _apply_needs_brain_cache(self) -> dict[str, bool]:
+        """Apply stored needs-brain flags when the source-tree fingerprint matches.
+
+        Returns ``{name: flag}`` for the tools the cache covered. Never
+        raises — an absent, corrupt, disabled, or stale cache is a miss
+        (``{}``), never a failed boot. Tools the cache does not cover
+        keep ``needs_brain=None``: they derive lazily on first read
+        (:meth:`derived_needs_brain`) instead of paying the full AST
+        walk up front. A cold boot used to derive all ~1,000 flags here
+        before Devon could say ready (see docs/BOOT_HANG_DIAGNOSIS.md);
+        that eager pass is gone — this apply step is the only
+        needs-brain work registration does now.
+        """
+        if getattr(self, "_needs_brain_cache_disabled", False):
+            return {}
+        cache_path = getattr(self, "_needs_brain_cache_path", None)
+        if cache_path is None:
+            cache_path = _needs_brain_cache_default_path()
+            self._needs_brain_cache_path = cache_path
+        stored = _load_needs_brain_cache(cache_path)
+        if stored is None:
+            return {}
+        root = Path(__file__).resolve().parent.parent
+        manifest = _derivation_manifest(root, stored.get("manifest"))
+        if _derivation_fingerprint(manifest) != stored.get("fingerprint"):
+            return {}
+        covered: dict[str, bool] = {}
+        flags = stored["flags"]
+        for name, spec in self._tools.items():
+            if spec.needs_brain is not None:
+                continue
+            entry = flags.get(name)
+            if not isinstance(entry, dict):
+                continue
+            fn = getattr(spec, "fn", None)
+            if fn is None:
+                continue
+            if getattr(fn, "__module__", "") != entry.get("module"):
+                continue
+            if getattr(fn, "__qualname__", "") != entry.get("qualname"):
+                continue
+            spec.needs_brain = bool(entry.get("flag"))
+            covered[name] = spec.needs_brain
+        return covered
+
+    def known_needs_brain(self, name: str) -> bool | None:
+        """The needs-brain flag for *name* when already known, else None.
+
+        Never derives: status surfaces and listings use this so
+        rendering them cannot trigger the full derivation walk.
+        ``None`` means "not derived yet" — honest unknown, not False.
+        """
+        spec = self._tools.get(name)
+        if spec is None:
+            return None
+        return spec.needs_brain
+
+    def warm_needs_brain_cache(self) -> dict[str, bool]:
+        """Derive any uncovered needs-brain flags and save the disk cache.
+
+        The post-boot warm-up (run_chat_bot starts this in a daemon
+        thread after ready): a cold boot must not pay the full AST walk
+        before Devon is up, but the next boot should find the flags
+        cached. When the cache already covers every tool this is a
+        no-op; when caching is disabled it returns {} without deriving.
+        Never raises.
+        """
+        try:
+            if getattr(self, "_needs_brain_cache_disabled", False):
+                return {}
+            pending = [n for n, s in self._tools.items()
+                       if s.needs_brain is None]
+            if not pending:
+                return {n: self.derived_needs_brain(n)
+                        for n in sorted(self._tools)}
+            return self.derive_all_needs_brain()
+        except Exception:  # noqa: BLE001 - warm-up must never break the boot
+            _log.debug("needs-brain cache warm-up failed", exc_info=True)
+            return {}
+
     def derive_all_needs_brain(self) -> dict[str, bool]:
         """Derive the needs-brain flag for every tool in the registry.
 
-        Runs at the end of :meth:`register_builtins` — once the
-        registry is fully built, so rule-3 references resolve against
-        registered tools regardless of registration order — and lazily
-        for tools registered later (federated sites). Idempotent:
-        declared or already-derived flags are returned untouched.
-
-        Disk cache (braindispatch F3): when the cache file's
-        fingerprint matches the live source tree, the stored flags are
-        applied to the specs whose handler (module + qualname) still
-        matches — the walker never runs, so a warm boot costs the
-        import time only. Anything the cache does not cover (a
-        synthetic or freshly registered tool, a handler whose module
-        is not ``nomorals.*``) still derives fresh below. On a miss
-        the flags are derived as before and the cache is saved for
-        the next boot. Cache I/O never raises.
+        Runs explicitly (tests, warm-up, ``nm tools``) — NOT at boot:
+        registration applies the disk cache only (see
+        :meth:`_apply_needs_brain_cache`) and leaves uncovered tools
+        to lazy derivation, so a cold boot no longer pays the full
+        AST walk before ready. Idempotent: declared or already-derived
+        flags are returned untouched. On a cache miss the flags are
+        derived as before and the cache is saved for the next boot.
+        Cache I/O never raises.
         """
-        cache_path: Path | None = None
-        if not getattr(self, "_needs_brain_cache_disabled", False):
-            cache_path = getattr(self, "_needs_brain_cache_path", None)
-            if cache_path is None:
-                cache_path = _needs_brain_cache_default_path()
-                self._needs_brain_cache_path = cache_path
-        stored = _load_needs_brain_cache(cache_path)
-        if stored is not None:
-            root = Path(__file__).resolve().parent.parent
-            manifest = _derivation_manifest(
-                root, stored.get("manifest"))
-            if _derivation_fingerprint(manifest) == stored.get(
-                    "fingerprint"):
-                flags = stored["flags"]
-                for name, spec in self._tools.items():
-                    if spec.needs_brain is not None:
-                        continue
-                    entry = flags.get(name)
-                    if not isinstance(entry, dict):
-                        continue
-                    fn = getattr(spec, "fn", None)
-                    if fn is None:
-                        continue
-                    if getattr(fn, "__module__", "") != entry.get("module"):
-                        continue
-                    if getattr(fn, "__qualname__", "") != entry.get(
-                            "qualname"):
-                        continue
-                    spec.needs_brain = bool(entry.get("flag"))
-                # Covered tools return the stored flag for free now;
-                # anything uncovered still derives fresh.
-                return {name: self.derived_needs_brain(name)
-                        for name in sorted(self._tools)}
+        self._apply_needs_brain_cache()
+        pending = [n for n, s in self._tools.items()
+                   if s.needs_brain is None]
         result = {name: self.derived_needs_brain(name)
                   for name in sorted(self._tools)}
+        if not pending or getattr(self, "_needs_brain_cache_disabled",
+                                  False):
+            # Warm path: the cache already held everything, or
+            # caching is off — nothing new to save.
+            return result
+        cache_path = getattr(self, "_needs_brain_cache_path", None)
+        if cache_path is None:
+            cache_path = _needs_brain_cache_default_path()
+            self._needs_brain_cache_path = cache_path
         if cache_path is not None:
             try:
                 root = Path(__file__).resolve().parent.parent
+                stored = _load_needs_brain_cache(cache_path)
                 manifest = _derivation_manifest(
                     root, stored.get("manifest") if stored else None)
                 fingerprint = _derivation_fingerprint(manifest)
@@ -3418,6 +3471,7 @@ class ToolRegistry:
         """Wire up the standard tool set. Imports are deferred per tool."""
         if self._builtin_registered:
             return self
+        _reg_t0 = time.monotonic()
 
         # Modules that failed to import/register, with the error.  Surfaced
         # via failed_modules(), `nm tools`, and `nm doctor` — a broken tool
@@ -3834,17 +3888,30 @@ class ToolRegistry:
         # set, footer, unknown-tool error) — they did not exist.
         self._register_discovery_tools()
 
-        # Brain seam: derive the needs-brain flag for every tool from the
-        # live implementations (see derive_tool_needs_brain). Runs here,
-        # once the registry is fully built, so rule-3 references resolve
-        # against registered tools regardless of registration order.
+        # Brain seam: apply the stored needs-brain flags when the
+        # disk cache matches the live tree — and ONLY that. The full
+        # derivation walk used to run here, eagerly, for every tool
+        # (~1,000 AST walks, ~70% of cold-boot CPU), and a cold boot
+        # sat silent at "config loaded" for minutes. Uncovered tools
+        # now derive lazily on first brain use (derived_needs_brain),
+        # and the post-boot warm-up (warm_needs_brain_cache, started
+        # by run_chat_bot after ready) fills the cache for next boot.
         # Never raises: a derivation failure leaves the flag undeclared
         # for lazy derivation on first read.
         try:
-            self.derive_all_needs_brain()
+            _covered = self._apply_needs_brain_cache()
         except Exception as exc:  # noqa: BLE001 - registry must never sink on derivation
-            _log.warning("needs-brain derivation failed: %s: %s",
+            _log.warning("needs-brain cache apply failed: %s: %s",
                          type(exc).__name__, exc)
+            _covered = {}
+        _deferred = sum(1 for s in self._tools.values()
+                        if s.needs_brain is None)
+        _log.info("tool registry ready: %d tools (%d failed modules), "
+                  "needs-brain flags %d cached / %d deferred to first "
+                  "use, %.1fs",
+                  len(self._tools), len(self._failed_modules),
+                  len(_covered), _deferred,
+                  time.monotonic() - _reg_t0)
 
         # One summary line for the destructive tools without
         # lease_needs, instead of one warning per tool at registration.

@@ -82,6 +82,10 @@ P5 settles the stores that live BESIDE the central database:
   counter keeps stats() exact; the batch's one agreed failure
   exit, gated on a synthetic 100x2,000 vote benchmark) follows
   the same pattern below.
+  The census-unwired port (music-placements — the last residue
+  store; L0 injected port, ids from the atomic counter seeded by
+  the import maximum, vote updates the single selected row by id)
+  follows the same pattern below.
 * **Analytics** — the sync source is backend-aware: for seam-served
   tables the rows come from the seam (identical output on every
   rung); the SQLite passthrough counts them honestly and refuses
@@ -334,7 +338,9 @@ class TestSidecarRegistry:
             # residue Batch 3, C1 lane:
             "books-library",
             # residue Batch 3, C7 lane:
-            "audio-fingerprints"}
+            "audio-fingerprints",
+            # census-unwired lane: the last residue store:
+            "music-placements"}
 
     def test_pinned_sidecars_follow_real_central_pins(self):
         from nomorals.storage.carry import PINNED_DOMAINS
@@ -518,6 +524,155 @@ class TestPreferenceStorePort:
             assert len(ported.signals("books")) == 2
         finally:
             ported.close()
+
+
+class TestMusicPlacementsPort:
+    def _port_for(self, path, rung):
+        # placements is L0: the composition layer (this test) builds
+        # the port and injects it — the module never imports storage.
+        from nomorals.music_sources.placements import _DDL
+        from nomorals.storage.sidecars import sidecar_port
+
+        return sidecar_port("music-placements", _DDL, ("placements",),
+                            str(path), store=rung.store)
+
+    def _scenario(self, store) -> dict:
+        from nomorals.music_sources.placements import Placement
+
+        seeded = store.seed()
+        assert seeded == 15
+        assert len(store.all_works()) == 11
+        # duplicate seed adds nothing (UNIQUE key, both rungs)
+        assert store.seed() == 0
+        assert store.add(Placement(
+            work_title="Test Show", work_kind="tv", season=1,
+            episode=2, episode_title="Pilot",
+            track_title="Test Song", track_artist="Test Artist",
+            provenance="community", confidence=0.5)) is True
+        # the same placement twice: second add is a no-op
+        again = store.add(Placement(
+            work_title="Test Show", work_kind="tv", season=1, episode=2,
+            track_title="Test Song", track_artist="Test Artist",
+            provenance="community", confidence=0.5))
+        assert again is False
+        episode = store.songs_for_episode("Test Show", 1, 2)
+        assert [p.track_title for p in episode] == ["Test Song"]
+        assert store.songs_for_work("Test Show")[0].episode_title == "Pilot"
+        assert store.resolve_work("test show")[0]["work_id"] == "test-show"
+        assert "Test Show" in store.search_works("test")
+        voted = store.vote("test-show", "Test Song", confirm=True)
+        assert voted is not None and voted.confirms == 1
+        assert abs(voted.confidence - 0.6) < 1e-9
+        voted = store.vote("test-show", "Test Song", confirm=False)
+        assert voted is not None and voted.denies == 1
+        assert abs(voted.confidence - 0.5) < 1e-9
+        # non-community rows never take votes
+        assert store.vote("stranger-things", "Running Up That Hill "
+                          "(A Deal with God)", confirm=True) is None
+        reverse = store.works_for_track("Running Up That Hill "
+                                        "(A Deal with God)", "Kate Bush")
+        assert {w["work"] for w in reverse} == {"Stranger Things"}
+        return {"seeded": seeded, "count": store.count(),
+                "works": len(store.all_works())}
+
+    def test_conformance(self, rung, tmp_path):
+        from nomorals.music_sources.placements import PlacementStore
+
+        store = PlacementStore(str(tmp_path / "placements.db"),
+                               port=self._port_for(
+                                   tmp_path / "placements.db", rung))
+        try:
+            observed = self._scenario(store)
+        finally:
+            store.close()
+        assert observed["seeded"] == 15
+        assert observed["count"] == 16  # 15 seeds + 1 community row
+        assert observed["works"] == 12  # 11 seeded works + Test Show
+
+    def test_seam_shape_and_lazy_import(self, rung, tmp_path):
+        if rung.store is None:
+            pytest.skip("native rung has no seam to inspect")
+        from nomorals.music_sources.placements import Placement, PlacementStore
+
+        path = tmp_path / "placements.db"
+        native = PlacementStore(str(path))
+        native.seed()
+        native.add(Placement(work_title="Native Show", work_kind="film",
+                             track_title="Native Song",
+                             track_artist="Native Artist",
+                             provenance="owner", confidence=0.95))
+        native.close()
+
+        ported = PlacementStore(
+            str(path), port=self._port_for(path, rung))
+        try:
+            assert ported.count() == 16  # imported, visible
+            assert rung.store.count("music-placements__placements") == 16
+            doc = rung.store.find(
+                "music-placements__placements",
+                {"work_title": "Native Show"})[0]
+            assert doc["track_title"] == "Native Song"
+            # the id counter was seeded by the import: the next add
+            # continues past the imported maximum, it never reuses one
+            assert ported.add(Placement(
+                work_title="Seam Show", work_kind="film",
+                track_title="Seam Song", track_artist="Seam Artist",
+                provenance="curated")) is True
+            seam_rows = ported.songs_for_work("Seam Show")
+            assert len(seam_rows) == 1
+            assert ported.count() == 17
+        finally:
+            ported.close()
+        # second construction: adopted, not re-imported or duplicated
+        again = PlacementStore(
+            str(path), port=self._port_for(path, rung))
+        try:
+            assert again.count() == 17
+            assert again.seed() == 0
+            assert rung.store.count("music-placements__placements") == 17
+        finally:
+            again.close()
+
+    def test_vote_updates_single_row_on_seam(self, rung, tmp_path):
+        # Documented divergence (placements.py class docstring): the
+        # native vote() UPDATE matches (work_id, track_title) and so
+        # touches every episode a track plays in; the seam updates the
+        # single selected row by id. Pin the seam side.
+        if rung.store is None:
+            pytest.skip("native rung keeps the broad UPDATE")
+        from nomorals.music_sources.placements import Placement, PlacementStore
+
+        store = PlacementStore(
+            str(tmp_path / "placements.db"),
+            port=self._port_for(tmp_path / "placements.db", rung))
+        try:
+            for episode in (1, 2):
+                assert store.add(Placement(
+                    work_title="Vote Show", work_kind="tv", season=1,
+                    episode=episode, track_title="Same Song",
+                    track_artist="Same Artist", provenance="community",
+                    confidence=0.5)) is True
+            voted = store.vote("vote-show", "Same Song", confirm=True)
+            assert voted is not None and voted.episode == 1
+            rows = store.songs_for_work("Vote Show")
+            assert [(p.episode, p.confirms) for p in rows] == [(1, 1), (2, 0)]
+        finally:
+            store.close()
+
+    def test_open_store_accepts_injected_port(self, rung, tmp_path):
+        if rung.store is None:
+            pytest.skip("native rung has no port to inject")
+        from nomorals.music_sources.placements import (
+            default_store_path, open_store)
+
+        path = default_store_path(tmp_path)
+        store = open_store(tmp_path,
+                           port=self._port_for(path, rung))
+        try:
+            assert store.count() == 15  # seeded through the seam
+            assert rung.store.count("music-placements__placements") == 15
+        finally:
+            store.close()
 
 
 class TestDraftQueuePort:

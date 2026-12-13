@@ -7830,7 +7830,7 @@ def _parser() -> argparse.ArgumentParser:
                              "download <track|spotify-playlist-url> | "
                              "variant <file> <version> | variants | "
                              "lyrics-write <song> [--artist A] [--lang L] | "
-                             "lyric-video <file> <title> [--quality draft|standard|hd] [--lighting NAME] [--performer] | "
+                             "lyric-video <file> <title> [--quality draft|standard|hd] [--lighting NAME] [--performer] [--backend auto|fast|python|node|shader|html|hyperframes|remotion] | "
                              "radio [start|stop|status|<place>] | album <artist> | play --album <artist>"))
     music.add_argument("topic", nargs="?", default="",
                        help="song topic (compose), lookup (songs), index/file "
@@ -7877,6 +7877,10 @@ def _parser() -> argparse.ArgumentParser:
                             "forest | mono")
     music.add_argument("--performer", action="store_true",
                        help="lyric-video: draw the parametric performer")
+    music.add_argument("--backend", default="auto",
+                       help="lyric-video: auto | fast | python | node | "
+                            "shader | html | hyperframes | remotion "
+                            "(auto also honours NM_LYRIC_VIDEO_RENDERER)")
     music.add_argument("--json", action="store_true", help="Output as JSON")
 
     exec_cmd = sub.add_parser("exec", aliases=CLI_ALIASES["exec"], help="run code in the sandbox")

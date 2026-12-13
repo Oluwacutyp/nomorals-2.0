@@ -53,6 +53,12 @@ Thumbs.db
 
 # WhatsApp bridge deps — installed on the host, never committed
 bridge/node_modules/
+
+# Lyric-video renderer deps — installed on the host, never committed
+# (`npm install` in each project dir; the lockfiles ARE committed)
+nomorals/music/renderers/hyperframes/node_modules/
+nomorals/music/renderers/remotion/node_modules/
+nomorals/music/renderers/remotion/node_modules/.remotion/
 bridge/.creds/
 bridge/media/
 

@@ -277,11 +277,16 @@ def register(registry: Any) -> None:
             "[artist=<name>] [quality=draft|standard|hd] "
             "[lighting=neon|midnight|sunset|forest|mono] "
             "[typography=karaoke|neon|minimal|bold] [performer=true] "
-            "[language=<name>] [backend=auto|fast|python|node|shader|html]. "
+            "[language=<name>] "
+            "[backend=auto|fast|python|node|shader|html|hyperframes|remotion] "
+            "[max_rework=<n>] (0 = unlimited, the default). "
             "Backends: fast (ffmpeg drawtext, simple videos), python "
             "(full crew, streaming frames), node (JavaScript visuals + "
             "ffmpeg), shader (GLSL plasma field), html (HTML/canvas "
-            "scene file; capture needs headless Chromium)."
+            "scene file; capture needs headless Chromium), hyperframes "
+            "(HTML composition, headless Chromium), remotion (React "
+            "composition, headless Chromium). auto also honours "
+            "NM_LYRIC_VIDEO_RENDERER."
         ),
         capability=Capability.NET_OUT,
     )
@@ -291,13 +296,16 @@ def register(registry: Any) -> None:
                           typography: str = "karaoke",
                           performer: bool = False,
                           language: str = "",
-                          backend: str = "auto") -> dict[str, Any]:
+                          backend: str = "auto",
+                          max_rework: int | None = None
+                          ) -> dict[str, Any]:
         from .lyric_video import build_lyric_video
         try:
             path, record = build_lyric_video(
                 audio, title, artist, quality=quality, lighting=lighting,
                 typography=typography, performer=performer,
-                language=language, context=context, backend=backend)
+                language=language, context=context, backend=backend,
+                max_rework=max_rework)
         except Exception as exc:  # noqa: BLE001 - honest failure
             return {"ok": False, "path": "", "reason": str(exc)}
         return {"ok": True, "path": path, **record}

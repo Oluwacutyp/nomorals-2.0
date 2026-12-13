@@ -164,7 +164,7 @@ def test_house_pull_path_mocked(nm_home, monkeypatch):
     monkeypatch.setattr(rm, "DevonHouseProvisioner", FakeAdapter)
     monkeypatch.setattr(rm, "_provision_house", lambda house, adapter: {
         "summary": {"ok": 18 if state["pulled"] else 0, "personas": 18}})
-    def fake_install(entry, run=None, pip_install=None):
+    def fake_install(entry, run=None, pip_install=None, repair=False):
         if entry.id == "ollama-model":
             state["pulled"] = True
             return {"ok": True, "status": "installed", "detail": "pulled (mocked)"}

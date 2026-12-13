@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=540, height=960" />
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { margin: 0; width: 540px; height: 960px; overflow: hidden; background: #0b0014; }
+      #root { width: 100%; height: 100%; position: relative;
+              background: linear-gradient(180deg, #0b0014 0%, #ff2e88 100%);
+              font-family: sans-serif; }
+      .line { position: absolute; left: 10%; width: 80%; text-align: center;
+              color: #ffffff; font-size: 26px; font-weight: 700;
+              text-shadow: 0 2px 0 #000; opacity: 0; }
+      .line.active { color: #ffd60a; }
+      .title { position: absolute; left: 15%; top: 154px; width: 70%; text-align: center;
+               color: #ffd60a; font-size: 24px; font-weight: 700; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="lyric-video" data-start="0"
+         data-duration="6" data-width="540" data-height="960" data-fps="15">
+      <div class="title clip" id="lyric-title" data-start="0" data-duration="6" data-track-index="0">Morning Light — Test Song</div>
+      <div class="line clip" id="lyric-line-0" data-start="0" data-duration="2" data-track-index="1" style="top:480px">Hello world sing along</div>
+      <div class="line clip" id="lyric-line-1" data-start="2" data-duration="2" data-track-index="1" style="top:480px">Voices rise into the night</div>
+      <div class="line clip" id="lyric-line-2" data-start="4" data-duration="2" data-track-index="1" style="top:480px">We keep the light alive</div>
+      <audio id="song-audio" src="../../lyric_video/samples/morning-light.wav" class="clip" data-start="0" data-duration="6" data-track-index="2"></audio>
+    </div>
+    <script>
+      // Seekable timeline, no CDN and no GSAP: HyperFrames seeks
+      // window.__timelines[id] frame by frame.  Visibility is keyed
+      // off data-start/data-duration by the framework; this only
+      // adds the karaoke highlight on the active line.
+      const DATA = {"title": "Morning Light", "artist": "Test Song", "duration": 6,
+                    "lines": [{"start": 0, "end": 2}, {"start": 2, "end": 4}, {"start": 4, "end": 6}]};
+      const lines = Array.from(document.querySelectorAll('.line'));
+      const tl = {
+        _t: 0,
+        seek: function (t) { this._t = t; this.apply(); },
+        time: function () { return this._t; },
+        duration: function () { return DATA.duration; },
+        pause: function () {},
+        play: function () {},
+        apply: function () {
+          lines.forEach(function (el, i) {
+            const span = DATA.lines[i];
+            const active = tl._t >= span.start && tl._t < span.end;
+            el.style.opacity = active ? '1' : '0';
+            el.classList.toggle('active', active);
+          });
+        }
+      };
+      window.__timelines = window.__timelines || {};
+      window.__timelines['lyric-video'] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

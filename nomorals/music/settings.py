@@ -41,6 +41,13 @@ class MusicSettings:
     max_library_entries: int | None = None
     #: Lyric-video quality tier: ``draft`` | ``standard`` | ``hd``.
     lyric_video_quality: str = "standard"
+    #: Lyric-video renderer: ``auto`` | ``fast`` | ``python`` |
+    #: ``node`` | ``shader`` | ``html`` | ``hyperframes`` |
+    #: ``remotion``.  Env ``NM_LYRIC_VIDEO_RENDERER``.
+    lyric_video_renderer: str = "auto"
+    #: Lyric-video QA rework cap.  None = unlimited (the default).
+    #: Env ``NM_LYRIC_VIDEO_MAX_REWORK``.
+    lyric_video_max_rework: int | None = None
     #: Suno-compatible AI generation base URL (empty = unconfigured).
     suno_api_base: str = ""
     #: Suno-compatible API key (empty = unconfigured).
@@ -65,6 +72,13 @@ class MusicSettings:
                ).strip().lower()
         if amb not in ("popular", "discover", "list"):
             amb = "popular"
+        # NM_LYRIC_VIDEO_MAX_REWORK: unset/invalid = unlimited (None).
+        raw_rework = os.environ.get("NM_LYRIC_VIDEO_MAX_REWORK", "").strip()
+        try:
+            max_rework = (max(0, int(float(raw_rework)))
+                          if raw_rework else None)
+        except ValueError:
+            max_rework = None
         return cls(
             download_dir=get("DOWNLOAD_DIR") or str(home_p / "data" / "music"),
             audio_format=get("AUDIO_FORMAT", "mp3") or "mp3",
@@ -76,6 +90,10 @@ class MusicSettings:
             max_library_entries=int(max_lib) if max_lib else None,
             lyric_video_quality=get("LYRIC_VIDEO_QUALITY", "standard")
             or "standard",
+            lyric_video_renderer=(
+                os.environ.get("NM_LYRIC_VIDEO_RENDERER", "auto")
+                or "auto"),
+            lyric_video_max_rework=max_rework,
             suno_api_base=get("SUNO_API_BASE"),
             suno_api_key=get("SUNO_API_KEY"),
             ambiguous_mode=amb,
@@ -105,6 +123,8 @@ class MusicSettings:
             "max_tracks": self.max_tracks,
             "max_library_entries": self.max_library_entries,
             "lyric_video_quality": self.lyric_video_quality,
+            "lyric_video_renderer": self.lyric_video_renderer,
+            "lyric_video_max_rework": self.lyric_video_max_rework,
             "suno_api_base": self.suno_api_base,
             "suno_api_key": bool(self.suno_api_key),
             "ambiguous_mode": self.ambiguous_mode,

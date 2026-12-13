@@ -363,6 +363,10 @@ class ChatGateway:
         #: raises, never blocks the feed. Set by scripts/run_chat_bot.py.
         self.console_mirror: Callable[[Any], None] | None = None
         self._chat_locks: dict[str, threading.Lock] = {}
+        #: Last-use stamp per chat lock (hang-fix 2026-12-13): the
+        #: prune below needs to know which locks are idle, and the
+        #: rate-limit stamp is not a use stamp. Pruned alongside.
+        self._chat_lock_seen_at: dict[str, float] = {}
         self._locks_guard = threading.Lock()
         #: Durable outbox (G2, H-26). Built lazily from ``db`` when
         #: durability is on and no outbox was injected. Without a db
@@ -598,16 +602,37 @@ class ChatGateway:
         otherwise a slow unbounded leak on a years-running bot. Acquires
         ``_locks_guard`` itself — never call while holding it."""
         with self._locks_guard:
-            if len(self._windows) <= 1000:
-                return
-            stale = [
-                key for key, window in self._windows.items()
-                if not window._events or window._events[-1] < now - 86400.0
-            ]
-            for key in stale:
-                self._windows.pop(key, None)
+            stale: list[str] = []
+            if len(self._windows) > 1000:
+                stale = [
+                    key for key, window in self._windows.items()
+                    if not window._events or window._events[-1] < now - 86400.0
+                ]
+                for key in stale:
+                    self._windows.pop(key, None)
+            # Same leak class, same prune (hang-fix 2026-12-13): the
+            # per-chat send locks and last-rate-limit-reply stamps
+            # grew one entry per chat forever with no pruning at all.
+            # A lock object dropped here is still held by any sender
+            # already inside it (the caller keeps its reference); a
+            # sender arriving after the prune builds a fresh lock, so
+            # pruning only runs for chats idle over a day — a live
+            # chat never loses its lock mid-send.
+            stale_locks: list[str] = []
+            if len(self._chat_locks) > 1000:
+                stale_locks = [
+                    key for key in self._chat_locks
+                    if self._chat_lock_seen_at.get(key, 0.0) < now - 86400.0
+                ]
+                for key in stale_locks:
+                    self._chat_locks.pop(key, None)
+                    self._chat_lock_seen_at.pop(key, None)
+                    self._limited_reply_at.pop(key, None)
         if stale:
             _log.info("chat gateway: pruned %d idle rate windows", len(stale))
+            self._bump("inbound_service")
+        if stale_locks:
+            _log.info("chat gateway: pruned %d idle chat locks", len(stale_locks))
 
     # ── registry ─────────────────────────────────────────────────────────────
     def platforms_for_chat_id(self, chat_id: str) -> list[str]:
@@ -971,6 +996,9 @@ class ChatGateway:
             if lock is None:
                 lock = threading.Lock()
                 self._chat_locks[chat.key] = lock
+            # Last-use stamp for the idle-lock prune (hang-fix
+            # 2026-12-13): acquiring the lock is the use.
+            self._chat_lock_seen_at[chat.key] = time.time()
             return lock
 
     # ── outbound: one chunk through one adapter, with classified retry ─

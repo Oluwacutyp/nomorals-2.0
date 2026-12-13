@@ -26,6 +26,27 @@ Overflow modes (what happens past the first page):
   and the overflow degrades to copyable ``label — /command``
   body lines in that same message.
 
+Next/back navigation (``nav=True`` on :func:`plan_pages`) is
+the one-page-at-a-time shape: instead of blasting every page
+as its own message, the adapter sends page 1 and the user
+walks the pages by tapping ``Next ›`` / ``‹ Back`` — the taps
+re-enter as ``wa_page <key> <n>`` and the adapter re-renders
+that page of the SAME screen (same body, same keyboard, new
+slice), so paging never drops the user out of the screen they
+were on. Navigation buttons are ordinary buttons in the
+page's own ceiling: a native page holds at most three buttons
+total, so with navigation a first/last page carries two item
+buttons plus its one nav button and a middle page carries one
+item button between ``‹ Back`` and ``Next ›``. A list page
+holds ten rows total, so the same trade is nine items on the
+first/last page and eight in the middle. A keyboard that fits
+on one page never grows nav buttons, and a configured page
+size below 3 cannot hold a nav button beside an item at all,
+so it plans plain (no navigation) instead of shipping empty
+pages. The session key is minted by the caller (the adapter)
+and rides the nav buttons' data — the planner stays pure
+and never invents one.
+
 Configuration is environment-driven and user-configurable with
 no hidden cap below the platform ceiling:
 
@@ -39,6 +60,17 @@ no hidden cap below the platform ceiling:
   loop flips the account to the text form (default 10; the list
   form gets a longer leash than native's 3 because wide
   keyboards like the shop are legitimately tapped rarely).
+* ``NM_WA_BUTTON_NAV`` — next/back navigation for crowded
+  menus: ``on`` (default) sends one page at a time and lets the
+  user walk the pages by tapping; ``off`` restores the old
+  send-every-page-at-once shape;
+* ``NM_WA_BUTTON_NAV_FORM`` — the form nav paging uses for a
+  wide keyboard with no pinned preference: ``native`` (default
+  — pages of three tappable native buttons) or ``list``
+  (ten-row pages with nav rows). A pinned list preference
+  always wins over this setting; a pinned text preference
+  disables navigation outright (text has no tappable buttons
+  to navigate with).
 
 Everything here is pure: no I/O beyond reading the passed (or
 process) environment in the ``*_from_env`` helpers.
@@ -47,36 +79,51 @@ process) environment in the ``*_from_env`` helpers.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 __all__ = [
     "LIST_PAGE_MAX",
     "NATIVE_PAGE_MAX",
+    "NAV_MIN_PAGE_SIZE",
     "OVERFLOW_PAGINATE",
     "OVERFLOW_TEXT",
     "DEFAULT_LIST_UNVERIFIED_THRESHOLD",
     "ENV_PAGE_SIZE",
     "ENV_OVERFLOW",
     "ENV_LIST_UNVERIFIED_THRESHOLD",
+    "ENV_NAV",
+    "ENV_NAV_FORM",
+    "NAV_BACK_LABEL",
+    "NAV_NEXT_LABEL",
+    "NAV_DATA_PREFIX",
     "ButtonPage",
     "flatten_buttons",
     "normalize_form",
     "platform_max",
     "clamp_page_size",
     "normalize_overflow",
+    "nav_data",
+    "parse_nav_data",
     "plan_pages",
     "page_title",
     "continued_body",
     "button_page_size_from_env",
     "button_overflow_from_env",
     "list_unverified_threshold_from_env",
+    "button_nav_from_env",
+    "button_nav_form_from_env",
 ]
 
 #: Meta's ListMessage ceiling: 10 rows TOTAL across all sections.
 LIST_PAGE_MAX = 10
 #: The NativeFlow quick_reply ceiling per InteractiveMessage.
 NATIVE_PAGE_MAX = 3
+#: The smallest page that can carry navigation: one item button
+#: between ``‹ Back`` and ``Next ›`` needs three slots, so a
+#: configured page size below this plans plain (no nav).
+NAV_MIN_PAGE_SIZE = 3
 
 OVERFLOW_PAGINATE = "paginate"
 OVERFLOW_TEXT = "text"
@@ -86,6 +133,17 @@ DEFAULT_LIST_UNVERIFIED_THRESHOLD = 10
 ENV_PAGE_SIZE = "NM_WA_BUTTON_PAGE_SIZE"
 ENV_OVERFLOW = "NM_WA_BUTTON_OVERFLOW"
 ENV_LIST_UNVERIFIED_THRESHOLD = "NM_WA_LIST_UNVERIFIED_THRESHOLD"
+ENV_NAV = "NM_WA_BUTTON_NAV"
+ENV_NAV_FORM = "NM_WA_BUTTON_NAV_FORM"
+
+#: The navigation buttons' labels (first/last page carries one).
+NAV_BACK_LABEL = "‹ Back"
+NAV_NEXT_LABEL = "Next ›"
+#: The nav tap's data prefix: ``wa_page <key> <page>``.
+NAV_DATA_PREFIX = "wa_page"
+
+_NAV_RE = re.compile(
+    r"^/?wa_page\s+([0-9A-Za-z_-]+)\s+(\d+)\s*$")
 
 _FORM_ALIASES = {
     "list": "list",
@@ -206,6 +264,63 @@ def normalize_overflow(overflow: Any) -> str:
             else OVERFLOW_PAGINATE)
 
 
+def nav_data(key: str, page: int) -> str:
+    """The callback data a navigation button carries: the page
+    session's key plus the 1-based page to render."""
+    return f"{NAV_DATA_PREFIX} {key} {int(page)}"
+
+
+def parse_nav_data(text: Any) -> tuple[str, int] | None:
+    """``(key, page)`` from a navigation tap's text, or None
+    when the text is not a nav tap. The bridges map a tap back
+    to ``/<data>``, so an optional leading slash is accepted,
+    and a typed ``wa_page …`` parses identically (it only ever
+    re-renders a page the adapter itself sent)."""
+    if text is None:
+        return None
+    match = _NAV_RE.match(str(text).strip())
+    if match is None:
+        return None
+    try:
+        page = int(match.group(2))
+    except ValueError:
+        return None
+    if page < 1:
+        return None
+    return (match.group(1), page)
+
+
+def _nav_page_count(size: int, total: int) -> int:
+    """How many pages ``total`` items need with navigation at
+    page size ``size`` (>= 3): the first and last pages hold
+    ``size - 1`` items (one nav button each) and every middle
+    page ``size - 2`` (a nav button on both sides). The smallest
+    page count whose capacity covers the items."""
+    if total <= size:
+        return 1
+    pages = 2
+    while True:
+        capacity = (2 * (size - 1) + (pages - 2) * (size - 2))
+        if capacity >= total:
+            return pages
+        pages += 1
+
+
+def _nav_buttons(index: int, total: int, nav_key: str
+                 ) -> tuple[tuple[str, str], ...]:
+    """The navigation buttons a page carries: ``Next ›`` on
+    every page but the last, ``‹ Back`` on every page but the
+    first — each addressed to the page it renders."""
+    buttons: list[tuple[str, str]] = []
+    if index > 1:
+        buttons.append((NAV_BACK_LABEL,
+                        nav_data(nav_key, index - 1)))
+    if index < total:
+        buttons.append((NAV_NEXT_LABEL,
+                        nav_data(nav_key, index + 1)))
+    return tuple(buttons)
+
+
 def page_title(index: int, total: int) -> str:
     """The heading stamped on page ``index`` of ``total``."""
     return f"Actions {index}/{total}"
@@ -219,7 +334,9 @@ def continued_body(index: int, total: int) -> str:
 
 def plan_pages(buttons: Any, form: Any = "list",
                page_size: Any = None,
-               overflow: Any = OVERFLOW_PAGINATE
+               overflow: Any = OVERFLOW_PAGINATE,
+               nav: bool = False,
+               nav_key: str | None = None
                ) -> list[ButtonPage]:
     """Plan ``buttons`` into pages for ``form``.
 
@@ -233,6 +350,17 @@ def plan_pages(buttons: Any, form: Any = "list",
     The text form is a single page carrying every button (the
     bridges render them all as copyable lines).  An empty
     keyboard plans no pages.
+
+    With ``nav=True`` (and a ``nav_key``) each page also
+    carries its navigation buttons — ``Next ›`` forward,
+    ``‹ Back`` back — inside the same ceiling, so a native
+    first/last page holds two item buttons and a middle page
+    one; a list first/last page holds nine rows and a middle
+    page eight.  Navigation is skipped (plain plan) when the
+    keyboard fits on one page, when the effective page size
+    is below 3 (no room for a nav button beside an item), when
+    no ``nav_key`` was given, or in ``text`` overflow mode —
+    every one of those shapes has no page to walk to.
     """
     flat = flatten_buttons(buttons)
     if not flat:
@@ -248,13 +376,40 @@ def plan_pages(buttons: Any, form: Any = "list",
                            title=page_title(1, 1),
                            buttons=tuple(flat[:size]),
                            overflow_buttons=tuple(flat[size:]))]
-    chunks = [flat[start:start + size]
-              for start in range(0, len(flat), size)]
-    total = len(chunks)
-    return [ButtonPage(index=i + 1, total=total, form=canonical,
-                       title=page_title(i + 1, total),
-                       buttons=tuple(chunk))
-            for i, chunk in enumerate(chunks)]
+    use_nav = (bool(nav) and bool(nav_key)
+               and size >= NAV_MIN_PAGE_SIZE
+               and len(flat) > size)
+    if not use_nav:
+        chunks = [flat[start:start + size]
+                  for start in range(0, len(flat), size)]
+        total = len(chunks)
+        return [ButtonPage(index=i + 1, total=total,
+                           form=canonical,
+                           title=page_title(i + 1, total),
+                           buttons=tuple(chunk))
+                for i, chunk in enumerate(chunks)]
+    key = str(nav_key)
+    total = _nav_page_count(size, len(flat))
+    pages: list[ButtonPage] = []
+    start = 0
+    for index in range(1, total + 1):
+        take = (size - 1 if index == 1 or index == total
+                else size - 2)
+        items = tuple(flat[start:start + take])
+        start += take
+        nav_buttons = _nav_buttons(index, total, key)
+        if index == 1:
+            page_buttons = items + nav_buttons
+        elif index == total:
+            page_buttons = nav_buttons + items
+        else:
+            page_buttons = (nav_buttons[:1] + items
+                            + nav_buttons[1:])
+        pages.append(ButtonPage(
+            index=index, total=total, form=canonical,
+            title=page_title(index, total),
+            buttons=tuple(page_buttons)))
+    return pages
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -300,3 +455,24 @@ def list_unverified_threshold_from_env(
     if threshold <= 0:
         return DEFAULT_LIST_UNVERIFIED_THRESHOLD
     return threshold
+
+
+def button_nav_from_env(
+        env: Mapping[str, str] | None = None) -> bool:
+    """Next/back navigation for crowded menus: on unless the
+    environment explicitly turns it off (``off``/``0``/
+    ``false``/``no`` — unset or anything else means on, so a
+    typo never silently drops the navigation the menus were
+    built for)."""
+    raw = str(_env(env).get(ENV_NAV) or "").strip().lower()
+    return raw not in ("off", "0", "false", "no", "n")
+
+
+def button_nav_form_from_env(
+        env: Mapping[str, str] | None = None) -> str:
+    """The form nav paging uses for a wide keyboard with no
+    pinned preference: ``native`` (default — pages of three
+    tappable native buttons) or ``list`` (ten-row pages with
+    nav rows); anything else is native."""
+    raw = str(_env(env).get(ENV_NAV_FORM) or "").strip().lower()
+    return "list" if raw == "list" else "native"

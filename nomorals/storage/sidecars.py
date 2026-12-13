@@ -1024,7 +1024,7 @@ _register(_S(
     modules=("search/sources.py", "tools/vision.py",
              "agents/healing_ticket.py", "agents/repair_pipeline.py",
              "goals/providers.py", "maps/mbtiles.py",
-             "tools/models_provision.py"),
+             "tools/models_provision.py", "commerce/standalone.py"),
     reason=(
         "read-only consumers of other stores' files, owning no "
         "state of their own: federated search reads the books "
@@ -1042,7 +1042,10 @@ _register(_S(
         "provision status read counts briefing-engagement rows "
         "from the central database file read-only (mode=ro — the "
         "file must already exist, never created by a status "
-        "read). Their reads follow "
+        "read), and the commerce status report counts rows from "
+        "other organs' SQLite files read-only (mode=ro — a "
+        "missing or unreadable file reports None / an honest "
+        "error, never creates state). Their reads follow "
         "the target store's disposition (books-library / "
         "workspace-inbox / incidents)."),
 ))
@@ -1953,6 +1956,11 @@ _register(_S(
 # by _residue(): the P5 factory pattern applied per organ, the same
 # surgery the three P5 ports demonstrate. Residue is a queue, not a
 # verdict of unimportance, and never a pin.
+#
+# The queue is currently EMPTY: the last residue store
+# (music-placements) ported in the census-unwired round. The helper
+# stays — a newly found store is classified residue here until its
+# port lands, and the drift guard keeps the queue honest.
 
 _RESIDUE_TAIL = (
     " Classified in P5 with its live path still on the file: the "
@@ -1970,32 +1978,33 @@ def _residue(name: str, module: str, tables: tuple[str, ...],
         reason=clause + _RESIDUE_TAIL))
 
 
-# DB-agent follow-ons lane: registered with a direct _register, not
-# _residue() — the helper's tail says "Classified in P5", which is not
-# true of this entry, and the reason below states the port shape in
-# full instead of borrowing it.
+# Census-unwired lane: the last residue store, ported here — the
+# residue queue below is currently empty.
 _register(_S(
-    name="music-placements", verdict="residue", kind="sqlite-file",
+    name="music-placements", verdict="ported", kind="sqlite-file",
     modules=("music_sources/placements.py",),
     tables=("placements",),
     reason=(
-        "PlacementStore is an L0 (stdlib-only) module with its live "
-        "path on its own SQLite file: importing storage.db from L0 "
-        "would be a new layering violation, so the store cannot take "
-        "a Database handle as written. Production callers already "
-        "exist through open_store (the soundtrack CLI, the "
-        "soundtrack tool, and the chat media handler); the rewire "
-        "shape when a caller appears is constructor injection (a "
-        "db= kwarg from a caller that holds a Database) or a "
-        "layer-pin decision. Classified in the DB-agent follow-ons "
-        "lane with its live path still on the file: the port is the "
-        "P5 factory pattern (namespaced collections over the "
-        "resolved store, one-time lazy file import, native path on "
-        "the SQLite default) applied in a later domain pass. "
-        "Residue is a queue, not a verdict of unimportance, and "
-        "never a pin."),
+        "ported in the census-unwired round (the last residue store): "
+        "PlacementStore routes through the seam "
+        "(music-placements__placements) whenever a port is injected, "
+        "behind its unchanged never-raises API; the single table's "
+        "INTEGER PRIMARY KEY rides the port's atomic counter, seeded "
+        "from the one-time lazy import's maximum, so id continuity "
+        "holds across the import; the add() INSERT OR IGNORE over the "
+        "UNIQUE (work_id, season, episode, track_title, track_artist) "
+        "key re-expresses as a find-then-put under the store lock. "
+        "Pickup is by INJECTED port, not the ambient: "
+        "music_sources/placements.py is layer L0 (stdlib only), so it "
+        "cannot import storage — the composition layer builds the port "
+        "with sidecar_port() and passes it as port= (the preferences / "
+        "life-archive precedent); with no port the native sqlite3 path "
+        "serves the SQLite default byte-for-byte. One deliberate "
+        "divergence, recorded in the module: the native vote() UPDATE "
+        "matches (work_id, track_title) and can touch several rows "
+        "when one track plays in several episodes of the same work; "
+        "the seam updates the single selected row by its id."),
 ))
-
 
 _register(_S(
     name="audio-fingerprints", verdict="ported", kind="sqlite-file",

@@ -42,8 +42,28 @@ def control_models(tail: str = "", *, context=None) -> str:
                       for r in mp.learner_status()]
             return "\n".join(lines)
         if verb == "verify":
-            result = mp.verify_models(rest or None)
-            lines = ["📦 models — verify"]
+            # Depth is a real argument, not decoration: `--depth full`
+            # (or a bare `full`/`smoke`/`quick` token) reaches
+            # verify_models instead of silently defaulting to smoke.
+            depth = ""
+            rest2 = []
+            for tok in rest:
+                if tok.startswith("--depth="):
+                    depth = tok.split("=", 1)[1]
+                elif tok == "--depth":
+                    depth = "next"
+                elif depth == "next":
+                    depth = tok
+                elif tok in ("quick", "smoke", "full"):
+                    depth = tok
+                else:
+                    rest2.append(tok)
+            if depth in ("next", ""):
+                depth = ""
+            result = mp.verify_models(rest2 or None,
+                                      depth=depth or None)
+            lines = ["📦 models — verify"
+                     + (f" (depth {depth})" if depth else "")]
             lines += [f"• {n}: {r['status']} — {r['detail']}"
                       for n, r in result["backends"].items()]
             lines.append(result["verdict"])

@@ -34,6 +34,35 @@ from ...social.chat.typography import cmd
 _log = logging.getLogger(__name__)
 
 
+def _download_photo(url: str, path: str, *, timeout_s: float = 30.0) -> bool:
+    """Download a profile photo to ``path`` with a hard timeout.
+
+    Hang-fix 2026-12-13: both call sites used bare
+    ``urllib.request.urlretrieve`` — no timeout argument, so a
+    stalled server hung the chat-pool worker running the turn
+    indefinitely (the global socket default is infinite). The house
+    ``HttpClient`` bounds the request (true socket timeout, not the
+    120 s floor ``download()`` imposes) and caps the body at 20 MB;
+    a failure just means no photo, never a wedged pump.
+    """
+    try:
+        from ...core.http import HttpClient
+
+        resp = HttpClient(
+            timeout=timeout_s, max_body_bytes=20 * 1024 * 1024).get(url)
+        if not resp.ok or not resp.body:
+            return False
+        with open(path, "wb") as fh:
+            fh.write(resp.body)
+    except Exception as exc:  # noqa: BLE001 - no photo, no crash
+        _log.debug("photo download failed for %s: %s", url, exc)
+        return False
+    try:
+        return os.path.exists(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
 class _GroupWagerPurse:
     """Wager-purse backend binding one group room to the group
     economy estate (see games/purse.py for the backend contract).
@@ -4970,20 +4999,10 @@ class RuntimeGroupMixin:
                 photo_url = str(
                     wa_contact.get("photo_url") or "")
                 if photo_url:
-                    import urllib.request
-
                     photo_path = os.path.join(
                         folder,
                         f"pfp-{int(time.time() * 1000)}.jpg")
-                    try:
-                        urllib.request.urlretrieve(
-                            photo_url, photo_path)
-                    except Exception:  # noqa: BLE001
-                        photo_path = ""
-                    if photo_path and (
-                            not os.path.exists(photo_path)
-                            or os.path.getsize(photo_path)
-                            == 0):
+                    if not _download_photo(photo_url, photo_path):
                         photo_path = ""
                 if not photo_path:
                     adapter = self._group_adapter("telegram")
@@ -6642,7 +6661,6 @@ class RuntimeGroupMixin:
         import os
         import tempfile
         import time
-        import urllib.request
 
         url = str(photo_url or "").strip()
         if not url or message is None:
@@ -6652,12 +6670,7 @@ class RuntimeGroupMixin:
             folder = tempfile.mkdtemp(prefix="nm-lookup-")
         path = os.path.join(
             folder, f"pfp-{int(time.time() * 1000)}.jpg")
-        try:
-            urllib.request.urlretrieve(url, path)
-        except Exception:  # noqa: BLE001 - no photo, no crash
-            return False
-        if (not os.path.exists(path)
-                or os.path.getsize(path) == 0):
+        if not _download_photo(url, path):
             return False
         sent = self._lookup_send_photo(message, path, caption)
         if sent:
@@ -21256,16 +21269,20 @@ class RuntimeGroupMixin:
                 f"`{item_id}` — **{item['name']}** · "
                 f"{sparks(item['cost'])} · {item['blurb']}"
                 + ("" if afford else " · *not yet*"))
-            # Buttons are authored from the LIVE shelf + balance:
-            # an item gets a buy button exactly when this member
-            # can actually buy it — the buttons match the display.
-            if afford:
-                buy_row.append(
-                    (f"Buy {item['name']} · {item['cost']}",
-                     f"gshop buy {item_id}"))
-                if len(buy_row) == 2:
-                    buttons.append(buy_row)
-                    buy_row = []
+            # Buttons are authored from the LIVE shelf: EVERY
+            # buyable item gets a buy button, affordable or not —
+            # a tap on one the member cannot afford yet answers
+            # "not enough sparks" with the earn buttons (the buy
+            # path already does that), so nobody has to type the
+            # item id to reach an item the shelf lists. The
+            # "· *not yet*" suffix still marks what the balance
+            # cannot cover yet.
+            buy_row.append(
+                (f"Buy {item['name']} · {item['cost']}",
+                 f"gshop buy {item_id}"))
+            if len(buy_row) == 2:
+                buttons.append(buy_row)
+                buy_row = []
         if buy_row:
             buttons.append(buy_row)
         card.block_lines(shelf)
@@ -21281,13 +21298,15 @@ class RuntimeGroupMixin:
                 f"`{item_id}` — **{item['name']}** · "
                 f"{item['cost']} 💎 · {item['blurb']}"
                 + ("" if afford else " · *not yet*"))
-            if afford:
-                premium_row.append(
-                    (f"Buy {item['name']} · {item['cost']}💎",
-                     f"gshop buy {item_id}"))
-                if len(premium_row) == 2:
-                    buttons.append(premium_row)
-                    premium_row = []
+            # Same rule as the sparks shelf: every premium item
+            # gets its buy button, affordable or not — the tap
+            # answers the shortfall instead of the id being typed.
+            premium_row.append(
+                (f"Buy {item['name']} · {item['cost']}💎",
+                 f"gshop buy {item_id}"))
+            if len(premium_row) == 2:
+                buttons.append(premium_row)
+                premium_row = []
         if premium_row:
             buttons.append(premium_row)
         card.block_lines(premium, title="Premium shelf — gems 💎")
@@ -21321,7 +21340,11 @@ class RuntimeGroupMixin:
                     f"{' + '.join(cost_bits) or '—'} · "
                     f"{ratings} · {item['blurb']}"
                     + ("" if afford else " · *not yet*"))
-                if afford and not item.get("admin_mint"):
+                # Same rule as the other shelves: every buyable
+                # gear item gets its button — admin-minted gear
+                # is the only exception (it has no buy path at
+                # all, so a button for it would be a dead tap).
+                if not item.get("admin_mint"):
                     gear_row.append(
                         (f"Buy {item['name']}",
                          f"gshop buy {item_id}"))
@@ -25261,8 +25284,6 @@ class RuntimeGroupMixin:
         if "gold_nameplate" in (summary.get("premium_owned") or []):
             card.line("🌟 Golden Nameplate — your name rides gold "
                       "on the group boards")
-        wallet = surface.economy.balance(key, user_id)
-        gems = summary["gems"]
         buy_buttons: list = []
         for row in surface.estate_catalog(key):
             prices = []
@@ -25285,13 +25306,14 @@ class RuntimeGroupMixin:
                    else ""),
                 " · ".join(prices),
             ])
-            afford = [(t, row["tiers"][t]) for t in TIERS
-                      if (TIERS[t]["currency"] == "sparks"
-                          and row["tiers"][t] <= wallet)
-                      or (TIERS[t]["currency"] == "gems"
-                          and row["tiers"][t] <= gems)]
-            if afford:
-                tier_id, price = afford[0]
+            # Every tier of every district gets its Buy button,
+            # affordable or not — a tap on one the wallet cannot
+            # cover yet answers the shortfall (the buy path
+            # already refuses with the earn buttons), so no tier
+            # is type-the-id only. The old shape offered only the
+            # cheapest affordable tier per district.
+            for tier_id in TIERS:
+                price = row["tiers"][tier_id]
                 cur = "💎" if TIERS[tier_id]["currency"] == "gems" \
                     else " sparks"
                 buy_buttons.append(

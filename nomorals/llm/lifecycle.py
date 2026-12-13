@@ -51,6 +51,7 @@ __all__ = [
     "ModelLifecycle",
     "ModelProvisioner",
     "STAGES",
+    "get_lifecycle",
 ]
 
 _log = get_logger(__name__)
@@ -609,3 +610,110 @@ class ModelLifecycle:
             except OSError:
                 pass
         return cur.rowcount > 0
+
+    # ── local vision (vision/seer.py fallback) ───────────────────────
+    # seer.py calls lifecycle.ensure_vision_model() /
+    # describe_image_local() / release_vision_model(); until this round
+    # none of them existed, so the local-vision fallback raised
+    # VisionUnavailable on every call and brain-qwen3-vl-4b had no
+    # working consumer. The vision model is the registry's
+    # brain-qwen3-vl-4b entry (Qwen3-VL-4B GGUF + mmproj); the vision
+    # server runs on its own port (NM_VISION_PORT, default 8082) so it
+    # never fights the chat brain's server.
+
+    def _vision_paths(self) -> tuple[Path | None, Path | None]:
+        """(GGUF, mmproj) for the local vision model, or (None, None)."""
+        from ..core.paths import nm_path
+        dest = nm_path("models/brain/qwen3-vl-4b")
+        ggufs = sorted((p for p in dest.glob("*.gguf") if p.is_file()),
+                       key=lambda p: -p.stat().st_size) if dest.is_dir() else []
+        model = next((p for p in ggufs if "mmproj" not in p.name.lower()),
+                     None)
+        mmproj = next((p for p in ggufs if "mmproj" in p.name.lower()),
+                      None)
+        return model, mmproj
+
+    def ensure_vision_model(self) -> bool:
+        """Load the local vision GGUF behind a llama-server (+ mmproj).
+
+        Returns True when a vision server is answering. False when the
+        weights (or the mmproj) are not on disk — provisioning them is
+        ``/models``' job (``/models install brain-qwen3-vl-4b``), not
+        this method's — or when the server would not start. Never
+        raises for a missing model; a failed start logs and returns
+        False.
+        """
+        with self._lock:
+            mgr = getattr(self, "_vision_manager", None)
+            if mgr is not None:
+                try:
+                    if mgr.health_status() in ("ok", "busy"):
+                        return True
+                except Exception:  # noqa: BLE001 - stale handle, restart
+                    pass
+            gguf, mmproj = self._vision_paths()
+            if gguf is None or mmproj is None:
+                _log.warning(
+                    "local vision unavailable: %s under %s — run "
+                    "`/models install brain-qwen3-vl-4b`",
+                    "no vision GGUF" if gguf is None else "no mmproj file",
+                    "models/brain/qwen3-vl-4b")
+                return False
+            from .local_server import GGUFServerManager
+            try:
+                port = int(os.environ.get("NM_VISION_PORT") or 8082)
+            except ValueError:
+                port = 8082
+            mgr = GGUFServerManager(host="127.0.0.1", port=port,
+                                    cache_dir=str(gguf.parent),
+                                    extra_args=f"--mmproj {mmproj}")
+            diag = mgr.start(str(gguf))
+            if not diag.ok:
+                _log.warning("local vision server failed to start: %s",
+                             "; ".join(diag.problems))
+                return False
+            self._vision_manager = mgr
+            return True
+
+    def describe_image_local(self, image_bytes: bytes, prompt: str) -> str:
+        """Describe image bytes through the local vision server.
+
+        Loads the vision model first when it is not running yet.
+        Raises :class:`LifecycleError` when no local vision model is
+        usable; transport/HTTP failures surface as RuntimeError from
+        the server manager.
+        """
+        mgr = getattr(self, "_vision_manager", None)
+        if mgr is None:
+            if not self.ensure_vision_model():
+                raise LifecycleError(
+                    "no local vision model loaded — run "
+                    "`/models install brain-qwen3-vl-4b` (weights + "
+                    "mmproj), or configure Groq vision")
+            mgr = self._vision_manager
+        return mgr.complete_image(image_bytes, prompt)
+
+    def release_vision_model(self) -> None:
+        """Stop the local vision server (bytes stay on disk)."""
+        with self._lock:
+            mgr = getattr(self, "_vision_manager", None)
+            self._vision_manager = None
+        if mgr is not None:
+            try:
+                mgr.stop()
+            except Exception:  # noqa: BLE001 - unload never raises
+                _log.debug("vision server stop failed", exc_info=True)
+
+
+#: Process-wide lifecycle manager (what vision/seer.py imports).
+_LIFECYCLE: ModelLifecycle | None = None
+_LIFECYCLE_LOCK = threading.Lock()
+
+
+def get_lifecycle() -> ModelLifecycle:
+    """The shared lifecycle manager for the process."""
+    global _LIFECYCLE
+    with _LIFECYCLE_LOCK:
+        if _LIFECYCLE is None:
+            _LIFECYCLE = ModelLifecycle()
+        return _LIFECYCLE

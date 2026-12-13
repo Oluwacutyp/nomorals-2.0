@@ -744,7 +744,8 @@ def _cmd_music(args: argparse.Namespace, context: Any) -> int:
                      quality=getattr(args, "quality", "standard") or "standard",
                      lighting=getattr(args, "lighting", "neon") or "neon",
                      performer=bool(getattr(args, "performer", False)),
-                     language=getattr(args, "lang", "") or "")
+                     language=getattr(args, "lang", "") or "",
+                     backend=getattr(args, "backend", "auto") or "auto")
             if v is None:
                 return 1
             if not v.get("ok"):

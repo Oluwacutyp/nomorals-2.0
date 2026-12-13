@@ -156,9 +156,15 @@ MODEL_REGISTRY = {
         "alt_repos": [],
     },
     "orpheus": {
-        "hf_repo": "canopylabs/orpheus-3b-0.1-ft",
+        # Runtime default (voice/tts.py OrpheusBackend): the HF API
+        # shows orpheus-tts-0.1-finetune-prod is the same repo as
+        # orpheus-3b-0.1-ft under its current id. Weights-only fetch:
+        # the repo also hosts ~40 GB of training artifacts
+        # (optimizer/rng states) that are never downloaded.
+        "hf_repo": "canopylabs/orpheus-tts-0.1-finetune-prod",
         "license": "Apache-2.0",
-        "approx_size": "~6 GB fp16 (GGUF Q8 ~3.5 GB, Q4 ~2.1 GB)",
+        "approx_size": "~15.1 GB F32 weights (GGUF Q8 ~3.5 GB, Q4 ~2.1 GB)",
+        "allow_patterns": ["*.safetensors", "*.json"],
         "notes": (
             "Canopy Labs' Llama-3B speech LLM: native <laugh>/<chuckle>/"
             "<sigh>/<cough>/<sniffle>/<groan>/<yawn>/<gasp> emotion tags, "
@@ -402,8 +408,12 @@ def fetch_model(name: str, dest: str = "", repo: str = "",
         ) from exc
 
     target_dir = dest or default_cache_dir(key)
+    # Weights-only when the registry says so (e.g. orpheus: the repo
+    # also hosts training artifacts that must never be fetched).
+    allow = MODEL_REGISTRY[key].get("allow_patterns")
     path = snapshot_download(repo_id=target_repo, revision=revision,
-                             local_dir=target_dir)
+                             local_dir=target_dir,
+                             allow_patterns=allow or None)
     return path
 
 

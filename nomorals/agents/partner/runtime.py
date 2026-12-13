@@ -5,9 +5,12 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import inspect
+import os
 import re
+import sys
 import threading
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -457,6 +460,27 @@ _control_deliveries: contextvars.ContextVar[int] = (
     contextvars.ContextVar("nm_control_deliveries", default=0))
 
 
+def _env_float(name: str, default: float) -> float:
+    """Env knob as a float; a bad value falls back to the default."""
+    try:
+        raw = os.environ.get(name, "")
+        return float(raw) if str(raw).strip() else default
+    except (TypeError, ValueError):
+        return default
+
+
+# ── pump watchdog (hang-fix 2026-12-13) ──────────────────────────────────
+#: Seconds a pump may spend on one message (or queued behind a starved
+#: pool) before the watchdog declares it stuck, dumps its stack and
+#: spawns a replacement pump. Env NM_PUMP_STALL_S; 0 disables the
+#: watchdog. Default 600: the tool loop alone may run 300 s, and a
+#: legit long turn (media, downloads) runs longer — the threshold is
+#: for a pump that never comes back, not a slow one.
+PUMP_STALL_S = _env_float("NM_PUMP_STALL_S", 600.0)
+#: Watchdog sweep cadence. Env NM_PUMP_WATCHDOG_INTERVAL_S.
+PUMP_WATCHDOG_INTERVAL_S = _env_float("NM_PUMP_WATCHDOG_INTERVAL_S", 10.0)
+
+
 class PartnerRuntime(
     RuntimeLiveMixin,
     RuntimeMetaMixin,
@@ -660,6 +684,28 @@ class PartnerRuntime(
         #: shutdown race seen on the phone gateway.
         self._inflight: set[Future] = set()
         self._inflight_guard = threading.Lock()
+        #: Pump watchdog state (hang-fix 2026-12-13). One pump per
+        #: chat drains that chat's queue on a pool worker; a pump
+        #: stuck on one message holds its worker forever and, with
+        #: only 2–4 workers, a few stuck pumps silence the whole
+        #: bot. ``_pump_gen`` is the pump generation owning each
+        #: chat; ``_pump_state`` is the live pump's liveness record
+        #: (generation, submit/start/message timestamps, thread
+        #: ident, stuck flag). The watchdog (started in start())
+        #: bumps the generation and spawns a replacement pump on a
+        #: dedicated daemon thread when a pump stalls; the old pump
+        #: exits on its next loop iteration by the generation check.
+        self._pump_gen: dict[str, int] = {}
+        self._pump_state: dict[str, dict[str, Any]] = {}
+        self._pump_threads: set[threading.Thread] = set()
+        self._pump_watchdog_thread: threading.Thread | None = None
+        self._pump_watchdog_stop = threading.Event()
+        self._pump_stall_s = PUMP_STALL_S
+        self._pump_watchdog_interval_s = PUMP_WATCHDOG_INTERVAL_S
+        #: Last inbound / last fully processed message (epoch s) —
+        #: the "where did it hang?" timestamps the system never had.
+        self._last_inbound_at: float | None = None
+        self._last_processed_at: float | None = None
         self._autonomy: Any = None
         #: The download swarm's shared pool (daemon pump over the
         #: durable queue).  Built in start(), torn down in stop();
@@ -1125,6 +1171,7 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - stamping never breaks intake
             pass
         key = message.chat.key
+        self._last_inbound_at = time.time()
         with self._queue_guard:
             queue = self._queues.setdefault(key, deque())
             queue.append(message)
@@ -1132,18 +1179,38 @@ class PartnerRuntime(
             self._draining[key] = True
         if draining:
             return  # a pump is already working this chat; it will pick the message up
+        # New pump for this chat: advance the generation (the watchdog
+        # and the pump itself use it to tell a live pump from a
+        # superseded one) and record its liveness state. A message
+        # arriving while a pump drains must NOT touch either — the
+        # running pump owns them.
+        with self._queue_guard:
+            gen = self._pump_gen.get(key, 0) + 1
+            self._pump_gen[key] = gen
+            self._pump_state[key] = {
+                "gen": gen,
+                "submitted_at": time.time(),
+                "started_at": None,
+                "msg_started_at": None,
+                "msg_id": None,
+                "thread_ident": None,
+                "stuck": False,
+                "via": "pool",
+            }
         # Owner chats ride the reserved owner pool (see _is_owner_pump);
         # everything else rides the main pool. One _pump, one queue per
         # chat either way — per-chat FIFO is unchanged.
         pool = self._owner_pool if self._is_owner_pump(message) else self._pool
         try:
-            self._track_inflight(pool.submit(self._pump, key))
+            self._track_inflight(pool.submit(self._pump, key, gen))
         except RuntimeError:
             # The pool is shut down (runtime stopping): reset the flag or
             # the queued message is orphaned — no pump will ever pick it up.
             _log.warning("on_message: pool shut down, dropping inbound for %s", key)
             with self._queue_guard:
                 self._draining[key] = False
+                if self._pump_state.get(key, {}).get("gen") == gen:
+                    self._pump_state.pop(key, None)
 
     def _track_inflight(self, fut: Future) -> None:
         """Remember a chat-pool future so stop() can drain it."""
@@ -1175,11 +1242,40 @@ class PartnerRuntime(
         if not_done:
             _log.warning("%d chat handler(s) still running after %.0fs drain; "
                          "continuing shutdown", len(not_done), timeout)
+        # Dedicated watchdog replacement pumps are daemon threads, not
+        # pool futures: give them a short bounded join too, so a
+        # replacement pump mid-reply is not cut off by the DB close.
+        with self._queue_guard:
+            dedicated = [t for t in self._pump_threads if t.is_alive()]
+        for thread in dedicated:
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                _log.warning("dedicated pump thread %s still running after drain",
+                             thread.name)
 
-    def _pump(self, key: str) -> None:
+    def _pump(self, key: str, gen: int = 0, *, dedicated: bool = False) -> None:
+        """Drain one chat's queue, FIFO, until empty.
+
+        ``gen`` is the pump generation owning this chat: the watchdog
+        bumps it when it replaces a stuck pump, and a superseded pump
+        exits at its next loop iteration instead of draining — exactly
+        one pump ever drains a chat (hang-fix 2026-12-13). ``dedicated``
+        marks a watchdog replacement pump (its own daemon thread, not
+        a pool worker); the thread is tracked so stop() can join it.
+        """
+        if dedicated:
+            with self._queue_guard:
+                self._pump_threads.add(threading.current_thread())
         try:
+            with self._queue_guard:
+                state = self._pump_state.get(key)
+                if state is not None and state.get("gen") == gen:
+                    state["started_at"] = time.time()
+                    state["thread_ident"] = threading.get_ident()
             while not self._stopped.is_set():
                 with self._queue_guard:
+                    if self._pump_gen.get(key, 0) != gen:
+                        return  # superseded by a watchdog replacement pump
                     queue = self._queues.get(key)
                     message = queue.popleft() if queue else None
                     if message is None:
@@ -1190,12 +1286,192 @@ class PartnerRuntime(
                         # no _draining entry) submits a new pump.
                         self._queues.pop(key, None)
                         self._draining.pop(key, None)
+                        if self._pump_state.get(key, {}).get("gen") == gen:
+                            self._pump_state.pop(key, None)
                         break
+                    state = self._pump_state.get(key)
+                    if state is not None and state.get("gen") == gen:
+                        state["msg_started_at"] = time.time()
+                        state["msg_id"] = str(
+                            getattr(message, "message_id", "") or "")
                 self._process(message)
+                self._last_processed_at = time.time()
+                with self._queue_guard:
+                    state = self._pump_state.get(key)
+                    if state is not None and state.get("gen") == gen:
+                        state["msg_started_at"] = None
+                        state["msg_id"] = None
         except Exception as exc:  # noqa: BLE001 - a bad chat must not kill the pool
             _log.exception("pump for %s crashed: %s", key, exc)
             with self._queue_guard:
-                self._draining[key] = False
+                # Only the owning generation may clear the flag: a
+                # superseded pump must not resurrect itself over the
+                # replacement that already owns this chat.
+                if self._pump_gen.get(key, 0) == gen:
+                    self._draining[key] = False
+        finally:
+            if dedicated:
+                with self._queue_guard:
+                    self._pump_threads.discard(threading.current_thread())
+
+    # ── pump watchdog (hang-fix 2026-12-13) ──────────────────────────
+    def _start_pump_watchdog(self) -> None:
+        """Start the stuck-pump watchdog thread. Idempotent; a
+        non-positive stall threshold disables it entirely."""
+        if self._pump_stall_s <= 0:
+            return
+        if (self._pump_watchdog_thread is not None
+                and self._pump_watchdog_thread.is_alive()):
+            return
+        self._pump_watchdog_stop.clear()
+        thread = threading.Thread(
+            target=self._pump_watchdog_loop, daemon=True,
+            name="pump-watchdog")
+        self._pump_watchdog_thread = thread
+        thread.start()
+
+    def _stop_pump_watchdog(self) -> None:
+        """Stop the watchdog (called from stop(), before draining)."""
+        self._pump_watchdog_stop.set()
+        thread = self._pump_watchdog_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+
+    def _pump_watchdog_loop(self) -> None:
+        """Sweep every interval; a failed sweep never kills the watch."""
+        while not self._pump_watchdog_stop.is_set():
+            try:
+                self._pump_watchdog_once()
+            except Exception as exc:  # noqa: BLE001 - the watch must not die
+                _log.debug("pump watchdog sweep failed: %s", exc)
+            self._pump_watchdog_stop.wait(
+                max(0.5, float(self._pump_watchdog_interval_s)))
+
+    def _pump_watchdog_once(self) -> None:
+        """One sweep: rescue every pump stalled past the threshold."""
+        now = time.time()
+        with self._queue_guard:
+            draining = [(key, dict(state))
+                        for key, state in self._pump_state.items()
+                        if self._draining.get(key)]
+        for key, state in draining:
+            if self._stopped.is_set():
+                return
+            if state.get("stuck"):
+                continue
+            started_at = state.get("started_at")
+            msg_started_at = state.get("msg_started_at")
+            if started_at is None:
+                # Submitted but never started: every pool worker is
+                # stuck behind another chat's wedged turn.
+                if now - float(state["submitted_at"]) > self._pump_stall_s:
+                    self._rescue_pump(
+                        key, state, "queued behind a starved pool")
+            elif (msg_started_at is not None
+                    and now - float(msg_started_at) > self._pump_stall_s):
+                self._rescue_pump(key, state, "stuck on one message")
+
+    def _rescue_pump(self, key: str, state: dict[str, Any],
+                     reason: str) -> None:
+        """Replace a stuck pump: stack-dump it, then spawn a fresh one.
+
+        The stuck thread cannot be killed (Python has no safe
+        kill), so it is abandoned: its stack is captured for the
+        failure ledger — the "what was stuck, where" the system
+        never had — the generation is bumped so the old pump exits
+        the moment its current message returns, and a replacement
+        pump on a dedicated daemon thread drains the chat from
+        there. Re-validates staleness under the guard: the pump
+        may have recovered between the sweep snapshot and now.
+        """
+        ident = state.get("thread_ident")
+        stack = ""
+        if self._stopped.is_set():
+            return  # shutting down: no replacement pump is wanted
+        if ident:
+            try:
+                frame = sys._current_frames().get(int(ident))
+                if frame is not None:
+                    stack = "".join(
+                        traceback.format_stack(frame))[-4000:]
+            except Exception:  # noqa: BLE001 - stack capture is best-effort
+                stack = ""
+        age = time.time() - float(
+            state.get("msg_started_at") or state.get("submitted_at") or 0.0)
+        detail = (f"pump for chat {key} {reason} for {age:.0f}s "
+                  f"(message {state.get('msg_id') or '?'}, "
+                  f"via {state.get('via')}); replacing it")
+        _log.warning("pump watchdog: %s", detail)
+        if stack:
+            _log.warning("pump watchdog: stuck stack for %s:\n%s",
+                         key, stack)
+        try:
+            record_failure("runtime.PartnerRuntime.pump_watchdog",
+                           RuntimeError(detail + ("\n" + stack if stack else "")))
+        except Exception:  # noqa: BLE001 - journaling never breaks rescue
+            pass
+        with self._queue_guard:
+            cur = self._pump_state.get(key)
+            if cur is None or cur.get("gen") != state.get("gen"):
+                return  # already replaced or drained
+            if cur.get("stuck"):
+                return
+            # Re-validate: recovered since the snapshot?
+            now = time.time()
+            started_at = cur.get("started_at")
+            msg_started_at = cur.get("msg_started_at")
+            if started_at is None:
+                if now - float(cur["submitted_at"]) <= self._pump_stall_s:
+                    return
+            elif (msg_started_at is None
+                    or now - float(msg_started_at) <= self._pump_stall_s):
+                return
+            cur["stuck"] = True
+            new_gen = self._pump_gen.get(key, 0) + 1
+            self._pump_gen[key] = new_gen
+            self._draining[key] = True
+            self._pump_state[key] = {
+                "gen": new_gen,
+                "submitted_at": now,
+                "started_at": None,
+                "msg_started_at": None,
+                "msg_id": None,
+                "thread_ident": None,
+                "stuck": False,
+                "via": "watchdog",
+            }
+        thread = threading.Thread(
+            target=self._pump, args=(key, new_gen),
+            kwargs={"dedicated": True}, daemon=True,
+            name=f"partner-pump-{key}")
+        thread.start()
+
+    def pump_liveness(self) -> dict[str, Any]:
+        """Pump liveness snapshot for status/beacon surfaces."""
+        with self._queue_guard:
+            pumps = {key: {
+                "gen": state.get("gen"),
+                "via": state.get("via"),
+                "stuck": bool(state.get("stuck")),
+                "msg_age_s": (
+                    None if state.get("msg_started_at") is None
+                    else round(time.time()
+                               - float(state["msg_started_at"]), 1)),
+                "queued_age_s": (
+                    None if state.get("started_at") is not None
+                    else round(time.time()
+                               - float(state["submitted_at"]), 1)),
+            } for key, state in self._pump_state.items()
+            if self._draining.get(key)}
+        return {
+            "last_inbound_at": self._last_inbound_at,
+            "last_processed_at": self._last_processed_at,
+            "stall_s": self._pump_stall_s,
+            "watchdog_running": (
+                self._pump_watchdog_thread is not None
+                and self._pump_watchdog_thread.is_alive()),
+            "pumps": pumps,
+        }
 
     def _handle_user_update(self, message: ChatMessage) -> None:
         """Fan a live identity change out to the group surface
@@ -3595,11 +3871,15 @@ class PartnerRuntime(
     def _two_tier_llm(self, prompt: str) -> str:
         """Synchronous LLM call for the Muninn extraction pass."""
         from ...llm.base import Message, SamplingParams
+        # Bounded (hang-fix 2026-12-13): this call used to run with no
+        # timeout_s at all, so a stalled provider chain could wedge
+        # the chat-pool worker running the turn forever. 120 s matches
+        # the tool-loop model budget.
         response = brain_for(self.context).chat(
             [Message.system("Output JSON only. No prose around it."),
              Message.user(prompt)],
             SamplingParams(temperature=0.2, max_tokens=500),
-        task_kind="chat")
+        task_kind="chat", timeout_s=120.0)
         if not response.ok or not response.text:
             raise RuntimeError(response.error or "empty LLM response")
         return response.text
@@ -5819,6 +6099,14 @@ class PartnerRuntime(
                 self._publish_startup_card(started)
             except Exception as exc:  # noqa: BLE001 - surface, not boot
                 _log.warning("startup card not published: %s", exc)
+        # Pump watchdog (hang-fix 2026-12-13): a stuck pump must be
+        # noticed and replaced while the bot runs, not only at boot.
+        # Best-effort like the other watchdogs here — a failure
+        # starts no watchdog, it never breaks the boot.
+        try:
+            self._start_pump_watchdog()
+        except Exception as exc:  # noqa: BLE001 - watchdog is optional
+            _log.warning("pump watchdog not started: %s", exc)
         return started
 
     def _recover_interrupted_update(
@@ -6653,6 +6941,10 @@ class PartnerRuntime(
 
     def stop(self) -> None:
         self._stopped.set()
+        try:
+            self._stop_pump_watchdog()
+        except Exception as e:
+            record_failure("runtime.PartnerRuntime.stop:pump_watchdog", e)
         if getattr(self, "_arena", None) is not None:
             try:
                 self._arena.stop_loop()
@@ -6721,6 +7013,7 @@ class PartnerRuntime(
     def status(self) -> dict[str, Any]:
         return {
             "stats": self._stats_snapshot(),
+            "pumps": self.pump_liveness(),
             "mood": self.brain.mood.current().to_dict(),
             "relationship": {
                 "stage": self.brain.relationship.stage,

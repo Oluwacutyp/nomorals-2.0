@@ -1001,10 +1001,12 @@ class ErrorIntelligence:
         self.knowledge_base = ErrorKnowledgeBase()
         self.learning = LearningKnowledgeBase(
             store_path=store_path, max_groups=max_groups)
-        # Breadcrumbs kept: default unlimited;
-        # NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT bounds the ring.
+        # Breadcrumbs kept: default 200 (hang-fix 2026-12-13 — was
+        # unlimited by default, a slow leak on a years-running bot);
+        # NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT bounds the
+        # ring, 0 = unlimited (explicit opt-out, per the no-caps rule).
         _crumbs = env_limit(
-            "NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT", 0)
+            "NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT", 200)
         self._breadcrumbs: deque[dict[str, Any]] = deque(
             maxlen=_crumbs if _crumbs > 0 else None)
         self._scope_tags: dict[str, Any] = {}

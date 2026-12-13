@@ -90,6 +90,7 @@ import hashlib
 import json
 import os
 import random as _random
+import secrets
 import socket
 import threading
 import time
@@ -97,17 +98,38 @@ import uuid
 from typing import Any
 
 from ...core.logging_setup import get_logger
-from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult, catalog_product_shape_error, contact_shape_error, label_assoc_shape_error, label_edit_shape_error, location_shape_error, search_shape_error, status_audience_shape_error
-from .baileys_guard import (
-    BURST_MAX, BURST_WINDOW_S, BaileysPacer,
-    WarningDetector)
+from .baileys_guard import BURST_MAX, BURST_WINDOW_S, BaileysPacer, WarningDetector
+from .base import (
+    ChatAdapter,
+    ChatKind,
+    ChatMessage,
+    ChatRef,
+    IncomingHandler,
+    MediaRef,
+    SendResult,
+    catalog_product_shape_error,
+    contact_shape_error,
+    label_assoc_shape_error,
+    label_edit_shape_error,
+    location_shape_error,
+    search_shape_error,
+    status_audience_shape_error,
+)
 from .button_pagination import (
-    button_overflow_from_env, button_page_size_from_env,
-    clamp_page_size, list_unverified_threshold_from_env,
-    plan_pages)
-from .platform_limits import for_platform
+    button_nav_form_from_env,
+    button_nav_from_env,
+    button_overflow_from_env,
+    button_page_size_from_env,
+    clamp_page_size,
+    continued_body,
+    flatten_buttons,
+    list_unverified_threshold_from_env,
+    parse_nav_data,
+    plan_pages,
+)
 from .failures import record_failure
 from .live_edit import LiveEditQueue
+from .platform_limits import for_platform
 
 __all__ = ["WhatsAppAdapter", "Outbox", "GROUP_CAPABILITIES"]
 
@@ -194,6 +216,16 @@ BUTTONS_UNVERIFIED_THRESHOLD = 3
 #: keyboards like the 44-button shop are legitimately tapped
 #: rarely) and user-configurable through
 #: NM_WA_LIST_UNVERIFIED_THRESHOLD (see button_pagination);
+#: NM_WA_BUTTON_PAGE_TTL_HOURS and NM_WA_BUTTON_PAGE_SESSIONS
+#: bound the next/back page sessions the same way (a session
+#: is one paged menu per chat): hours a session stays walkable
+#: (default 24, 0 = never expires) and how many sessions the
+#: store keeps (default 0 = unlimited — any limit here must be
+#: the owner's choice, never a hidden cap).
+ENV_BUTTON_PAGE_TTL_HOURS = "NM_WA_BUTTON_PAGE_TTL_HOURS"
+ENV_BUTTON_PAGE_SESSIONS = "NM_WA_BUTTON_PAGE_SESSIONS"
+DEFAULT_BUTTON_PAGE_TTL_HOURS = 24
+DEFAULT_BUTTON_PAGE_SESSIONS = 0
 #: this constant is only the default the env helper falls
 #: back to.
 BUTTONS_LIST_UNVERIFIED_THRESHOLD = 10
@@ -860,8 +892,20 @@ class WhatsAppAdapter(ChatAdapter):
     def _deliver(self, handler: Any, message: Any) -> None:
         """Track the inbound turn for button derivation, then hand
         it to the base delivery — every dispatch site in this
-        adapter funnels through here."""
+        adapter funnels through here. A next/back navigation tap
+        never reaches the handler: it is pure menu walking, so
+        the adapter re-renders the requested page of the same
+        screen itself and consumes the turn (an unknown or
+        expired session falls through to the handler instead —
+        the tap is then an unknown command, honestly, never a
+        silent swallow)."""
         self._track_inbound(message)
+        try:
+            if self._handle_page_nav(message):
+                return
+        except Exception as exc:  # noqa: BLE001 - nav never breaks intake
+            record_failure(
+                "whatsapp.WhatsAppAdapter._deliver.page_nav", exc)
         super()._deliver(handler, message)
 
     def _track_inbound(self, message: Any) -> None:
@@ -1231,13 +1275,24 @@ class WhatsAppAdapter(ChatAdapter):
                              for label, data in row])
             # The paginated shape this send asked for: the form
             # plus how many messages the plan spreads it over
-            # (a 44-button shop keyboard is list over 5 pages,
-            # never one 44-row ListMessage).
-            requested = self._buttons_requested_form(buttons)
+            # (a 44-button shop keyboard is native over 42 nav
+            # pages, never one 44-row ListMessage).
+            requested = self._buttons_requested_form(
+                buttons, nav=direction == "send")
+            # A "send" journal entry names the nav plan when the
+            # send paged one page at a time (the same decision the
+            # send path made, so the count matches what went out);
+            # an edit journals the bridge's send-every-page shape
+            # instead. The nav key here is a placeholder — the
+            # journal counts pages, it never renders one.
+            nav_form = (self._nav_paging_form(buttons)
+                        if direction == "send" else None)
             pages = plan_pages(
                 buttons, requested,
                 page_size=button_page_size_from_env(),
-                overflow=button_overflow_from_env())
+                overflow=button_overflow_from_env(),
+                nav=nav_form is not None,
+                nav_key="journal" if nav_form is not None else None)
             entry = {
                 "ts": time.time(),
                 "adapter": "whatsapp",
@@ -1265,6 +1320,10 @@ class WhatsAppAdapter(ChatAdapter):
                 "requested_page_size": clamp_page_size(
                     requested, button_page_size_from_env()),
                 "requested_overflow": button_overflow_from_env(),
+                # Whether this send paged one page at a time with
+                # Next/Back (the page count above is the nav page
+                # count then) or blasted every page at once.
+                "requested_nav": bool(nav_form is not None),
                 "bridge_program": str(self.bridge_program or ""),
                 "bridge_build": dict(self.bridge_build or {}),
             }
@@ -1283,6 +1342,228 @@ class WhatsAppAdapter(ChatAdapter):
             record_failure(
                 "whatsapp.WhatsAppAdapter._journal_buttons", exc)
 
+    # ── next/back page sessions ───────────────────────────────────
+    # A paged menu goes out one page at a time: page 1 rides the
+    # menu's own send, the rest of the keyboard waits in this
+    # durable store (one session per menu per chat) until a
+    # Next/Back tap asks for it. The store is JSON beside the
+    # outbox, like the form store and the journal — a restart
+    # must not strand a menu mid-walk.
+    def _button_pages_path(self) -> str:
+        """Where the paged-menu sessions live."""
+        return os.path.join(self._outbox_dir,
+                            "whatsapp_button_pages.json")
+
+    def _button_page_ttl_s(self) -> float:
+        """Seconds a page session stays walkable: the
+        NM_WA_BUTTON_PAGE_TTL_HOURS env (default 24, 0 = never
+        expires; garbage keeps the default)."""
+        raw = str(os.environ.get(ENV_BUTTON_PAGE_TTL_HOURS)
+                  or "").strip()
+        if not raw:
+            return DEFAULT_BUTTON_PAGE_TTL_HOURS * 3600.0
+        try:
+            hours = float(raw)
+        except ValueError:
+            return DEFAULT_BUTTON_PAGE_TTL_HOURS * 3600.0
+        return hours * 3600.0 if hours > 0 else 0.0
+
+    def _button_page_session_cap(self) -> int:
+        """How many page sessions the store keeps: the
+        NM_WA_BUTTON_PAGE_SESSIONS env (default 0 = unlimited —
+        any limit here is the owner's choice, never a hidden
+        cap; garbage or negative keeps the default)."""
+        raw = str(os.environ.get(ENV_BUTTON_PAGE_SESSIONS)
+                  or "").strip()
+        if not raw:
+            return DEFAULT_BUTTON_PAGE_SESSIONS
+        try:
+            cap = int(raw)
+        except ValueError:
+            return DEFAULT_BUTTON_PAGE_SESSIONS
+        return cap if cap > 0 else DEFAULT_BUTTON_PAGE_SESSIONS
+
+    def _load_button_pages(self) -> dict[str, Any]:
+        """The page-session store with expired sessions pruned.
+        A missing or corrupt store reads as empty — a lost
+        session only ever costs a tap its page (the tap falls
+        through to the handler), never a send or a startup."""
+        path = self._button_pages_path()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:  # noqa: BLE001 - corrupt store: empty
+            record_failure(
+                "whatsapp.WhatsAppAdapter._load_button_pages", exc)
+            return {}
+        sessions = (data or {}).get("sessions") or {}
+        if not isinstance(sessions, dict):
+            return {}
+        ttl = self._button_page_ttl_s()
+        now = time.time()
+        kept: dict[str, Any] = {}
+        for key, session in sessions.items():
+            if not isinstance(session, dict):
+                continue
+            if ttl > 0:
+                try:
+                    created = float(session.get("created") or 0)
+                except (TypeError, ValueError):
+                    created = 0.0
+                if created and now - created > ttl:
+                    continue
+            kept[str(key)] = session
+        return kept
+
+    def _save_button_pages(self, sessions: dict[str, Any]) -> None:
+        """Persist the page-session store. Never raises: a lost
+        write only ever costs a later tap its page."""
+        try:
+            path = self._button_pages_path()
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"sessions": sessions}, fh)
+        except Exception as exc:  # noqa: BLE001 - store only
+            record_failure(
+                "whatsapp.WhatsAppAdapter._save_button_pages", exc)
+
+    def _open_button_page_session(
+            self, chat: ChatRef, text: str, buttons: Any,
+            form: str) -> str:
+        """Open a page session for a wide keyboard and return its
+        key ("" when the store could not be written — the caller
+        then sends the keyboard the old way instead of breaking
+        the send). The session keeps the whole keyboard, the
+        screen's body and title, and the form, so any page of the
+        same screen re-renders from it."""
+        try:
+            sessions = self._load_button_pages()
+            key = ""
+            for _ in range(8):
+                candidate = secrets.token_hex(4)
+                if candidate not in sessions:
+                    key = candidate
+                    break
+            if not key:
+                key = secrets.token_hex(8)
+            title = ""
+            for line in str(text or "").splitlines():
+                if line.strip():
+                    title = line.strip()[:80]
+                    break
+            sessions[key] = {
+                "chat_id": self._jid(chat),
+                "title": title,
+                "body": str(text or ""),
+                "buttons": [[str(label), str(data)]
+                            for label, data
+                            in flatten_buttons(buttons)],
+                "form": str(form or "quick"),
+                "page_size": clamp_page_size(
+                    form, button_page_size_from_env()),
+                "created": time.time(),
+            }
+            cap = self._button_page_session_cap()
+            if cap and len(sessions) > cap:
+                ordered = sorted(
+                    sessions.items(),
+                    key=lambda kv: float(
+                        (kv[1] or {}).get("created") or 0))
+                for old_key, _ in ordered[:len(sessions) - cap]:
+                    sessions.pop(old_key, None)
+            self._save_button_pages(sessions)
+            return key
+        except Exception as exc:  # noqa: BLE001 - session never breaks a send
+            record_failure(
+                "whatsapp.WhatsAppAdapter._open_button_page_session",
+                exc)
+            return ""
+
+    def _send_button_page(self, chat: ChatRef, key: str,
+                          page: int) -> bool:
+        """Render page ``page`` of a stored session into the chat:
+        the screen's own body on page 1, its title plus the
+        ``continued i/n`` line after, and that page's buttons
+        (items + Next/Back) as one native-or-list message. True
+        when a page was rendered (the tap is consumed); False
+        when there is no such session or page — the tap then
+        falls through to the handler."""
+        try:
+            sessions = self._load_button_pages()
+            session = sessions.get(key)
+            if not isinstance(session, dict):
+                return False
+            if str(session.get("chat_id") or "") != self._jid(chat):
+                return False
+            ttl = self._button_page_ttl_s()
+            try:
+                created = float(session.get("created") or 0)
+            except (TypeError, ValueError):
+                created = 0.0
+            if ttl > 0 and created and \
+                    time.time() - created > ttl:
+                sessions.pop(key, None)
+                self._save_button_pages(sessions)
+                return False
+            form = str(session.get("form") or "quick")
+            try:
+                page_size = int(session.get("page_size") or 0)
+            except (TypeError, ValueError):
+                page_size = 0
+            pages = plan_pages(
+                session.get("buttons") or [], form,
+                page_size=page_size or None,
+                overflow="paginate", nav=True, nav_key=key)
+            if page < 1 or page > len(pages):
+                return False
+            wanted = pages[page - 1]
+            title = str(session.get("title") or "")
+            if page == 1:
+                body = str(session.get("body") or title)
+            elif title:
+                body = (f"{title}\n"
+                        f"{continued_body(page, len(pages))}")
+            else:
+                body = continued_body(page, len(pages))
+            result = self.send(
+                chat, body,
+                buttons=[[pair for pair in wanted.buttons]],
+                output_kind="wa_page_nav")
+            if result.ok:
+                # The nav tap was a walk, not a command — it must
+                # not lend its text as the origin of the next
+                # derived keyboard (the stale-origin guard).
+                chat_id = str(getattr(chat, "chat_id", "") or "")
+                self._last_command.pop(chat_id, None)
+                self._last_inbound_was_command[chat_id] = False
+            return True
+        except Exception as exc:  # noqa: BLE001 - nav never breaks intake
+            record_failure(
+                "whatsapp.WhatsAppAdapter._send_button_page", exc)
+            return False
+
+    def _handle_page_nav(self, message: Any) -> bool:
+        """Consume a next/back navigation tap: re-render the
+        requested page of the stored menu. False when the turn
+        is not a nav tap, or its session/page is gone — the turn
+        then flows to the handler as usual."""
+        try:
+            text = str(getattr(message, "text", "") or "")
+            parsed = parse_nav_data(text)
+            if parsed is None:
+                return False
+            chat = getattr(message, "chat", None)
+            if chat is None:
+                return False
+            key, page = parsed
+            return self._send_button_page(chat, key, page)
+        except Exception as exc:  # noqa: BLE001 - nav never breaks intake
+            record_failure(
+                "whatsapp.WhatsAppAdapter._handle_page_nav", exc)
+            return False
+
     # ── the keyboard form policy (one seam) ─────────────────────
     def _buttons_list_form(self, buttons: Any) -> bool:
         """True when a declared keyboard must go out in the
@@ -1299,13 +1580,18 @@ class WhatsAppAdapter(ChatAdapter):
           owner's pin, or the learned evidence that quick_reply
           degrades on this account (see :meth:`_note_buttons_form`);
         * the keyboard carries more buttons than WhatsApp's
-          native quick_reply set holds (three). A wider
-          keyboard goes list — paginated by the bridges into
-          ListMessages of at most 10 rows TOTAL each (Meta's
-          cap), so every row stays tappable however wide the
-          keyboard is; the draft card's Edit/Discard and the
-          session menu's sections were the demotion bug this
-          policy ends.
+          native quick_reply set holds (three) and next/back
+          navigation does not apply (navigation off, text
+          overflow, or a page size below 3). A wider keyboard
+          with navigation off goes list — paginated by the
+          bridges into ListMessages of at most 10 rows TOTAL
+          each (Meta's cap), so every row stays tappable
+          however wide the keyboard is; the draft card's
+          Edit/Discard and the session menu's sections were the
+          demotion bug this policy ends. With navigation on (the
+          default) a wide keyboard instead pages one at a time
+          in the native form — pages of three tappable native
+          buttons with Next/Back (see :meth:`_nav_paging_form`).
 
         A "text" preference outranks both grounds: the evidence
         ladder already walked past list on this account, so
@@ -1317,23 +1603,65 @@ class WhatsAppAdapter(ChatAdapter):
         """
         return self._buttons_requested_form(buttons) == "list"
 
-    def _buttons_requested_form(self, buttons: Any) -> str:
+    def _nav_paging_form(self, buttons: Any) -> str | None:
+        """The requested form one-page-at-a-time navigation uses
+        for this keyboard, or None when nav paging does not
+        apply: navigation off (NM_WA_BUTTON_NAV), text overflow,
+        a text-pinned account, a keyboard that fits on one page,
+        or a page size below 3 (no room for a nav button beside
+        an item). A pinned list preference pages in the list
+        form; otherwise the configured nav form
+        (NM_WA_BUTTON_NAV_FORM — native by default, so a wide
+        keyboard goes out as pages of three tappable native
+        buttons instead of one over-cap list). The returned name
+        is the requested-form name (\"quick\" for native),
+        matching :meth:`_buttons_requested_form`."""
+        if not buttons:
+            return None
+        if not button_nav_from_env():
+            return None
+        if button_overflow_from_env() != "paginate":
+            return None
+        if self._buttons_form_pref == "text":
+            return None
+        form = ("list" if self._buttons_form_pref == "list"
+                else button_nav_form_from_env())
+        flat = flatten_buttons(buttons)
+        size = clamp_page_size(form, button_page_size_from_env())
+        if size < 3 or len(flat) <= size:
+            return None
+        return "quick" if form == "native" else "list"
+
+    def _buttons_requested_form(self, buttons: Any, *,
+                                nav: bool = True) -> str:
         """The form a keyboard goes out in — the adapter's ONE
         policy, named: "text" when the evidence ladder (or the
-        owner's pin) put the account there, "list" when the
-        preference is list or the keyboard is wider than
-        native's three, else native "quick"."""
+        owner's pin) put the account there, the nav form
+        ("quick" native or "list") when next/back paging
+        applies to a wide keyboard, "list" when the preference
+        is list or (with navigation off) the keyboard is wider
+        than native's three, else native "quick".
+
+        ``nav=False`` is the edit path's override: an edit
+        hands the whole keyboard to the bridge for its own
+        send-every-page pagination (there is no page session
+        behind an edit), so the nav form must not apply there.
+        """
         if not buttons:
             return "quick"
         if self._buttons_form_pref == "text":
             return "text"
+        nav_form = self._nav_paging_form(buttons) if nav else None
+        if nav_form is not None:
+            return nav_form
         if self._buttons_form_pref == "list":
             return "list"
         return ("list"
                 if sum(len(row) for row in buttons if row) > 3
                 else "quick")
 
-    def _buttons_wire_fields(self, buttons: Any) -> dict[str, Any]:
+    def _buttons_wire_fields(self, buttons: Any, *,
+                             nav: bool = True) -> dict[str, Any]:
         """The bridge-request fields that carry the form policy
         for one keyboard: ``buttons_style`` when the form is
         not native, plus the pagination contract —
@@ -1344,8 +1672,10 @@ class WhatsAppAdapter(ChatAdapter):
         :mod:`.button_pagination`. A ≤3 native keyboard with
         no preference still produces the identical single
         InteractiveMessage; the fields only name the defaults
-        the bridges already apply."""
-        requested = self._buttons_requested_form(buttons)
+        the bridges already apply. ``nav=False`` is the edit
+        path's override (see :meth:`_buttons_requested_form`).
+        """
+        requested = self._buttons_requested_form(buttons, nav=nav)
         fields: dict[str, Any] = {}
         if requested in ("list", "text"):
             fields["buttons_style"] = requested
@@ -2944,6 +3274,31 @@ class WhatsAppAdapter(ChatAdapter):
             # the message's mention set (they notify whether or
             # not the text names them — hidetag rides this).
             request["mentions"] = [str(m) for m in mentions if m]
+        # One page at a time for a crowded menu (nav paging):
+        # page 1 goes out now with its Next button and the rest
+        # of the keyboard waits in the page session — a tap on
+        # Next/Back re-renders that page of the same screen. The
+        # full keyboard still rides the wire fields and the
+        # journal (the form policy names the nav form), but the
+        # bridge only ever sees this one page's buttons. When
+        # the session could not be opened the keyboard goes out
+        # the old way instead of breaking the send.
+        send_buttons = buttons
+        if buttons:
+            nav_form = self._nav_paging_form(buttons)
+            if nav_form is not None:
+                nav_key = self._open_button_page_session(
+                    chat, text, buttons, nav_form)
+                if nav_key:
+                    pages = plan_pages(
+                        buttons, nav_form,
+                        page_size=button_page_size_from_env(),
+                        overflow="paginate", nav=True,
+                        nav_key=nav_key)
+                    if pages:
+                        send_buttons = [[
+                            (label, data)
+                            for label, data in pages[0].buttons]]
         if buttons:
             # The bridge renders what WhatsApp supports natively
             # and degrades the rest to text action lines — the
@@ -2955,7 +3310,7 @@ class WhatsAppAdapter(ChatAdapter):
             # interactive shape.
             request["buttons"] = [
                 [[str(label), str(data)] for label, data in row]
-                for row in buttons if row]
+                for row in send_buttons if row]
             # Form + pagination follow the adapter's one
             # keyboard policy (_buttons_wire_fields): the
             # persisted preference, or a keyboard wider than
@@ -3006,8 +3361,11 @@ class WhatsAppAdapter(ChatAdapter):
                         response.get("buttons_form") or "unknown")
                     # The dispatched datas are what a tap comes
                     # back as — remember them so the inbound tap
-                    # path can recognise one.
-                    self._record_sent_button_data(buttons)
+                    # path can recognise one. With nav paging
+                    # that is page 1's buttons (items + Next),
+                    # not the whole keyboard: a tap for a page
+                    # that never went out is not a tap.
+                    self._record_sent_button_data(send_buttons)
                 # The bridge's reply id is OUR request id — the real
                 # WhatsApp message id rides in ``message_id`` (it is
                 # the key space delivery receipts use; the request id
@@ -3439,8 +3797,8 @@ class WhatsAppAdapter(ChatAdapter):
         # caption itself is the signal.) Computed here, before the
         # offline enqueue, so a queued-then-flushed card replays as
         # a document too.
-        dressed = bool((caption or "").strip())
-        send_kind = "document" if (kind == "audio" and dressed) else kind
+        dressed = kind == "audio" and bool((caption or "").strip())
+        send_kind = "document" if dressed else kind
         # Keyboard placement (the form policy decides, see the
         # docstring): ON the media only when the media can head an
         # interactive message and the policy keeps the native form;
@@ -3455,9 +3813,14 @@ class WhatsAppAdapter(ChatAdapter):
         # On-media only in the native form: a list or text
         # keyboard rides the follow-up text door instead (the
         # bridges paginate the list there; text lines need no
-        # header), exactly as the list form always has.
+        # header), exactly as the list form always has. A
+        # nav-paged keyboard reports "quick" too, but its FULL
+        # keyboard cannot head the media — it rides the
+        # follow-up text door, where nav paging renders it one
+        # page at a time.
         on_media = bool(wire_buttons) and headable and \
-            self._buttons_requested_form(buttons) == "quick"
+            self._buttons_requested_form(buttons) == "quick" and \
+            self._nav_paging_form(buttons) is None
         ride_along = bool(wire_buttons) and not on_media
         if not self.connected.is_set():
             entry: dict[str, Any] = {
@@ -3922,9 +4285,12 @@ class WhatsAppAdapter(ChatAdapter):
             # one in the edit and follow with the rest) instead
             # of demoting to inert text. A keyboard-CLEARING
             # edit (empty list) carries no fields: nothing to
-            # page.
+            # page. Edits pass nav=False: an edit hands the
+            # whole keyboard to the bridge (no page session
+            # behind an edit), so the nav form must not apply.
             if buttons:
-                payload.update(self._buttons_wire_fields(buttons))
+                payload.update(
+                    self._buttons_wire_fields(buttons, nav=False))
         verdict = self._admin_cmd("edit", payload, timeout=15)
         if verdict.get("ok") and buttons:
             # The bridges report the edited keyboard's form
@@ -3940,7 +4306,7 @@ class WhatsAppAdapter(ChatAdapter):
                 self._note_buttons_form(
                     reported, self._jid(chat),
                     requested_form=self._buttons_requested_form(
-                        buttons))
+                        buttons, nav=False))
             self._note_sent_ids(verdict)
             self._record_sent_button_data(buttons)
             self._journal_buttons(

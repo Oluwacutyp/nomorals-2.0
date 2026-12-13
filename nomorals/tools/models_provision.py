@@ -352,8 +352,11 @@ def _run(args: list[str], timeout: int | None = None,
 
 
 def _pin_override(package: str) -> str:
-    """NM_PROVISION_PINS=name=spec,… / provisioning.pins override."""
-    raw = os.environ.get("NM_PROVISION_PINS", "")
+    """NM_PROVISION_PINS=name=spec,… / provisioning.pins override.
+
+    Env wins, then settings (``provisioning.pins``), per ``_config``.
+    """
+    raw = _config()["pins"] or ""
     for part in raw.split(","):
         if "=" in part:
             name, spec = part.split("=", 1)
@@ -363,11 +366,18 @@ def _pin_override(package: str) -> str:
     return package
 
 
-def _pip(package: str, steps: list[str]) -> bool:
-    """pip install one package (pin-overridable). True on rc 0."""
+def _pip(package: str, steps: list[str], repair: bool = False) -> bool:
+    """pip install one package (pin-overridable). True on rc 0.
+
+    ``repair=True`` adds ``--force-reinstall`` so a corrupt or
+    half-installed package is actually re-laid, not just re-checked.
+    """
     package = _pin_override(package)
-    proc = _run([sys.executable, "-m", "pip", "install", "-q", package],
-                timeout=1200)
+    argv = [sys.executable, "-m", "pip", "install", "-q"]
+    if repair:
+        argv.append("--force-reinstall")
+    argv.append(package)
+    proc = _run(argv, timeout=1200)
     steps.append(f"pip install {package}: rc={proc.returncode}")
     if proc.returncode != 0:
         steps.append(f"pip stderr: {(proc.stderr or '')[-300:]}")
@@ -670,28 +680,36 @@ _DETECTORS: dict[str, Any] = {
 }
 
 
+_DETECT_FN_CACHE: dict[str, tuple[Any, float, bool]] = {}
+
+
 def _cached_detect(name: str) -> bool:
     import time as _time
     ttl = float(os.environ.get("NM_PROVISION_DETECT_TTL_S") or _DETECT_TTL_S)
     detector = _detector(name)
-    key = f"{name}@{id(detector)}"
-    hit = _DETECT_CACHE.get(key)
-    if hit and ttl > 0 and (_time.time() - hit[0]) < ttl:
-        return hit[1]
+    hit = _DETECT_FN_CACHE.get(name)
+    # The entry keeps a strong reference to the detector it was
+    # measured with. `is` (not id()) is what makes a patched detector
+    # take effect — and the strong ref is what stops CPython reusing
+    # a dead lambda's id for a new one inside the TTL, which used to
+    # return stale results flakily in the test suite.
+    if hit and hit[0] is detector and ttl > 0 and (_time.time() - hit[1]) < ttl:
+        return hit[2]
     try:
         result = bool(detector())
     except Exception:  # noqa: BLE001
         result = False
-    _DETECT_CACHE[key] = (_time.time(), result)
+    _DETECT_FN_CACHE[name] = (detector, _time.time(), result)
     return result
 
 
 def _invalidate_detect_cache(name: str | None = None) -> None:
     if name is None:
         _DETECT_CACHE.clear()
+        _DETECT_FN_CACHE.clear()
     else:
-        for key in [k for k in _DETECT_CACHE if k == name or k.startswith(name + "@")]:
-            _DETECT_CACHE.pop(key, None)
+        _DETECT_CACHE.pop(name, None)
+        _DETECT_FN_CACHE.pop(name, None)
 
 
 def _detector(name: str) -> Any:
@@ -802,14 +820,21 @@ def backend_status() -> dict[str, dict[str, Any]]:
 
 # ── provisioners ─────────────────────────────────────────────────────
 
-def _provision_engine(name: str, box: dict[str, Any]) -> dict[str, Any]:
-    """pip install + warm load (downloads weights) + import verify."""
+def _provision_engine(name: str, box: dict[str, Any],
+                      *, repair: bool = False) -> dict[str, Any]:
+    """pip install + warm load (downloads weights) + import verify.
+
+    ``repair=True`` force-reinstalls the pip packages (``--force-
+    reinstall``) and re-runs the warm load, so a corrupt install is
+    actually re-laid instead of re-checked.
+    """
     spec = _ENGINE_INSTALL[name]
     steps: list[str] = []
-    if spec.get("extra_pip") and not _pip(spec["extra_pip"], steps):
+    if spec.get("extra_pip") and not _pip(spec["extra_pip"], steps,
+                                          repair=repair):
         return _report(False, "failed",
                        f"pip install {spec['extra_pip']} failed", steps)
-    if not _pip(spec["pip"], steps):
+    if not _pip(spec["pip"], steps, repair=repair):
         return _report(False, "failed",
                        f"pip install {spec['pip']} failed", steps)
     warm = _env_variant_warm(name, spec.get("warm") or "")
@@ -1316,7 +1341,7 @@ def _provision_legacy(backends: Any = None, *,
             installed = _cached_detect(name)
         except Exception:  # noqa: BLE001 - a detector never kills the run
             installed = False
-        if installed and not force:
+        if installed and not force and not repair:
             reports[name] = _report(True, "already-installed",
                                     f"{name} already installed")
             continue
@@ -1358,7 +1383,7 @@ def _provision_legacy(backends: Any = None, *,
             elif name == "unirig":
                 reports[name] = _provision_unirig(box)
             elif name in _ENGINE_INSTALL:
-                reports[name] = _provision_engine(name, box)
+                reports[name] = _provision_engine(name, box, repair=repair)
                 if name == "whisperx" and reports[name].get("ok"):
                     # The warm load installed the transcription model
                     # only. The diarization half needs a Hugging Face
@@ -1379,10 +1404,13 @@ def _provision_legacy(backends: Any = None, *,
         disk_left = max(0.0, disk_left - info["size_mb"] / 1024.0)
     # Characters go through their own provisioner, once, for the batch
     # that passed this command's floor check (the delegate re-checks
-    # its own floors too — the two agree by construction).
+    # its own floors too — the two agree by construction). repair=True
+    # threads force through so the delegate re-lays the backends
+    # instead of short-circuiting on "already installed".
     if char_to_provision:
         try:
-            char_result = _char_provision_backends(char_to_provision)
+            char_result = _char_provision_backends(char_to_provision,
+                                                   force=repair)
             for b in char_to_provision:
                 disk_left = max(0.0, disk_left
                                 - _BACKEND_INFO[b]["size_mb"] / 1024.0)
@@ -1751,6 +1779,11 @@ from .provisioning_registry import verify_entry as _verify_entry
 
 EXTRA_IDS: tuple[str, ...] = tuple(e.id for e in _EXTRA_ENTRIES)
 ALL_IDS: tuple[str, ...] = BACKENDS + EXTRA_IDS
+#: Opt-in entries: skipped by install-all (bare /models, provision
+#: with no names, the "all" keyword) and excluded from plan totals.
+#: Installable only by explicit name. See ProvisionEntry.opt_in.
+OPT_IN_IDS: frozenset[str] = frozenset(
+    e.id for e in _EXTRA_ENTRIES if e.opt_in)
 _ALIASES = {a: e.id for e in _EXTRA_ENTRIES for a in e.aliases}
 _ALIASES.update({"all": "all", "everything": "all"})
 
@@ -1760,7 +1793,8 @@ def _config():
     cfg = {"profile_gate": "respect", "verify_depth": "smoke",
            "concurrency": 1, "timeout_s": 0.0, "purge_mode": "both",
            "auto_provision": "ask", "house_binding": "binding",
-           "ace_weights": "install", "health_interval_hours": 24.0}
+           "ace_weights": "install", "health_interval_hours": 24.0,
+           "pins": "", "floors": ""}
     try:
         from ..core import config as _cfg_mod
         _loaded = getattr(_cfg_mod, "_SETTINGS", None) or getattr(
@@ -1781,7 +1815,9 @@ def _config():
                "auto_provision": "NM_PROVISION_AUTO",
                "house_binding": "NM_HOUSE_BINDING",
                "ace_weights": "NM_PROVISION_ACE_WEIGHTS",
-               "health_interval_hours": "NM_PROVISION_HEALTH_INTERVAL_HOURS"}
+               "health_interval_hours": "NM_PROVISION_HEALTH_INTERVAL_HOURS",
+               "pins": "NM_PROVISION_PINS",
+               "floors": "NM_PROVISION_FLOORS"}
     for key, env in env_map.items():
         raw = (os.environ.get(env) or "").strip()
         if raw:
@@ -1799,9 +1835,14 @@ def _config():
 
 
 def resolve_names(names: Any = None) -> tuple[list[str], list[str]]:
-    """(resolved ids, unknown names). Unknown is NEVER silently filtered."""
+    """(resolved ids, unknown names). Unknown is NEVER silently filtered.
+
+    Opt-in entries are skipped by install-all: bare ``None`` and the
+    ``all``/``everything`` keywords resolve to the default working set
+    only. An opt-in entry installs only when named explicitly.
+    """
     if names is None:
-        return list(ALL_IDS), []
+        return [i for i in ALL_IDS if i not in OPT_IN_IDS], []
     if isinstance(names, str):
         names = names.replace(",", " ").split()
     out: list[str] = []
@@ -1812,7 +1853,7 @@ def resolve_names(names: Any = None) -> tuple[list[str], list[str]]:
             continue
         if name in ("all", "everything"):
             for item in ALL_IDS:
-                if item not in out:
+                if item not in out and item not in OPT_IN_IDS:
                     out.append(item)
             continue
         name = _ALIASES.get(name, name)
@@ -1833,18 +1874,20 @@ def registry_rows() -> list[dict[str, Any]]:
                      "label": info["label"], "size_mb": info["size_mb"],
                      "disk_gb": info["disk_gb"], "ram_gb": info["ram_gb"],
                      "source": "legacy backend (models_provision)",
-                     "kind": "legacy", "key_env": [], "status_only": False})
+                     "kind": "legacy", "key_env": [], "status_only": False,
+                     "opt_in": False})
     for e in _EXTRA_ENTRIES:
         rows.append({"id": e.id, "family": e.family, "label": e.label,
                      "size_mb": e.size_mb, "disk_gb": e.disk_gb,
                      "ram_gb": e.ram_gb, "source": e.source, "kind": e.kind,
                      "key_env": list(e.key_env),
-                     "status_only": e.status_only, "notes": e.notes})
+                     "status_only": e.status_only, "notes": e.notes,
+                     "opt_in": e.opt_in})
     return rows
 
 
 def _floor_override(name: str, disk_gb: float, ram_gb: float):
-    raw = os.environ.get("NM_PROVISION_FLOORS", "")
+    raw = _config()["floors"] or ""
     for part in raw.split(","):
         bits = part.split(":")
         if len(bits) == 3 and bits[0].strip() == name:
@@ -1897,6 +1940,16 @@ def _gpu_gate_reason(name: str, box: dict[str, Any]) -> str:
     return ""
 
 
+def _names_include_all(names: Any) -> bool:
+    """True for a bare plan/provision and for the all/everything keyword."""
+    if names is None:
+        return True
+    if isinstance(names, str):
+        names = names.replace(",", " ").split()
+    return any(str(n).strip().lower() in ("all", "everything")
+               for n in (names or []))
+
+
 def plan_models(names: Any = None, *, box: dict[str, Any] | None = None,
                 force_profile: bool = False) -> dict[str, Any]:
     """Dry-run: per-item source/gate/skip reason + cumulative disk."""
@@ -1943,6 +1996,20 @@ def plan_models(names: Any = None, *, box: dict[str, Any] | None = None,
                 to_install += 1
         rows.append({**row, "installed": installed, "action": action,
                      "reason": reason, "detail": detail})
+    # Opt-in entries are never in the install totals; they are listed
+    # anyway on a bare / all plan so it still shows what exists and
+    # what it costs. (Explicitly named opt-in entries are already in
+    # `wanted` above; a named plan stays about the names asked for.)
+    if _names_include_all(names):
+        for name in sorted(OPT_IN_IDS):
+            if name in wanted:
+                continue
+            row = _row_for(name)
+            installed, detail = _detect_any(name)
+            rows.append({**row, "installed": installed, "action": "opt-in",
+                         "reason": ("opt-in — install by explicit name: "
+                                    f"/models install {name}"),
+                         "detail": detail})
     return {"ok": not unknown and not any(
                 r["action"] == "unavailable" for r in rows),
             "box": box, "profile": profile,
@@ -1965,6 +2032,15 @@ def plan_text(plan: dict[str, Any]) -> str:
     lines.append(f"total to download: {plan['total_download_mb'] / 1024:.2f} GB "
                  f"across {plan['to_install']} item(s); "
                  f"disk left after: {plan['disk_left_gb']} GB")
+    optin = [r for r in plan.get("rows") or [] if r["action"] == "opt-in"]
+    if optin:
+        lines.append(f"opt-in (not in the total above — install by explicit "
+                     f"name, {len(optin)} item(s), "
+                     f"{sum(r['size_mb'] for r in optin) / 1024:.1f} GB nominal):")
+        for row in optin:
+            state = "installed" if row["installed"] else "missing"
+            lines.append(f"• {row['id']}: opt-in, {state} — {row['label']} "
+                         f"({row['size_mb'] / 1024:.2f} GB)")
     if plan.get("error"):
         lines.append(plan["error"])
     lines.append("install: `/models install`")
@@ -1994,8 +2070,74 @@ class _ProvisionLock:
         return False
 
 
+def _purge_entry_paths(entry: Any, steps: list[str]) -> None:
+    """Repair helper: delete a delegate entry's bytes so its installer
+    re-fetches instead of short-circuiting on existing files."""
+    try:
+        from .provisioning_registry import purge_entry as _purge
+        rep = _purge(entry)
+        steps.append(f"repair: purged — {rep.get('detail')}")
+    except Exception as exc:  # noqa: BLE001 - purge failure is a note
+        steps.append(f"repair: purge failed ({exc}) — continuing anyway")
+
+
+_VOSK_MODEL_URL = ("https://alphacephei.com/vosk/models/"
+                   "vosk-model-small-en-us-0.15.zip")
+
+
+def _install_vosk_model(entry: Any, *, repair: bool = False) -> dict[str, Any]:
+    """Download + extract the named Vosk model (the stt-vosk runtime's
+    model). The zip is fetched through ``core.provision.ensure_resource``
+    (resume + validation); extraction is into the registry dest dir."""
+    import zipfile
+    from ..core.paths import nm_path
+    steps: list[str] = []
+    dest = nm_path(entry.dest) if entry.dest else nm_path(
+        "models/vosk/small-en-us-0.15")
+    zip_path = dest.parent / "vosk-model-small-en-us-0.15.zip"
+    if repair:
+        _purge_entry_paths(entry, steps)
+        try:
+            zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if (dest / "final.mdl").is_file() and not repair:
+        return _report(True, "already-installed",
+                       f"Vosk model present: {dest}", steps)
+    try:
+        from ..core.provision import ResourceSpec, ensure_resource
+        spec = ResourceSpec(
+            name="vosk-model-small-en-us-0.15",
+            urls=(_VOSK_MODEL_URL,),
+            dest=zip_path,
+            validate=lambda p: (zipfile.is_zipfile(p)
+                                or "not a zip archive"),
+        )
+        facts = ensure_resource(spec)
+        steps.append(f"downloaded {facts.get('bytes', 0) / 1e6:.1f} MB "
+                     f"({'already' if facts.get('already') else 'fetched'})")
+        dest.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(dest.parent)
+        # The zip carries a top-level dir of the same name; flatten it.
+        inner = dest.parent / "vosk-model-small-en-us-0.15"
+        if inner.is_dir() and inner != dest:
+            import shutil as _sh
+            if dest.exists():
+                _sh.rmtree(dest, ignore_errors=True)
+            inner.rename(dest)
+        ok = (dest / "final.mdl").is_file()
+        return _report(ok, "installed" if ok else "failed",
+                       f"Vosk model in {dest}" if ok
+                       else "extracted model has no final.mdl", steps)
+    except Exception as exc:  # noqa: BLE001 - a failed fetch is a report
+        return _report(False, "failed",
+                       f"Vosk model download failed: {exc}", steps)
+
+
 def _delegate_install(name: str, entry: Any, *, context: Any = None,
-                      box: dict[str, Any] | None = None) -> dict[str, Any]:
+                      box: dict[str, Any] | None = None,
+                      repair: bool = False) -> dict[str, Any]:
     delegate = entry.delegate
     steps: list[str] = []
     try:
@@ -2008,6 +2150,51 @@ def _delegate_install(name: str, entry: Any, *, context: Any = None,
             ensure_mediapipe(install=True)
             path = ensure_model(download=True)
             return _report(True, "installed", f"facemesh model: {path}", steps)
+        if delegate == "stableanimator":
+            from ..media.directed.animator import stableanimator_provision
+            result = stableanimator_provision(box=box)
+            return _report(bool(result.get("ok")),
+                           str(result.get("status") or "failed"),
+                           str(result.get("detail") or ""),
+                           list(result.get("steps") or []))
+        if delegate == "rvc-hubert":
+            from ..voice import rvc_models
+            if repair:
+                _purge_entry_paths(entry, steps)
+            path = rvc_models.install_hubert_asset(
+                progress=lambda m: steps.append("hubert: " + m))
+            return _report(True, "installed", f"HuBERT asset: {path}", steps)
+        if delegate == "rvc-miku":
+            from ..voice import rvc_models
+            if repair:
+                _purge_entry_paths(entry, steps)
+            path = rvc_models.install_rvc_model(
+                "Miku", progress=lambda m: steps.append("miku: " + m))
+            return _report(True, "installed", f"Miku voice model: {path}", steps)
+        if delegate == "sam":
+            from ..media.imggen.mask_provision import _SamInstaller
+            from ..media.imggen.masks import mask_status
+            if repair:
+                _purge_entry_paths(entry, steps)
+            installer = _SamInstaller()
+            facts = installer.install(mask_status())
+            detail = ("SAM ViT-B checkpoint installed"
+                      if facts else "SAM checkpoint already present")
+            return _report(True, "installed", detail, steps)
+        if delegate == "realesrgan":
+            from ..media_edit import _model_cache as _mc
+            from ..media_edit.upscale import MODELS as _SR_MODELS
+            if repair:
+                _purge_entry_paths(entry, steps)
+            got = []
+            for info in _SR_MODELS.values():
+                path = _mc.model_path(info["file"], url=info["url"],
+                                     size_mb=info["size_mb"])
+                got.append(str(path))
+            return _report(True, "installed",
+                           "Real-ESRGAN weights: " + ", ".join(got), steps)
+        if delegate == "vosk-model":
+            return _install_vosk_model(entry, repair=repair)
         if delegate == "lipsync":
             from ..media.directed.lipsync import BACKENDS as LS, provision_backends
             result = provision_backends(list(LS))
@@ -2018,6 +2205,19 @@ def _delegate_install(name: str, entry: Any, *, context: Any = None,
                             (result.get("backends") or {}).items()])
         if delegate.startswith("voice-fetch:"):
             from ..voice.fetch import fetch_model
+            if repair:
+                _purge_entry_paths(entry, steps)
+                # The fetch cache lives outside NM_HOME purge paths
+                # (voice_models/<name> under NM_HOME by default) — clear
+                # it directly so snapshot_download re-fetches.
+                try:
+                    import shutil as _sh
+                    from ..voice.fetch import default_cache_dir
+                    _sh.rmtree(default_cache_dir(
+                        delegate.split(":", 1)[1]), ignore_errors=True)
+                    steps.append("repair: cleared voice-fetch cache dir")
+                except Exception as exc:  # noqa: BLE001 - best effort
+                    steps.append(f"repair: cache clear failed ({exc})")
             path = fetch_model(delegate.split(":", 1)[1])
             return _report(True, "installed", f"{name} weights: {path}", steps)
         if delegate == "comfyui":
@@ -2047,21 +2247,70 @@ def _delegate_install(name: str, entry: Any, *, context: Any = None,
             return _report(ok, "installed" if ok else "failed",
                            str(result.get("detail") or result), steps)
         if delegate == "house":
-            return _provision_house_entry(context=context, box=box)
+            return _provision_house_entry(context=context, box=box,
+                                          repair=repair)
     except Exception as exc:  # noqa: BLE001
         return _report(False, "failed", f"{name} delegate failed: {exc}", steps)
     return _report(False, "failed", f"no delegate for {name}", steps)
 
 
+def _start_house_llama_server(steps: list[str]) -> tuple[bool, str]:
+    """GGUF fallback, step 3: start llama-server on the house's
+    standard-tier GGUF (brain-qwen3.5-4b) so the provision retry has a
+    local model to ping. Returns (ok, detail). A healthy server already
+    owning the port counts as started — the manager says so itself.
+    A start that cannot be done safely (no binary, no weights, port
+    held by a foreign process) reports the wall instead of pretending.
+    """
+    try:
+        from ..core.paths import nm_path
+        from ..llm.local_server import GGUFServerManager, find_gguf
+        dest = nm_path("models/brain/qwen3.5-4b")
+        gguf = find_gguf("qwen3.5-4b", dest)
+        if not gguf:
+            return False, (f"no Qwen3.5-4B GGUF under {dest} — install "
+                           "brain-qwen3.5-4b first, then start llama-server "
+                           "on it manually")
+        mgr = GGUFServerManager(cache_dir=str(dest))
+        diag = mgr.start(gguf)
+        steps.append(f"llama-server start: ok={diag.ok} — "
+                     f"{'; '.join(diag.hints or diag.problems) or diag.url}")
+        if diag.ok:
+            return True, (f"llama-server serving at {diag.url or mgr.base_url} "
+                          f"(pid {diag.pid or '?'})")
+        problems = "; ".join(diag.problems) or "unknown start failure"
+        hints = "; ".join(diag.hints)
+        return False, (f"llama-server would not start: {problems}"
+                       + (f" — {hints}" if hints else ""))
+    except Exception as exc:  # noqa: BLE001 - a failed start is a report
+        return False, f"llama-server start failed: {exc}"
+
+
 def _provision_house_entry(*, context: Any = None,
-                           box: dict[str, Any] | None = None) -> dict[str, Any]:
-    """House actually provisions: assign from answering models; when
-    nothing answers, pull an Ollama model (or install a brain GGUF +
-    llama-server) and retry — never just report the empty roster."""
+                           box: dict[str, Any] | None = None,
+                           repair: bool = False) -> dict[str, Any]:
+    """House actually provisions: per-role local models first (through
+    the registry), then assign + ping-verify from answering models;
+    when nothing answers, pull an Ollama model (or start llama-server
+    on the local GGUF) and retry — never just report the empty roster.
+    """
     steps: list[str] = []
     try:
         from ..agents.partner.runtime_meta import (
             DevonHouseProvisioner, _literary_house, _provision_house)
+        from ..books.literary_house import LiteraryHouse
+        # 1. The house's per-role local models, through the registry
+        # first: the small tier's 0.6B + the standard tier's 4B GGUFs
+        # (strong tier keeps the broker/provider default; Qwen4 is the
+        # opt-in alternative, selected per role via
+        # NM_LITERARY_MODEL_<ROLE> — never installed here unasked).
+        role_models = sorted({m for m in LiteraryHouse.ROLE_MODELS.values()
+                              if m})
+        for name in ["llama-server", *role_models]:
+            entry = _entry_by_id(name)
+            rep = _install_entry(entry, run=_run, pip_install=_pip,
+                                 repair=repair)
+            steps.append(f"{name}: {rep.get('status')} — {rep.get('detail')}")
         house = _literary_house(context)
         adapter = DevonHouseProvisioner(context)
         report = _provision_house(house, adapter)
@@ -2072,7 +2321,7 @@ def _provision_house_entry(*, context: Any = None,
                            f"house provisioned: {ok_count}/{total} roles verified",
                            steps + list(adapter.notes))
         steps.append("nothing answering — provisioning a local model for the house")
-        # 1. Ollama pull when the server is reachable.
+        # 2. Ollama pull when the server is reachable.
         pulled = _install_entry(_entry_by_id("ollama-model"), run=_run,
                                 pip_install=_pip)
         steps.append(f"ollama-model: {pulled.get('status')} — {pulled.get('detail')}")
@@ -2084,33 +2333,43 @@ def _provision_house_entry(*, context: Any = None,
                 return _report(True, "installed",
                                f"house provisioned after Ollama pull: "
                                f"{ok_count}/{total} roles verified", steps)
-        # 2. Local GGUF + llama-server option.
-        for name in ("llama-server", "brain-qwen3.5-4b"):
-            entry = _entry_by_id(name)
-            rep = _install_entry(entry, run=_run, pip_install=_pip)
-            steps.append(f"{name}: {rep.get('status')} — {rep.get('detail')}")
+        # 3. Local GGUF + llama-server: actually START the server this
+        # time (the old code provisioned the weights and then told the
+        # owner to start it by hand), then retry the provision.
+        started, start_detail = _start_house_llama_server(steps)
+        steps.append(f"llama-server: {start_detail}")
+        if started:
+            adapter3 = DevonHouseProvisioner(context)
+            report = _provision_house(house, adapter3)
+            ok_count = int((report.get("summary") or {}).get("ok") or 0)
+            if ok_count:
+                return _report(True, "installed",
+                               f"house provisioned after llama-server start: "
+                               f"{ok_count}/{total} roles verified", steps)
         return _report(False, "unavailable",
-                       "house: no answering model yet — local GGUF + "
-                       "llama-server provisioned above; start llama-server "
-                       "on the GGUF (or Ollama) and re-run `/model house`",
+                       "house: no answering model yet — " + start_detail +
+                       "; start llama-server on the GGUF (or Ollama) and "
+                       "re-run `/model house`",
                        steps)
     except Exception as exc:  # noqa: BLE001
         return _report(False, "failed", f"house provision failed: {exc}", steps)
 
 
 def _install_any(name: str, box: dict[str, Any], *, context: Any = None,
-                 force: bool = False) -> dict[str, Any]:
+                 force: bool = False, repair: bool = False) -> dict[str, Any]:
     if name in BACKENDS:
-        result = _provision_legacy([name], box=box, force=force)
+        result = _provision_legacy([name], box=box, force=force,
+                                   repair=repair)
         return (result.get("backends") or {}).get(
             name, _report(False, "failed", f"no report for {name}"))
     entry = _entry_by_id(name)
     if entry.status_only:
         return _report(True, "status", "status only — trains from journals")
     if entry.kind == "delegate":
-        return _delegate_install(name, entry, context=context, box=box)
+        return _delegate_install(name, entry, context=context, box=box,
+                                 repair=repair)
     return _install_entry(entry, run=_run, pip_install=_pip,
-                          timeout=_config()["timeout_s"])
+                          timeout=_config()["timeout_s"], repair=repair)
 
 
 def _verdict(reports: dict[str, dict[str, Any]]) -> tuple[bool, str]:
@@ -2176,7 +2435,7 @@ def provision_models(backends: Any = None, *,
                 return name, _report(False, "cancelled",
                                      "cancelled by operator")
             row = plan_by_id[name]
-            if row["action"] == "skip" and not force:
+            if row["action"] == "skip" and not force and not repair:
                 rep = _report(True, "already-installed",
                               f"{name} already installed")
             elif row["action"] == "status":
@@ -2184,7 +2443,8 @@ def provision_models(backends: Any = None, *,
             elif row["action"] == "unavailable" and not force:
                 rep = _report(False, "unavailable", row["reason"])
             else:
-                rep = _install_any(name, box, context=context, force=force)
+                rep = _install_any(name, box, context=context, force=force,
+                                   repair=repair)
                 _invalidate_detect_cache(name)
             return name, rep
 
@@ -2334,7 +2594,8 @@ def full_status_text(names: Any = None) -> str:
     have = sum(r["size_mb"] for r in rows if r["installed"])
     for row in rows:
         state = "installed" if row["installed"] else "missing"
-        lines.append(f"• {row['id']}: {state} — {row['label']} "
+        opt = " (opt-in — install by explicit name)" if row.get("opt_in") else ""
+        lines.append(f"• {row['id']}: {state}{opt} — {row['label']} "
                      f"({row['size_mb'] / 1024:.2f} GB)"
                      + (f" — {row['detail']}" if row["detail"] else ""))
     lines.append(f"registry total: {total / 1024:.1f} GB nominal; "

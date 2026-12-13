@@ -154,12 +154,14 @@ class MotionSkillsContentTests(unittest.TestCase):
         self.assertIn("motion.dev/plus", body)
         self.assertIn("linear()", body)
 
-    def test_remotion_video_names_the_deferred_engine(self):
+    def test_remotion_video_names_the_installed_engine(self):
         body = self._body("remotion-video")
-        self.assertIn("does not have Remotion", body)
-        self.assertIn("deferred", body)
+        self.assertIn("has Remotion", body)
+        self.assertIn("nomorals/music/renderers/remotion", body)
+        self.assertIn("4.0.549", body)
         self.assertIn("no LICENSE file", body)
         self.assertIn("motion_studio", body)
+        self.assertNotIn("does not have Remotion", body)
 
     def test_anatomy_reveal_names_its_host_requirements(self):
         body = self._body("anatomy-reveal")

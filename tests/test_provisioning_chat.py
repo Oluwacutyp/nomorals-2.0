@@ -291,7 +291,12 @@ class ProvisionChatTests(unittest.TestCase):
         self.assertEqual(len(self.adapter.sent), 1)
         reply = self.adapter.sent[0]
         self.assertIn("image generation failed", reply)
-        self.assertIn("/provision huggingface", reply)
+        # The command is copyable-marked up (<code>/provision</code>)
+        # in the sent HTML, so it renders as "/provision huggingface"
+        # to the user but is not a contiguous substring in the raw
+        # text — assert the rendered form, not the markup.
+        self.assertIn("/provision", reply)
+        self.assertIn("huggingface", reply)
         state = self.runtime._provision_state()
         self.assertIn("telegram-personal:" + OWNER_ID, state["retries"])
 
@@ -370,7 +375,10 @@ class ProvisionChatTests(unittest.TestCase):
                 "nomorals.media_edit.generate.get_backend",
                 side_effect=lambda: backends.pop(0)):
             self._run("telegram-personal", "/image a cat at sunset")
-            self.assertIn("/provision huggingface", self.adapter.sent[-1])
+            # Copyable-marked up in the sent HTML (<code>/provision</code>
+            # huggingface) — renders as "/provision huggingface".
+            self.assertIn("/provision", self.adapter.sent[-1])
+            self.assertIn("huggingface", self.adapter.sent[-1])
             # the owner hands Devon a login path: seed the vault login
             vault = self.runtime._provision_vault()
             vault.store("huggingface", "Cutyp", "pw-for-tests",

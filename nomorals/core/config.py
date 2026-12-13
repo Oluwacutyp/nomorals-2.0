@@ -2696,7 +2696,9 @@ _ENV_MAP: dict[str, str] = {
     "NM_MAPS_PLANETILER_JAR": "direct:nomorals/maps/pipeline.py",
     "NM_MAPS_ROUTING_FEDERATION": "direct:nomorals/maps/settings.py",
     "NM_MAPS_TOOLS_DIR": "direct:nomorals/maps/pipeline.py",
-    "NM_LYRIC_VIDEO_MAX_BYTES": "direct:nomorals/music/lyric_video.py",
+    "NM_LYRIC_VIDEO_MAX_BYTES": "direct:nomorals/music/lyric_video/common.py",
+    "NM_LYRIC_VIDEO_MAX_REWORK": "direct:nomorals/music/lyric_video/config.py",
+    "NM_LYRIC_VIDEO_RENDERER": "direct:nomorals/music/lyric_video/config.py",
     "NM_MEDIA_AUDIO_BITRATE": "direct:nomorals/tools/media_pipeline.py",
     "NM_MEDIA_MAX_AUDIO_WRITE_BYTES": "direct:nomorals/media/caps.py",
     "NM_MEDIA_MAX_IMAGE_WRITE_BYTES": "direct:nomorals/media/caps.py",
@@ -3663,8 +3665,11 @@ def _validate(settings: Settings) -> None:
             _v = str(getattr(_prov, _f, "") or "").strip().lower()
             if _v not in _allowed:
                 problems.append(f"provisioning.{_f} must be one of {'|'.join(sorted(_allowed))}; got {_v!r}")
-        if int(getattr(_prov, "concurrency", 1) or 0) < 1:
-            problems.append("provisioning.concurrency must be >= 1")
+        # 0 = unlimited (no cap): the env path in tools/models_provision
+        # already permits it, and the docs promise it — the validator
+        # must not reject the value the docs bless.
+        if int(getattr(_prov, "concurrency", 1) or 0) < 0:
+            problems.append("provisioning.concurrency must be >= 0")
     if problems:
         raise ConfigError("invalid configuration: " + "; ".join(problems))
 

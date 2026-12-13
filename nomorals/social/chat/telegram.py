@@ -2281,6 +2281,26 @@ class TelegramAdapter(ChatAdapter):
                 return
             raise exc
 
+    def _activity_ok(self) -> tuple[bool, str]:
+        """Liveness: the MTProto client must still be connected.
+
+        Telethon auto-reconnects internally, but when it gives up,
+        ``run_until_disconnected()`` returns and the guarded runner
+        restarts the adapter — the window that matters here is a live
+        thread whose client silently dropped. ``is_connected()`` is a
+        cheap synchronous check on the client object.
+        """
+        client = getattr(self, "_client", None)
+        if client is None:
+            return True, "connecting, no client yet"
+        try:
+            connected = client.is_connected()
+        except Exception:  # noqa: BLE001 - a failed probe is a failed check
+            return False, "is_connected() probe failed"
+        if not connected:
+            return False, "Telethon client is disconnected"
+        return True, "connected"
+
     def _deliver_owner_echo(self, event: Any, handler: IncomingHandler) -> None:
         """Deliver an owner-sent group/DM message as an own-echo.
 
@@ -6970,6 +6990,12 @@ class TelegramBotAdapter(ChatAdapter):
         self.poll_timeout = poll_timeout
         self._session = session
         self._offset = 0
+        #: Monotonic wall time of the last successful getUpdates poll.
+        #: Activity signal for liveness (hang-fix 2026-12-13): a poll
+        #: loop wedged in a socket read still has a live thread, so
+        #: thread-alive alone calls it healthy. None until the first
+        #: successful poll.
+        self._last_poll_ok_at: float | None = None
         # Bot ID straight from the token ("<bot_id>:<secret>") — available
         # without a getMe round-trip, so the two-bot router and the
         # userbot loop guard can identify this bot before it ever polls.
@@ -7419,6 +7445,7 @@ class TelegramBotAdapter(ChatAdapter):
                 poll_fail_delay = min(poll_fail_delay * 2.0, 300.0)
                 continue
             poll_fail_delay = 5.0
+            self._last_poll_ok_at = time.time()
             if not isinstance(updates, list):
                 _log.warning("telegram-bot: getUpdates returned %s, not a list — skipping batch",
                              type(updates).__name__)
@@ -11116,4 +11143,24 @@ class TelegramBotAdapter(ChatAdapter):
     def health(self) -> dict[str, Any]:
         info = super().health()
         info["bot_username"] = self._bot_username
+        info["last_poll_ok_age_s"] = (
+            None if self._last_poll_ok_at is None
+            else round(time.time() - self._last_poll_ok_at, 1))
         return info
+
+    def _activity_ok(self) -> tuple[bool, str]:
+        """Liveness: a successful getUpdates must land regularly.
+
+        Long-poll returns at worst every ``poll_timeout`` seconds
+        (empty batch still counts — it proves the loop is alive and
+        the Bot API answers). A stale last-poll means the loop is
+        wedged or the API is unreachable, even with a live thread.
+        """
+        last = self._last_poll_ok_at
+        if last is None:
+            return True, "polling, no poll completed yet"
+        stale_after = max(3.0 * float(self.poll_timeout or 30), 120.0)
+        age = time.time() - last
+        if age > stale_after:
+            return False, f"last successful poll {age:.0f}s ago"
+        return True, "polling"

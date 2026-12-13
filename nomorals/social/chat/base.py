@@ -642,9 +642,69 @@ class ChatAdapter(ABC):
                 if self.stopped:
                     return
                 continue
-            # run() returned cleanly (not via stop): mark stopped and exit.
-            self._stopped.set()
-            return
+            # run() returned cleanly (not via stop): a live adapter
+            # whose run loop ends without being stopped has LOST its
+            # connection, not finished its work — Telethon's
+            # run_until_disconnected() returns exactly this way after
+            # a network drop, and the old code marked the adapter
+            # stopped forever, so the platform went silently dead
+            # until a manual restart (hang-fix 2026-12-13). Treat a
+            # clean return like a crash: backoff-restart under the
+            # same quick-death budget, so a persistently broken
+            # adapter still gives up loudly instead of hot-spinning.
+            if self.stopped:
+                return
+            run_lived = time.time() - run_started
+            if run_lived >= self.RESTART_RESET_AFTER_S:
+                self._crash_count = 0
+                delay = self.RESTART_INITIAL_DELAY_S
+            self._note_crash(RuntimeError(
+                "run() returned cleanly without a stop — connection "
+                "lost, restarting"))
+            if self._crash_count >= self.RESTART_MAX_CRASHES:
+                _log.error(
+                    "adapter %s returned cleanly %d times in a row — "
+                    "giving up; fix the config then restart it",
+                    self.name, self._crash_count,
+                )
+                self._gave_up = True
+                self._stopped.set()
+                return
+            _log.warning(
+                "adapter %s run() returned cleanly (lived %.1fs) — "
+                "restarting in %.0fs (clean return %d/%d)",
+                self.name, run_lived, delay,
+                self._crash_count, self.RESTART_MAX_CRASHES,
+            )
+            if self._stopped.wait(delay):
+                return
+            delay = min(delay * 2.0, self.RESTART_MAX_DELAY_S)
+            if self.stopped:
+                return
+            continue
+
+    # ── liveness ─────────────────────────────────────────────────────
+    def liveness(self) -> tuple[bool, str]:
+        """Activity-aware liveness probe for supervisors.
+
+        The base probe is thread-alive — the same signal
+        ``health()["running"]`` reports. Subclasses with a cheaper
+        activity signal override :meth:`_activity_ok` (last successful
+        poll, live connection check): a thread can be alive and
+        completely wedged, and thread-alive alone calls that healthy
+        (hang-fix 2026-12-13). Never raises: a failed probe is a
+        failed check, not an exception.
+        """
+        try:
+            if self._thread is None or not self._thread.is_alive():
+                return False, "adapter thread is not running"
+            return self._activity_ok()
+        except Exception as exc:  # noqa: BLE001 - probe never raises
+            return False, f"liveness probe failed: {exc}"
+
+    def _activity_ok(self) -> tuple[bool, str]:
+        """Activity half of :meth:`liveness`; base = no signal."""
+        return True, "adapter running"
 
     def _prune_media_dir(
         self,

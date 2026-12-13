@@ -28,8 +28,10 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -755,6 +757,23 @@ class Scheduler:
         self._generation = 0
         self._stopping = False
         self._last_tick_at: float | None = None
+        #: Tick-stall watchdog (hang-fix 2026-12-13): the tick runs
+        #: jobs sequentially on one thread and a sync handler runs
+        #: with no timeout, so one hung job wedges the whole tick
+        #: while ``_last_tick_at`` (set at tick start) still looks
+        #: fresh. ``_tick_started_at`` + ``_tick_job`` name the
+        #: in-flight tick; the watchdog thread stack-dumps + journals
+        #: it past the threshold. Detection only — the scheduler's
+        #: stated no-cap doctrine means no job is killed for running
+        #: long; the wedge becomes visible instead of silent.
+        #: Env NM_USER_SCHEDULER_TICK_STALL_S, default 300 s, 0 = off.
+        self._tick_started_at: float | None = None
+        self._tick_job: str | None = None
+        self._tick_stall_reported_at: float | None = None
+        self._tick_stall_s = _env_float(
+            "NM_USER_SCHEDULER_TICK_STALL_S", 300.0)
+        self._tick_watchdog_thread: threading.Thread | None = None
+        self._tick_watchdog_stop = threading.Event()
         self._started_at: float | None = None
         self._tick_errors = 0
         #: Consecutive tick-query failures (H-25) + mission watchdog
@@ -2414,6 +2433,7 @@ class Scheduler:
             _log.error("Scheduler worker start failed "
                        "(thread starvation): %s", exc)
             return
+        self._start_tick_watchdog()
         _log.info("Scheduler worker started")
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -2422,6 +2442,7 @@ class Scheduler:
         self._stopping = True
         self._generation = getattr(self, "_generation", 0) + 1
         self._running = False
+        self._stop_tick_watchdog()
         thread = self._worker_thread
         if thread is not None \
                 and thread is not threading.current_thread():
@@ -2636,6 +2657,12 @@ class Scheduler:
             "quarantined": [],
             "missing_handlers": [],
             "last_tick_at": getattr(self, "_last_tick_at", None),
+            "tick_job": getattr(self, "_tick_job", None),
+            "tick_age_s": (
+                None if getattr(self, "_tick_started_at", None) is None
+                else round(time.time()
+                           - float(self._tick_started_at), 1)),
+            "tick_stall_s": float(getattr(self, "_tick_stall_s", 0) or 0),
             "recent_runs": [],
             "upcoming": [],
             "stale": [],
@@ -2807,12 +2834,96 @@ class Scheduler:
         while self._running and not getattr(self, "_stopping", False) \
                 and generation == getattr(self, "_generation", 0):
             try:
+                self._tick_started_at = time.time()
                 self._tick()
             except Exception as exc:  # noqa: BLE001 - loop must not die
                 self._tick_errors = getattr(self, '_tick_errors', 0) + 1
                 record_failure("scheduler.tick", exc)
                 _log.exception("Scheduler tick failed")
+            finally:
+                # A completed tick clears the stall state; a wedged
+                # tick never reaches here, which is exactly what the
+                # watchdog detects.
+                self._tick_started_at = None
+                self._tick_job = None
+                self._tick_stall_reported_at = None
             time.sleep(1)  # Check every second
+
+    # ── tick-stall watchdog (hang-fix 2026-12-13) ────────────────────
+    def _start_tick_watchdog(self) -> None:
+        """Start the tick-stall watchdog thread. Idempotent; a
+        non-positive stall threshold disables it entirely."""
+        if float(getattr(self, "_tick_stall_s", 0) or 0) <= 0:
+            return
+        if (self._tick_watchdog_thread is not None
+                and self._tick_watchdog_thread.is_alive()):
+            return
+        self._tick_watchdog_stop.clear()
+        thread = threading.Thread(
+            target=self._tick_watchdog_loop, daemon=True,
+            name="user-scheduler-watchdog")
+        self._tick_watchdog_thread = thread
+        thread.start()
+
+    def _stop_tick_watchdog(self) -> None:
+        """Stop the tick-stall watchdog (bounded join)."""
+        self._tick_watchdog_stop.set()
+        thread = self._tick_watchdog_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+
+    def _tick_watchdog_loop(self) -> None:
+        """Sweep every 30 s; a failed sweep never kills the watch."""
+        while not self._tick_watchdog_stop.is_set():
+            try:
+                self._tick_watchdog_once()
+            except Exception as exc:  # noqa: BLE001 - the watch must not die
+                _log.debug("scheduler tick watchdog sweep failed: %s", exc)
+            self._tick_watchdog_stop.wait(30.0)
+
+    def _tick_watchdog_once(self) -> None:
+        """One sweep: journal a tick stalled past the threshold.
+
+        Detection only — no job is killed (see the no-cap doctrine
+        in ``_job_timeout_s``). The stuck worker thread's stack is
+        captured so the log says which job wedged the tick and
+        where; one report per episode, re-armed when a tick
+        completes.
+        """
+        started_at = getattr(self, "_tick_started_at", None)
+        if started_at is None:
+            return
+        stall_s = float(getattr(self, "_tick_stall_s", 0) or 0)
+        if stall_s <= 0:
+            return
+        age = time.time() - float(started_at)
+        if age <= stall_s:
+            return
+        reported_at = getattr(self, "_tick_stall_reported_at", None)
+        if reported_at is not None and time.time() - float(reported_at) < stall_s:
+            return
+        self._tick_stall_reported_at = time.time()
+        job = getattr(self, "_tick_job", None) or "?"
+        stack = ""
+        worker = getattr(self, "_worker_thread", None)
+        if worker is not None:
+            try:
+                frame = sys._current_frames().get(worker.ident or 0)
+                if frame is not None:
+                    stack = "".join(
+                        traceback.format_stack(frame))[-4000:]
+            except Exception:  # noqa: BLE001 - stack capture is best-effort
+                stack = ""
+        detail = (f"scheduler tick stalled for {age:.0f}s "
+                  f"(threshold {stall_s:.0f}s) on job {job}")
+        _log.warning("scheduler tick watchdog: %s", detail)
+        if stack:
+            _log.warning("scheduler tick watchdog: stuck stack:\n%s", stack)
+        try:
+            record_failure("scheduler.tick_stall",
+                           RuntimeError(detail + ("\n" + stack if stack else "")))
+        except Exception:  # noqa: BLE001 - journaling never breaks the watch
+            pass
 
     def _tick(self) -> None:
         """Process due tasks.
@@ -2853,6 +2964,10 @@ class Scheduler:
                     # is consecutive deferrals, not a lifetime tally
                     # that grows a dict entry per task forever.
                     self._deferrals.pop(row["task_id"], None)
+                    # Name the in-flight job for the tick-stall
+                    # watchdog (hang-fix 2026-12-13): a wedged tick
+                    # is otherwise anonymous.
+                    self._tick_job = str(row.get("task_id") or "")
                     try:
                         asyncio.run(fire(dict(row), now))
                     except CorruptTaskError as exc:

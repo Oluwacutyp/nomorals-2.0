@@ -241,15 +241,20 @@ def _gate(name: str, box: dict[str, Any]) -> str:
             + " — measured now; a bigger box unblocks it")
 
 
-def _pip(packages: list[str], label: str, steps: list[str]) -> tuple[bool, str]:
+def _pip(packages: list[str], label: str, steps: list[str],
+         *, force: bool = False) -> tuple[bool, str]:
     """pip-install into Devon's own interpreter. Returns (ok, tail).
 
     The failure tail rides in the steps AND the return value — a failed
-    install must name its reason, never just its rc.
+    install must name its reason, never just its rc. ``force=True``
+    adds ``--force-reinstall`` (the /models repair path).
     """
+    argv = [sys.executable, "-m", "pip", "install", "-q"]
+    if force:
+        argv.append("--force-reinstall")
+    argv.extend(packages)
     try:
-        proc = _run([sys.executable, "-m", "pip", "install", "-q",
-                     *packages], timeout=1800)
+        proc = _run(argv, timeout=1800)
     except Exception as exc:  # noqa: BLE001 - a failed launch is a step
         steps.append(f"{label}: launch failed: {exc}")
         return False, str(exc)
@@ -278,9 +283,9 @@ def _verify(args: list[str], label: str, steps: list[str],
 
 # ── per-backend provision ────────────────────────────────────────────────
 
-def _provision_xtts(box: dict[str, Any]) -> dict[str, Any]:
+def _provision_xtts(box: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     steps: list[str] = []
-    if _detect_xtts():
+    if _detect_xtts() and not force:
         return {"ok": True, "status": "already-installed",
                 "detail": "XTTS (Coqui TTS) is already installed — "
                           "private use only: XTTS v2 is non-commercial, "
@@ -291,7 +296,7 @@ def _provision_xtts(box: dict[str, Any]) -> dict[str, Any]:
     if refusal:
         return {"ok": False, "status": "unavailable", "detail": refusal,
                 "steps": steps}
-    ok, tail = _pip(["TTS"], "pip install TTS", steps)
+    ok, tail = _pip(["TTS"], "pip install TTS", steps, force=force)
     if not ok:
         return {"ok": False, "status": "failed",
                 "detail": "pip install TTS failed: " + (tail or "see steps"),
@@ -341,7 +346,7 @@ def _pip_index(packages: list[str], index_url: str, label: str,
     return True, ""
 
 
-def _provision_rvc(box: dict[str, Any]) -> dict[str, Any]:
+def _provision_rvc(box: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     """Provision RVC end-to-end: the vendored RVC-Project inference
     runtime's dependencies (torch CPU + transformers + librosa +
     parselmouth + faiss-cpu + soundfile), the HuBERT content-encoder
@@ -354,7 +359,7 @@ def _provision_rvc(box: dict[str, Any]) -> dict[str, Any]:
     ``voice.rvc_runtime``) is the supported shape.
     """
     steps: list[str] = []
-    if _detect_rvc():
+    if _detect_rvc() and not force:
         return {"ok": True, "status": "already-installed",
                 "detail": "RVC runtime is already installed "
                           "(vendored RVC-Project inference, CPU)",
@@ -454,9 +459,9 @@ def _warm_faceswap_models() -> dict[str, Any]:
         return {"ok": False, "detail": f"weight download failed: {exc}"}
 
 
-def _provision_faceswap(box: dict[str, Any]) -> dict[str, Any]:
+def _provision_faceswap(box: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     steps: list[str] = []
-    if _detect_faceswap():
+    if _detect_faceswap() and not force:
         return {"ok": True, "status": "already-installed",
                 "detail": "face-swap backend is already installed "
                           "(insightface + onnxruntime + gfpgan, weights "
@@ -468,7 +473,8 @@ def _provision_faceswap(box: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "status": "unavailable", "detail": refusal,
                 "steps": steps}
     ok, tail = _pip(["insightface", "onnxruntime", "gfpgan"],
-                    "pip install insightface onnxruntime gfpgan", steps)
+                    "pip install insightface onnxruntime gfpgan", steps,
+                    force=force)
     if not ok:
         return {"ok": False, "status": "failed",
                 "detail": "pip install insightface/onnxruntime/gfpgan "
@@ -557,13 +563,16 @@ def backend_status() -> dict[str, dict[str, Any]]:
     return out
 
 
-def provision_backends(backends: Any = None) -> dict[str, Any]:
+def provision_backends(backends: Any = None, *, force: bool = False) -> dict[str, Any]:
     """Provision the named backends (default all three).
 
     Returns ``{"ok", "box", "backends": {name: report}}`` where each
     report is ``{"ok", "status", "detail", "steps"}`` with status one
     of installed / already-installed / failed / unavailable. Never
     raises — a backend that blows up reports ``failed``.
+
+    ``force=True`` (the ``/models repair`` path) re-lays each backend
+    instead of short-circuiting on "already installed".
     """
     wanted = list(BACKENDS if backends is None else backends)
     box = preflight()
@@ -573,7 +582,7 @@ def provision_backends(backends: Any = None) -> dict[str, Any]:
         if name in unknown:
             continue
         try:
-            reports[name] = _PROVISIONERS[name](box)
+            reports[name] = _PROVISIONERS[name](box, force=force)
         except Exception as exc:  # noqa: BLE001 - a backend never kills
             _log.debug("provision %s failed", name, exc_info=True)
             try:

@@ -42,10 +42,19 @@ Honest scope (what is NOT built here, recorded not faked):
 - No Chromium fork: the engine is Playwright Chromium with the
   anti-detect layer above it. A fork is a ~100 GB C++ build for
   benefits achievable over CDP + launch options.
-- WebGL renderer / audio-context fingerprint spoofing is NOT in
-  this round (the canvas noise + UA/viewport/locale/timezone
-  layer is); sites that read the WebGL renderer string still see
-  the real GPU string.
+- WebGL renderer / audio-context spoofing is CDP-layer
+  approximation only (``spoof_overrides``: ``getParameter``
+  string overrides + an audio noise shim, off by default, each
+  labelled detectable) — full engine-level spoofing needs the
+  fork and is REJECTED. Sites that read the real GPU string
+  still see it unless the override is on, and the P2 audit
+  reports the residual either way.
+- ``navigator.platform`` / ``navigator.webdriver`` alignment
+  is likewise a CDP-layer approximation (``spoof_overrides``),
+  not engine hiding; the audit names it as a residual.
+- Font pinning (P9) is REJECTED: Playwright cannot hide host
+  fonts from ``document.fonts.check()``; the audit records it
+  as a known residual, never faked with a JS shim.
 - Vendor profile CREATION through a local API is not wired: no
   create call was verified well enough to code (see
   ``engines.create_profile`` — it refuses honestly with the
@@ -53,24 +62,53 @@ Honest scope (what is NOT built here, recorded not faked):
 - GoLogin has no local REST API at all (SDK only) — driving it
   needs the SDK; see ``engines.start_profile``.
 
-Stdlib + the browser service only; no imports from agents/ or
-tools/ (browser/ is L4). Secrets (proxy auth) are masked in
-every describe/audit string — never a raw proxy URL.
+Pattern modules (mined 2026-12-13, ``docs/MINED_PATTERNS.md``):
+``fingerprint_noise`` (P1 deterministic edge-aware canvas
+noise), ``fingerprint_audit`` (P2 live consistency audit),
+``humanize`` (P5 Bezier/digraph input), ``proxy_guard`` (P6/P7
+fail-closed proxy + exit-country alignment), ``guarded_cdp``
+(P8 token-auth single-owner guard), ``device_presets`` (P10
+coherent devices), ``spoof_overrides`` (P3/P4 labelled
+approximations).
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import random
 import re
 import threading
 import time
-import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from ..core.logging_setup import get_logger
+from .device_presets import (
+    CHROME_MAJORS,
+    FINGERPRINT_PRESETS,
+    FingerprintPreset,
+)
+from .fingerprint_audit import run_audit
+from .fingerprint_noise import canvas_noise_js
+from .guarded_cdp import (
+    OWNER_NAMESPACE_DEVON,
+    GuardedCDP,
+    GuardedCDPClient,
+    GuardError,
+)
+from .humanize import resolve_input_mode
+from .proxy_guard import (
+    ProxyDropWatcher,
+    ProxyProofError,
+    align_from_country,
+    prove_proxy,
+    webrtc_block_js,
+    webrtc_launch_args,
+)
+from .spoof_overrides import spoof_scripts
 
 _log = get_logger(__name__)
 
@@ -80,10 +118,13 @@ __all__ = [
     "DevonBrowserStore",
     "DevonProfile",
     "FINGERPRINT_PRESETS",
+    "FingerprintPreset",
     "ProfileError",
+    "ProxyProofError",
     "canvas_noise_js",
     "generate_fingerprint",
     "mask_proxy_url",
+    "resolve_input_mode",
 ]
 
 #: The default profile, auto-created on first use (Devon always
@@ -95,69 +136,15 @@ DEFAULT_PRESET = "windows-chrome"
 #: Profile names: short slugs, safe in file paths and chat.
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
-#: Chrome majors the fingerprint jitter draws from (the repo's
-#: own stealth default is 131 — stay near it, never invent a
-#: "current" version).
-_CHROME_MAJORS = (131, 132, 133)
+#: ``host:port`` (no scheme) is a raw proxy endpoint, not a pool ref.
+_HOSTPORT_RE = re.compile(r"^[A-Za-z0-9_.\-]+:\d{1,5}$")
 
+#: Input modes a profile can carry (``auto`` = URL decides).
+INPUT_MODES = ("auto", "fast", "human")
 
-@dataclass(frozen=True)
-class FingerprintPreset:
-    """One device shape a Devon profile can wear."""
-
-    name: str
-    display: str
-    platform: str  # navigator.platform
-    ua_template: str  # {major} is the Chrome major version
-    viewports: tuple[tuple[int, int], ...]
-    locales: tuple[str, ...]
-    timezones: tuple[str, ...]
-    is_mobile: bool = False
-    has_touch: bool = False
-    device_scale_factor: float = 1.0
-
-
-FINGERPRINT_PRESETS: dict[str, FingerprintPreset] = {
-    "windows-chrome": FingerprintPreset(
-        name="windows-chrome", display="Windows · Chrome",
-        platform="Win32",
-        ua_template=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/{major}.0.0.0 Safari/537.36"),
-        viewports=((1366, 768), (1440, 900), (1536, 864),
-                   (1920, 1080)),
-        locales=("en-US", "en-GB"),
-        timezones=("Africa/Lagos", "Europe/London", "America/New_York")),
-    "macos-chrome": FingerprintPreset(
-        name="macos-chrome", display="macOS · Chrome",
-        platform="MacIntel",
-        ua_template=("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/{major}.0.0.0 Safari/537.36"),
-        viewports=((1440, 900), (1512, 982), (1680, 1050)),
-        locales=("en-US", "en-GB"),
-        timezones=("Europe/London", "America/New_York",
-                   "America/Los_Angeles")),
-    "linux-chrome": FingerprintPreset(
-        name="linux-chrome", display="Linux · Chrome",
-        platform="Linux x86_64",
-        ua_template=("Mozilla/5.0 (X11; Linux x86_64) "
-                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/{major}.0.0.0 Safari/537.36"),
-        viewports=((1366, 768), (1440, 900), (1920, 1080)),
-        locales=("en-US", "en-GB"),
-        timezones=("Africa/Lagos", "Europe/Berlin")),
-    "android-chrome": FingerprintPreset(
-        name="android-chrome", display="Android · Chrome Mobile",
-        platform="Linux armv8l",
-        ua_template=("Mozilla/5.0 (Linux; Android 14; Pixel 8) "
-                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/{major}.0.0.0 Mobile Safari/537.36"),
-        viewports=((412, 915), (390, 844), (360, 800)),
-        locales=("en-US",),
-        timezones=("Africa/Lagos", "Europe/London"),
-        is_mobile=True, has_touch=True, device_scale_factor=2.0),
-}
+#: WebRTC policies a profile can carry (``auto`` = flag only
+#: when a proxy is in use). Re-exported from proxy_guard.
+WEBRTC_POLICIES = ("block", "tcp_only", "auto")
 
 
 class ProfileError(ValueError):
@@ -196,7 +183,7 @@ def generate_fingerprint(preset_name: str, seed: int) -> dict[str, Any]:
             f"unknown fingerprint preset {preset_name!r} — known: "
             f"{', '.join(sorted(FINGERPRINT_PRESETS))}")
     rng = random.Random(int(seed))
-    major = rng.choice(_CHROME_MAJORS)
+    major = rng.choice(CHROME_MAJORS)
     width, height = rng.choice(preset.viewports)
     # A few px of viewport jitter: same device class, not the
     # same exact window as every other profile on the preset.
@@ -214,43 +201,14 @@ def generate_fingerprint(preset_name: str, seed: int) -> dict[str, Any]:
         "has_touch": preset.has_touch,
         "device_scale_factor": preset.device_scale_factor,
         "canvas_seed": rng.randint(0, 2 ** 31 - 1),
+        # Coherent-device claims (None = the preset claims no
+        # device; the audit then reports the live values
+        # without judging them against one).
+        "webgl_vendor": preset.webgl_vendor,
+        "webgl_renderer": preset.webgl_renderer,
+        "hardware_concurrency": preset.hardware_concurrency,
+        "device_memory": preset.device_memory,
     }
-
-
-def canvas_noise_js(seed: int) -> str:
-    """Seeded canvas-noise init script for one profile.
-
-    Perturbs ``toDataURL`` / ``getImageData`` read-back with a
-    deterministic per-profile PRNG (mulberry32), so two profiles
-    on the same preset do not return identical canvases — the
-    classic canvas-fingerprint tell — while the page still draws
-    normally (the noise is +/-1 per channel on a sparse subset
-    of pixels). It does NOT forge a device: it only makes this
-    profile's canvas read-back stable for itself and distinct
-    from other profiles.
-    """
-    seed = int(seed) % (2 ** 31)
-    return (
-        "(function(){"
-        f"let s={seed};"
-        "function rnd(){s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);"
-        "t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}"
-        "function noise(img,w,h){const d=img.data;"
-        "for(let i=0;i<d.length;i+=4){if(rnd()<0.02){"
-        "d[i]=Math.max(0,Math.min(255,d[i]+(rnd()<0.5?-1:1)));"
-        "d[i+1]=Math.max(0,Math.min(255,d[i+1]+(rnd()<0.5?-1:1)));}}"
-        "return img;}"
-        "const _get=CanvasRenderingContext2D.prototype.getImageData;"
-        "CanvasRenderingContext2D.prototype.getImageData=function(x,y,w,h){"
-        "return noise(_get.call(this,x,y,w,h),w,h);};"
-        "const _url=HTMLCanvasElement.prototype.toDataURL;"
-        "HTMLCanvasElement.prototype.toDataURL=function(){"
-        "const ctx=this.getContext('2d');"
-        "if(ctx){try{const img=_get.call(ctx,0,0,this.width,this.height);"
-        "ctx.putImageData(noise(img,this.width,this.height),0,0);}catch(e){}}"
-        "return _url.apply(this,arguments);};"
-        "})();"
-    )
 
 
 @dataclass
@@ -279,12 +237,20 @@ class DevonProfile:
     vendor_profile_id: str = ""
     created_at: float = 0.0
     note: str = ""
+    # Pattern-round options (all overridable per profile, all
+    # with a default that changes nothing unless asked for).
+    input_mode: str = "auto"  # auto|fast|human (humanize)
+    webrtc_policy: str = "auto"  # block|tcp_only|auto (proxy_guard)
+    spoof_platform: bool = False  # P3, off by default
+    spoof_webgl: bool = False  # P4, off by default
+    spoof_audio: bool = False  # P4, off by default
+    proxy_watch_interval_s: float = 60.0  # 0 = no drop watcher
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "DevonProfile":
+    def from_dict(cls, raw: dict[str, Any]) -> DevonProfile:
         data = {k: v for k, v in (raw or {}).items()
                 if k in cls.__dataclass_fields__}
         data.setdefault("name", DEFAULT_PROFILE_NAME)
@@ -308,6 +274,38 @@ class DevonProfile:
 
     def canvas_script(self) -> str:
         return canvas_noise_js(self.canvas_seed)
+
+    def input_mode_for(self, url: str) -> str:
+        """``fast`` or ``human`` for a URL (``auto`` decides by
+        URL; an explicit profile mode wins)."""
+        return resolve_input_mode(self.input_mode, url)
+
+    def fingerprint_claims(self) -> dict[str, Any]:
+        """This profile's fingerprint as the audit's expected
+        values (preset claims + stored fingerprint)."""
+        fp = generate_fingerprint(self.preset, self.seed)
+        fp["user_agent"] = self.user_agent or fp["user_agent"]
+        fp["viewport"] = dict(self.viewport) or fp["viewport"]
+        fp["locale"] = self.locale
+        fp["timezone_id"] = self.timezone_id
+        fp["canvas_seed"] = self.canvas_seed
+        fp["spoof_platform"] = self.spoof_platform
+        fp["spoof_webgl"] = self.spoof_webgl
+        fp["spoof_audio"] = self.spoof_audio
+        return fp
+
+    def spoof_init_scripts(self) -> list[str]:
+        """The enabled P3/P4 override scripts (empty by
+        default — every override is opt-in)."""
+        fp = self.fingerprint_claims()
+        return spoof_scripts(
+            platform=str(fp.get("platform") or ""),
+            spoof_platform=self.spoof_platform,
+            webgl_vendor=fp.get("webgl_vendor"),
+            webgl_renderer=fp.get("webgl_renderer"),
+            spoof_webgl=self.spoof_webgl,
+            audio_seed=self.canvas_seed,
+            spoof_audio=self.spoof_audio)
 
 
 class DevonBrowserStore:
@@ -375,14 +373,22 @@ class DevonBrowserStore:
     def create(self, name: str, *, preset: str = DEFAULT_PRESET,
                proxy: str = "", proxy_label: str = "",
                seed: int | None = None,
-               note: str = "") -> DevonProfile:
+               note: str = "",
+               input_mode: str = "auto",
+               webrtc_policy: str = "auto",
+               spoof_platform: bool = False,
+               spoof_webgl: bool = False,
+               spoof_audio: bool = False,
+               proxy_watch_interval_s: float = 60.0) -> DevonProfile:
         """Create one of Devon's own profiles (built-in browser).
 
         The fingerprint is generated from the preset + seed (a
         random seed when none is given — the seed is stored, so
         the fingerprint is stable from then on). Raises
         ProfileError on a bad name, an unknown preset, or a name
-        already taken.
+        already taken. ``input_mode`` is auto|fast|human,
+        ``webrtc_policy`` is block|tcp_only|auto; the spoof
+        flags are off by default (CDP-layer approximations).
         """
         name = (name or "").strip()
         if not _NAME_RE.match(name):
@@ -394,6 +400,16 @@ class DevonBrowserStore:
             raise ProfileError(
                 f"unknown fingerprint preset {preset!r} — known: "
                 f"{', '.join(sorted(FINGERPRINT_PRESETS))}")
+        input_mode = (input_mode or "auto").strip().lower()
+        if input_mode not in INPUT_MODES:
+            raise ProfileError(
+                f"unknown input mode {input_mode!r} — want "
+                f"{', '.join(INPUT_MODES)}")
+        webrtc_policy = (webrtc_policy or "auto").strip().lower()
+        if webrtc_policy not in WEBRTC_POLICIES:
+            raise ProfileError(
+                f"unknown WebRTC policy {webrtc_policy!r} — want "
+                f"{', '.join(WEBRTC_POLICIES)}")
         with self._lock:
             if name in self._profiles:
                 raise ProfileError(
@@ -412,7 +428,13 @@ class DevonBrowserStore:
                 timezone_id=str(fp["timezone_id"]),
                 canvas_seed=int(fp["canvas_seed"]),
                 created_at=self._clock(),
-                note=(note or "").strip())
+                note=(note or "").strip(),
+                input_mode=input_mode,
+                webrtc_policy=webrtc_policy,
+                spoof_platform=bool(spoof_platform),
+                spoof_webgl=bool(spoof_webgl),
+                spoof_audio=bool(spoof_audio),
+                proxy_watch_interval_s=float(proxy_watch_interval_s))
             self._profiles[name] = rec
             self._save()
             self._audit("created", rec)
@@ -564,13 +586,74 @@ class DevonBrowser:
     """
 
     def __init__(self, data_dir: str | Path, *,
-                 service: Any = None) -> None:
+                 service: Any = None,
+                 guard: GuardedCDP | None = None) -> None:
         self.data_dir = Path(data_dir).expanduser()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = DevonBrowserStore(self.data_dir)
         self._service = service  # injected in tests
         self._estate = None
         self._estate_tried = False
+        #: Guarded-CDP guard (injected in tests; lazy otherwise).
+        self._guard = guard
+        self._guard_client: GuardedCDPClient | None = None
+        #: profile name -> guard owner holding its slot.
+        self._held_slots: dict[str, str] = {}
+        #: profile name -> live proxy drop watcher.
+        self._watchers: dict[str, ProxyDropWatcher] = {}
+        #: profile name -> last launch audit result.
+        self._last_audit: dict[str, Any] = {}
+
+    @property
+    def _owner(self) -> str:
+        """This browser process's guard identity (named in a
+        409 PROFILE_BUSY so the waiter knows who holds it)."""
+        return f"devon-browser:{os.getpid()}"
+
+    def _guard_client_for(self) -> GuardedCDPClient:
+        """The guard client (starts the loopback guard lazily)."""
+        if self._guard_client is not None:
+            return self._guard_client
+        if self._guard is None:
+            self._guard = GuardedCDP().start()
+        elif not self._guard.base_url:
+            self._guard.start()
+        self._guard_client = GuardedCDPClient(
+            self._guard.base_url, self._guard.token)
+        return self._guard_client
+
+    def _acquire_slot(self, profile_name: str) -> None:
+        """Acquire this profile's single-owner guard slot, or
+        raise naming who holds it (409 PROFILE_BUSY)."""
+        client = self._guard_client_for()
+        try:
+            client.acquire(OWNER_NAMESPACE_DEVON, profile_name,
+                           self._owner)
+        except GuardError as exc:
+            if exc.status == 409:
+                raise ProfileError(
+                    f"Devon's profile {profile_name!r} is busy — "
+                    f"held by {exc.owner or 'another driver'} "
+                    "(409 PROFILE_BUSY); one owner per profile, "
+                    "never shared") from exc
+            raise ProfileError(
+                f"Devon's browser guard refused {profile_name!r}: "
+                f"{exc}") from exc
+        self._held_slots[profile_name] = self._owner
+
+    def _release_slot(self, profile_name: str) -> None:
+        """Release a held guard slot (best-effort)."""
+        if profile_name not in self._held_slots:
+            return
+        del self._held_slots[profile_name]
+        if self._guard_client is None:
+            return
+        try:
+            self._guard_client.release(
+                OWNER_NAMESPACE_DEVON, profile_name, self._owner)
+        except Exception:  # noqa: BLE001 - release is best effort
+            _log.debug("devon guard release failed for %s",
+                       profile_name, exc_info=True)
 
     # -- service -----------------------------------------------------------------
     @property
@@ -617,8 +700,52 @@ class DevonBrowser:
         across restarts and never leak into another profile."""
         return f"devon-{profile.name}"
 
+    def _resolve_proxy_url(self, profile: DevonProfile,
+                           proxy: str | None,
+                           pool: Any) -> str:
+        """The proxy URL for this launch.
+
+        ``proxy=None`` keeps the profile's proxy; "" is direct.
+        A raw URL (or ``host:port``) is used as-is; anything
+        else is a pool reference and needs ``pool`` — resolved
+        fresh from the pool as it stands now (check-on-demand,
+        same-country next on failure, via ``proxy_picker``).
+        The returned URL may carry auth — it is SECRET: it goes
+        to the launcher only, never to chat or logs.
+        """
+        raw = (profile.proxy if proxy is None else proxy) or ""
+        raw = raw.strip()
+        if not raw:
+            return ""
+        if "://" in raw:
+            parsed = urlparse(raw)
+            if not parsed.hostname:
+                raise ProfileError(
+                    f"bad proxy URL {mask_proxy_url(raw)!r} — need "
+                    "scheme://host:port")
+            return raw
+        if _HOSTPORT_RE.match(raw):
+            return f"http://{raw}"
+        if pool is None:
+            raise ProfileError(
+                f"proxy {raw!r} looks like a pool reference, not a "
+                "URL — pass the proxy pool (or a full proxy URL) "
+                "so it can be resolved fresh at launch")
+        from .proxy_picker import pick_for_launch
+
+        picked = pick_for_launch(pool)
+        details = picked.get("details") or {}
+        url = str(details.get("url_with_auth")
+                  or details.get("url") or "")
+        if not url:
+            raise ProfileError(
+                f"pool pick for {raw!r} returned no proxy URL")
+        return url
+
     def open_tab(self, profile_name: str, url: str = "", *,
-                 proxy: str | None = None) -> Any:
+                 proxy: str | None = None,
+                 pool: Any = None,
+                 resolver: Any = None) -> Any:
         """Open a tab in Devon's browser on a profile.
 
         Returns a :class:`SharedTab` (owner-threaded, lease-held
@@ -626,6 +753,24 @@ class DevonBrowser:
         user's sessions use, so give/takeover work identically.
         ``proxy=None`` keeps the profile's proxy; pass "" for
         direct or a pool ref / URL to override it for this tab.
+
+        Launch path (fail-closed, P6/P7/P8/P2):
+        1. a proxy, when set, is PROVED (exit-IP check) before
+           attach — a failed proof refuses the launch, never
+           browses direct;
+        2. the exit country aligns timezone/locale/geolocation
+           for THIS session only (never written back to the
+           profile; unresolved country keeps the preset values);
+        3. the guard slot for the profile is acquired (409
+           PROFILE_BUSY names the holder);
+        4. the WebRTC policy becomes launch flags (+ the block
+           script for ``block``), and the enabled P3/P4 spoof
+           scripts ship as init scripts;
+        5. after launch, the P2 audit runs against the live
+           page; its mismatches are recorded (never a launch
+           failure — the audit reports, it does not block);
+        6. a drop watcher re-proves the proxy mid-session and
+           CUTS the tab if the proxy drops.
         """
         from .shared_tab import SharedTab
 
@@ -641,13 +786,126 @@ class DevonBrowser:
                 "the vendor attach path (/browser start ... browser "
                 f"{profile.vendor_engine} profile "
                 f"{profile.vendor_profile_id}), not Devon's browser")
-        proxy_url = (profile.proxy if proxy is None else proxy)
+        proxy_url = self._resolve_proxy_url(profile, proxy, pool)
+        # -- 2/3: proof + per-session alignment (fail closed) ---
+        launch_tz = profile.timezone_id
+        launch_locale = profile.locale
+        geolocation: dict[str, Any] | None = None
+        proof_note = "direct (no proxy)"
+        if proxy_url:
+            try:
+                proof = prove_proxy(proxy_url, resolver=resolver)
+            except ProxyProofError as exc:
+                raise ProfileError(
+                    f"Devon will not launch {profile.name!r}: "
+                    f"{exc} — fail closed, no direct fallback; "
+                    "pick another proxy or browse direct "
+                    "explicitly") from exc
+            aligned = align_from_country(
+                proof.country, preset_timezone=profile.timezone_id,
+                preset_locale=profile.locale)
+            launch_tz = str(aligned["timezone_id"])
+            launch_locale = str(aligned["locale"])
+            geolocation = aligned.get("geolocation")
+            proof_note = (
+                f"proxy {mask_proxy_url(proxy_url)} proved "
+                f"(exit {proof.exit_ip}, "
+                f"{proof.country or 'country unresolved'}); "
+                f"{aligned['note']}")
+        # -- 1: single-owner guard slot --------------------------
+        self._acquire_slot(profile.name)
+        stealth = profile.stealth_profile()
+        stealth["timezone_id"] = launch_tz
+        stealth["locale"] = launch_locale
+        launch_args = webrtc_launch_args(
+            profile.webrtc_policy, has_proxy=bool(proxy_url))
+        init_scripts = [profile.canvas_script(),
+                        *profile.spoof_init_scripts()]
+        if profile.webrtc_policy == "block":
+            init_scripts.append(webrtc_block_js())
         service = self.service
-        return SharedTab.open(
-            service, self.session_name_for(profile), url,
-            proxy=proxy_url or "",
-            stealth=profile.stealth_profile(),
-            extra_init_scripts=[profile.canvas_script()])
+        try:
+            shared = SharedTab.open(
+                service, self.session_name_for(profile), url,
+                proxy=proxy_url or "",
+                stealth=stealth,
+                extra_init_scripts=init_scripts,
+                extra_launch_args=launch_args,
+                geolocation=geolocation)
+        except Exception:
+            self._release_slot(profile.name)
+            raise
+        # -- 5: live consistency audit (reports, never blocks) ---
+        try:
+            expected = profile.fingerprint_claims()
+            expected["timezone_id"] = launch_tz
+            expected["locale"] = launch_locale
+
+            def _audit() -> Any:
+                return run_audit(shared._tab._page, expected)
+
+            result = shared.call(_audit)
+            self._last_audit[profile.name] = result
+            self.store._audit("launched", profile, extra={
+                "proxy_note": proof_note,
+                "audit_mismatches": [m.name for m in result.mismatches],
+                "audit_residuals": list(result.residuals)})
+            if result.mismatches:
+                _log.info(
+                    "devon browser %s: audit found %d mismatch(es): "
+                    "%s", profile.name, len(result.mismatches),
+                    ", ".join(m.name for m in result.mismatches))
+        except Exception:  # noqa: BLE001 - audit never breaks a launch
+            _log.debug("devon browser %s: audit failed",
+                       profile.name, exc_info=True)
+        # -- 6: cut the session if the proxy drops ---------------
+        if proxy_url and profile.proxy_watch_interval_s > 0:
+            watcher = ProxyDropWatcher(
+                proxy_url,
+                on_drop=lambda exc, _s=shared, _n=profile.name: (
+                    self._on_proxy_drop(_s, _n, exc)),
+                interval_s=profile.proxy_watch_interval_s,
+                resolver=resolver)
+            watcher.start()
+            self._watchers[profile.name] = watcher
+        return shared
+
+    def _on_proxy_drop(self, shared: Any, profile_name: str,
+                       exc: Exception) -> None:
+        """The drop watcher fired: cut the tab, never continue
+        direct (P6)."""
+        _log.info("devon browser %s: proxy dropped (%s) — cutting "
+                  "the session, never continuing direct",
+                  profile_name, exc)
+        profile = self.store.get(profile_name)
+        if profile is not None:
+            self.store._audit("proxy_dropped", profile,
+                              extra={"error": str(exc)})
+        try:
+            shared.close()
+        except Exception:  # noqa: BLE001 - cutting is best effort
+            _log.debug("devon browser %s: cut failed", profile_name,
+                       exc_info=True)
+        self._release_slot(profile_name)
+        watcher = self._watchers.pop(profile_name, None)
+        if watcher is not None:
+            watcher.stop()
+
+    def close_tab(self, shared: Any, profile_name: str) -> None:
+        """Close a Devon tab the preferred way: tab closed, drop
+        watcher stopped, guard slot released."""
+        try:
+            shared.close()
+        finally:
+            watcher = self._watchers.pop(profile_name, None)
+            if watcher is not None:
+                watcher.stop()
+            self._release_slot(profile_name)
+
+    def last_audit(self, profile_name: str) -> Any:
+        """The last launch audit result for a profile (None when
+        it never launched or the audit never ran)."""
+        return self._last_audit.get(profile_name)
 
     def list_tabs(self) -> list[dict[str, Any]]:
         """Live tabs in Devon's browser (tab id, session, url)."""
@@ -667,7 +925,19 @@ class DevonBrowser:
         return names
 
     def shutdown(self) -> None:
-        """Close Devon's browser service (best-effort)."""
+        """Close Devon's browser service (best-effort): watchers
+        stopped, guard slots released, guard stopped."""
+        for watcher in list(self._watchers.values()):
+            with contextlib.suppress(Exception):  # shutdown never raises
+                watcher.stop()
+        self._watchers.clear()
+        for name in list(self._held_slots):
+            self._release_slot(name)
+        guard, self._guard = self._guard, None
+        self._guard_client = None
+        if guard is not None:
+            with contextlib.suppress(Exception):  # shutdown never raises
+                guard.stop()
         service, self._service = self._service, None
         if service is None:
             return
@@ -690,4 +960,10 @@ class DevonBrowser:
                              f"{tab.get('url') or '(blank tab)'}")
         else:
             lines.append("no live tabs in her browser right now.")
+        for name, result in sorted(self._last_audit.items()):
+            lines.append(
+                f"  audit {name}: {len(result.mismatches)} "
+                f"mismatch(es) — "
+                + (", ".join(m.name for m in result.mismatches)
+                   or "clean"))
         return "\n".join(lines)

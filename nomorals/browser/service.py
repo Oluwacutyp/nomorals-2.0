@@ -762,6 +762,8 @@ class RenderedTab:
         retries: int = 2,
         cookie_estate: Any = None,
         extra_init_scripts: list[str] | None = None,
+        extra_launch_args: list[str] | None = None,
+        geolocation: dict[str, Any] | None = None,
     ) -> None:
         self.tab_id = tab_id
         self.session_name = session_name
@@ -818,6 +820,18 @@ class RenderedTab:
         self._extra_init_scripts = [
             str(s) for s in (extra_init_scripts or []) if str(s).strip()
         ]
+        #: Extra Chromium launch flags for this tab (Devon's
+        #: WebRTC policy, ...). Flag-only: a proxy password must
+        #: NEVER appear here — the proxy travels in Playwright's
+        #: launch(proxy=...) dict, not in argv.
+        self._extra_launch_args = [
+            str(a) for a in (extra_launch_args or []) if str(a).strip()
+        ]
+        #: Geolocation for the context (Devon's proxy alignment:
+        #: exit-country lat/lon). None = the context reports no
+        #: geolocation override.
+        self._geolocation = (dict(geolocation) if isinstance(
+            geolocation, dict) else None)
         #: CDP port this tab's chromium listens on (loopback), or
         #: None before the browser is launched. The takeover
         #: transport attaches its screencast here; the port is
@@ -1031,6 +1045,8 @@ class RenderedTab:
             }
             if self._stealth.get("enabled"):
                 launch_kwargs["args"].extend(_STEALTH_CHROME_ARGS)
+            if self._extra_launch_args:
+                launch_kwargs["args"].extend(self._extra_launch_args)
             # CDP on a free loopback port: the takeover transport
             # attaches its screencast here (no per-second
             # screenshots). The port is loopback-only.
@@ -1060,7 +1076,13 @@ class RenderedTab:
                     "locale": self._stealth["locale"],
                     "timezone_id": self._stealth["timezone_id"],
                 })
+            if self._geolocation:
+                ctx_kwargs["geolocation"] = dict(self._geolocation)
             self._context = self._browser.new_context(**ctx_kwargs)
+            if self._geolocation:
+                grant = getattr(self._context, "grant_permissions", None)
+                if callable(grant):
+                    grant(["geolocation"])
             self._seed_estate_cookies()
             add_init = getattr(self._context, "add_init_script", None)
             if callable(add_init) and self._stealth.get("enabled"):
@@ -3963,7 +3985,9 @@ class BrowserService:
                           stealth: dict[str, Any] | None = None,
                           shot_on_error: bool = True,
                           retries: int = 2,
-                          extra_init_scripts: list[str] | None = None
+                          extra_init_scripts: list[str] | None = None,
+                          extra_launch_args: list[str] | None = None,
+                          geolocation: dict[str, Any] | None = None
                           ) -> RenderedTab:
         """Open a playwright-backed tab in ``session_name``'s cookie space.
 
@@ -4007,6 +4031,8 @@ class BrowserService:
             retries=retries,
             cookie_estate=self.cookie_estate,
             extra_init_scripts=extra_init_scripts,
+            extra_launch_args=extra_launch_args,
+            geolocation=geolocation,
         )
         # Wire the tab into the service: shared pacing, the download
         # auto-capture sink, and the per-session active tab.

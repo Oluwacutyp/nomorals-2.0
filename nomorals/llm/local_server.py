@@ -526,6 +526,49 @@ class GGUFServerManager:
                 f"unexpected chat response shape: {exc}") from exc
         return text or ""
 
+    def complete_image(self, image_bytes: bytes, prompt: str, *,
+                       timeout_s: float = 120.0, max_tokens: int = 512,
+                       temperature: float = 0.7) -> str:
+        """Describe image bytes through this server's OpenAI-compatible
+        chat API (``POST {base_url}/v1/chat/completions`` with an
+        ``image_url`` data URL).
+
+        Only works when the server was started with ``--mmproj`` on a
+        vision-capable GGUF (see ``llm.lifecycle``'s vision methods).
+        Returns the assistant text (possibly ``""``). Raises
+        ``RuntimeError`` on transport failure, a non-2xx status, or a
+        response shape with no usable choice — the caller names the
+        wall, the completion never fakes a line.
+        """
+        import base64
+        data_url = ("data:image/png;base64,"
+                    + base64.b64encode(image_bytes).decode("ascii"))
+        client = HttpClient(timeout=timeout_s, allow_private_ips=True)
+        try:
+            resp = client.post_json(
+                f"{self.base_url}/v1/chat/completions",
+                {"messages": [{"role": "user", "content": [
+                    {"type": "image_url",
+                     "image_url": {"url": data_url}},
+                    {"type": "text", "text": prompt}]}],
+                 "temperature": temperature,
+                 "max_tokens": max_tokens,
+                 "stream": False},
+                timeout=timeout_s)
+        except Exception as exc:  # noqa: BLE001 - transport is a wall
+            raise RuntimeError(
+                f"llama-server vision chat failed: {exc}") from exc
+        if not resp.ok:
+            raise RuntimeError(
+                f"llama-server vision chat failed: HTTP {resp.status}")
+        try:
+            payload = json.loads(resp.text or "")
+            text = payload["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"unexpected vision response shape: {exc}") from exc
+        return text or ""
+
     # ── download path ────────────────────────────────────────────────────────
     def fetch_gguf(self, repo_id: str, *, prefer_quant: str = "Q4_K_M") -> GGUFDiagnosis:
         """Download a GGUF from Hugging Face (token-authed, resumable)."""

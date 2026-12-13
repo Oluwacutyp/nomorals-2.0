@@ -44,6 +44,31 @@ seams touched (lyric-video pipeline).
   supported. Probe here (6s draft): fast 4.5s total QA-pass first
   try (was 29s with false rework), python 12.7s, timings measured
   per department on the record.
+
+- **Lyric-video rebuild (2026-12-13, feat/lyric-video-rebuild)**:
+  the pipeline is now a package, one module per department
+  (`nomorals/music/lyric_video/`: lyrics, timing, lighting,
+  shader, html_canvas, typography, performer, rendering, quality,
+  pipeline, config, hyperframes, remotion, benchmark) — each
+  importable alone, `nomorals/music/lyric_video.py` removed, all
+  public entry points unchanged. Two real bugs fixed at cause:
+  `TimingDept.time_script` called `w._replace()` on a dataclass
+  `Word` (no such method), so estimated lyrics silently fell back
+  to 0.4s/word and ran past the audio; and `TypographyDept`
+  used `words.index(wd)` so a repeated word highlighted the wrong
+  occurrence. Renderers added: `hyperframes` (HyperFrames 0.10.41,
+  HTML compositions, headless Chromium) and `remotion` (Remotion
+  4.0.549, React compositions) — both installed, rendered, and
+  benchmarked on the same song in `docs/LYRIC_VIDEO_BENCHMARK.md`
+  (run 1 clean: hyperframes 36.5s, remotion 23.4s, fast 1.7s,
+  python 5.2s, all QA-pass; default stays `auto`). Renderer is
+  configurable (`backend=`, `NM_LYRIC_VIDEO_RENDERER`, `nm music
+  lyric-video --backend`). Rework is no longer one-shot: QA
+  failure cycles lower-tier / brighter lighting+bolder type /
+  fallback renderers until the fixes run out (or
+  `NM_LYRIC_VIDEO_MAX_REWORK`, unlimited by default); a video
+  that fails every fix raises and its file is renamed
+  `<out>.qa-failed`, never delivered as finished.
 - `upgrade.run_pipeline` fabricated candidates/scores by default
   and "shipped" nonexistent images — now refuses by name without a
   real `generate` hook.

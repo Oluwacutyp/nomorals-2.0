@@ -270,12 +270,52 @@ def default_store_path(home: str | Path | None = None) -> Path:
 
 
 class PlacementStore:
-    """SQLite placement catalogue. Never raises on a lookup."""
+    """SQLite placement catalogue. Never raises on a lookup.
 
-    def __init__(self, path: str | Path = "") -> None:
+    P5 port (census-unwired — the last residue store): when the
+    composition layer injects a ``port`` (a SidecarPort built by
+    ``storage.sidecars.sidecar_port``, registered there as
+    "music-placements"), the same API runs over the seam in the
+    ``music-placements__placements`` collection instead, with the
+    file's existing rows imported once, through the same mapping, at
+    first construction. This module is L0 — stdlib only — so the port
+    arrives injected and is used duck-typed; the module never imports
+    storage. The native SQLite path serves the SQLite default
+    byte-for-byte. New seam ids come from the port's atomic counter,
+    seeded from the imported maximum, so id continuity holds across
+    the lazy import. One deliberate divergence: the native ``vote``
+    UPDATE matches (work_id, track_title) and so can touch several
+    rows when one track plays in several episodes of the same work;
+    the seam updates the single selected row by its id.
+    """
+
+    def __init__(self, path: str | Path = "", *, port: Any = None) -> None:
         self.path = str(path) if path else str(default_store_path())
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
+        self._port: Any = None
+        self._table: Any = None
+        if port is not None:
+            max_id = [0]
+
+            def write_placements(rows: list[dict[str, Any]]) -> int:
+                table = port.tables["placements"]
+                for row in rows:
+                    table.put(row)
+                    max_id[0] = max(max_id[0], int(row["id"]))
+                return len(rows)
+
+            def seed_counter(_counts: dict[str, int]) -> None:
+                doc = port.store.get(port.meta_collection, "counters") or {}
+                if int(doc.get("placements") or 0) < max_id[0]:
+                    port.store.put(port.meta_collection, "counters",
+                                   {**doc, "placements": max_id[0]})
+
+            port.ensure_imported({"placements": write_placements},
+                                 after_import=seed_counter)
+            self._port = port
+            self._table = port.tables["placements"]
+            return
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._connect()
@@ -285,6 +325,31 @@ class PlacementStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_DDL)
         self._conn.commit()
+
+    @staticmethod
+    def _row(placement: Placement,
+             row_id: int | None = None) -> dict[str, Any]:
+        """One placement as a seam/native row dict (all 16 columns)."""
+        row = {
+            "work_id": placement.work_id,
+            "work_kind": placement.work_kind,
+            "work_title": placement.work_title,
+            "season": placement.season,
+            "episode": placement.episode,
+            "episode_title": placement.episode_title,
+            "scene_note": placement.scene_note,
+            "timestamp_hint": placement.timestamp_hint,
+            "track_title": placement.track_title,
+            "track_artist": placement.track_artist,
+            "track_ref": placement.track_ref,
+            "provenance": placement.provenance,
+            "confidence": placement.confidence,
+            "confirms": placement.confirms,
+            "denies": placement.denies,
+        }
+        if row_id is not None:
+            row["id"] = row_id
+        return row
 
     def close(self) -> None:
         with self._lock:
@@ -302,6 +367,27 @@ class PlacementStore:
 
     def add(self, placement: Placement) -> bool:
         """Insert one placement. False when it is already recorded."""
+        if self._port is not None:
+            # INSERT OR IGNORE over the UNIQUE key, re-expressed as a
+            # find-then-put under the lock (the seam has no UNIQUE
+            # constraint to lean on); the id comes from the port's
+            # atomic counter, seeded from the import's maximum.
+            row = self._row(placement)
+            with self._lock:
+                try:
+                    existing = self._table.find_one({
+                        "work_id": row["work_id"],
+                        "season": row["season"],
+                        "episode": row["episode"],
+                        "track_title": row["track_title"],
+                        "track_artist": row["track_artist"]})
+                    if existing is not None:
+                        return False
+                    row["id"] = int(self._port.next_id("placements"))
+                    self._table.put(row)
+                    return True
+                except Exception:  # noqa: BLE001 — a failed add is data, not a crash
+                    return False
         with self._lock:
             try:
                 cur = self._conn.execute(
@@ -324,6 +410,8 @@ class PlacementStore:
                 return False
 
     def count(self) -> int:
+        if self._port is not None:
+            return int(self._table.count())
         with self._lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS n FROM placements").fetchone()
@@ -331,6 +419,17 @@ class PlacementStore:
 
     def all_works(self) -> list[dict[str, str]]:
         """Distinct works, as work_id / work_title / work_kind dicts."""
+        if self._port is not None:
+            with self._lock:
+                rows = self._table.all()
+            seen: dict[tuple[str, str, str], dict[str, str]] = {}
+            for row in rows:
+                key = (str(row["work_id"]), str(row["work_title"]),
+                       str(row["work_kind"]))
+                seen.setdefault(key, {"work_id": key[0],
+                                      "work_title": key[1],
+                                      "work_kind": key[2]})
+            return sorted(seen.values(), key=lambda w: w["work_title"])
         with self._lock:
             rows = self._conn.execute(
                 "SELECT DISTINCT work_id, work_title, work_kind "
@@ -363,6 +462,13 @@ class PlacementStore:
         if not works:
             return []
         work_id = works[0]["work_id"]
+        if self._port is not None:
+            with self._lock:
+                rows = self._table.find({"work_id": work_id,
+                                         "season": season,
+                                         "episode": episode})
+            rows.sort(key=lambda r: int(r["id"]))
+            return [Placement.from_row(r) for r in rows]
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM placements WHERE work_id = ? "
@@ -379,6 +485,12 @@ class PlacementStore:
         if not works:
             return []
         work_id = works[0]["work_id"]
+        if self._port is not None:
+            with self._lock:
+                rows = self._table.find({"work_id": work_id})
+            rows.sort(key=lambda r: (int(r["season"]), int(r["episode"]),
+                                     int(r["id"])))
+            return [Placement.from_row(r) for r in rows]
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM placements WHERE work_id = ? "
@@ -390,10 +502,16 @@ class PlacementStore:
                         artist: str | None = None) -> list[dict[str, Any]]:
         """Reverse index: every work a song plays in."""
         want_title = _norm(track_title)
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM placements ORDER BY work_title, season, "
-                "episode").fetchall()
+        if self._port is not None:
+            with self._lock:
+                rows = self._table.all()
+            rows.sort(key=lambda r: (str(r["work_title"]), int(r["season"]),
+                                     int(r["episode"])))
+        else:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT * FROM placements ORDER BY work_title, season, "
+                    "episode").fetchall()
         out = []
         for row in rows:
             p = Placement.from_row(row)
@@ -408,6 +526,31 @@ class PlacementStore:
              confirm: bool = True) -> Placement | None:
         """Confirm/deny a community placement; returns the updated row or None."""
         want = _norm(track_title)
+        if self._port is not None:
+            # The seam updates the single selected row by id; the
+            # native UPDATE matches (work_id, track_title) and so can
+            # touch several rows when one track plays in several
+            # episodes of the same work — see the class docstring.
+            with self._lock:
+                rows = self._table.find({"work_id": work_id})
+                target = None
+                for row in rows:
+                    p = Placement.from_row(row)
+                    if _norm(p.track_title) == want:
+                        target = (row["id"], p)
+                        break
+                if target is None or target[1].provenance != "community":
+                    return None
+                row_id, p = target
+                p.confirms += 1 if confirm else 0
+                p.denies += 0 if confirm else 1
+                p.confidence = max(
+                    0.1, min(0.9, 0.5 + 0.1 * p.confirms
+                             - 0.1 * p.denies))
+                self._table.update(row_id, {
+                    "confirms": p.confirms, "denies": p.denies,
+                    "confidence": p.confidence})
+                return p
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM placements WHERE work_id = ?",
@@ -434,9 +577,15 @@ class PlacementStore:
             return target
 
 
-def open_store(home: str | Path | None = None) -> PlacementStore:
-    """Open (creating and seeding if needed) the durable store."""
-    store = PlacementStore(default_store_path(home))
+def open_store(home: str | Path | None = None, *,
+               port: Any = None) -> PlacementStore:
+    """Open (creating and seeding if needed) the durable store.
+
+    ``port`` is the injected P5 seam port (see PlacementStore): the
+    composition layer builds it with ``storage.sidecars.sidecar_port``
+    and passes it in — this L0 module never builds one itself.
+    """
+    store = PlacementStore(default_store_path(home), port=port)
     store.seed()
     return store
 

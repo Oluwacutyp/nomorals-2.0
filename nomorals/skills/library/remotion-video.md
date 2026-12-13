@@ -1,7 +1,7 @@
 ---
 id: remotion-video
-title: Remotion video — the video-as-code idiom, engine deferred
-summary: The Remotion way of making video (compositions in React, Studio preview first, render only when asked, captions, maps, multimedia, SaaS rendering) as Devon's own routing skill — written from the pattern, not copied, because the upstream skills repo carries no licence file. The Remotion engine itself is NOT installed in Devon and the rung is deferred; her own motion engine is the working answer today.
+title: Remotion video — the video-as-code idiom, engine installed for lyric video
+summary: The Remotion way of making video (compositions in React, Studio preview first, render only when asked, captions, maps, multimedia, SaaS rendering) as Devon's own routing skill — written from the pattern, not copied, because the upstream skills repo carries no licence file. The Remotion engine IS installed in Devon for the lyric-video renderer (nomorals/music/renderers/remotion, Remotion 4.0.549); her own motion engine is still the working answer for general video.
 topics: remotion, video, react video, studio, render, captions, maps, saas
 triggers: remotion, make a video with remotion, remotion studio, render video, video as code, remotion composition
 layer: media
@@ -15,20 +15,28 @@ Studio preview, and programmatic rendering to MP4. This skill is
 Devon's router for that idiom — when to use it, what the flow is,
 and where it stops.
 
-## Read this first: the engine is deferred
+## Read this first: the engine is installed — for lyric video
 
-**Devon does not have Remotion.** There is no `remotion` string
-anywhere in her repo, no React stack, no Remotion project, and no
-`remotion` package installed. The engine rung is **deferred** — it
-needs Node + React + a licence check, and it duplicates her own
-motion engine. When someone asks Devon to make a video, her working
-answer today is her own engine: `nomorals/media/motion_studio/`
-(studio, montage, kenburns, typography, visualizer, explainers,
-grading, project) + `nomorals/media/edit_engine/` (render, keyframes,
-transitions, timeline) + ffmpeg + Blender. Build the video there
-unless the user explicitly wants a Remotion project — in which case
-say plainly that the Remotion rung is not built yet, and what building
-it would take, before starting.
+**Devon has Remotion, as a lyric-video renderer.** The engine is
+installed at `nomorals/music/renderers/remotion/` (Remotion 4.0.549
++ React 19, pinned in that project's `package.json`), with the
+composition in `src/LyricVideo.tsx` and the Python backend in
+`nomorals/music/lyric_video/remotion.py` — the lyric-video pipeline
+renders with it as `backend=remotion` (or
+`NM_LYRIC_VIDEO_RENDERER=remotion`), and the benchmark in
+`docs/LYRIC_VIDEO_BENCHMARK.md` measures it against HyperFrames.
+That rung is **not deferred** any more: it is installed, rendered
+with, and measured.
+
+For general video — anything that is not a lyric video — her
+working answer is still her own engine:
+`nomorals/media/motion_studio/` (studio, montage, kenburns,
+typography, visualizer, explainers, grading, project) +
+`nomorals/media/edit_engine/` (render, keyframes, transitions,
+timeline) + ffmpeg + Blender. Build the video there unless the user
+explicitly wants a Remotion project — in which case the lyric-video
+project is the installed starting point, and a new composition
+belongs next to it, not in a fresh scaffold.
 
 **Licence note.** Remotion the engine is free for individuals; a
 company licence is required in some cases — check
@@ -145,13 +153,15 @@ decides which sections apply.
 
 ## What this skill does NOT do
 
-- It does not install Remotion, React, or any package. That is the
-  deferred engine rung.
+- It does not install Remotion, React, or any package for general
+  use. The lyric-video project is installed (see above); anything
+  beyond it is a fresh install on the box that wants it.
 - It does not render video on Devon's own engine — that is the
   `motion-design` skill and the motion engine's own docs.
 - It does not promise a Remotion render on a machine without the
-  rung. If the user wants one, the honest answer is the rung first,
-  then the video.
+  rung installed. If the user wants one, the honest answer is the
+  install first (`npm install` + `npm run browser` in
+  `nomorals/music/renderers/remotion/`), then the video.
 
 ## Provenance
 

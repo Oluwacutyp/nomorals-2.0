@@ -169,15 +169,48 @@ class IncidentJournal:
     CHRONIC_1H = 3      # 3+ same-signature in an hour -> chronic
     CHRONIC_24H = 10    # 10+ same-signature in a day -> chronic
 
+    #: Journal retention (hang-fix 2026-12-13): every heartbeat
+    #: INSERTs a row and nothing ever deleted one, so the journal
+    #: grew a row per scheduler tick forever. Rows older than this
+    #: are pruned opportunistically (at most once a day, from
+    #: record_heartbeat). 90 days keeps the chronic/pattern windows
+    #: (24 h) and any realistic investigation horizon.
+    RETENTION_DAYS = 90.0
+    _PRUNE_INTERVAL_S = 86400.0
+
     def __init__(self, path: str = ":memory:") -> None:
         self._path = path
         self._lock = threading.RLock()
         # check_same_thread=False + our own lock: safe for the bot's threads.
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._last_prune_at = 0.0
         with self._lock:
             self._db.executescript(_SCHEMA)
             self._db.commit()
+
+    def prune(self, *, older_than_days: float = RETENTION_DAYS) -> int:
+        """Delete journal rows older than the retention window.
+
+        Returns the number of rows removed. Never raises: pruning
+        is housekeeping, and a failure must not break the caller.
+        """
+        try:
+            cutoff = time.time() - max(0.0, float(older_than_days)) * 86400.0
+            with self._lock:
+                cur = self._db.execute(
+                    "DELETE FROM incidents WHERE ts < ?", (cutoff,))
+                self._db.commit()
+                return cur.rowcount or 0
+        except Exception:  # noqa: BLE001 - pruning never breaks recording
+            return 0
+
+    def _maybe_prune(self, now: float) -> None:
+        """Opportunistic retention prune, at most once a day."""
+        if now - self._last_prune_at < self._PRUNE_INTERVAL_S:
+            return
+        self._last_prune_at = now
+        self.prune()
 
     # ── recording ──────────────────────────────────────────────────────
 
@@ -480,6 +513,9 @@ class IncidentJournal:
                  "low", "{}", now),
             )
             self._db.commit()
+        # Retention: a row per tick forever was the leak (hang-fix
+        # 2026-12-13); prune opportunistically, at most once a day.
+        self._maybe_prune(now)
 
     def subsystem_ratio(self, subsystem: str, window_s: float,
                         now: float | None = None) -> tuple[int, int, float]:

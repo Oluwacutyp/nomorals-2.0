@@ -13,6 +13,13 @@ These tests pin the fix:
 * the pure planner pages a 44-button keyboard into five list
   pages (10,10,10,10,4) and native pages of at most 3, with
   page size configurable and clamped to the platform ceiling;
+* next/back navigation (2026-12-13, default on) sends a wide
+  keyboard one native page at a time — page 1 carries two item
+  buttons plus Next, middle pages one item between Back and
+  Next, the last page Back plus two items — and a tap walks
+  the same screen instead of blasting every page at once;
+  NM_WA_BUTTON_NAV=off restores the old send-every-page list
+  shape;
 * the adapter sends the pagination contract (buttons_overflow
   + buttons_page_size) on text, media and edit paths, and the
   journal names the paginated request;
@@ -198,10 +205,54 @@ class AdapterPaginationTests(unittest.TestCase):
         self._tmp.cleanup()
         failures.clear_failures()
 
-    def test_wide_keyboard_requests_paginated_list(self) -> None:
+    def test_wide_keyboard_nav_pages_native_one_page_at_a_time(
+            self) -> None:
+        # The new default (navigation on): a 44-button shop
+        # keyboard goes out as ONE native message — page 1, two
+        # item buttons plus Next — and the rest waits in the page
+        # session for a tap to ask for it.
         adapter, calls = _wa_adapter(self._tmp.name)
         result = adapter.send(_wa_chat(), "shop",
                               buttons=_keyboard(44))
+        self.assertTrue(result.ok, result)
+        self.assertEqual(len(calls), 1)
+        send_cmd = calls[-1]
+        self.assertNotIn("buttons_style", send_cmd)
+        self.assertEqual(send_cmd.get("buttons_overflow"),
+                         "paginate")
+        self.assertEqual(send_cmd.get("buttons_page_size"), 3)
+        page_buttons = send_cmd["buttons"]
+        self.assertEqual(len(page_buttons), 1)
+        self.assertEqual(len(page_buttons[0]), 3)
+        self.assertEqual(page_buttons[0][0], ["B0", "cmd 0"])
+        self.assertEqual(page_buttons[0][1], ["B1", "cmd 1"])
+        self.assertEqual(page_buttons[0][2][0], "Next ›")
+        self.assertRegex(page_buttons[0][2][1],
+                         r"^wa_page [0-9a-f]+ 2$")
+        sessions = adapter._load_button_pages()
+        self.assertEqual(len(sessions), 1)
+        session = next(iter(sessions.values()))
+        self.assertEqual(len(session["buttons"]), 44)
+        self.assertEqual(session["form"], "quick")
+        # The journal names the nav request, and the native
+        # evidence count has started (not the list one).
+        rows = _journal_rows(adapter)
+        self.assertEqual(rows[-1]["requested_form"],
+                         "quick:42pages")
+        self.assertEqual(rows[-1]["requested_pages"], 42)
+        self.assertTrue(rows[-1]["requested_nav"])
+        self.assertEqual(adapter._buttons_unacked_interactive, 1)
+        self.assertEqual(adapter._buttons_unacked_list, 0)
+
+    def test_wide_keyboard_nav_off_requests_paginated_list(
+            self) -> None:
+        # Navigation off restores the old shape: the whole
+        # keyboard rides to the bridge as a paginated list.
+        adapter, calls = _wa_adapter(self._tmp.name)
+        with mock.patch.dict(os.environ,
+                             {"NM_WA_BUTTON_NAV": "off"}):
+            result = adapter.send(_wa_chat(), "shop",
+                                  buttons=_keyboard(44))
         self.assertTrue(result.ok, result)
         send_cmd = calls[-1]
         self.assertEqual(send_cmd.get("buttons_style"), "list")
@@ -214,6 +265,7 @@ class AdapterPaginationTests(unittest.TestCase):
         self.assertEqual(rows[-1]["requested_form"],
                          "list:5pages")
         self.assertEqual(rows[-1]["requested_pages"], 5)
+        self.assertFalse(rows[-1]["requested_nav"])
         self.assertEqual(adapter._buttons_unacked_list, 1)
 
     def test_small_native_keyboard_keeps_its_shape(self) -> None:
@@ -294,6 +346,13 @@ class AdapterPaginationTests(unittest.TestCase):
 
     def test_list_degrading_to_text_counts_toward_threshold(
             self) -> None:
+        # This pins the LIST evidence loop, so navigation is
+        # off here: with it on, a wide keyboard pages native
+        # and never degrades from list at all.
+        patcher = mock.patch.dict(
+            os.environ, {"NM_WA_BUTTON_NAV": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # A wide keyboard asked for list; the bridge degraded
         # it to text outright. One degradation pins list (the
         # old contract) and counts against the list form;
@@ -315,6 +374,13 @@ class AdapterPaginationTests(unittest.TestCase):
         self.assertEqual(adapter._buttons_form_pref, "text")
 
     def test_tap_resets_both_counters(self) -> None:
+        # This pins the evidence counters for the list shape,
+        # so navigation is off here: with it on, a wide keyboard
+        # counts as native, not list, and the counts differ.
+        patcher = mock.patch.dict(
+            os.environ, {"NM_WA_BUTTON_NAV": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         adapter, _calls = _wa_adapter(self._tmp.name)
         for _ in range(2):
             self.assertTrue(adapter.send(

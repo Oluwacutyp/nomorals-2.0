@@ -76,6 +76,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -249,6 +250,62 @@ def normalize_role(role: str) -> str:
         raise ValueError(
             f"unknown literary role {role!r}; roles: {', '.join(ROLE_ORDER)}")
     return key
+
+
+def house_personas_path(context: Any = None) -> Path:
+    """Where the house's personas.json lives — read-only resolution.
+
+    Same root rule as ``LiteraryHouse.__init__`` (settings workspace
+    dir when a context carries one, else ``<cwd>/workspace``), plus
+    the ``NM_WORKSPACE_DIR`` env and ``~/workspace`` fallbacks. Returns
+    the first candidate that already has a personas.json, else the
+    default location. Never creates anything.
+    """
+    candidates: list[Path] = []
+    if context is not None:
+        settings = getattr(context, "settings", None)
+        ws = getattr(settings, "workspace_dir", None) if settings else None
+        if ws:
+            candidates.append(Path(ws) / "books" / "literary_house")
+    env_ws = (os.environ.get("NM_WORKSPACE_DIR") or "").strip()
+    if env_ws:
+        candidates.append(Path(env_ws).expanduser() / "books" / "literary_house")
+    candidates.append(Path.cwd() / "workspace" / "books" / "literary_house")
+    candidates.append(Path.home() / "workspace" / "books" / "literary_house")
+    for root in candidates:
+        if (root / "personas.json").is_file():
+            return root / "personas.json"
+    return candidates[0] / "personas.json"
+
+
+def house_status() -> tuple[bool, str]:
+    """Read-only house state for the provisioning registry.
+
+    ``installed`` means every one of the 18 roles has a persona with a
+    persisted (and, at provision time, ping-verified) model assignment
+    — real state from personas.json, not a constant. A stale assignment
+    that no longer answers is still "installed" here; the next
+    ``/model house`` run re-verifies it.
+    """
+    try:
+        path = house_personas_path()
+        if not path.is_file():
+            return False, f"no house personas at {path}"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rows = (data or {}).get("personas") or []
+        by_role: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if isinstance(row, dict) and row.get("role"):
+                by_role.setdefault(str(row["role"]), row)
+        missing = [r for r in ROLE_ORDER
+                   if not str((by_role.get(r) or {}).get("model") or "")]
+        if missing:
+            return False, (f"{len(rows)} persona(s), {len(missing)} role(s) "
+                           f"without a model: {', '.join(missing[:6])}")
+        return True, (f"all {len(ROLE_ORDER)} roles have a model assignment "
+                      f"({len(rows)} personas)")
+    except Exception as exc:  # noqa: BLE001 - detector never kills status
+        return False, f"house status unreadable: {exc}"
 
 
 # ── persona: a persistent individual ─────────────────────────────────────────
@@ -639,6 +696,32 @@ class LiteraryHouse:
     }
     _TIER_QUALITY = {"small": 0.25, "standard": 0.55, "strong": 0.85}
     _TIER_TEMP = {"small": 0.3, "standard": 0.7, "strong": 0.85}
+    #: Concrete default local model per role (registry entry id in
+    #: tools/provisioning_registry.py), by tier:
+    #: * small tier → brain-qwen3-0.6b (Qwen3 0.6B GGUF, ~600 MB);
+    #: * standard tier → brain-qwen3.5-4b (Qwen3.5 4B GGUF, ~3.4 GB);
+    #: * strong tier → "" (no fixed local model: keep today's
+    #:   broker/provider-default behaviour). The documented opt-in
+    #:   alternative for strong roles is Qwen4-35B-A3B, selectable per
+    #:   role via NM_LITERARY_MODEL_<ROLE>=brain-qwen4-35b-a3b (the
+    #:   entry is opt-in — never installed unasked — see
+    #:   docs/QWEN4_HARDWARE_FIT.md).
+    #: The house provisioner installs these registry models first
+    #: (models_provision._provision_house_entry), then assigns +
+    #: ping-verifies; a role keeps its ROLE_MODELS default only when
+    #: the ping verifies a model is actually answering.
+    ROLE_MODELS = {
+        "copy_editor": "brain-qwen3-0.6b", "beta_reader": "brain-qwen3-0.6b",
+        "archivist": "brain-qwen3-0.6b", "librarian": "brain-qwen3-0.6b",
+        "short_story_writer": "brain-qwen3.5-4b",
+        "playwright": "brain-qwen3.5-4b",
+        "screenwriter": "brain-qwen3.5-4b", "essayist": "brain-qwen3.5-4b",
+        "biographer": "brain-qwen3.5-4b", "line_editor": "brain-qwen3.5-4b",
+        "publisher": "brain-qwen3.5-4b", "agent": "brain-qwen3.5-4b",
+        "storyteller": "brain-qwen3.5-4b",
+        "novelist": "", "poet": "", "developmental_editor": "",
+        "critic": "", "translator": "",
+    }
     _ROLE_TASK_KIND = {
         "critic": "judge", "developmental_editor": "judge",
         "line_editor": "judge", "copy_editor": "judge",
@@ -672,6 +755,18 @@ class LiteraryHouse:
                 pass
             elif p.model:
                 source = "provisioned"
+        if not model:
+            # No persisted binding and no env override: the role's
+            # concrete default local model (ROLE_MODELS). Strong roles
+            # have none — the broker/provider default serves them.
+            # The default belongs to the role's *default* tier: when
+            # the tier in effect was overridden (persona/env) to
+            # something else, the default-tier model would be wrong
+            # for it, so it is not filled — the pool/assign decides.
+            role_model = self.ROLE_MODELS.get(p.role, "")
+            default_tier = self.ROLE_TIERS.get(p.role, "standard")
+            if role_model and tier == default_tier:
+                model, source = role_model, "role_model"
         return {"role": p.role, "persona": p.name, "persona_id": p.id,
                 "tier": tier, "model": model,
                 "quality": self._TIER_QUALITY[tier],
@@ -1774,7 +1869,8 @@ class LiteraryHouse:
                     except Exception:  # noqa: BLE001
                         available = []
 
-        def pick_from_available(tier: str) -> str:
+        def pick_from_available(tier: str,
+                                exclude: set[str] | None = None) -> str:
             if not available:
                 return ""
             def quality(m: dict) -> float:
@@ -1782,9 +1878,14 @@ class LiteraryHouse:
                     return float(m.get("quality", 0.5))
                 except (TypeError, ValueError):
                     return 0.5
-            exact = [m for m in available
+            banned = set(exclude or ())
+            pool = [m for m in available
+                    if str(m.get("name") or "") not in banned]
+            if not pool:
+                return ""
+            exact = [m for m in pool
                      if str(m.get("tier", "")).lower() == tier]
-            pool = exact or available
+            pool = exact or pool
             if tier == "small":
                 fast = [m for m in pool if {"fast", "cheap"} & {
                     str(t).lower() for t in
@@ -1809,11 +1910,22 @@ class LiteraryHouse:
                                     "carries this role")
 
         rows = []
+        # Models that failed verification in this run: the available-pool
+        # fallback must never resurrect one (the old defect — a candidate
+        # ``assign`` already rejected by ping could be picked again and,
+        # worse, persisted). Verified assignments only, ever.
+        failed_models: set[str] = set()
         with self._lock:
             for p in self.list_personas():
                 route = self.resolve_model(p)
                 tier, model = route["tier"], route["model"]
                 detail = f"tier from {route['source']}"
+                # The static role default is the fallback, not a
+                # mandate: a live pool offer beats it (the pool picks
+                # by tier, which is the role's tier here). `assign`
+                # above already wins over both when it has something.
+                role_default = (model if route["source"] == "role_model"
+                                else "")
                 if route["source"] != "env" and callable(assign):
                     try:
                         got = assign(p.role, tier)
@@ -1823,9 +1935,16 @@ class LiteraryHouse:
                     except Exception as exc:  # noqa: BLE001
                         detail += f"; provisioner assign failed: {exc}"
                 if not model and available:
-                    model = pick_from_available(tier)
+                    model = pick_from_available(tier, exclude=failed_models)
                     if model:
                         detail += "; picked from available models"
+                elif (role_default and model == role_default and available):
+                    picked = pick_from_available(tier,
+                                                 exclude=failed_models)
+                    if picked and picked != role_default:
+                        model = picked
+                        detail += ("; picked from available models "
+                                   "(over the role default)")
                 if callable(verify) and model:
                     try:
                         ok = bool(verify(model))
@@ -1834,13 +1953,23 @@ class LiteraryHouse:
                     except Exception as exc:  # noqa: BLE001
                         ok = False
                         detail += f"; verify error: {exc}"
+                    if not ok:
+                        failed_models.add(model)
                 elif callable(verify) and not model:
                     ok = False
                     detail += "; no model available to verify"
                 else:
                     ok, note = verify_via_brain(p, tier)
                     detail += f"; {note}"
-                if model:
+                    if not ok and model:
+                        failed_models.add(model)
+                # ROOT FIX: never persist an unverified assignment. A
+                # failed verification leaves the persona exactly as it
+                # was — no new model is written, and a stale one is not
+                # re-blessed. (The _provision_house wrapper in
+                # runtime_meta.py that rolled failed rows back is now
+                # defence-in-depth, not the fix.)
+                if model and ok:
                     p.model = model
                 if not p.model_tier:
                     p.model_tier = tier

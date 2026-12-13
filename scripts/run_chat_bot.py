@@ -327,6 +327,28 @@ def _scheduler_health(sched: object) -> tuple[bool, str]:
     return True, "scheduler ticking"
 
 
+def _adapter_health(adapter: object) -> tuple[bool, str]:
+    """Adapter liveness probe for the OSKernel (hang-fix 2026-12-13).
+
+    Uses the adapter's own :meth:`liveness` (thread alive + fresh
+    activity where the adapter has a signal) instead of the bare
+    ``health()["running"]`` thread-alive flag — a wedged thread is
+    alive, and the old probe called it healthy forever. Falls back
+    to thread-alive when the adapter predates ``liveness()``.
+    """
+    liveness = getattr(adapter, "liveness", None)
+    if callable(liveness):
+        return liveness()
+    health = getattr(adapter, "health", None)
+    if callable(health):
+        try:
+            running = bool(health().get("running"))
+        except Exception:  # noqa: BLE001 - a failed probe is a failed check
+            return False, "health() probe failed"
+        return running, "adapter running" if running else "adapter thread is not running"
+    return True, "adapter has no health signal"
+
+
 def _db_health(db: object) -> tuple[bool, str]:
     """The exact /ready probe: the database answers SELECT 1."""
     try:
@@ -393,10 +415,7 @@ def _attach_os_kernel(runtime: object, context: object,
                 kernel.services.adopt(
                     f"adapter:{name}", adapter,
                     description=f"live {name} adapter",
-                    health_check=(lambda a=adapter: (
-                        bool(a.health().get("running")),
-                        "adapter running" if a.health().get("running")
-                        else "adapter thread is not running")),
+                    health_check=(lambda a=adapter: _adapter_health(a)),
                     on_start=_adapter_start, on_stop=_adapter_stop,
                     health_role="liveness", tags=("adapter",))
         router = getattr(context, "router", None)
@@ -459,6 +478,35 @@ def _telegram_bot_start_message(started: list, gateway: object | None) -> str | 
         "NM_CHAT_TELEGRAM_BOT_ENABLED=true and "
         "NM_CHAT_TELEGRAM_BOT_TOKEN before launching"
     )
+
+
+def _start_needs_brain_warmup(context: object, log: logging.Logger) -> None:
+    """Best-effort background needs-brain cache warm-up (daemon thread).
+
+    Cold boots no longer pay the full needs-brain derivation walk
+    before ready (see docs/BOOT_HANG_DIAGNOSIS.md): registration
+    applies the disk cache only and uncovered flags derive lazily on
+    first brain use. This thread derives the rest after boot and saves
+    the disk cache, so the NEXT boot finds the flags cached. It never
+    raises and never blocks the bot. Env ``NM_NEEDS_BRAIN_WARMUP=off``
+    disables it.
+    """
+    if os.environ.get("NM_NEEDS_BRAIN_WARMUP", "").strip().lower() in {
+            "off", "0", "disabled", "no"}:
+        return
+    tools = getattr(context, "tools", None)
+    warm = getattr(tools, "warm_needs_brain_cache", None)
+    if not callable(warm):
+        return
+
+    def _run() -> None:
+        try:
+            warm()
+        except Exception:  # noqa: BLE001 - warm-up is best-effort
+            log.debug("needs-brain warm-up failed", exc_info=True)
+
+    threading.Thread(target=_run, name="needs-brain-warmup",
+                     daemon=True).start()
 
 
 def main() -> int:
@@ -592,6 +640,11 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - console commands are optional
                 log.debug("console commands unavailable", exc_info=True)
             progress.stage("ready")
+            # Needs-brain flags: warm the disk cache in the background
+            # now that Devon is up (cold boots no longer pay the full
+            # derivation walk before ready — see
+            # docs/BOOT_HANG_DIAGNOSIS.md).
+            _start_needs_brain_warmup(context, log)
             # Ready ping — the owner hears the boot finished, not just
             # that it started. Best-effort: a failed ping never blocks.
             progress.ping(settings, "Devon is ready.")

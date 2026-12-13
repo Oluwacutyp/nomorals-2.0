@@ -64,6 +64,18 @@ def _tool_facts(registry: Any) -> dict[str, Any]:
     fam = Counter(n.split("_", 1)[0] for n in names if n)
     facts["families"] = [f"{k}×{v}" for k, v in fam.most_common(14)]
     try:
+        known = getattr(registry, "known_needs_brain", None)
+        if callable(known):
+            # A status render must never trigger the full derivation
+            # walk: count only flags already known, and when any tool
+            # is still underived the count is honestly unknown (None),
+            # not a guess. The post-boot warm-up fills the flags in;
+            # until then the body block simply omits the clause.
+            flags = [known(n) for n in names]
+            facts["needs_brain"] = (
+                sum(1 for f in flags if f)
+                if all(f is not None for f in flags) else None)
+            return facts
         derived = getattr(registry, "derived_needs_brain", None)
         if callable(derived):
             facts["needs_brain"] = sum(

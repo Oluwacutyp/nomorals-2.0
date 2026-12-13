@@ -452,8 +452,18 @@ def _cmd_models_provisioning(args: argparse.Namespace, context: Any,
             + [f"{r['id']}: {r['drift']}" for r in report["rows"] if r["drift"]]))
         return 0 if report["ok"] else 1
     # provision / repair / force
+    # progress/cancel are real parameters of provision_models, not
+    # decoration: the CLI wires a per-item progress line in text mode
+    # (JSON mode stays machine-clean). Cancel stays available to
+    # programmatic callers via the `cancel` callable.
+    progress = None
+    if not getattr(args, "json", False):
+        def progress(name: str, rep: dict) -> None:
+            print(f"• {name}: {rep.get('status')} — {rep.get('detail')}",
+                  flush=True)
     result = mp.provision_models(names, force=force,
-                                 repair=action == "repair", context=context)
+                                 repair=action == "repair", context=context,
+                                 progress=progress)
     _emit(args, {k: v for k, v in result.items() if k != "plan"},
           mp.models_report_text(result))
     return 0 if result["ok"] else 1

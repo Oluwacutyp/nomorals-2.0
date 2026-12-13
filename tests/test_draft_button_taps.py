@@ -413,7 +413,7 @@ class WhatsAppFormTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_five_action_card_goes_out_in_list_form(self) -> None:
+    def test_five_action_card_nav_pages_native(self) -> None:
         adapter, calls = _wa_adapter(
             self.tmp.name, lambda cmd: {"ok": True, "message_id": "M1"})
         keyboard = grid_layout([review_buttons(self.draft)])
@@ -421,22 +421,36 @@ class WhatsAppFormTests(unittest.TestCase):
             _wa_chat(), "📝 draft review", buttons=keyboard)
         self.assertTrue(out.ok)
         send_cmd = [c for c in calls if c["cmd"] == "send"][0]
-        # The list form is the only WhatsApp form where all five
-        # rows stay tappable; quick_reply would demote #4/#5.
-        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        # Next/back navigation (2026-12-13) is how all five
+        # actions stay tappable now: page 1 goes out native
+        # (two actions + Next) and the rest waits in the page
+        # session — the list form is no longer the only shape
+        # that keeps #4/#5.
+        self.assertNotIn("buttons_style", send_cmd)
         flat = [data for row in send_cmd["buttons"] for _l, data in row]
+        self.assertEqual(len(flat), 3)
         self.assertIn(f"draft:discard:{self.draft.id}", flat)
-        self.assertIn(f"draft:edit:{self.draft.id}", flat)
-        self.assertEqual(len(flat), 5)
+        sessions = adapter._load_button_pages()
+        self.assertEqual(len(sessions), 1)
+        session = next(iter(sessions.values()))
+        self.assertEqual(len(session["buttons"]), 5)
+        self.assertIn(f"draft:edit:{self.draft.id}",
+                      [data for _l, data in session["buttons"]])
 
-    def test_four_action_standing_question_also_lists(self) -> None:
+    def test_four_action_standing_question_nav_pages(self) -> None:
         adapter, calls = _wa_adapter(
             self.tmp.name, lambda cmd: {"ok": True, "message_id": "M1"})
         _text, standing = propose_post(self.draft)
         adapter.send(_wa_chat(), "📝 draft ready",
                      buttons=grid_layout([standing]))
         send_cmd = [c for c in calls if c["cmd"] == "send"][0]
-        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        self.assertNotIn("buttons_style", send_cmd)
+        flat = [data for row in send_cmd["buttons"] for _l, data in row]
+        self.assertEqual(len(flat), 3)
+        sessions = adapter._load_button_pages()
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(
+            len(next(iter(sessions.values()))["buttons"]), 4)
 
     def test_three_button_keyboard_keeps_native_form(self) -> None:
         adapter, calls = _wa_adapter(
@@ -446,7 +460,7 @@ class WhatsAppFormTests(unittest.TestCase):
         send_cmd = [c for c in calls if c["cmd"] == "send"][0]
         self.assertNotIn("buttons_style", send_cmd)
 
-    def test_queued_card_flushes_in_list_form(self) -> None:
+    def test_queued_card_flushes_nav_paged(self) -> None:
         adapter = WhatsAppAdapter(
             outbox_dir=str(Path(self.tmp.name) / "outbox"))
         keyboard = grid_layout([review_buttons(self.draft)])
@@ -463,7 +477,12 @@ class WhatsAppFormTests(unittest.TestCase):
                                         "message_id": "M9"})[1])
         self.assertTrue(adapter._deliver_entry(dict(entries[0])))
         send_cmd = [c for c in calls if c["cmd"] == "send"][0]
-        self.assertEqual(send_cmd.get("buttons_style"), "list")
+        # The flush funnels through the same text door, so the
+        # queued card pages native one page at a time too.
+        self.assertNotIn("buttons_style", send_cmd)
+        flat = [data for row in send_cmd["buttons"] for _l, data in row]
+        self.assertEqual(len(flat), 3)
+        self.assertEqual(len(adapter._load_button_pages()), 1)
 
 
 def _wa_chat():
