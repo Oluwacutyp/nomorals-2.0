@@ -182,10 +182,32 @@ class UnavailableBackendTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "vision.native_unavailable")
 
     def test_qr_without_pyzbar(self) -> None:
+        # The contract since the OCR+QR lane: pyzbar first, OpenCV
+        # QRCodeDetector as the fallback rung — read_qr only raises
+        # when NEITHER backend is on the box.
         if N._backend("pyzbar") is not None:
             self.skipTest("pyzbar installed")
+        if N._backend("cv2") is not None:
+            out = N.read_qr(_solid())
+            self.assertEqual(out["count"], 0)
+            self.assertEqual(out["method"], "opencv-qrcode")
+            return
         with self.assertRaises(N.NativeUnavailable):
             N.read_qr(_solid())
+
+    def test_qr_without_any_decoder_names_both_installs(self) -> None:
+        saved = dict(N._BACKENDS)
+        try:
+            N._BACKENDS["pyzbar"] = None
+            N._BACKENDS["cv2"] = None
+            with self.assertRaises(N.NativeUnavailable) as ctx:
+                N.read_qr(_solid())
+            msg = str(ctx.exception).lower()
+            self.assertIn("pyzbar", msg)
+            self.assertIn("opencv", msg)
+        finally:
+            N._BACKENDS.clear()
+            N._BACKENDS.update(saved)
 
     def test_layout_without_tesseract(self) -> None:
         if N._tesseract_binary() is not None:
@@ -200,7 +222,13 @@ class UnavailableBackendTests(unittest.TestCase):
         self.assertTrue(report["hashes"]["available"])
         for section in ("faces", "qr"):
             sec = report[section]
-            if N._backend("cv2" if section == "faces" else "pyzbar") is None:
+            if section == "faces":
+                missing = N._backend("cv2") is None or getattr(
+                    N._backend("cv2"), "CascadeClassifier", None) is None
+            else:  # qr: unavailable only when NEITHER decoder exists
+                missing = (N._backend("pyzbar") is None
+                           and N._backend("cv2") is None)
+            if missing:
                 self.assertFalse(sec["available"])
                 self.assertIn("why", sec)
 

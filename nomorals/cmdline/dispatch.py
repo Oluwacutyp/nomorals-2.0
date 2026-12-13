@@ -96,6 +96,7 @@ from .commands.doctor import _cmd_doctor, _cmd_models, _cmd_models_doctor, _cmd_
 from .commands.brain import _cmd_brain
 from .commands.exec import _cmd_apps, _cmd_exec
 from .commands.finance import _cmd_finance
+from .commands.fx import _cmd_fx
 from .commands.games import _cmd_arena, _cmd_simulate, _cmd_skill, _cmd_trial
 from .commands.goal import _cmd_goal
 from .commands.goals import _cmd_goals
@@ -633,6 +634,9 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "connectors": _CommandSpec(_cmd_connectors),
     "integrations": _CommandSpec(_cmd_integrations),
     "finance": _CommandSpec(_cmd_finance),
+    # Stateless conversion — no database, no vault; must not open the
+    # DB (and its migrations) just to convert an amount.
+    "fx": _CommandSpec(_cmd_fx, needs_context=False),
     "improve": _CommandSpec(_cmd_improve),
     "trade": _CommandSpec(_cmd_trade),
     "swarm": _CommandSpec(_cmd_swarm),

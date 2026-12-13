@@ -223,6 +223,43 @@ def register(registry: Any) -> None:
         return summary.to_dict() if hasattr(summary, "to_dict") else {"result": str(summary)}
 
     @registry.register(
+        "currency_convert",
+        description=(
+            "Convert an amount between currencies — USE THIS for every "
+            "currency conversion (do NOT fetch FX API URLs directly; "
+            "do NOT do the arithmetic from a remembered rate). "
+            "Args: amount (number, e.g. 100), from_currency (e.g. USD), "
+            "to_currency (e.g. NGN). Fiat and crypto (BTC, ETH…) both "
+            "work. Free keyless rates (ExchangeRate-API first, "
+            "fawazahmed0 for crypto), cached up to 24 h; a stale cached "
+            "rate is labelled approximate, never served silently. "
+            "Returns the converted amount, the rate, its source and "
+            "rate date, and a plain-text answer."
+        ),
+        capability="network",
+        parameters={
+            "amount": "float — amount to convert (e.g. 100)",
+            "from_currency": "str — source currency code (e.g. USD)",
+            "to_currency": "str — target currency code (e.g. NGN)",
+        },
+    )
+    def currency_convert(amount: float, from_currency: str,
+                         to_currency: str) -> dict[str, Any]:
+        from ..finance.fx_rates import FxUnavailable, convert_amount
+
+        try:
+            conv = convert_amount(float(amount), str(from_currency),
+                                  str(to_currency))
+        except FxUnavailable as exc:
+            return {"error": str(exc), "amount": amount,
+                    "from": from_currency, "to": to_currency}
+        except (TypeError, ValueError) as exc:
+            return {"error": f"bad conversion request: {exc}",
+                    "amount": amount, "from": from_currency,
+                    "to": to_currency}
+        return conv.to_dict()
+
+    @registry.register(
         "finance_macro",
         description=(
             "The live macro wind for gold/trading: DXY (dollar index) "

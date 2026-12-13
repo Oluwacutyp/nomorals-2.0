@@ -694,6 +694,52 @@ def op_meme(img: Any, *, top: str = "", bottom: str = "",
 # duotone / rounded corners / gradient overlay
 # ---------------------------------------------------------------------------
 
+def op_invert(img: Any) -> Any:
+    """Invert the colours (photographic negative). RGBA keeps its alpha."""
+    from PIL import Image, ImageOps
+    if img.mode in ("RGB", "L"):
+        return ImageOps.invert(img)
+    if img.mode == "RGBA":
+        r, g, b, a = img.split()
+        inv = ImageOps.invert(Image.merge("RGB", (r, g, b)))
+        r2, g2, b2 = inv.split()
+        return Image.merge("RGBA", (r2, g2, b2, a))
+    return ImageOps.invert(img.convert("RGB"))
+
+
+def op_watermark_text(img: Any, text: str, *,
+                      position: str = "bottom-right",
+                      opacity: float = 0.5,
+                      margin: int = 20,
+                      color: str = "white") -> Any:
+    """Text watermark: ``text`` drawn semi-transparent over the image.
+
+    The logo-based :func:`op_watermark` needs an image file; this is the
+    text half — what ``/imgedit watermark <words>`` and "add a watermark
+    saying …" use. Empty text raises honestly instead of stamping a
+    blank mark (the chat handler turns that into "what should it say?").
+    """
+    if not str(text or "").strip():
+        raise MediaEditError(
+            "watermark needs words (or a logo file) — "
+            "say what the watermark should read")
+    from PIL import Image, ImageDraw
+    text = str(text)
+    size = max(14, img.height // 25)
+    font = _load_font(size)
+    x, y = _text_position(img, text, font, position, margin)
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    alpha = max(0, min(255, round(255 * float(opacity))))
+    from PIL import ImageColor
+    rgb = ImageColor.getrgb(color)
+    draw.text((x, y), text, font=font, fill=(*rgb, alpha),
+              stroke_width=2, stroke_fill=(0, 0, 0, alpha))
+    out = img.convert("RGBA")
+    out.alpha_composite(overlay)
+    return out.convert("RGB") if img.mode == "RGB" else out
+
+
 def op_duotone(img: Any, *, dark: str = "black",
                light: str = "#f5c518") -> Any:
     """Two-tone duotone grade (dark shadows → light highlights).
@@ -791,6 +837,7 @@ OP_ALLOWLIST = {
     "annotate_text", "annotate_shape",
     "stack", "grid", "meme",
     "duotone", "round_corners", "gradient_overlay",
+    "invert", "watermark_text",
     "convert",
 }
 
@@ -811,6 +858,8 @@ _OP_FUNCS = {
     "duotone": op_duotone,
     "round_corners": op_round_corners,
     "gradient_overlay": op_gradient_overlay,
+    "invert": op_invert,
+    "watermark_text": op_watermark_text,
 }
 
 

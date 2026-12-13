@@ -332,6 +332,43 @@ def control_alert(tail: str, context: Any) -> str:
     return _ALERT_USAGE
 
 
+# ── /fx ─────────────────────────────────────────────────────────────────
+
+def control_fx(tail: str, context: Any) -> str:
+    """/fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> | /fx list.
+
+    Fiat + crypto conversion on the free keyless rate chain
+    (``nomorals.finance.fx_rates``). Plain text only — WhatsApp-safe
+    (no HTML, no buttons needed). /convert is untouched: it stays
+    media conversion in DMs and games-coins in groups.
+    """
+    from .fx_rates import (FX_USAGE, FxRates, FxUnavailable,
+                           parse_fx_tail, render_conversion)
+
+    settings = getattr(context, "settings", None)
+    source = FxRates(cache_path=finance_store_path(settings, "fx_cache.json"))
+    parsed = parse_fx_tail(tail)
+    if parsed is None:
+        return FX_USAGE
+    if parsed.get("list"):
+        codes = source.list_currencies()
+        return ("supported currencies (" + str(len(codes)) + "):\n"
+                + ", ".join(codes)
+                + "\n\nfiat rates: ExchangeRate-API · "
+                  "crypto (BTC, ETH…): fawazahmed0 currency-api\n"
+                  "try: /fx 100 USD to NGN")
+    from_code, to_code = parsed["from"], parsed["to"]
+    try:
+        if parsed["amount"] is None:
+            conv = source.rate(from_code, to_code)
+        else:
+            conv = source.convert(parsed["amount"], from_code, to_code)
+    except FxUnavailable as exc:
+        return (f"couldn't convert {from_code} → {to_code}: {exc}\n"
+                "try /fx list for supported currencies.")
+    return render_conversion(conv)
+
+
 # ── /goal ───────────────────────────────────────────────────────────────
 
 def control_goal(tail: str, context: Any) -> str:

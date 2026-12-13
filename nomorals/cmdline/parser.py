@@ -41,6 +41,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "sec": [],
     "security": [],
     "finance": ["fin"],
+    "fx": ["currency"],
     "project": ["proj"],
     "simulate": ["sim"],
     "briefing": ["br"],
@@ -8019,6 +8020,12 @@ def _parser() -> argparse.ArgumentParser:
     finance.add_argument("--provider", default="auto", help="Provider (mono, plaid, auto)")
     finance.add_argument("--account-id", help="Account ID")
     finance.add_argument("--days", type=int, default=30, help="Transaction history days")
+
+    # Currency conversion (free keyless rates): nm fx 100 USD to NGN
+    fx = sub.add_parser("fx", aliases=CLI_ALIASES["fx"],
+                        help="Convert currencies: nm fx 100 USD to NGN | nm fx USD NGN | nm fx list")
+    fx.add_argument("task", nargs="*", default=[],
+                    help="amount + currencies, e.g. 100 USD to NGN, or list")
 
     # Native extensions command
     native = sub.add_parser("native", aliases=CLI_ALIASES["native"], help="native kernels: status and build")

@@ -37,8 +37,14 @@ already runs.
 - **/qr** generates with the ``qrcode`` library (the in-tree
   pattern: payments, Discord login) behind the same
   self-provisioning rung, and READS through the vision organ's
-  real decoder (``vision.native.read_qr``, pyzbar) — its
-  unavailable state surfaces as-is, never a guessed decode.
+  real decoder (``vision.native.read_qr`` — pyzbar first,
+  OpenCV QRCodeDetector fallback) — its unavailable state
+  surfaces as-is, never a guessed decode.
+- **/ocr** reads the text out of a photo through the vision
+  organ's real OCR (``vision.native.ocr_text``, the tesseract
+  binary, local, no key) — its unavailable state (binary
+  absent) surfaces as the install line, never a guessed
+  transcription.
 - **/shorturl** walks keyless shortener seeds with the shared
   health breaker and always shows the full destination next to
   the short link; **/unshorten** walks redirect hops without
@@ -111,7 +117,7 @@ __all__ = [
     "rembg_available", "ensure_rembg", "pick_rembg_model",
     "remove_background_bytes",
     "qrcode_available", "ensure_qrcode", "make_qr_png",
-    "read_qr_codes",
+    "read_qr_codes", "ocr_image",
     "IsGdProvider", "VGdProvider", "TinyUrlProvider",
     "validate_long_url", "resolve_redirect_chain",
     "BIBLE_BOOKS", "BibleRef", "parse_bible_tail",
@@ -140,7 +146,7 @@ MAKER_COMMANDS: tuple[str, ...] = (
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
     "ffgirl",
-    "removebg", "qr", "shorturl", "unshorten", "bible",
+    "removebg", "qr", "ocr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
 )
 
@@ -1533,6 +1539,41 @@ def read_qr_codes(data: bytes, *,
     return codes
 
 
+# ── /ocr: verbatim text via the vision organ's tesseract ─────────────
+
+def ocr_image(data: bytes, *, language: str = "eng",
+              ocr_fn: Callable[[bytes], dict] | None = None
+              ) -> dict[str, Any]:
+    """Transcribe the text in an image through the vision organ's
+    real OCR (tesseract, local, no key, no network).  Its
+    NativeUnavailable (tesseract binary absent) is surfaced
+    verbatim — the install hint IS the answer — never a guessed
+    transcription, never a fake 'no text found'.  ``language`` is
+    a tesseract language code (``eng`` default, ``fra``/``deu``/…
+    when the data files are installed)."""
+    from ...vision.native import NativeUnavailable
+
+    fn = ocr_fn
+    if fn is None:
+        from ...vision.native import ocr_text as fn
+    lang = (language or "eng").strip().lower() or "eng"
+    try:
+        out = fn(bytes(data), language=lang)
+    except NativeUnavailable as exc:
+        raise MakerError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - undecodable bytes / tesseract failure
+        raise MakerError(
+            "I couldn't read that file as an image — send "
+            "the text as a photo and I'll read it") from exc
+    return {
+        "text": str(out.get("text") or ""),
+        "mean_conf": out.get("mean_conf"),
+        "words": out.get("words", 0),
+        "language": str(out.get("language") or lang),
+        "method": str(out.get("method") or "tesseract"),
+    }
+
+
 # ── /shorturl + /unshorten ───────────────────────────────────
 
 def validate_long_url(raw: str) -> str:
@@ -2071,6 +2112,7 @@ class MakerService:
                  bytes_fetcher: Callable[[str], bytes] | None = None,
                  qr_lib: Any = None,
                  qr_reader: Callable[[bytes], dict] | None = None,
+                 ocr_fn: Callable[[bytes], dict] | None = None,
                  remover: Callable[..., Any] | None = None,
                  ensure_rembg_fn: Callable[[], bool] | None = None,
                  ensure_qrcode_fn: Callable[[], bool] | None = None,
@@ -2081,6 +2123,7 @@ class MakerService:
         self.bytes_fetcher = bytes_fetcher or _http_bytes
         self.qr_lib = qr_lib
         self.qr_reader = qr_reader
+        self.ocr_fn = ocr_fn
         self.remover = remover
         self.ensure_rembg_fn = ensure_rembg_fn or ensure_rembg
         self.ensure_qrcode_fn = ensure_qrcode_fn or ensure_qrcode
@@ -2446,6 +2489,20 @@ class MakerService:
         except MakerError as exc:
             return {"ok": False, "reason": str(exc)}
         return {"ok": True, "codes": codes}
+
+    # -- ocr ------------------------------------------------------
+    def ocr(self, data: bytes, *, language: str = "eng") -> dict[str, Any]:
+        """Transcribe a picture's text.  The service never raises —
+        a missing tesseract binary comes back as the honest install
+        line, exactly as :func:`ocr_image` raises it."""
+        try:
+            if self.ocr_fn is not None:
+                out = ocr_image(data, language=language, ocr_fn=self.ocr_fn)
+            else:
+                out = ocr_image(data, language=language)
+        except MakerError as exc:
+            return {"ok": False, "reason": str(exc)}
+        return {"ok": True, **out}
 
     # -- shorturl / unshorten -------------------------------------
     def shorten(self, raw: str) -> dict[str, Any]:

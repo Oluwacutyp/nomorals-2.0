@@ -293,6 +293,7 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "novel": ("novel", "book"),
     "stickerpack": ("sticker",),
     "qr": ("qr",),
+    "ocr": ("ocr",),
     "link": ("shorturl", "download"),
     "url": ("download", "shorturl"),
     "price": ("price", "value"),
@@ -838,6 +839,7 @@ ACCURACY_FIXTURES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("start a game", ("game",)),
     ("thank a member", ("thanks",)),
     ("make a qr code", ("qr",)),
+    ("read the text in this photo", ("ocr",)),
     ("search the web", ("search",)),
     ("write a book", ("book", "books", "novel")),
 )

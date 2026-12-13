@@ -254,11 +254,11 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "joke", "dadjoke", "progjoke", "chuck", "fact", "fact2",
     "catfact", "numfact", "advice", "quote",
     "dog", "cat", "fox", "meme", "riddle", "8ball", "choose",
-    "activity", "pokemon", "history", "nasa", "calc",
+    "activity", "pokemon", "history", "nasa", "calc", "fx",
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
     "ffgirl",
-    "removebg", "qr", "shorturl", "unshorten", "bible",
+    "removebg", "imgedit", "qr", "ocr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "thanks", "quests", "treasury",
     "welcomequests", "referral", "directory", "motw", "addbot", "modsync",
@@ -651,7 +651,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "fakeffduo": (0, None),   # /fakemsg, duo style — two speakers
     "ffgirl": (0, None),      # /fakemsg, ff style
     "removebg": (0, None),    # /removebg as a reply to a photo
+    "imgedit": (0, None),     # /imgedit filter|crop|resize|rotate|flip|text|watermark|meme|<free text> — reply to a photo, or photo caption
     "qr": (0, None),          # /qr <text> · /qr read (reply)
+    "ocr": (0, None),         # /ocr — reply to a photo, or photo caption; optional tesseract language code
     "shorturl": (1, None),    # /shorturl <url>
     "unshorten": (1, None),   # /unshorten <url>
     "bible": (1, None),       # /bible <book> <ch>[:<v>] · /bible search …
@@ -1085,6 +1087,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # redteam: defensive self-attack suite
     "redteam": (0, 1),       # /redteam [scenario_id] — attack our own loop, report holes
     "balances": (0, None),   # /balances [rail…] — unified money view
+    "fx": (0, None),         # /fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> | /fx list — fiat + crypto conversion (free keyless rates); /convert stays media/games-coins
     "alert": (0, None),       # /alert add|list|remove|check|snooze|sync-bills
     "goal": (0, None),        # /goal add|list|done|snooze|remove
     "goals": (0, None),       # /goals [list [class]] | briefing | review | focus | progress <goal> | add <title> [in <class>] | class <goal> <class> | classes — goal classes board (owner-only)
@@ -3410,10 +3413,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/removebg (as a reply to a photo, or as the photo's caption)",
               "example": "/removebg",
               "related": "/image · /sticker · /convert"},
-    "qr": {"what": "QR codes both ways: /qr <text> renders a scannable QR PNG and attaches it; /qr read on a replied picture decodes it with the vision organ's real decoder (pyzbar) — when that rung isn't provisioned the reply names it instead of guessing.",
+    "imgedit": {"what": "edit a photo in chat — filters, crop, resize, rotate, flip, blur, sharpen, invert, sepia, duotone, text overlay, watermark, or a meme made from your own photo — plus free text ('make it black and white and crop square') via the intent parser. The edited photo comes back as a fresh picture: WhatsApp can't edit media in place. /meme only fetches a meme; /imgedit meme makes one from your photo.",
+              "usage": "/imgedit filter <name> | crop [square|16:9|4:3|9:16|WxH] | resize <WxH> | rotate <deg>|left|right | flip [h|v] | text [top|bottom] <words> | watermark <words> | meme <top> | <bottom> | <free text> (as a reply to a photo, or as the photo's caption)",
+              "example": "/imgedit filter vintage",
+              "related": "/removebg · /meme · /sticker · /convert"},
+    "qr": {"what": "QR codes both ways: /qr <text> renders a scannable QR PNG and attaches it; /qr read on a replied picture decodes it with the vision organ's real decoder (pyzbar first, OpenCV QRCodeDetector fallback) — when neither rung is provisioned the reply names it instead of guessing.",
               "usage": "/qr <text or link> · /qr read (as a reply to a picture)",
               "example": "/qr https://example.com",
               "related": "/shorturl · /lens · /decode"},
+    "ocr": {"what": "Read the text out of a photo — verbatim transcription through the vision organ's real OCR (tesseract, local, no key, no network). Reply to a photo with /ocr, or send a photo with /ocr as its caption; an optional tail names a tesseract language code (/ocr fra). When the tesseract binary isn't on the box the reply says so and how to install it, instead of guessing the words.",
+              "usage": "/ocr [language] (as a reply to a photo, or as the photo's caption)",
+              "example": "/ocr",
+              "related": "/qr · /lens · /decode"},
     "shorturl": {"what": "shorten a link through keyless shortener seeds (is.gd → v.gd → tinyurl, health-checked). The reply always shows the full destination next to the short link — a short link never hides where it goes.",
               "usage": "/shorturl <url>",
               "example": "/shorturl https://example.com/a/very/long/path",
@@ -5665,6 +5676,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status",
                 "example": "/presence watch @zoey online join",
                 "related": "/people · /lookup · /family"},
+    "fx": {"what": "Currency conversion — fiat and crypto, on free keyless rates (ExchangeRate-API first, fawazahmed0 for crypto). Every answer carries its source and rate date, and a stale cached rate is labelled approximate instead of served silently. /convert is a different command (media conversion / games coins) and is untouched.",
+           "usage": "/fx <amount> <FROM> [to] <TO> | /fx <FROM> <TO> (rate only) | /fx list",
+           "example": "/fx 100 USD to NGN",
+           "related": "/balances /alert /calc"},
 }
 
 #: The catalog's groups — DERIVED from LIST_GROUPS below (one
@@ -5692,7 +5707,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
                            "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
-                          "balances", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
+                          "balances", "fx", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
     ("games — 45, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
@@ -5971,7 +5986,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["status", "ping", "platforms", "mood", "stage", "model", "providers", "say", "power",
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
-      "spend", "budget", "spending", "mandate", "balances", "goal",
+      "spend", "budget", "spending", "mandate", "balances", "fx", "goal",
       "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing", "stream"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
@@ -6013,7 +6028,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("makers & tools — cards · qr · links · bible",
      ["qcard", "canvasquote", "iqc", "wndwqute", "meme2",
       "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
-      "ffgirl", "removebg", "qr", "shorturl", "unshorten",
+      "ffgirl", "removebg", "imgedit", "qr", "ocr", "shorturl", "unshorten",
       "bible", "couplepp", "pp"]),
     ("mock screens — authored chat screens",
      ["mock"]),
@@ -6319,7 +6334,9 @@ LIST_ONELINERS: dict[str, str] = {
     "fakeffduo": "a two-speaker exchange card — /fakeffduo Ada | push mid | Bola | on my way",
     "ffgirl": "a game-profile style card — /ffgirl Luna | clutch or kick",
     "removebg": "cut a photo's background out — reply to it with /removebg",
+    "imgedit": "edit a photo in chat — /imgedit filter vintage · crop square · meme top | bottom · or free text",
     "qr": "make a QR code — /qr <text>; decode one — /qr read as a reply",
+    "ocr": "read the text out of a photo — reply to it with /ocr",
     "shorturl": "shorten a link, destination shown — /shorturl <url>",
     "unshorten": "see where a link really lands — /unshorten <url>",
     "bible": "look up a passage — /bible John 3:16 · /bible search love",
@@ -6694,6 +6711,7 @@ LIST_ONELINERS: dict[str, str] = {
     "backup": "both backup systems, labelled: /backup status | list | run [local|coordinator] | drill | verify [local|coordinator] | key [show] — coordinator = encrypted offsite, local = snapshots",
     "alert": "price/money alerts: /alert add|list|remove|check|snooze|sync-bills",
     "balances": "unified money view across rails: /balances [rail…]",
+    "fx": "currency conversion (fiat + crypto, free keyless rates): /fx 100 USD to NGN · /fx USD NGN · /fx list",
     "goal": "money goals: /goal add|list|done|snooze|remove",
     "insights": "native money analytics: /insights [days]",
     "subscriptions": "subscription auditor: /subscriptions [list | upcoming [days] | used <merchant> [YYYY-MM-DD] | cancel <merchant>]",

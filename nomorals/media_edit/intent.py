@@ -47,7 +47,8 @@ class ParsedIntent:
 
 _HINTS = (
     "supported image intents: 'make it square', 'resize to 1080', "
-    "'convert to webp', 'watermark with logo.png', 'rotate 90', 'grayscale', "
+    "'convert to webp', 'watermark with logo.png', 'watermark saying hello', "
+    "'rotate 90', 'grayscale', 'invert', 'sepia', 'blur', "
     "'circle the <thing>', 'add text \"hello\"', 'make a thumbnail', "
     "'flip horizontal', 'sharpen', 'crop to 16:9', 'meme top: ... bottom: ...'; "
     "studio intents: 'cinematic look', 'make it warmer/cooler', 'letterbox', "
@@ -173,12 +174,37 @@ def _parse_image(text: str, raw: str | None = None) -> ParsedIntent | None:
     if m:
         fmt = m.group(1).upper().replace("JPG", "JPEG")
         hits.append(([{"op": "convert", "format": fmt}], f"convert to {fmt}"))
-    # 4. watermark
-    m = re.search(r"watermark with (\S+)", text)
+    # 4. watermark — logo file OR words. One block, if/elif, so a
+    # watermark phrase can never produce two hits (logo + empty text)
+    # and can never fall through to the generative "add a ..." catch-all
+    # below ("add a watermark" used to parse as generative_edit).
+    #   watermark with logo.png      -> watermark (logo file)
+    #   watermark with "my words"    -> watermark_text
+    #   watermark saying hello there -> watermark_text
+    #   add a watermark / watermark  -> watermark_text (empty text:
+    #     the op raises honestly; the chat handler asks what it
+    #     should say instead of stamping a blank mark)
+    m = re.search(r"watermark\s+(?:with|saying|that says)\s+[\"'](.+?)[\"']",
+                  text)
     if m:
-        logo = m.group(1).strip("'\"")
-        hits.append(([{"op": "watermark",
-                                                "logo": logo}], f"watermark with {logo}"))
+        hits.append(([{"op": "watermark_text",
+                                  "text": m.group(1).strip()}],
+                     f"watermark: {m.group(1).strip()!r}"))
+    else:
+        m = re.search(r"watermark\s+(?:with|saying|that says)\s+(.+)",
+                      text)
+        if m:
+            rest = m.group(1).strip().strip("\"'")
+            if ("/" in rest or rest.lower().endswith(
+                    (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))):
+                hits.append(([{"op": "watermark", "logo": rest}],
+                             f"watermark with {rest}"))
+            else:
+                hits.append(([{"op": "watermark_text", "text": rest}],
+                             f"watermark: {rest!r}"))
+        elif re.search(r"\bwatermark\b", text):
+            hits.append(([{"op": "watermark_text", "text": ""}],
+                         "watermark (no words yet)"))
     # 5. rotate
     m = re.search(r"rotate (?:by )?(\d+)(?:\s*deg(?:rees)?)?", text)
     if m:
@@ -215,6 +241,17 @@ def _parse_image(text: str, raw: str | None = None) -> ParsedIntent | None:
         pos = "top" if text.startswith("top") else "bottom"
         hits.append(([{"op": "annotate_text", "text": caption,
                                   "position": pos}], f"text overlay: {caption!r}"))
+    # 9b. "add text overlay hello" / "text overlay: hello" (unquoted)
+    if not any(o.get("op") == "annotate_text" for ops, _ in hits
+               for o in ops):
+        m = re.search(r"(?:add\s+)?text overlay\s*[:\-]?\s*[\"']?(.+?)[\"']?$",
+                      text)
+        if m and m.group(1).strip():
+            caption = m.group(1).strip()
+            pos = "top" if text.startswith("top") else "bottom"
+            hits.append(([{"op": "annotate_text", "text": caption,
+                                      "position": pos}],
+                         f"text overlay: {caption!r}"))
     # 10. thumbnail
     if re.search(r"\bthumbnail\b", text):
         m2 = re.search(r"(\d{2,4})\s*(?:px)?\s*thumbnail|thumbnail\s*(\d{2,4})",
@@ -226,9 +263,28 @@ def _parse_image(text: str, raw: str | None = None) -> ParsedIntent | None:
     if m:
         hits.append(([{"op": "flip",
                                   "direction": m.group(1)}], f"flip {m.group(1)}"))
+    if not any(o.get("op") == "flip" for ops, _ in hits for o in ops):
+        if re.search(r"flip (?:it )?vertically|\bflip vertical\b", text):
+            hits.append(([{"op": "flip", "direction": "vertical"}],
+                         "flip vertical"))
+        elif re.search(r"flip (?:it )?horizontally|\bflip it\b|\bmirror\b",
+                       text):
+            hits.append(([{"op": "flip", "direction": "horizontal"}],
+                         "flip horizontal"))
     # 12. sharpen
     if re.search(r"\bsharpen\b", text):
         hits.append(([{"op": "enhance", "sharpness": 1.8}], "sharpen"))
+    # 12b. blur / invert / sepia — previously unparsed, so "blur it"
+    # fell through to the generative catch-all.
+    if re.search(r"\bblur\b", text):
+        radius = 5.0 if re.search(r"blur (?:a lot|heavily|more|a ton)"
+                                  r"|\bheavy blur\b|\bstrong blur\b", text) else 2.0
+        hits.append(([{"op": "blur", "radius": radius}], f"blur {radius:g}"))
+    if re.search(r"\binvert\b|negative (?:effect|filter|look)?", text):
+        hits.append(([{"op": "invert"}], "invert colours"))
+    if re.search(r"\bsepia\b", text):
+        hits.append(([{"op": "duotone", "dark": "#3a2410",
+                                  "light": "#f2e3c6"}], "sepia tone"))
     # 13. crop to aspect (not "smart crop", which is a studio intent below)
     m = re.search(r"(?<!smart )crop to (\d+\s*:\s*\d+)", text)
     if m:

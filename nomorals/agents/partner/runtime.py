@@ -14619,6 +14619,12 @@ class PartnerRuntime(
             from ...finance.commands import control_balances
 
             return control_balances(command.tail or arg, context=self.context)
+        if kind == "fx":
+            # Currency conversion: /fx 100 USD to NGN | /fx USD NGN | /fx list
+            # (free keyless rates; /convert stays media/games-coins).
+            from ...finance.commands import control_fx
+
+            return control_fx(command.tail or arg, context=self.context)
         if kind == "alert":
             # Price & money alerts: /alert add|list|remove|check
             from ...finance.commands import control_alert
@@ -15707,11 +15713,18 @@ class PartnerRuntime(
             # tests/test_fun_oneshots.py pins the two equal.
             return self._control_fun(
                 kind, command.tail or "", message)
+        if kind == "imgedit":
+            # Direct image edits in chat: /imgedit filter|crop|resize|
+            # rotate|flip|text|watermark|meme|<free text> on a replied
+            # or attached photo — the op library as a command, delivered
+            # as a fresh media send (WhatsApp can't edit media in
+            # place). Handler lives beside /removebg in runtime_makers.
+            return self._control_imgedit(command.tail or "", message)
         if kind in {
                 "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
                 "fakemsg", "fakettc", "nokiamsg", "fakeff",
                 "fakeffduo", "ffgirl",
-                "removebg", "qr", "shorturl", "unshorten", "bible",
+                "removebg", "qr", "ocr", "shorturl", "unshorten", "bible",
                 "couplepp", "pp"}:
             # The makers & tools (FEI gap wave E): the set is
             # spelled out so the catalog's handler-path scan

@@ -37,6 +37,9 @@ needs-brain 79 → 79, control 755 → 760, public 330, listed 760
 (unlisted: none), dispatch branches 528 → 533.
 Living-learning lane 2026-12-12: tools 1055 → 1057 (+ living_learning, __living_learning__), needs-brain 79.
 General-agent lane 2026-12-12: tools 1057 → 1058 (+ general_agent, model-backed), needs-brain 79 → 80, control 760 → 761 (+ /general), dispatch branches 533 → 534.
+Currency-conversion lane 2026-12-12: tools 1058 → 1059 (+ currency_convert), control 761 → 762 (+ /fx), public 330 → 331, dispatch branches 534 → 535.
+Image-edit lane 2026-12-12: tools 1059 (unchanged — media_edit already covers meme via explicit ops), control 762 → 763 (+ /imgedit), public 331 → 332, dispatch branches 535 → 536.
+OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR, vision_analyze covers QR read; no new brain tool), control 763 → 764 (+ /ocr; /qr already existed), public 332 → 333, dispatch branches 536 (unchanged — /ocr joins the existing makers set literal).
 
 * tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
@@ -55,16 +58,16 @@ General-agent lane 2026-12-12: tools 1057 → 1058 (+ general_agent, model-backe
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 1058
+TOOL_CENSUS = 1059
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 80
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
-CONTROL_COMMAND_CENSUS = 761
+CONTROL_COMMAND_CENSUS = 764
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 330
+PUBLIC_COMMAND_CENSUS = 333
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 96

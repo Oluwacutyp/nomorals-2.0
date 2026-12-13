@@ -203,6 +203,12 @@ def clear_fx_cache() -> None:
 
 def _fetch_fx_rate(base: str, quote: str, timeout: float = 5.0) -> float:
     """Fetch a live rate from the open FX API; raises on any failure."""
+    return _fetch_fx_rate_info(base, quote, timeout)[0]
+
+
+def _fetch_fx_rate_info(base: str, quote: str,
+                        timeout: float = 5.0) -> tuple[float, str]:
+    """Fetch a live rate plus its data date; raises on any failure."""
     url = FX_API_URL.format(base=base)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -210,7 +216,58 @@ def _fetch_fx_rate(base: str, quote: str, timeout: float = 5.0) -> float:
     rate = float(payload["rates"][quote])
     if rate <= 0:
         raise ValueError(f"bad rate from FX API: {rate!r}")
-    return rate
+    date = ""
+    try:
+        from datetime import datetime
+
+        raw = str(payload.get("time_last_update_utc", ""))
+        date = datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %z").strftime(
+            "%d %b %Y") if raw else ""
+    except ValueError:
+        date = str(payload.get("time_last_update_utc", ""))
+    return rate, date
+
+
+def get_fx_rate_info(base: str = "USD", quote: str = "NGN",
+                     timeout: float = 5.0) -> dict[str, Any]:
+    """Like :func:`get_fx_rate`, but explicit about fallback use.
+
+    Returns ``{"rate", "approximate", "source", "rate_date"}`` where
+    ``approximate`` is True exactly when the stale hard-coded
+    ``FALLBACK_RATES`` value was served (no live rate could be
+    fetched) — callers that show a rate to the user must label an
+    approximate answer as such, with the rate date, instead of
+    serving 1550 silently. ``source`` is ``"live"`` or ``"fallback"``.
+    """
+    base = base.upper()
+    quote = quote.upper()
+    if base == quote:
+        return {"rate": 1.0, "approximate": False, "source": "identity",
+                "rate_date": ""}
+    key = f"{base}:{quote}"
+    now = time.time()
+    cached = _FX_CACHE.get(key)
+    if cached and (now - cached[1]) < FX_CACHE_TTL:
+        return {"rate": cached[0], "approximate": False, "source": "live",
+                "rate_date": ""}
+    try:
+        rate, date = _fetch_fx_rate_info(base, quote, timeout)
+        _log.debug(f"FX live rate {key} = {rate}")
+    except Exception as e:
+        fallback = FALLBACK_RATES.get(base)
+        if fallback is None:
+            raise ValueError(f"No FX rate available for {base}->{quote}") from e
+        _log.warning(
+            f"FX fetch failed for {base}->{quote} ({e}); "
+            f"using fallback rate {fallback} (approximate, not a market rate)"
+        )
+        rate, date = fallback, ""
+        _FX_CACHE[key] = (rate, now)
+        return {"rate": rate, "approximate": True, "source": "fallback",
+                "rate_date": date}
+    _FX_CACHE[key] = (rate, now)
+    return {"rate": rate, "approximate": False, "source": "live",
+            "rate_date": date}
 
 
 def get_fx_rate(base: str = "USD", quote: str = "NGN", timeout: float = 5.0) -> float:
@@ -226,33 +283,13 @@ def get_fx_rate(base: str = "USD", quote: str = "NGN", timeout: float = 5.0) -> 
 
     Returns:
         The exchange rate (multiply a base-currency price by this to get quote).
+
+    Note: the fallback is silent in this return value by design (the
+    shopping callers store plain NGN). Use :func:`get_fx_rate_info`
+    when the rate is shown to a user — it flags fallback use so the
+    answer can be labelled "approximate".
     """
-    base = base.upper()
-    quote = quote.upper()
-    if base == quote:
-        return 1.0
-
-    key = f"{base}:{quote}"
-    now = time.time()
-    cached = _FX_CACHE.get(key)
-    if cached and (now - cached[1]) < FX_CACHE_TTL:
-        return cached[0]
-
-    try:
-        rate = _fetch_fx_rate(base, quote, timeout)
-        _log.debug(f"FX live rate {key} = {rate}")
-    except Exception as e:
-        fallback = FALLBACK_RATES.get(base)
-        if fallback is None:
-            raise ValueError(f"No FX rate available for {base}->{quote}") from e
-        _log.warning(
-            f"FX fetch failed for {base}->{quote} ({e}); "
-            f"using fallback rate {fallback} (approximate, not a market rate)"
-        )
-        rate = fallback
-
-    _FX_CACHE[key] = (rate, now)
-    return rate
+    return get_fx_rate_info(base, quote, timeout)["rate"]
 
 
 # ── Title extraction & dedupe ────────────────────────────────────────────────

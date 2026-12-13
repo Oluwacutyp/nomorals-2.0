@@ -58,6 +58,7 @@ from .digest import _cmd_digest
 from .doctor import _cmd_doctor, _cmd_models, _cmd_models_doctor, _cmd_setup, _env_update_home
 from .exec import _cmd_apps, _cmd_exec
 from .finance import _cmd_finance
+from .fx import _cmd_fx
 from .games import _cmd_arena, _cmd_simulate, _cmd_skill, _cmd_trial
 from .goal import _cmd_goal
 from .idea import _cmd_idea
@@ -227,6 +228,7 @@ __all__ = [
     "_cmd_exec",
     "_cmd_apps",
     "_cmd_finance",
+    "_cmd_fx",
     "_cmd_arena",
     "_cmd_trial",
     "_cmd_skill",

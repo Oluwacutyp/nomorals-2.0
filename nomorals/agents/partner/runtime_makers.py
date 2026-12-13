@@ -101,6 +101,8 @@ class RuntimeMakersMixin:
             return self._makers_removebg(message)
         if kind == "qr":
             return self._makers_qr(tail, message)
+        if kind == "ocr":
+            return self._makers_ocr(tail, message)
         service = self._makers_service()
         if kind == "shorturl":
             out = service.shorten(tail)
@@ -242,6 +244,77 @@ class RuntimeMakersMixin:
             return ""
         return str(out.get("reason") or "no cutout right now")
 
+    # ---- imgedit ------------------------------------------------------
+    def _control_imgedit(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """``/imgedit`` — the op library as a chat command.
+
+        Reply to a photo with it, or send a photo with it as the
+        caption. Verbs + free text live in ``media_edit.chat``
+        (``parse_imgedit_tail`` / ``run_imgedit``); this method only
+        resolves the photo (the ``_replied_media_local`` order: the
+        message's own attachment, then the replied message's bytes)
+        and delivers the edited file as a FRESH media send — WhatsApp
+        cannot edit media in place, so the edited picture always
+        comes back as a new picture. Media kinds return "" after a
+        confirmed send (the picture WAS the reply); everything else
+        is one honest text line. No buttons: the picture is the
+        deliverable.
+        """
+        from ...social.chat.base import MediaRef
+
+        from ...media_edit.chat import IMGEDIT_USAGE, run_imgedit
+        from ...media_edit.images import MediaEditError
+
+        tail = str(tail or "").strip()
+        if message is None:
+            return ("imgedit needs a photo in a chat — reply to one "
+                    "with /imgedit, or send one with /imgedit as its "
+                    f"caption.\n{IMGEDIT_USAGE}")
+        if not self._group_gate(message, "imgedit"):
+            return ("this room isn't claimed for my bot systems "
+                    "(§33) — my makers only run where my bot runs.")
+        if not tail:
+            return IMGEDIT_USAGE
+        found = self._replied_media_local(message)
+        if not found or not found[0]:
+            return ("imgedit needs a photo — reply to one with "
+                    "/imgedit <what to do>, or send a photo with "
+                    "/imgedit <what to do> as its caption.\n"
+                    "e.g. /imgedit filter vintage · /imgedit crop "
+                    "square · /imgedit meme top words | bottom words")
+        src = Path(str(found[0]))
+        kind = str(found[1] or "")
+        if (kind not in ("image", "photo", "")
+                and src.suffix.lower() not in
+                (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+                 ".tiff")):
+            return ("that's not a photo — /imgedit works on pictures. "
+                    "Reply to a photo with it.")
+        try:
+            result = run_imgedit(src, tail)
+        except MediaEditError as exc:
+            return str(exc)
+        out_path = Path(str(result["output"]))
+        mime = {".png": "image/png", ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".gif": "image/gif", ".bmp": "image/bmp",
+                ".tiff": "image/tiff"}.get(out_path.suffix.lower(),
+                                            "image/jpeg")
+        ref = MediaRef(path=str(out_path), mime=mime, kind="image",
+                       name=out_path.name,
+                       audience=self._makers_audience(message))
+        try:
+            sent = self._expression_send(
+                message, ref, caption=str(result.get("caption") or ""))
+        except Exception as exc:  # noqa: BLE001 - delivery failure
+            record_failure("makers.imgedit.send", exc)
+            return (f"the edit is done but I couldn't send it ({exc}) "
+                    f"— saved at {out_path}")
+        if sent is not None and getattr(sent, "ok", True):
+            return ""
+        return str(getattr(sent, "error", "")
+                   or "this surface couldn't send the edited photo")
+
     # ---- qr ---------------------------------------------------------
     def _makers_qr(self, tail: str, message) -> str:  # type: ignore[no-untyped-def]
         service = self._makers_service()
@@ -287,6 +360,75 @@ class RuntimeMakersMixin:
         if out.get("sent"):
             return ""
         return str(out.get("reason") or "no QR right now")
+
+    # ---- ocr --------------------------------------------------------
+    def _makers_ocr(self, tail: str, message) -> str:  # type: ignore[no-untyped-def]
+        """``/ocr`` — read the text out of a photo, verbatim.
+
+        Same photo resolution as /qr read (the message's own
+        attachment, then the replied message's bytes) and the same
+        plain-text reply shape: the transcription itself, nothing
+        fancier — WhatsApp renders no HTML and the text is the
+        deliverable.  Long transcriptions are capped at 4000
+        characters with the total named, so a dense page doesn't
+        flood the chat.  An optional tail names a tesseract
+        language code (``/ocr fra``); anything else is a usage
+        line, not a guess.  A missing tesseract binary comes back
+        as the vision organ's install line.
+        """
+        import re
+
+        tail = str(tail or "").strip()
+        language = "eng"
+        if tail:
+            if not re.fullmatch(r"[a-z]{2,3}", tail.lower()):
+                return ("usage: reply to a photo with /ocr — or send "
+                        "a photo with /ocr as its caption. The only "
+                        "extra word /ocr takes is a tesseract language "
+                        "code, e.g. /ocr fra.")
+            language = tail.lower()
+        if message is None:
+            return ("usage: reply to a photo with /ocr — or send a "
+                    "photo with /ocr as its caption — and I'll read "
+                    "the text out of it.")
+        found = self._replied_media_local(message)
+        if not found or not found[0]:
+            return ("reply to a photo with /ocr and I'll read the "
+                    "text out of it — or send a photo with /ocr as "
+                    "its caption.")
+        src = Path(str(found[0]))
+        kind = str(found[1] or "")
+        if (kind not in ("image", "photo", "")
+                and src.suffix.lower() not in
+                (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+                 ".tiff")):
+            return ("that's not a photo — /ocr reads text from "
+                    "pictures. Reply to a photo with it.")
+        try:
+            data = src.read_bytes()
+        except OSError as exc:
+            record_failure("makers.ocr.read", exc)
+            return ("I couldn't read that picture's bytes here "
+                    "— try sending it again.")
+        out = self._makers_service().ocr(data, language=language)
+        if not out.get("ok"):
+            return str(out.get("reason") or "no transcription "
+                                            "right now")
+        text = str(out.get("text") or "").strip()
+        if not text:
+            return ("no readable text in that picture — I looked "
+                    "with the real OCR. A sharper, straighter shot "
+                    "reads better.")
+        total = len(text)
+        if total > 4000:
+            text = text[:4000].rstrip()
+            text += f"\n…(cut here — {total} characters in total)"
+        conf = out.get("mean_conf")
+        tail_note = ""
+        if isinstance(conf, (int, float)) and conf < 50:
+            tail_note = ("\n— low confidence, so double-check the "
+                         "words before trusting them")
+        return text + tail_note
 
     # ---- bible -------------------------------------------------------
     def _makers_bible(self, tail: str) -> str:  # type: ignore[no-untyped-def]
