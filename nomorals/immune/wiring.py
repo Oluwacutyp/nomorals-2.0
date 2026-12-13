@@ -145,7 +145,9 @@ _log = logging.getLogger(__name__)
 #: Rolling recency window for the live baseline. Baseline hygiene,
 #: not a capability limit: 5000 one-minute samples ≈ 3.5 days of
 #: behaviour — the baseline tracks how the system behaves *now*, and
-#: the store cannot grow unbounded.
+#: the store cannot grow unbounded. The live window is
+#: ``NM_IMMUNE_BASELINE_WINDOW`` (default 5000, 0 = unlimited =
+#: keep every sample).
 BASELINE_WINDOW = 5000
 
 #: Env override for the baseline store path (mirrors the
@@ -423,11 +425,19 @@ class ImmuneMonitor:
     """
 
     def __init__(self, path: Any = None, *,
-                 window: int | None = BASELINE_WINDOW,
+                 window: int | None = None,
                  enforce_fn: Callable[[Any], Any] | None = None,
                  collect: Callable[..., dict[str, float] | None] | None = None,
                  availability: Callable[[], dict[str, Any]] | None = None,
                  ) -> None:
+        # Window resolution: explicit arg wins; else
+        # NM_IMMUNE_BASELINE_WINDOW (default BASELINE_WINDOW, 0 =
+        # unlimited → AdaptiveBaseline keeps every sample).
+        if window is None:
+            from ..core.limits import env_limit
+
+            _w = env_limit("NM_IMMUNE_BASELINE_WINDOW", BASELINE_WINDOW)
+            window = _w if _w > 0 else None
         self.store = BaselineStore(
             path if path is not None else default_store_path())
         self.baseline = AdaptiveBaseline(window=window)

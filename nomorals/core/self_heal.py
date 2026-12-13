@@ -1012,6 +1012,19 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
     res.diagnosis = diag
     res.suggestion = (diag.get("suggested_fix", "") if diag else "")
 
+    # Learning loop, read side: if the KB already knows a fix that worked
+    # for this fingerprint, surface it — even when no auto-fix strategy
+    # matches, the operator sees what worked last time.
+    if intelligence is not None:
+        try:
+            _learned = intelligence.suggest_fix(res.fingerprint)
+        except Exception:  # noqa: BLE001 - learning never breaks healing
+            _learned = None
+        if _learned is not None and _learned.fix:
+            res.suggestion = (
+                f"Learned fix (worked {_learned.successes}x): "
+                f"{_learned.fix} — {res.suggestion}")
+
     # strategy lookup — dynamic registry, not hardcoded branches
     strategy = next(
         (s for s in FIX_STRATEGIES
@@ -1034,6 +1047,11 @@ def _heal_one_inner(handle_control, kind, chat_key, dry_run, res, intelligence):
     if not fix_out.get("ok"):
         res.fixable = False
         res.skip_reason = fix_out.get("skip_reason", "fix failed")
+        # Learning loop, write side (failure): the strategy was tried and
+        # failed — record it so a stored fix for this fingerprint that
+        # keeps failing gets demoted instead of suggested forever.
+        _report_outcome(intelligence, res.fingerprint, False,
+                        f"{strategy.kind}: {res.fix_detail or res.skip_reason}")
         return res
 
     if dry_run:

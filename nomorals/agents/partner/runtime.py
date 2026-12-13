@@ -5945,6 +5945,17 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "redteam weekly job not registered: %s", exc)
+                # Error system: the daily error digest (06:30 — enforces
+                # error budgets, prunes the journal per retention, and
+                # publishes frozen subsystems / critical alerts).
+                # Idempotent by name; a stale spec is replaced.
+                try:
+                    from ...core.error_system import ensure_error_digest_job
+
+                    ensure_error_digest_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "error digest job not registered: %s", exc)
                 # Formerly-dead registrars (audit): community events,
                 # legal portfolio/regulatory, marketing guardrails,
                 # travel price-watch, saved search + evergreen — each
@@ -13641,6 +13652,20 @@ class PartnerRuntime(
             # self-healing loop: diagnose + auto-fix broken commands.
             return self._control_heal(command.tail or arg, chat_key=chat_key)
 
+        if kind == "errors":
+            # error ledger + learned-fix KB, human-readable (owner-only).
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_errors(command.tail or arg,
+                                        chat_key=chat_key)
+
+        if kind == "diagnose":
+            # error doctor over a pasted traceback or the last incident.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_diagnose(command.tail or arg,
+                                          chat_key=chat_key)
+
         if kind == "profile":
             # wave 86: the profile-aware runtime, in chat (owner-only —
             # control commands never reach non-operators)
@@ -16412,6 +16437,11 @@ class PartnerRuntime(
             return self._control_sec(command.tail or arg)
         if kind == "security":
             return self._control_security(command.tail or arg)
+        if kind == "av":
+            # antivirus console in chat (owner-only).
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_av(command.tail or arg)
         if kind == "toolhub":
             return self._control_toolhub(command.tail or arg, chat_key)
         if kind == "workspace":

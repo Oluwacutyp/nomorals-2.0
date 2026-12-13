@@ -200,6 +200,7 @@ def build_both(config: TwoBotConfig) -> dict[str, Any]:
             owner_only=False,
             lock_path=_anchor(config.gated_lock_path),
             offset_path=_anchor(_offset_for(config.gated_lock_path)),
+            quarantine_dir=_anchor("quarantine"),
         )
     else:
         out["telegram-bot"] = None
@@ -218,6 +219,7 @@ def build_both(config: TwoBotConfig) -> dict[str, Any]:
             deny_text=config.personal_deny_text,
             lock_path=_anchor(config.personal_lock_path),
             offset_path=_anchor(_offset_for(config.personal_lock_path)),
+            quarantine_dir=_anchor("quarantine"),
         )
     else:
         out["telegram-personal"] = None

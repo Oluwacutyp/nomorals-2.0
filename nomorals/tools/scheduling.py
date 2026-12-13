@@ -261,15 +261,57 @@ def register(registry: Any) -> None:
             lambda: _wrap(lambda: __import__(
                 "nomorals.agents.email_triage", fromlist=["x"]
             ).run_email_triage_once(registry.context)))
-    _simple("__redteam_tick__",
-            "Run one weekly red-team suite (sandboxed loop, scripted "
-            "LLM, fake tools; findings to FailureKB). "
-            "Scheduler-internal; Sundays 03:00; workstation only.",
-            Capability.EXEC_CODE, {},
-            lambda: _wrap(lambda: __import__(
+
+    def _redteam_tick() -> dict[str, Any]:
+        """Weekly red-team tick: run, persist a receipt, publish holes.
+
+        The old tick returned the report into the void: with db=None
+        the FailureKB record was skipped and nothing survived the
+        run — no receipt, no alert, no proof it fired. Now the full
+        result is persisted to <home>/data/redteam-last.json on every
+        run, and any failed or inconclusive scenario publishes to the
+        owner through the notifier.
+        """
+        def _go() -> dict[str, Any]:
+            import json
+            import os
+            from pathlib import Path
+
+            out = __import__(
                 "nomorals.agents.redteam", fromlist=["x"]
             ).run_redteam_once(
-                db=getattr(registry.context, "db", None))))
+                db=getattr(registry.context, "db", None))
+            try:
+                home = getattr(
+                    getattr(registry.context, "settings", None),
+                    "home", None)
+                data_dir = Path(
+                    os.path.expanduser(home or "~/.nomorals")) / "data"
+                data_dir.mkdir(parents=True, exist_ok=True)
+                (data_dir / "redteam-last.json").write_text(
+                    json.dumps(out, default=str, indent=2),
+                    encoding="utf-8")
+            except Exception:  # noqa: BLE001 - receipt never breaks the tick
+                pass
+            failed = int(out.get("failed") or 0)
+            inconclusive = int(out.get("inconclusive") or 0)
+            if failed or inconclusive:
+                try:
+                    _scheduler(registry).notifier.publish(
+                        "security", "🛡️ red-team weekly",
+                        f"{failed} attack(s) worked / {inconclusive} "
+                        f"inconclusive — see data/redteam-last.json")
+                except Exception:  # noqa: BLE001 - publish never breaks the tick
+                    pass
+            return out
+        return _wrap(_go)
+
+    _simple("__redteam_tick__",
+            "Run one weekly red-team suite (sandboxed loop, scripted "
+            "LLM, fake tools; findings to FailureKB + GitHub issues; "
+            "receipt at data/redteam-last.json; holes publish to the "
+            "owner). Scheduler-internal; Sundays 03:00; workstation only.",
+            Capability.EXEC_CODE, {}, _redteam_tick)
     # Scheduler-internal ticks for the six formerly-dead registrars
     # (community events, legal portfolio/regulatory, marketing
     # guardrails, travel price-watch, saved search): each run-once
@@ -314,6 +356,10 @@ def register(registry: Any) -> None:
         ("__saved_search_tick__", "nomorals.triggers.saved_search",
          "run_saved_search_once", "triggers", "🔎 saved search",
          "Hourly saved-search check + digest delivery."),
+        ("__error_digest_tick__", "nomorals.core.error_system",
+         "run_error_digest_once", "errors", "🩹 error digest",
+         "Daily error digest: enforce budgets, prune the journal, "
+         "publish frozen subsystems and critical alerts."),
     ):
         _simple(_tool, _desc + " Scheduler-internal.",
                 Capability.NET_OUT, {}, _tick(_mod, _fn, _kind, _title))

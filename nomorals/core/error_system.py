@@ -47,6 +47,11 @@ class ErrorSystem:
     context: Any = None
     supervisors: dict[str, SubsystemSupervisor] = field(default_factory=dict)
     _healers: dict[str, SelfHealingExecutor] = field(default_factory=dict)
+    #: Subsystems currently frozen by budget enforcement (see
+    #: :meth:`enforce_budgets`). A frozen subsystem's breaker is held
+    #: open, so tool calls through its healer fail fast instead of
+    #: burning more budget.
+    _frozen: set[str] = field(default_factory=set)
 
     def supervisor_for(self, subsystem: str) -> SubsystemSupervisor:
         with _lock:
@@ -61,17 +66,27 @@ class ErrorSystem:
         with _lock:
             h = self._healers.get(subsystem)
             if h is None:
+                from .error_intelligence import shared_intelligence
+                from .limits import env_float, env_limit
                 from .retry import CircuitBreaker
 
                 # Every subsystem gets a breaker: a chronically failing rung
                 # (the rendered browser on a box that cannot launch it) must
-                # fail fast after 5 consecutive failures and stay open for
+                # fail fast after N consecutive failures and stay open for
                 # the cooldown — the executor on its own re-escalates every
                 # failure forever, which is the loop that wedged the bot.
+                # Knobs: NM_ERROR_BREAKER_THRESHOLD / NM_ERROR_BREAKER_RESET_S
+                # (0 = unlimited = the breaker never opens on its own).
+                _threshold = env_limit("NM_ERROR_BREAKER_THRESHOLD", 5)
+                _reset = env_float("NM_ERROR_BREAKER_RESET_S", 300.0)
                 breaker = CircuitBreaker(
-                    name=subsystem, failure_threshold=5, reset_timeout=300.0)
+                    name=subsystem,
+                    failure_threshold=(_threshold if _threshold > 0
+                                       else 2 ** 31),
+                    reset_timeout=(_reset if _reset > 0 else 2 ** 31))
                 h = SelfHealingExecutor(
-                    subsystem, journal=self.journal, breaker=breaker)
+                    subsystem, journal=self.journal, breaker=breaker,
+                    intelligence=shared_intelligence())
                 self._healers[subsystem] = h
             return h
 
@@ -102,15 +117,30 @@ class ErrorSystem:
             mttr = self.journal.mttr(window_s=86400)
         except Exception:  # noqa: BLE001
             mttr = {}
-        ok = not alerts and not degraded
+        try:
+            from .error_intelligence import shared_intelligence
+
+            top_groups = shared_intelligence().top_groups(5)
+        except Exception:  # noqa: BLE001 - KB read is best-effort
+            top_groups = []
+        frozen = sorted(self._frozen)
+        ok = not alerts and not degraded and not frozen
         return {
             "ok": ok,
             "alerts": [
-                {"subsystem": a.subsystem, "rule": a.rule_name,
-                 "severity": a.severity, "detail": a.detail}
+                {"subsystem": a.subsystem, "rule": a.rule,
+                 "severity": a.severity, "detail": a.message}
                 for a in alerts
             ],
             "degraded_subsystems": degraded,
+            "frozen_subsystems": frozen,
+            "top_error_groups": [
+                {"fingerprint": g.get("fingerprint"),
+                 "exc_type": g.get("exc_type"),
+                 "count": g.get("count"), "status": g.get("status"),
+                 "severity": g.get("severity")}
+                for g in top_groups
+            ],
             "budgets": budget_status,
             "ladders": ladder_status,
             "top_failing_24h": [
@@ -165,6 +195,160 @@ class ErrorSystem:
             lines.append(paint("all quiet — no alerts, no incidents in 24h",
                                "ok", theme, color=color))
         return "\n".join(lines).rstrip()
+
+    def boot_report(self) -> dict[str, Any]:
+        """What the operator needs to know about errors at boot.
+
+        Top failing signatures (24h), top learned error groups with
+        lifecycle status, and every non-ok budget policy action. This
+        is what the EI system knew at boot — previously it never ran
+        at boot at all, so a box could restart into the same fire it
+        died in without a word. Never raises.
+        """
+        out: dict[str, Any] = {
+            "top_failing_24h": [], "top_groups": [], "policy": {},
+            "incidents_24h": 0,
+        }
+        try:
+            out["top_failing_24h"] = [
+                {"signature": f.get("signature"),
+                 "subsystem": f.get("subsystem"),
+                 "failures": f.get("n"), "last": f.get("last_ts")}
+                for f in self.journal.top_failing(window_s=86400, limit=5)
+            ]
+        except Exception:  # noqa: BLE001 - report never breaks boot
+            pass
+        try:
+            subs = self.journal.top_subsystems(window_s=86400, limit=50)
+            out["incidents_24h"] = sum(int(s.get("n") or 0) for s in subs)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from .error_intelligence import shared_intelligence
+
+            out["top_groups"] = [
+                {"fingerprint": g.get("fingerprint"),
+                 "exc_type": g.get("exc_type"),
+                 "count": g.get("count"), "status": g.get("status"),
+                 "severity": g.get("severity"),
+                 "last_seen": g.get("last_seen")}
+                for g in shared_intelligence().top_groups(5)
+            ]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            out["policy"] = {
+                sub: {"action": action, "detail": msg}
+                for sub, (action, msg)
+                in self.budgets.policy_actions().items()
+                if action != "ok"
+            }
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def format_boot_report(self) -> str:
+        """One boot-log block from :meth:`boot_report`."""
+        rep = self.boot_report()
+        lines = ["error system — boot report:"]
+        lines.append(f"  incidents (24h): {rep['incidents_24h']}")
+        for f in rep["top_failing_24h"]:
+            lines.append(
+                f"  top failure: {f.get('subsystem')} "
+                f"{f.get('signature', '')[:48]} x{f.get('failures')}")
+        for g in rep["top_groups"]:
+            lines.append(
+                f"  group [{g.get('status')}]: {g.get('exc_type')} "
+                f"x{g.get('count')} ({str(g.get('fingerprint', ''))[:16]})")
+        for sub, pol in rep["policy"].items():
+            lines.append(f"  budget {sub}: {pol['action']} — {pol['detail']}")
+        if (not rep["top_failing_24h"] and not rep["top_groups"]
+                and not rep["policy"]):
+            lines.append("  all quiet — no failures or open groups in 24h")
+        return "\n".join(lines)
+
+    def enforce_budgets(self) -> list[dict[str, Any]]:
+        """Enforce error-budget policy actions — the teeth.
+
+        ``policy_action()`` used to be computed and never acted on.
+        Now: ``freeze`` trips the subsystem's breaker open (traffic
+        fails fast instead of burning more budget) and marks the
+        subsystem frozen in health/digest; ``warn`` is reported for
+        the digest. A subsystem whose policy recovers is unfrozen and
+        its breaker reset, so a freeze is a pause, not a latch.
+
+        Deliberately NOT journalled: budgets count journal incidents,
+        so recording the freeze as an incident would feed the same
+        ratio that froze it — a freeze that can never thaw. The
+        evidence lives in the log lines here and in the digest
+        receipt, not in the journal. Returns the enforced actions.
+        Never raises.
+        """
+        actions: list[dict[str, Any]] = []
+        try:
+            policies = self.budgets.policy_actions()
+        except Exception:  # noqa: BLE001 - enforcement never breaks callers
+            return actions
+        for subsystem, (action, message) in policies.items():
+            try:
+                if action == "freeze":
+                    healer = self.healer_for(subsystem)
+                    if healer.breaker is not None:
+                        healer.breaker.trip(
+                            f"error budget exhausted: {message}")
+                    self._frozen.add(subsystem)
+                    _log.error(
+                        "error budget FROZE %s — breaker open: %s",
+                        subsystem, message)
+                    actions.append({"subsystem": subsystem,
+                                    "action": "freeze", "detail": message})
+                elif action == "warn":
+                    actions.append({"subsystem": subsystem,
+                                    "action": "warn", "detail": message})
+                elif subsystem in self._frozen:
+                    # Policy recovered: thaw.
+                    healer = self.healer_for(subsystem)
+                    if healer.breaker is not None:
+                        healer.breaker.reset()
+                    self._frozen.discard(subsystem)
+                    _log.info("error budget recovered — unfroze %s",
+                              subsystem)
+                    actions.append({"subsystem": subsystem,
+                                    "action": "unfrozen",
+                                    "detail": message})
+            except Exception as exc:  # noqa: BLE001 - one subsystem never blocks the rest
+                _log.warning("budget enforcement failed for %s: %s",
+                             subsystem, exc)
+        return actions
+
+    def run_digest(self) -> dict[str, Any]:
+        """One daily digest pass: enforce budgets, prune retention,
+        snapshot health. This is the job the daily ``error digest``
+        tick runs (06:30). Returns the digest dict. Never raises.
+        """
+        actions: list[dict[str, Any]] = []
+        pruned: dict[str, int] = {"incidents": 0, "recoveries": 0}
+        try:
+            actions = self.enforce_budgets()
+        except Exception:  # noqa: BLE001 - digest never breaks the scheduler
+            pass
+        try:
+            pruned = self.journal.prune_retention()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            health = self.health()
+        except Exception:  # noqa: BLE001
+            health = {"ok": True}
+        return {
+            "ts": time.time(),
+            "ok": bool(health.get("ok", True)),
+            "health": health,
+            "budget_actions": actions,
+            "pruned": pruned,
+            "top_failing_24h": health.get("top_failing_24h", []),
+            "top_error_groups": health.get("top_error_groups", []),
+        }
 
     def close(self) -> None:
         for sup in list(self.supervisors.values()):
@@ -232,8 +416,8 @@ def build_error_system(
 def _on_budget_alert(alert: Any) -> None:
     _log.warning("error budget alert: %s/%s %s",
                  getattr(alert, "subsystem", "?"),
-                 getattr(alert, "rule_name", "?"),
-                 getattr(alert, "detail", ""))
+                 getattr(alert, "rule", "?"),
+                 getattr(alert, "message", ""))
 
 
 # ── module-level current system ──────────────────────────────────────────
@@ -242,10 +426,89 @@ _lock = threading.RLock()
 _current: ErrorSystem | None = None
 
 
+def run_error_digest_once(context: Any = None) -> dict[str, Any]:
+    """Daily error-digest pass (scheduler-tick twin).
+
+    Enforces budgets, prunes the journal per retention, snapshots
+    health. Returns ``{\"alerts\": [...], \"digest\": {...}}`` — the
+    alerts are what the tick publishes to the owner; the digest is
+    also persisted as a receipt at ``<home>/data/error-digest-last.json``
+    so a digest that found nothing still leaves proof it ran. Takes
+    the agent context (or None → the module-level current system).
+    Never raises.
+    """
+    es = None
+    if context is not None:
+        es = getattr(context, "error_system", None)
+    if es is None:
+        es = get_error_system()
+    if es is None:
+        return {"alerts": [],
+                "digest": {"ok": True, "reason": "error system not wired"}}
+    digest = es.run_digest()
+    alerts: list[str] = []
+    for a in digest.get("budget_actions", []):
+        if a.get("action") in ("freeze", "warn"):
+            alerts.append(
+                f"error budget {a['action']}: {a['subsystem']} — "
+                f"{a.get('detail', '')}")
+    for a in (digest.get("health", {}).get("alerts") or []):
+        alerts.append(f"{a.get('subsystem')}: {a.get('rule')} — "
+                      f"{a.get('detail', '')}")
+    for sub in (digest.get("health", {}).get("frozen_subsystems") or []):
+        alerts.append(f"subsystem FROZEN by error budget: {sub}")
+    # Receipt: proof the digest ran, even when it found nothing.
+    try:
+        home = None
+        if context is not None:
+            home = getattr(getattr(context, "settings", None), "home", None)
+        data_dir = Path(os.path.expanduser(home or "~/.nomorals")) / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "error-digest-last.json").write_text(
+            json.dumps({"alerts": alerts, "digest": digest}, default=str,
+                       indent=2), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - receipt never breaks the digest
+        pass
+    return {"alerts": alerts, "digest": digest}
+
+
+ERROR_DIGEST_JOB = "error digest"
+ERROR_DIGEST_CRON = "30 6 * * *"  # daily 06:30
+
+
+def ensure_error_digest_job(scheduler: Any) -> dict[str, Any]:
+    """Register the daily error-digest job on the canonical scheduler.
+
+    Idempotent by name via ``ensure_job`` upsert. The tick enforces
+    budgets, prunes the journal per retention, and publishes anything
+    that needs the owner.
+    """
+    from ..scheduler.ensure import ensure_job
+
+    job = ensure_job(scheduler, ERROR_DIGEST_JOB,
+                     f"cron {ERROR_DIGEST_CRON}",
+                     "tool", {"tool": "__error_digest_tick__", "args": {}},
+                     routine=True)
+    return {"name": ERROR_DIGEST_JOB,
+            "scheduled": job.get("status") == "created",
+            "already_scheduled": job.get("status") != "created",
+            "status": job.get("status"), "job_id": job.get("id")}
+
+
 def set_error_system(es: ErrorSystem | None) -> None:
     global _current
     with _lock:
         _current = es
+    if es is not None:
+        # Boot seam: once the system exists, uncaught exceptions anywhere
+        # (main thread, worker threads) route through EI + the journal
+        # instead of vanishing into stderr. Best-effort, never breaks boot.
+        try:
+            from .error_hooks import install_error_hooks
+
+            install_error_hooks()
+        except Exception:  # noqa: BLE001 - hooks never break boot
+            pass
 
 
 def get_error_system() -> ErrorSystem | None:

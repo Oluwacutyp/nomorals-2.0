@@ -1622,6 +1622,93 @@ class RuntimeSystemMixin:
         text = FORMATTERS[view](security_status())
         return actionable(text, grid_layout([buttons_for(view)]))
 
+    def _control_av(self, tail: str, chat_key: str = "") -> Any:
+        # /av [status] | /av scan <path> | /av quarantine |
+        # /av restore <id> | /av purge <id> — antivirus, thin verb
+        # over core/antivirus + security/av_sweep. Owner-only.
+        # "unknown" is a real answer (no determination — the builtin
+        # engine cannot clear a file), never a synonym for clean.
+        from ...core.antivirus import (
+            detect_antivirus,
+            quarantine_dir_for,
+            scan_path,
+        )
+        from ...security.av_sweep import (
+            list_quarantine,
+            purge_quarantine,
+            read_sweep_state,
+            restore_quarantine,
+        )
+
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else "status"
+        context = self.context
+        if verb == "status":
+            info = detect_antivirus()
+            state = read_sweep_state(context)
+            rows = list_quarantine(context)
+            lines = [f"🛡️ antivirus: {info.primary or 'none'}"
+                     + (f" ({info.detail})" if info.detail else "")]
+            if state is None:
+                lines.append("  last sweep: never run (daily 03:00)")
+            else:
+                lines.append(
+                    f"  last sweep: scanned {state.get('scanned', 0)}, "
+                    f"{state.get('infected', 0)} infected, "
+                    f"{state.get('unknown', 0)} unknown")
+            lines.append(f"  quarantine: {len(rows)} file(s)")
+            lines.append("  /av scan <path> · /av quarantine · "
+                         "/av restore <id> · /av purge <id>")
+            return "\n".join(lines)
+        if verb == "scan":
+            if len(parts) < 2:
+                return "usage: /av scan <path>"
+            target = " ".join(parts[1:])
+            try:
+                out = scan_path(
+                    target,
+                    quarantine_dir=quarantine_dir_for(context))
+            except Exception as exc:  # noqa: BLE001 - scan never raises
+                return f"🛡️ scan failed: {exc}"
+            lines = [f"🛡️ {target}: {out.verdict} ({out.engine})"]
+            if out.threat:
+                lines.append(f"  threat: {out.threat}")
+            if out.quarantined_to:
+                lines.append(f"  quarantined: {out.quarantined_to}")
+            if out.verdict == "unknown":
+                lines.append(f"  unverified, not clean: {out.detail}")
+            return "\n".join(lines)
+        if verb == "quarantine":
+            rows = list_quarantine(context)
+            if not rows:
+                return "🛡️ quarantine: empty"
+            lines = ["🛡️ quarantine:"]
+            for r in rows[:10]:
+                lines.append(
+                    f"  {str(r.get('sha256') or '')[:12]} "
+                    f"{r.get('threat') or 'unknown threat'} — "
+                    f"{r.get('original_path') or ''}")
+            lines.append("  /av restore <id> · /av purge <id> "
+                         "(id = sha prefix or filename)")
+            return "\n".join(lines)
+        if verb == "restore":
+            if len(parts) < 2:
+                return "usage: /av restore <id>"
+            out = restore_quarantine(context, parts[1])
+            if not out.get("ok"):
+                return f"🛡️ restore failed: {out.get('error')}"
+            return (f"🛡️ restored to {out.get('restored_to')}\n"
+                    f"  {out.get('note', '')}")
+        if verb == "purge":
+            if len(parts) < 2:
+                return "usage: /av purge <id>"
+            out = purge_quarantine(context, parts[1])
+            if not out.get("ok"):
+                return f"🛡️ purge failed: {out.get('error')}"
+            return f"🛡️ purged {out.get('purged')} (was: {out.get('threat')})"
+        return ("usage: /av [status] | /av scan <path> | "
+                "/av quarantine | /av restore <id> | /av purge <id>")
+
     def _control_bin(self, tail: str, chat_key: str = "") -> str:
         # /bin <digits> | gen <prefix> [count] [length] |
         # check <number> [mm yyyy] [cvv] | spam <prefix> [count] —

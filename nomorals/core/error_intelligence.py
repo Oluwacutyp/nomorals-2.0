@@ -1187,6 +1187,12 @@ class ErrorIntelligence:
                       else "")
         self.learning.record_fix_outcome(fp, fixed, fix)
 
+    def suggest_fix(self, fingerprint: str,
+                    min_confidence: float = 0.5) -> LearnedFix | None:
+        """Best learned fix for a fingerprint, or None (see
+        :meth:`LearningKnowledgeBase.suggest_fix`)."""
+        return self.learning.suggest_fix(fingerprint, min_confidence)
+
     def learn_fix(self, fingerprint: str, fix: str) -> None:
         """Directly teach a fix for a fingerprint (operator knowledge)."""
         self.learning.learn_fix(fingerprint, fix, source="operator")
@@ -1534,6 +1540,19 @@ def catch_and_analyze(
 # ── Global instance for convenience ────────────────────────────────────────────
 
 _global_ei = ErrorIntelligence()
+
+
+def shared_intelligence() -> "ErrorIntelligence":
+    """The process-global persistent EI instance.
+
+    Every production caller that learns from errors must use THIS object
+    (or an instance pointed at the same KB file): the learning loop only
+    closes when the analyser, the healer and the surfaces all read and
+    write the same journal. Fresh ``ErrorIntelligence()`` instances share
+    the default KB file on disk, but this accessor is the one canonical
+    handle — use it instead of constructing a new one.
+    """
+    return _global_ei
 
 
 def analyze_error(

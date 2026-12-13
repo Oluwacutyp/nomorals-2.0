@@ -17,6 +17,9 @@ from .commands.agent import _cmd_agent, _cmd_ask, _cmd_run
 from .commands.autonomy import _cmd_autonomy
 from .commands.cognition import _cmd_cognition
 from .commands.av import _cmd_av
+from .commands.errors import _cmd_errors
+from .commands.heal import _cmd_heal
+from .commands.redteam import _cmd_redteam
 from .commands.airports import _cmd_airports
 from .commands.compute import _cmd_compute
 from .commands.evidence import _cmd_evidence
@@ -760,6 +763,9 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "notify": _CommandSpec(_cmd_notify),
     "offline": _CommandSpec(_cmd_offline),
     "av": _CommandSpec(_cmd_av),
+    "errors": _CommandSpec(_cmd_errors),
+    "heal": _CommandSpec(_cmd_heal),
+    "redteam": _CommandSpec(_cmd_redteam),
     "airports": _CommandSpec(_cmd_airports),
     "compute": _CommandSpec(_cmd_compute),
     "evidence": _CommandSpec(_cmd_evidence),

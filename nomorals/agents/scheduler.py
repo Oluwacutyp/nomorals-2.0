@@ -4091,7 +4091,24 @@ class Scheduler:
                 self._run_failure_intel = intel
             analysis = intel.analyze(
                 exc, context={"subsystem": "scheduler"})
-            if analysis.fix_source in ("pattern", "learned"):
+            # Learning loop, read side: the in-memory classifier above
+            # cannot see fixes learned in production (store_path="") —
+            # a fingerprint whose fix was learned once would be
+            # classified as unknown forever. Consult the shared
+            # persistent KB read-only: suggest_fix loads the KB file
+            # once per process and never writes, so the no-disk-write
+            # on the failure path still stands. A learned fix is a
+            # verdict, same as a pattern match.
+            learned_fix: str | None = None
+            try:
+                from ..core.error_intelligence import shared_intelligence
+
+                _learned = shared_intelligence().suggest_fix(
+                    analysis.fingerprint)
+                learned_fix = _learned.fix if _learned is not None else None
+            except Exception:  # noqa: BLE001 - KB consult never fails the run
+                learned_fix = None
+            if learned_fix or analysis.fix_source in ("pattern", "learned"):
                 retryable: bool | None = bool(analysis.retryable)
             elif analysis.category in (
                     ErrorCategory.VALIDATION,
@@ -4099,8 +4116,11 @@ class Scheduler:
                 retryable = False
             else:
                 retryable = None
-            return {"retryable": retryable,
-                    "category": analysis.category.value}
+            out = {"retryable": retryable,
+                   "category": analysis.category.value}
+            if learned_fix:
+                out["learned_fix"] = learned_fix
+            return out
         except Exception:  # noqa: BLE001 - classification never fails the run
             return {"retryable": None, "category": "unknown"}
 
@@ -4561,6 +4581,19 @@ class Scheduler:
                          f"(seen {analysis.group_count}x)")
             if analysis.learned_fix:
                 diagnosis += f" — learned fix: {analysis.learned_fix}"
+            else:
+                # Same read-only shared-KB consult as
+                # _classify_run_failure: the in-memory intel above never
+                # sees production-learned fixes.
+                try:
+                    from ..core.error_intelligence import shared_intelligence
+
+                    _lf = shared_intelligence().suggest_fix(
+                        analysis.fingerprint)
+                    if _lf is not None and _lf.fix:
+                        diagnosis += f" — learned fix: {_lf.fix}"
+                except Exception:  # noqa: BLE001 - KB consult never breaks the run
+                    pass
         except Exception as exc:  # noqa: BLE001 - diagnosis never breaks the run
             diagnosis = f"diagnosis failed: {exc}"
         recovery = ""

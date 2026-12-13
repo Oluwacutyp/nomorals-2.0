@@ -496,6 +496,14 @@ def build_context(
             tts_probe=tts_probe,
         )
         set_error_system(context.error_system)
+        # Boot report: the EI system now runs at boot — what it knew
+        # (top failures, open groups, blown budgets) is logged before
+        # the bot starts serving, so a restart into the same fire is
+        # visible instead of silent. Never breaks boot.
+        try:
+            _log.info("\n%s", context.error_system.format_boot_report())
+        except Exception:  # noqa: BLE001 - report never breaks boot
+            pass
     except Exception as exc:  # noqa: BLE001 — error telemetry is optional
         _log.warning("error system failed to initialize: %s", exc)
         context.error_system = None

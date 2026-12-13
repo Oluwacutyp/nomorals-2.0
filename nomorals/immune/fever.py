@@ -23,8 +23,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from ..core.limits import env_limit
+
 __all__ = ["FEVER_MAX_SECONDS", "FeverReport", "Fever"]
 
+#: Default cap on a fever's duration. The live cap is
+#: ``NM_IMMUNE_FEVER_MAX_SECONDS`` (0 = unlimited = no cap): a fever
+#: that never ends throttles the bot forever, so the cap exists — but
+#: the operator decides how long is too long.
 FEVER_MAX_SECONDS = 3600
 
 
@@ -63,7 +69,9 @@ class Fever:
             )
         if max_seconds is None or max_seconds <= 0:
             raise ValueError("fever max_seconds must be positive")
-        capped = min(float(max_seconds), float(FEVER_MAX_SECONDS))
+        _cap = env_limit("NM_IMMUNE_FEVER_MAX_SECONDS", FEVER_MAX_SECONDS)
+        capped = (float(max_seconds) if _cap == 0
+                  else min(float(max_seconds), float(_cap)))
         self.started_ts = now if now is not None else time.time()
         self.max_seconds = capped
         self.reason = str(reason)

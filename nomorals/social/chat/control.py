@@ -766,6 +766,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "artist": (0, None),  # /artist create <title> | layer|pose|camera|location|backdrop|stage|shot <id> ... | show <id> | list | status | compose|generate|edit|cutout|upscale|video <id> ... — artist studio, the ArtCraft port (owner-only)
     "tour": (0, 1),         # /tour — smoke-test every command; /tour <cmd> deep-probes one
     "heal": (0, 1),         # /heal [--dry] | /heal <cmd> — self-healing loop: diagnose + auto-fix broken commands
+    "errors": (0, None),   # /errors [list [subsystem] [n]|top [n]|budgets|ack <fp>|resolve <fp>] — error ledger + learned-fix KB (owner-only)
+    "diagnose": (0, None), # /diagnose <pasted traceback or error line> | /diagnose last — error doctor over pasted text or the newest incident (owner-only)
     "ekiti": (0, None),       # /ekiti converse <text> | debate <topic> | say <text> | check "<expected>" | tones
     "course": (0, None),      # /course <topic> | waec <subject> | set <field> <value> | build | list | teach <id> | status
     "health": (0, None),      # /health log <text> | timeline | summary [days]
@@ -1005,6 +1007,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "bin": (1, 5),           # /bin <digits> | gen <prefix> [count] [length] | check <number> [mm yyyy] [cvv] | spam <prefix> [count] — card tooling (owner-only)
     "sec": (1, None),        # /sec <verb> ... — security probes: scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay (owner-only)
     "security": (0, 1),      # /security [status|caps|modules|backends|plugins] — security arsenal honest status (owner-only)
+    "av": (0, None),         # /av [status] | /av scan <path> | /av quarantine | /av restore <id> | /av purge <id> — antivirus console (owner-only)
     "toolhub": (0, 2),       # /toolhub | /toolhub proxy [run] | /toolhub bin [digits] | /toolhub help — button tool hub (owner-only; NOT /hub, which is the media hub)
     "workspace": (0, 4),     # /workspace [status|scale <n>|up|down|pause|resume|add|remove]
     "gen": (2, None),        # /gen <kind> <name> [json config]
@@ -3883,6 +3886,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/heal | /heal --dry | /heal <command>",
              "example": "/heal --dry",
              "related": "/tour /help"},
+    "errors": {"what": "error ledger + learned-fix knowledge base, human-readable: health snapshot, newest incidents, top failures and groups, error budgets (freeze/warn), and ack/resolve on error groups. Owner-only.",
+             "usage": "/errors | /errors list [subsystem] [n] | /errors top [n] | /errors budgets | /errors ack <fingerprint-prefix> | /errors resolve <fingerprint-prefix>",
+             "example": "/errors top",
+             "related": "/heal /diagnose /doctor"},
+    "diagnose": {"what": "error doctor over pasted text or the newest incident: names the root cause, the fix, and — when the system already learned one for this fingerprint — the learned fix. Owner-only.",
+             "usage": "/diagnose <pasted traceback or error line> | /diagnose last",
+             "example": "/diagnose last",
+             "related": "/errors /heal /doctor"},
     "update": {"what": "Self-update from chat: mission gate (refuses mid-mission), checkpoint resumable missions, transactional pull + migrate + health-check (auto-rollback on failure), then restart and resume. The chat layer over `nm update`.",
              "usage": "/update",
              "example": "/update",
@@ -4867,6 +4878,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "usage": "/security status | /security caps | /security modules | /security backends | /security plugins",
                  "example": "/security status",
                  "related": "/sec /audit /combo"},
+    "av": {"what": "Antivirus console: engine on this box, last daily sweep, quarantine list, scan on demand, restore (false-positive escape hatch) and purge (permanent delete) of quarantined files. 'unknown' is a real answer — no determination, never clean. Owner-only.",
+                 "usage": "/av | /av scan <path> | /av quarantine | /av restore <id> | /av purge <id>",
+                 "example": "/av status",
+                 "related": "/security /errors"},
     "toolhub": {"what": "button tool hub — fresh tested proxies as a file, BIN lookup; per-screen inline buttons with Back navigation (owner-only).",
             "usage": "/toolhub | /toolhub proxy [run] | /toolhub bin <digits> | /toolhub help",
             "example": "/toolhub proxy",
@@ -5770,7 +5785,8 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "cleanup", "rmdeleted", "rminactive",
                             "tag", "bansender", "unbansender",
                             "reactwipe", "boosters", "party", "ajo"]),
-    ("discovery", ["list", "commands", "menu", "help", "tour", "heal"]),
+    ("discovery", ["list", "commands", "menu", "help", "tour", "heal",
+                   "errors", "diagnose"]),
 ]
 
 #: Stacking topic page (shared by /help stack and /help stacking).
@@ -5987,7 +6003,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "proposals", "approve", "deny", "start", "stop", "quit",
       "mode", "agent", "chatmode", "style", "stylepin", "doctor", "registry", "core", "context", "organs", "museum", "library", "analytics", "airports", "flight", "burn", "share", "arena-research", "profile", "mind",
       "spend", "budget", "spending", "mandate", "balances", "fx", "goal",
-      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "tour", "pulse", "motivation", "briefing", "stream"]),
+      "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert", "cost", "heal", "errors", "diagnose", "tour", "pulse", "motivation", "briefing", "stream"]),
     ("search & research",
      ["search", "searchdeep", "searchleads", "money", "searchhist", "research",
       "news", "osint", "dns", "scan", "audit", "whois", "ports",
@@ -6074,7 +6090,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
-      "trello", "exness", "stripe", "sec", "security", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
+      "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
       "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
       "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env", "mesh",
       "hubserver", "native", "offline", "devonos", "powerplan", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
@@ -6646,6 +6662,7 @@ LIST_ONELINERS: dict[str, str] = {
     "combo": "check an email:password combo against service adapters (owner only)",
     "sec": "security probes — scope, params, inject, jwt, graphql, race, cors, planner, leaks, dossier, bans, replay (owner only)",
     "security": "security arsenal status — modules, backends, caps, plugins (owner only)",
+    "av": "antivirus console: engine, last sweep, quarantine, scan, restore, purge (owner only)",
     "enum": "username availability / email registration across social platforms (owner only)",
     "recon": "passive surface discovery for a domain: CT, DNS, AXFR, takeover leads (owner only)",
     "subbrute": "DNS subdomain brute with wildcard suppression + permutation rounds (owner only)",
@@ -6734,6 +6751,8 @@ LIST_ONELINERS: dict[str, str] = {
     "aio": "all-in-one downloader — any supported link, routed by platform: /aio <url> [audio]",
     "exness": "Exness trading: /exness balance|positions|price|buy|sell|close",
     "heal": "self-healing loop: /heal [--dry] | /heal <cmd> — diagnose + auto-fix broken commands",
+    "errors": "error ledger + learned fixes: /errors [list|top|budgets|ack <fp>|resolve <fp>] (owner only)",
+    "diagnose": "error doctor: /diagnose <pasted traceback> | /diagnose last (owner only)",
     "immune": "defensive immune system: /immune status|scan|antibodies|corpus|feeds|mark-fp|quarantine|disarm|arrest|fever|drift|casefile",
     "impossible": "Impossible Made Possible: /impossible solve <problem> | status | attempt | dossier | queue | charter | lattice | examples",
     "scene": "Clicky interaction mechanisms: /scene point <x> <y> [label] | tag <text> | clear | status | page | idle",

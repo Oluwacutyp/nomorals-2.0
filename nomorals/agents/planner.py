@@ -314,6 +314,7 @@ class AgentPlanner:
                 step.status = "running"
                 step.started_at = time.time()
                 last_exc: Exception | None = None
+                last_analysis: Any = None
                 for attempt in range(max(1, max_retries) + 1):
                     try:
                         if step_timeout and step_timeout > 0:
@@ -333,12 +334,23 @@ class AgentPlanner:
                         if on_progress:
                             on_progress(step.name, plan.progress)
                         _log.info(f"Step completed: {step.name}")
+                        # Learning loop, write side (success after retry):
+                        # the earlier failure was transient — a retry fixed
+                        # it. Teach the KB so the next identical failure is
+                        # retried with confidence instead of re-derived.
+                        if last_analysis is not None and attempt > 0:
+                            try:
+                                self.error_intel.record_outcome(
+                                    last_analysis, fixed=True, fix="retry")
+                            except Exception:  # noqa: BLE001 - learning never breaks plans
+                                pass
                         return step, True
                     except Exception as e:  # noqa: BLE001 - a step failing is data
                         last_exc = e
                         analysis = self.error_intel.analyze(
                             e, context={"step": step.name,
                                         "action": step.action})
+                        last_analysis = analysis
                         retryable = bool(getattr(analysis, "retryable", False))
                         if retryable and attempt < max(1, max_retries):
                             delay = min(30.0, 2.0 ** attempt)
@@ -355,6 +367,15 @@ class AgentPlanner:
                         # non-retryable failures halt later batches (below)
                         step.non_retryable_fail = not retryable
                         _log.error(f"Step failed: {step.name} - {step.error}")
+                        # Learning loop, write side (final failure): the
+                        # suggested fix was tried (via retries) and did not
+                        # work — record it so a stored fix that keeps
+                        # failing gets demoted instead of suggested forever.
+                        try:
+                            self.error_intel.record_outcome(
+                                analysis, fixed=False)
+                        except Exception:  # noqa: BLE001 - learning never breaks plans
+                            pass
                         return step, False
                 step.status = "failed"
                 step.error = str(last_exc) if last_exc else "unknown"

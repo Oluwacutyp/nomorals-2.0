@@ -3,6 +3,9 @@
 - system_health: "is everything healthy?" — one snapshot.
 - error_budget_status: per-subsystem burn rates and remaining budget.
 - incident_history: recent incidents, filterable by subsystem.
+- error_diagnose: diagnose pasted traceback text or the newest
+  incident — root cause, fix, and the learned fix when the KB
+  already knows one (the headless twin of /diagnose).
 """
 
 from __future__ import annotations
@@ -73,7 +76,11 @@ def register(registry: Any) -> None:
         if es is None:
             return {"ok": False,
                     "error": "error system not initialized at boot"}
-        limit = max(1, min(100, int(limit or 20)))
+        from ..core.limits import env_limit
+
+        _cap = env_limit("NM_ERRORS_HISTORY_MAX", 100)
+        limit = max(1, int(limit or 20)) if _cap == 0 else max(
+            1, min(_cap, int(limit or 20)))
         try:
             rows = es.journal.recent_incidents(
                 subsystem=subsystem or None, limit=limit)
@@ -91,3 +98,23 @@ def register(registry: Any) -> None:
                 "count": d.get("count"),
             })
         return {"ok": True, "incidents": out}
+
+    @registry.register(
+        "error_diagnose",
+        description=(
+            "Diagnose a pasted traceback or error line — or 'last' for "
+            "the newest recorded incident. ('diagnose this error', "
+            "'what caused this traceback'). Returns the root cause, "
+            "the suggested fix, and the learned fix when the system "
+            "already knows one for this error. The headless twin of "
+            "/diagnose."
+        ),
+        capability=Capability.DB_READ,
+    )
+    def error_diagnose(text: str = "") -> dict[str, Any]:
+        from ..core.error_surface import diagnose_last, diagnose_text
+
+        text = (text or "").strip()
+        if text.lower() == "last":
+            return {"ok": True, "diagnosis": diagnose_last(_es(context))}
+        return {"ok": True, "diagnosis": diagnose_text(text)}

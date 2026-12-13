@@ -12,6 +12,9 @@ sweep, the quarantine, and a scan on demand.
 * ``nm av sweep`` — run one sweep tick now (the daily 03:00 job, on
   demand)
 * ``nm av quarantine`` — list quarantined files from the sidecars
+* ``nm av restore <id>`` — move a quarantined file back to its
+  original path (false-positive escape hatch; never overwrites)
+* ``nm av purge <id>`` — permanently delete a quarantined file
 * ``nm av provision`` — install ClamAV via the platform package
   manager and verify it (``/models`` backend ``clamav``); the run
   itself on EC2 stays the owner's hand
@@ -179,6 +182,46 @@ def _cmd_av(args: argparse.Namespace, context: Any) -> int:
                   f"({_when(float(row.get('scanned_at') or 0.0))})")
         return 0
 
+    if action == "restore":
+        # False-positive escape hatch: quarantine is a holding pen,
+        # not a deletion — move the file back to its original path.
+        from ...security.av_sweep import restore_quarantine
+
+        rest = list(getattr(args, "av_rest", []) or [])
+        if not rest:
+            return _usage_error("usage: nm av restore <id> "
+                                "(id = sha prefix or filename)")
+        out = restore_quarantine(context, rest[0])
+        if as_json:
+            print(json.dumps(out, indent=1, default=str))
+            return 0 if out.get("ok") else 1
+        if not out.get("ok"):
+            print(f"restore failed: {out.get('error')}", file=sys.stderr)
+            return 1
+        print(f"restored to {out.get('restored_to')}")
+        if out.get("note"):
+            print(f"  {out['note']}")
+        return 0
+
+    if action == "purge":
+        # The only delete in the quarantine system, and it is
+        # explicit: the operator names the file.
+        from ...security.av_sweep import purge_quarantine
+
+        rest = list(getattr(args, "av_rest", []) or [])
+        if not rest:
+            return _usage_error("usage: nm av purge <id> "
+                                "(id = sha prefix or filename)")
+        out = purge_quarantine(context, rest[0])
+        if as_json:
+            print(json.dumps(out, indent=1, default=str))
+            return 0 if out.get("ok") else 1
+        if not out.get("ok"):
+            print(f"purge failed: {out.get('error')}", file=sys.stderr)
+            return 1
+        print(f"purged {out.get('purged')} (was: {out.get('threat')})")
+        return 0
+
     if action == "provision":
         from ...tools.models_provision import (
             models_report_text,
@@ -193,4 +236,4 @@ def _cmd_av(args: argparse.Namespace, context: Any) -> int:
         return 0 if result.get("ok") else 1
 
     return _usage_error(
-        "usage: nm av [status|scan <path>|sweep|quarantine|provision]")
+        "usage: nm av [status|scan <path>|sweep|quarantine|restore <id>|purge <id>|provision]")

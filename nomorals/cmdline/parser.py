@@ -64,6 +64,9 @@ CLI_ALIASES: dict[str, list[str]] = {
     "download": ["dl"],
     "integrations": [],
     "av": [],
+    "errors": [],
+    "heal": [],
+    "redteam": [],
     "airports": [],
     "compute": [],
     "evidence": [],
@@ -6030,7 +6033,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     av_p.add_argument("av_action", nargs="?", default="status",
                       choices=["status", "scan", "sweep", "quarantine",
-                               "provision"],
+                               "restore", "purge", "provision"],
                       help="Action to perform")
     av_p.add_argument("av_rest", nargs="*", default=[],
                       help="action arguments (scan path)")
@@ -6038,6 +6041,57 @@ def _parser() -> argparse.ArgumentParser:
                       help="Output as JSON")
     av_p.add_argument("--no-quarantine", action="store_true",
                       help="scan without quarantining hits")
+
+    errors_p = sub.add_parser("errors", aliases=CLI_ALIASES["errors"],
+        help="error ledger: summary, incidents, budgets, diagnose, ack/resolve",
+        description=("nm errors [summary]\n"
+                     "nm errors list [subsystem] [n] [--json]\n"
+                     "nm errors top [n] [--json]\n"
+                     "nm errors budgets [--json]\n"
+                     "nm errors diagnose [text...] | diagnose last\n"
+                     "nm errors ack <fingerprint-prefix>\n"
+                     "nm errors resolve <fingerprint-prefix>\n"
+                     "The console twin of /errors: the incident journal, "
+                     "learned-fix KB and budget policy, printed from the "
+                     "same code as the chat surface."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    errors_p.add_argument("errors_action", nargs="?", default="summary",
+                          choices=["summary", "list", "top", "budgets",
+                                   "diagnose", "ack", "resolve"],
+                          help="Action to perform")
+    errors_p.add_argument("errors_rest", nargs="*", default=[],
+                          help="action arguments")
+    errors_p.add_argument("--json", action="store_true",
+                          help="Output as JSON")
+
+    heal_p = sub.add_parser("heal", aliases=CLI_ALIASES["heal"],
+        help="headless triage of recorded errors (doctor + auto-fix match + learned fix)",
+        description=("nm heal [--json]\n"
+                     "Triage the top recorded error groups: error-doctor "
+                     "diagnosis, safe auto-fix pattern match, and the "
+                     "learned fix when the KB knows one. Applying a fix "
+                     "needs the live traceback and a verify probe, so it "
+                     "stays a chat operation (/heal)."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    heal_p.add_argument("--json", action="store_true",
+                        help="Output as JSON")
+
+    redteam_p = sub.add_parser("redteam", aliases=CLI_ALIASES["redteam"],
+        help="defensive self-attack: sandboxed suite, catalog, crescendo",
+        description=("nm redteam\n"
+                     "nm redteam catalog\n"
+                     "nm redteam all\n"
+                     "nm redteam <scenario-id>\n"
+                     "nm redteam crescendo <scenario-id>\n"
+                     "The console twin of /redteam: attack scenarios "
+                     "against a sandboxed copy of the agent loop, "
+                     "rendered as a verdict-first report."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    redteam_p.add_argument("redteam_rest", nargs="*", default=[],
+                           help="action arguments (scenario id, crescendo)")
 
     airports_p = sub.add_parser(
         "airports", aliases=CLI_ALIASES["airports"],

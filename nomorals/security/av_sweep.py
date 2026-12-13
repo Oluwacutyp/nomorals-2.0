@@ -25,6 +25,8 @@ Boot wiring lives beside the other jobs in
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,9 @@ __all__ = [
     "AV_SWEEP_TOOL",
     "ensure_av_sweep_job",
     "list_quarantine",
+    "purge_quarantine",
     "read_sweep_state",
+    "restore_quarantine",
     "run_av_sweep_tick_once",
 ]
 
@@ -64,7 +68,24 @@ def _media_roots(context: Any) -> list[Path]:
     "media" can never escape the workspace, so the tools-layer
     ``safe_path`` (L4 — this module is L3 and must not import
     upward) adds nothing here.
+
+    ``NM_AV_SWEEP_ROOTS`` (``os.pathsep``-separated absolute paths)
+    overrides the default when set: the owner decides what the daily
+    sweep covers — downloads, a shared drive, the whole home dir.
+    Unset means the media dir only.
     """
+    env = (os.environ.get("NM_AV_SWEEP_ROOTS", "") or "").strip()
+    if env:
+        roots: list[Path] = []
+        for part in env.split(os.pathsep):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                roots.append(Path(part).expanduser().resolve())
+            except Exception:  # noqa: BLE001 - a bad root is skipped
+                continue
+        return roots
     if context is None:
         return []
     try:
@@ -123,6 +144,126 @@ def list_quarantine(context: Any) -> list[dict[str, Any]]:
     rows.sort(key=lambda r: float(r.get("scanned_at") or 0.0),
               reverse=True)
     return rows
+
+
+def _find_quarantine_entry(context: Any,
+                           file_id: str) -> tuple[Path | None, Path | None,
+                                                  dict[str, Any] | None]:
+    """Match a quarantine entry by id.
+
+    ``file_id`` matches the quarantined filename, the sha256 prefix,
+    or the original filename. Returns (quarantined_path, sidecar_path,
+    record) or (None, None, None). Never raises.
+    """
+    from ..core.antivirus import quarantine_dir_for
+
+    file_id = (file_id or "").strip()
+    if not file_id:
+        return None, None, None
+    try:
+        qdir = quarantine_dir_for(context)
+        if qdir is None or not qdir.is_dir():
+            return None, None, None
+        for sidecar in sorted(qdir.glob("*.json")):
+            if sidecar.name == "scan-journal.jsonl":
+                continue
+            try:
+                raw = json.loads(sidecar.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 - a bad sidecar is skipped
+                continue
+            if not isinstance(raw, dict):
+                continue
+            qpath = Path(str(raw.get("quarantined_to") or ""))
+            candidates = {
+                qpath.name,
+                str(raw.get("sha256") or "")[:len(file_id)]
+                if file_id else "",
+                Path(str(raw.get("original_path") or "")).name,
+                sidecar.name[:-len(".json")],
+            }
+            if file_id in candidates or str(
+                    raw.get("sha256") or "").startswith(file_id):
+                return qpath, sidecar, raw
+    except Exception:  # noqa: BLE001 - lookup never raises
+        return None, None, None
+    return None, None, None
+
+
+def restore_quarantine(context: Any, file_id: str) -> dict[str, Any]:
+    """Move a quarantined file back to its original path.
+
+    The operator's false-positive escape hatch: quarantine is a
+    holding pen, not a deletion. The file is moved back (never
+    copied — one copy exists at a time) and the sidecar removed.
+    When something already occupies the original path, the restore
+    lands beside it as ``<name>.restored`` instead of overwriting.
+    Returns ``{\"ok\", \"restored_to\"}`` or ``{\"ok\": False, \"error\"}``.
+    Never raises.
+    """
+    try:
+        qpath, sidecar, record = _find_quarantine_entry(context, file_id)
+        if qpath is None or record is None:
+            return {"ok": False,
+                    "error": f"no quarantined file matches {file_id!r}"}
+        if not qpath.exists():
+            return {"ok": False,
+                    "error": f"quarantined file is gone: {qpath}"}
+        dest = Path(str(record.get("original_path") or qpath.name))
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False,
+                    "error": f"cannot recreate {dest.parent}: {exc}"}
+        if dest.exists():
+            dest = dest.with_name(dest.name + ".restored")
+            n = 2
+            while dest.exists():
+                dest = dest.with_name(
+                    dest.name.rsplit(".restored", 1)[0]
+                    + f".restored-{n}")
+                n += 1
+        shutil.move(str(qpath), str(dest))
+        try:
+            if sidecar is not None and sidecar.exists():
+                sidecar.unlink()
+        except OSError:
+            pass
+        return {"ok": True, "restored_to": str(dest),
+                "threat": str(record.get("threat") or ""),
+                "note": ("restored file was quarantined as infected — "
+                         "re-scan it before opening if unsure")}
+    except Exception as exc:  # noqa: BLE001 - restore never raises
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def purge_quarantine(context: Any, file_id: str) -> dict[str, Any]:
+    """Permanently delete a quarantined file and its sidecar.
+
+    The only delete in the quarantine system, and it is explicit:
+    the operator names the file. Returns ``{\"ok\", \"purged\"}`` or
+    ``{\"ok\": False, \"error\"}``. Never raises.
+    """
+    try:
+        qpath, sidecar, record = _find_quarantine_entry(context, file_id)
+        if qpath is None or record is None:
+            return {"ok": False,
+                    "error": f"no quarantined file matches {file_id!r}"}
+        purged = str(qpath)
+        try:
+            if qpath.exists():
+                qpath.unlink()
+        except OSError as exc:
+            return {"ok": False,
+                    "error": f"cannot delete {qpath}: {exc}"}
+        try:
+            if sidecar is not None and sidecar.exists():
+                sidecar.unlink()
+        except OSError:
+            pass
+        return {"ok": True, "purged": purged,
+                "threat": str(record.get("threat") or "")}
+    except Exception as exc:  # noqa: BLE001 - purge never raises
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def ensure_av_sweep_job(scheduler: Any, *,

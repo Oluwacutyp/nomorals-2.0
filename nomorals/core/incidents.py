@@ -189,14 +189,37 @@ class IncidentJournal:
             self._db.executescript(_SCHEMA)
             self._db.commit()
 
-    def prune(self, *, older_than_days: float = RETENTION_DAYS) -> int:
+    def prune(self, older_than_s: float | None = None, *,
+              older_than_days: float | None = None):
         """Delete journal rows older than the retention window.
 
-        Returns the number of rows removed. Never raises: pruning
-        is housekeeping, and a failure must not break the caller.
+        Union of the hang-fix and error-system shapes: no-arg /
+        ``older_than_days`` prunes incidents past RETENTION_DAYS
+        and returns the incident count; ``older_than_s`` prunes
+        incidents + recoveries (verified fixes are learned
+        knowledge, kept) and returns both counts. Never raises:
+        pruning is housekeeping, never breaks the caller.
         """
+        if older_than_s is not None:
+            if older_than_s <= 0:
+                return {"incidents": 0, "recoveries": 0}
+            cutoff = time.time() - float(older_than_s)
+            try:
+                with self._lock:
+                    cur = self._db.execute(
+                        "DELETE FROM incidents WHERE ts < ?", (cutoff,))
+                    n_inc = cur.rowcount or 0
+                    cur = self._db.execute(
+                        "DELETE FROM recoveries WHERE ts < ?", (cutoff,))
+                    n_rec = cur.rowcount or 0
+                    self._db.commit()
+                return {"incidents": n_inc, "recoveries": n_rec}
+            except Exception:  # noqa: BLE001 - never break callers
+                return {"incidents": 0, "recoveries": 0}
+        days = self.RETENTION_DAYS if older_than_days is None \
+            else older_than_days
         try:
-            cutoff = time.time() - max(0.0, float(older_than_days)) * 86400.0
+            cutoff = time.time() - max(0.0, float(days)) * 86400.0
             with self._lock:
                 cur = self._db.execute(
                     "DELETE FROM incidents WHERE ts < ?", (cutoff,))
@@ -624,8 +647,16 @@ class IncidentJournal:
 
     def recent_incidents(self, subsystem: str | None = None,
                          limit: int = 20) -> list[dict[str, Any]]:
-        """Newest incidents first, optionally filtered by subsystem."""
-        limit = max(1, min(100, limit))
+        """Newest incidents first, optionally filtered by subsystem.
+
+        The history window was a hard 1–100 clamp; it is now
+        ``NM_ERRORS_HISTORY_MAX`` (default 100, 0 = unlimited) so the
+        operator decides how far back a surface may look.
+        """
+        from .limits import env_limit
+
+        _cap = env_limit("NM_ERRORS_HISTORY_MAX", 100)
+        limit = max(1, limit) if _cap == 0 else max(1, min(_cap, limit))
         with self._lock:
             if subsystem:
                 rows = self._db.execute(
@@ -651,6 +682,20 @@ class IncidentJournal:
             d["count"] = 1
             out.append(d)
         return out
+
+    def prune_retention(self) -> dict[str, int]:
+        """Prune per ``NM_ERROR_JOURNAL_RETENTION_DAYS``.
+
+        Unset or 0 = unlimited: nothing is deleted (the operator opts
+        into retention; the journal never silently drops history).
+        Returns the same counts as :meth:`prune`.
+        """
+        from .limits import env_limit
+
+        days = env_limit("NM_ERROR_JOURNAL_RETENTION_DAYS", 0)
+        if days == 0:
+            return {"incidents": 0, "recoveries": 0}
+        return self.prune(days * 86400.0)
 
     def close(self) -> None:
         with self._lock:

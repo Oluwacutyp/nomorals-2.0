@@ -3502,6 +3502,7 @@ class ToolRegistry:
             "lint",
             "edit_loop",
             "errorsys",  # system health / error budgets / incident history
+            "redteam",  # defensive self-attack suite as a brain tool
             "error_scan",
             "ruff_ratchet", "secret_scan", "landability",  # Wave 8 gates
             "ci_contract",  # thin-caller CI contract checker (was test-only)

@@ -166,6 +166,7 @@ def build_adapter(settings: Any, name: str, *, on_new_member: Any = None,
                 media_max_mb=chat.media_max_mb,
                 threads_enabled=chat.threads_enabled,
                 companion_bot_ids=_companion_ids,
+                quarantine_dir=str(settings.resolve("quarantine")),
             )
         except Exception as exc:  # noqa: BLE001 - optional dependency or bad creds
             raise ValueError(f"telegram unavailable: {exc}") from exc
@@ -194,6 +195,7 @@ def build_adapter(settings: Any, name: str, *, on_new_member: Any = None,
                 lock_path=str(settings.resolve("data/telegram-bot.lock")),
                 offset_path=str(settings.resolve(
                     "data/telegram-bot.offset.json")),
+                quarantine_dir=str(settings.resolve("quarantine")),
             )
         except Exception as exc:  # noqa: BLE001 - bad token or no requests
             raise ValueError(f"telegram-bot unavailable: {exc}") from exc
@@ -225,6 +227,7 @@ def build_adapter(settings: Any, name: str, *, on_new_member: Any = None,
                     "data/telegram-personal.lock")),
                 offset_path=str(settings.resolve(
                     "data/telegram-personal.offset.json")),
+                quarantine_dir=str(settings.resolve("quarantine")),
             )
         except Exception as exc:  # noqa: BLE001 - bad token or no requests
             raise ValueError(f"telegram-personal unavailable: {exc}") from exc

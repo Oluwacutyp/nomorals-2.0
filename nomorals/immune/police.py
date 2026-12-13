@@ -42,6 +42,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from ..core.limits import env_limit
+
 __all__ = [
     "RUNGS",
     "RUNG_NAMES",
@@ -492,7 +494,11 @@ def _exceeds_cancer(sample: Dict[str, Any]) -> bool:
     growth = sample.get("process_growth", sample.get("growth", 0)) or 0
     if sample.get("unbounded") is True:
         return True
-    if spawned >= CANCER_MAX_PROCESSES:
+    # Kill-count cap: NM_IMMUNE_CANCER_MAX_PROCESSES (default 100,
+    # 0 = unlimited = never fire on count alone).
+    _cap = env_limit("NM_IMMUNE_CANCER_MAX_PROCESSES",
+                     CANCER_MAX_PROCESSES)
+    if _cap > 0 and spawned >= _cap:
         return True
     if spawned >= 20 and growth >= 3:
         return True

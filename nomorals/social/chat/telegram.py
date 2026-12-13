@@ -286,6 +286,35 @@ def media_download_allowed(kind: str, doc_size: int, media_in_groups: bool, medi
     return True
 
 
+def _intake_scan(adapter: Any, path: str) -> str:
+    """Scan a just-downloaded chat attachment; return the path, or \"\"
+    when it was blocked.
+
+    Infected files are quarantined (moved out of reach) and the caller
+    treats the download as absent — the attachment never reaches the
+    pipeline. Unknown files pass with a warning (see
+    ``core.antivirus.check_intake``: blocking every unverified file on
+    an engine-less box would break all media intake). Fail-open: a
+    scanner fault never breaks chat. The quarantine dir is the
+    adapter's explicit one when set, else ``<media_dir>/quarantine``.
+    """
+    try:
+        from ...core.antivirus import check_intake
+
+        qdir = getattr(adapter, "quarantine_dir", None)
+        if qdir:
+            qdir = Path(str(qdir))
+        else:
+            try:
+                qdir = Path(adapter.media_dir) / "quarantine"
+            except Exception:  # noqa: BLE001 - no media dir, no quarantine
+                qdir = None
+        ok, _verdict = check_intake(path, quarantine_dir=qdir)
+        return str(path) if ok else ""
+    except Exception:  # noqa: BLE001 - intake scan never breaks chat
+        return str(path)
+
+
 def _safe_ts(value: Any) -> float:
     """Coerce an external ``date`` field to a float timestamp.
 
@@ -900,8 +929,12 @@ class TelegramAdapter(ChatAdapter):
         companion_bot_id: int | str | None = None,
         companion_bot_ids: Any = None,
         flood_max_wait_s: float = 300.0,
+        # Where infected chat attachments go (quarantined by the intake
+        # scan). None → <media_dir>/quarantine.
+        quarantine_dir: str | None = None,
     ) -> None:
         super().__init__(media_dir=media_dir)
+        self.quarantine_dir = quarantine_dir
         self.media_in_groups = bool(media_in_groups)
         self.media_max_mb = float(media_max_mb)
         # Telegram flood waits: how long a send retry will honor (per
@@ -4439,7 +4472,11 @@ class TelegramAdapter(ChatAdapter):
                 _log.debug("telegram: pull download failed "
                            "for %s: %s", message_id, exc)
                 return ""
-            return str(path or "")
+            if not path:
+                return ""
+            # Chat-attachment intake scan: an infected download is
+            # quarantined and the pull reports it as absent.
+            return _intake_scan(self, str(path))
 
         try:
             return str(self._run_on_loop(_do()) or "")
@@ -6967,8 +7004,12 @@ class TelegramBotAdapter(ChatAdapter):
         deny_text: str = (
             "This is a private bot — only the owner can chat here."
         ),
+        # Where infected chat attachments go (quarantined by the intake
+        # scan). None → <media_dir>/quarantine.
+        quarantine_dir: str | None = None,
     ) -> None:
         super().__init__(media_dir=media_dir)
+        self.quarantine_dir = quarantine_dir
         if not token:
             raise ValidationError("telegram bot token is required")
         self.token = token
@@ -8551,7 +8592,9 @@ class TelegramBotAdapter(ChatAdapter):
             resp = self._sess().get(url, timeout=60)
             resp.raise_for_status()
             dest.write_bytes(resp.body)
-            return str(dest)
+            # Chat-attachment intake scan: an infected download is
+            # quarantined and the caller sees "" (no file).
+            return _intake_scan(self, str(dest))
         except Exception as exc:  # noqa: BLE001 - best-effort
             _log.debug("telegram-bot download_file failed: %s", exc)
             return ""

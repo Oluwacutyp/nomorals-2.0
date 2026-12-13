@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**51,829 test functions across 2,506 test files** (measured 2026-12-12 at HEAD
+**51,863 test functions across 2,507 test files** (measured 2026-12-12 at HEAD
 `95452d6`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -115,7 +115,7 @@ Full design: [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 The brain is the directing layer, never an agent. Every slash command passes
 through one gate (`agents/partner/brain_dispatch.py`, in front of the
-536-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
+539-branch dispatch chain in `agents/partner/runtime.py`) that classifies the
 command from the live code — a handler needs the brain when it makes a direct
 model call, uses a model-backed organ, or invokes a needs-brain tool
 (80 of 1059 tools). The gate never consults a pasted table; the classification
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,208,665 non-blank, non-comment lines of Python across 5,791 files
-(1,448,056 lines in `nomorals/` across 3,258 files), with 51,829 test
-functions in 2,506 test files. Measured 2026-12-12 at HEAD `95452d6` with
+around. 2,211,011 non-blank, non-comment lines of Python across 5,798 files
+(1,449,942 lines in `nomorals/` across 3,264 files), with 51,863 test
+functions in 2,507 test files. Measured 2026-12-12 at HEAD `95452d6` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 51,829 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 51,863 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

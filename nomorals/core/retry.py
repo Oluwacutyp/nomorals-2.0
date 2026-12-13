@@ -797,6 +797,25 @@ class CircuitBreaker:
         if exc is not None:
             self._notify("failure", exc)
 
+    def trip(self, reason: str = "") -> None:
+        """Force the breaker OPEN now (operator / policy action).
+
+        Used by error-budget enforcement: an exhausted budget freezes
+        the subsystem, and the freeze must actually stop traffic — not
+        wait for ``failure_threshold`` more failures to open the breaker
+        on its own. The breaker recovers on the normal schedule: after
+        ``reset_timeout`` the next call probes half-open. Never raises.
+        """
+        with self._lock:
+            if self._state == self.OPEN:
+                self._opened_at = self._clock()
+                return
+            self._failures = max(self._failures, self.failure_threshold)
+            self._open()
+            if reason:
+                _log.warning("circuit %r tripped by policy: %s",
+                             self.name, reason)
+
     def reset(self) -> None:
         with self._lock:
             self._state = self.CLOSED

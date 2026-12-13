@@ -257,7 +257,7 @@ No-morals-ai/
 │   ├── devon.py           DevonAgent: plan → run tools → persist each step →
 │   │                      digest → reply (brain optional; gateway optional)
 │   ├── partner/           the partner runtime — the chat brain's home:
-│   │   ├── runtime.py     the 536-branch slash-command dispatch chain
+│   │   ├── runtime.py     the 539-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
 │   │   │                  command from the live code; 80 of 1059 tools need
@@ -612,7 +612,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 536-branch chain, 80 of 1059 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 539-branch chain, 80 of 1059 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

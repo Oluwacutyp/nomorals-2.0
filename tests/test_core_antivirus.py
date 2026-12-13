@@ -130,15 +130,19 @@ def test_detection_never_raises(monkeypatch):
 
 # ── builtin engine: scan_file ────────────────────────────────────
 
-def test_clean_file_is_clean(tmp_path):
+def test_builtin_no_match_is_unknown_not_clean(tmp_path):
+    # The builtin signature set is EICAR-only: a no-match is NO
+    # determination, never a clean verdict (false-clean on engine-less
+    # boxes). Only a real engine may clear a file.
     target = tmp_path / "hello.txt"
     target.write_text("hello, world\n", encoding="utf-8")
     got = scan_file(target)
-    assert got.verdict == "clean"
+    assert got.verdict == "unknown"
     assert got.engine == "builtin"
     assert got.sha256 == hashlib.sha256(b"hello, world\n").hexdigest()
     assert got.threat == ""
     assert "EICAR" in got.detail
+    assert "UNVERIFIED" in got.detail
 
 
 def test_eicar_file_is_infected(tmp_path):
@@ -164,7 +168,7 @@ def test_scan_path_directory_aggregates(tmp_path):
     assert got.verdict == "infected"
     assert len(got.results) == 2
     by_name = {r["path"]: r["verdict"] for r in got.results}
-    assert by_name[str(tmp_path / "clean.txt")] == "clean"
+    assert by_name[str(tmp_path / "clean.txt")] == "unknown"
     assert by_name[str(tmp_path / "eicar.com")] == "infected"
 
 
@@ -204,7 +208,9 @@ def test_clean_file_is_never_quarantined(tmp_path):
     target.write_text("clean\n", encoding="utf-8")
     qdir = tmp_path / "quarantine"
     got = scan_file(target, quarantine_dir=qdir)
-    assert got.verdict == "clean"
+    # Builtin no-match is unknown, not clean — and unknown is never
+    # quarantined either: only infected files move.
+    assert got.verdict == "unknown"
     assert got.quarantined_to == ""
     assert target.exists()
     # The scan journals (audit trail), so the dir may exist — but no
@@ -233,7 +239,9 @@ def test_scan_skips_the_quarantine_dir_itself(tmp_path):
     (qdir / "old-eicar.com").write_bytes(eicar_bytes())
     (tmp_path / "clean.txt").write_text("clean\n", encoding="utf-8")
     got = scan_path(tmp_path, quarantine_dir=qdir)
-    assert got.verdict == "clean"
+    # One file, builtin no-match → unknown (never clean); the
+    # quarantined EICAR file itself is skipped, not re-scanned.
+    assert got.verdict == "unknown"
     assert len(got.results) == 1
 
 
@@ -401,7 +409,9 @@ def test_av_scan_clean_file(tmp_path):
     target.write_text("clean\n", encoding="utf-8")
     out = reg._tools["av_scan"].fn(str(target), quarantine=False)
     assert out["ok"] is True
-    assert out["verdict"] == "clean"
+    # Builtin no-match is unknown, not clean (see
+    # test_builtin_no_match_is_unknown_not_clean).
+    assert out["verdict"] == "unknown"
     assert out["engine"] == "builtin"
 
 

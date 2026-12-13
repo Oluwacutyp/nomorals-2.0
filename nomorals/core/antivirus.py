@@ -20,9 +20,15 @@ answer:
 * ``scan_file()`` / ``scan_path()`` — scan one file, or a file or
   directory (walked, aggregate verdict). Verdicts are ``clean`` /
   ``infected`` / ``unknown``; ``unknown`` means "no determination"
-  (no engine, file missing, engine error) and is NEVER reported as
-  clean. A hit is quarantined (moved out of reach, sidecar record
-  + journal line) when a quarantine dir is given.
+  (no engine, file missing, engine error, or a built-in no-match —
+  the EICAR-only signature set cannot clear a file) and is NEVER
+  reported as clean. A hit is quarantined (moved out of reach,
+  sidecar record + journal line) when a quarantine dir is given.
+* ``check_intake()`` — the chat-attachment seam: scan a file that
+  just arrived from a chat; infected files are quarantined and
+  blocked, unknown files pass with a warning (blocking every
+  unverified attachment on an engine-less box would break all media
+  intake).
 * ``ScanVerdict`` — one scan answer, JSON-plain via ``to_dict()``.
 
 Engine contracts (verified from the vendors' own docs, not guessed):
@@ -76,6 +82,7 @@ __all__ = [
     "AntivirusInfo",
     "ScanVerdict",
     "detect_antivirus",
+    "check_intake",
     "engine_timeouts",
     "quarantine_dir_for",
     "quarantine_file",
@@ -518,9 +525,14 @@ def _scan_with_clamav(path: Path, timeout_s: float) -> ScanVerdict:
 
 
 def _scan_with_builtin(path: Path) -> ScanVerdict:
-    """Hash + EICAR check. A clean verdict here is explicitly
-    limited — it means no known-bad signature matched, never a full
-    antivirus pass."""
+    """Hash + EICAR check. A no-match here is ``unknown``, NEVER
+    ``clean``: the built-in signature set is the EICAR test file
+    only, so \"no known-bad signature matched\" is not a determination
+    that the file is safe. Returning ``clean`` on an engine-less box
+    was a false-clean — every file on the box looked scanned-and-safe
+    while nothing had actually verified it. Only a real engine
+    (Defender / ClamAV) may return ``clean``.
+    """
     now = time.time()
     sha, threat = _builtin_inspect(path)
     if not sha:
@@ -535,10 +547,10 @@ def _scan_with_builtin(path: Path) -> ScanVerdict:
             detail=f"matched built-in signature {threat}",
             scanned_at=now)
     return ScanVerdict(
-        verdict="clean", engine="builtin", sha256=sha, path=str(path),
+        verdict="unknown", engine="builtin", sha256=sha, path=str(path),
         detail="builtin signature set: EICAR test file only — no "
-               "known-bad signature matched; this is not a full "
-               "antivirus pass",
+               "known-bad signature matched; no real engine on this "
+               "box, so this file is UNVERIFIED, not clean",
         scanned_at=now)
 
 
@@ -740,3 +752,40 @@ def scan_path(target: str | Path, *, engine: str | None = None,
         record["scope"] = "path"
         _journal(qdir, record)
     return out
+
+
+def check_intake(path: str | Path, *,
+                 quarantine_dir: str | Path | None = None,
+                 engine: str | None = None) -> tuple[bool, ScanVerdict]:
+    """Scan a file that just arrived from a chat (attachment intake).
+
+    Returns ``(ok, verdict)``. ``ok`` is False ONLY when the file is
+    infected — then it is quarantined (when a quarantine dir is
+    given) and the caller must drop it. ``unknown`` passes (``ok``
+    True) with a warning log: on an engine-less box every attachment
+    is unverified, and blocking all of them would break voice notes,
+    photos and documents wholesale. The warning names the engine so
+    the operator knows the intake is unverified, not clean. Never
+    raises — on any internal failure the file passes with an
+    ``unknown`` verdict (fail-open, logged), because the intake path
+    must not break chat on a scanner fault.
+    """
+    try:
+        verdict = scan_file(path, engine=engine,
+                            quarantine_dir=quarantine_dir)
+    except Exception as exc:  # noqa: BLE001 - intake never breaks chat
+        _log.warning("intake scan failed for %s: %s", path, exc)
+        return True, ScanVerdict(
+            verdict="unknown", engine=engine or "", path=str(path),
+            detail=f"intake scan failed: {exc}",
+            scanned_at=time.time())
+    if verdict.verdict == "infected":
+        _log.warning("intake BLOCKED infected file %s (%s, %s)%s",
+                     path, verdict.threat, verdict.engine,
+                     (f" — quarantined to {verdict.quarantined_to}"
+                      if verdict.quarantined_to else ""))
+        return False, verdict
+    if verdict.verdict == "unknown":
+        _log.warning("intake unverified %s (%s): %s",
+                     path, verdict.engine, verdict.detail)
+    return True, verdict

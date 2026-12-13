@@ -5845,6 +5845,13 @@ class RuntimeMetaMixin:
         /heal <command> — heal just one command.
         """
         from ...core.self_heal import heal_all, heal_one
+        # The learning loop closes here: every heal runs against the
+        # SHARED persistent EI instance, so verified fixes (and failed
+        # attempts) are learned once and consulted on the next failure
+        # anywhere in the system — never a fresh throwaway instance.
+        from ...core.error_intelligence import shared_intelligence
+
+        intelligence = shared_intelligence()
 
         args = (tail or "").strip().split()
         dry = "--dry" in args or "-n" in args
@@ -5868,7 +5875,7 @@ class RuntimeMetaMixin:
                         "play; nothing to heal.")
             try:
                 res = heal_one(self.handle_control, target, chat_key,
-                               dry_run=dry)
+                               dry_run=dry, intelligence=intelligence)
             except Exception as exc:  # noqa: BLE001 — heal never raises
                 return f"🩹 heal of /{target} failed safely: {exc}"
             return self._heal_report_single(res)
@@ -5878,7 +5885,8 @@ class RuntimeMetaMixin:
                        if k != "error" and k not in skip)
         try:
             summary = heal_all(self.handle_control, kinds, chat_key,
-                               dry_run=dry, skip=skip)
+                               dry_run=dry, skip=skip,
+                               intelligence=intelligence)
         except Exception as exc:  # noqa: BLE001 — heal never raises
             return f"🩹 heal loop failed safely: {exc}"
         return self._heal_report(summary)
@@ -5943,3 +5951,84 @@ class RuntimeMetaMixin:
         if not healed and not still:
             lines.append("  ✨ nothing broken — nothing to heal.")
         return "\n".join(lines)
+
+    def _control_errors(self, tail: str, chat_key: str = "") -> str:
+        """Error ledger + learned-fix KB, human-readable. Owner-only.
+
+        /errors — summary (health, top failures, groups, budgets)
+        /errors list [subsystem] [n] — newest incidents
+        /errors top [n] — top failures + top learned groups
+        /errors budgets — budget status + freeze/warn policy
+        /errors ack <fingerprint-prefix> — operator has seen it
+        /errors resolve <fingerprint-prefix> — the fix landed
+        """
+        from ...core.error_surface import (
+            errors_ack,
+            errors_budgets,
+            errors_list,
+            errors_resolve,
+            errors_summary,
+            errors_top,
+        )
+
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else ""
+        if verb == "list":
+            sub: str | None = parts[1] if len(parts) > 1 else None
+            n = 10
+            if len(parts) > 2:
+                try:
+                    n = int(parts[2])
+                except ValueError:
+                    pass
+            elif sub is not None and sub.isdigit():
+                n = int(sub)
+                sub = None
+            return errors_list(subsystem=sub, limit=n)
+        if verb == "top":
+            n = 10
+            if len(parts) > 1:
+                try:
+                    n = int(parts[1])
+                except ValueError:
+                    pass
+            return errors_top(limit=n)
+        if verb == "budgets":
+            return errors_budgets()
+        if verb == "ack":
+            return errors_ack(parts[1] if len(parts) > 1 else "")
+        if verb == "resolve":
+            return errors_resolve(parts[1] if len(parts) > 1 else "")
+        if verb in ("help", "?"):
+            return ("usage: /errors — summary\n"
+                    "       /errors list [subsystem] [n]\n"
+                    "       /errors top [n]\n"
+                    "       /errors budgets\n"
+                    "       /errors ack <fingerprint-prefix>\n"
+                    "       /errors resolve <fingerprint-prefix>")
+        if verb:
+            return (f"unknown /errors verb {verb!r} — try /errors, "
+                    "/errors list, /errors top, /errors budgets")
+        return errors_summary()
+
+    def _control_diagnose(self, tail: str, chat_key: str = "") -> str:
+        """Diagnose a pasted traceback or the newest incident.
+        Owner-only.
+
+        /diagnose <pasted traceback or error line>
+        /diagnose last — diagnose the newest recorded incident
+
+        The diagnosis names the root cause, the fix, and — when the
+        system already learned one for this fingerprint — the learned
+        fix. The error doctor alone never saw the KB; this surface
+        does.
+        """
+        from ...core.error_surface import diagnose_last, diagnose_text
+
+        raw = (tail or "").strip()
+        if not raw:
+            return ("usage: /diagnose <pasted traceback or error line>\n"
+                    "       /diagnose last — diagnose the newest incident")
+        if raw.lower() == "last":
+            return diagnose_last()
+        return diagnose_text(raw)

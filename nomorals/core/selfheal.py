@@ -365,6 +365,19 @@ class SelfHealingExecutor:
         assert error is not None  # noqa: S101 - except always sets it
         exc = error
         analysis = self.intel.analyze(exc, context=ctx)
+        # Learning loop, read side: a fix that worked before for this exact
+        # fingerprint goes into the analysis up front, so the strategies,
+        # the escalation message and the operator all see it — the KB is
+        # consulted on every failure, not only when a human remembers to ask.
+        try:
+            learned = self.intel.suggest_fix(analysis.fingerprint)
+        except Exception:  # noqa: BLE001 - learning never breaks healing
+            learned = None
+        if learned is not None and learned.fix:
+            analysis.suggested_fix = (
+                f"Learned fix (worked {learned.successes}x, "
+                f"confidence {learned.confidence:.2f}): {learned.fix} — "
+                f"{analysis.suggested_fix}")
         try:
             doctor = diagnose(exc)  # deep AST-level diagnosis, never raises
         except Exception:  # noqa: BLE001 - diagnose is bulletproofed anyway
@@ -402,9 +415,11 @@ class SelfHealingExecutor:
             strategies.append(degraded_strategy)
 
         attempts = 1  # the primary attempt
+        last_strategy = ""
         for strategy in strategies:
             if not strategy.can_handle(analysis):
                 continue
+            last_strategy = strategy.name
             # Memory-first: if we know a verified fix and this strategy
             # matches its name, it goes first (already ordered by caller,
             # but the known fix is authoritative).
@@ -427,6 +442,20 @@ class SelfHealingExecutor:
                 status = (RecoveryStatus.DEGRADED
                           if strategy is degraded_strategy
                           else RecoveryStatus.RECOVERED)
+                # Learning loop, write side: a verified recovery is a
+                # fix that worked — promote it so the next identical
+                # error is answered from memory, not re-derived. The
+                # fix identity is the STRATEGY name, not the attempt
+                # note: notes vary run to run ("attempt 2" vs
+                # "attempt 3"), and a fix whose identity shifts can
+                # never be demoted when it later fails. The note
+                # lives in the journal's recovery row, where detail
+                # belongs.
+                try:
+                    self.intel.record_outcome(
+                        analysis, fixed=True, fix=strategy.name)
+                except Exception:  # noqa: BLE001 - learning never breaks healing
+                    pass
                 return RecoveryOutcome(
                     status=status, result=result, analysis=analysis,
                     incident=incident, strategy_used=strategy.name,
@@ -438,6 +467,16 @@ class SelfHealingExecutor:
                          strategy.name, incident.signature, note)
 
         # Nothing worked: structured escalation.
+        # Learning loop, write side (failure): record that the tried fix(es)
+        # did NOT work, so a stored fix that keeps failing gets demoted
+        # instead of being suggested forever. Safe when nothing is stored
+        # (record_fix_outcome is a no-op for unknown fingerprints).
+        try:
+            self.intel.record_outcome(
+                analysis, fixed=False,
+                fix=last_strategy or "no strategy could handle this error")
+        except Exception:  # noqa: BLE001 - learning never breaks healing
+            pass
         if known:
             analysis.suggested_fix = (
                 f"Known fix ({known['strategy']}, worked"
