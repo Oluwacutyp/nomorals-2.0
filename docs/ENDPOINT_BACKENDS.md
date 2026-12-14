@@ -9,7 +9,9 @@ not by whether native could do it in theory. Both paths always exist
 and stay reachable; native is the default where the system can do it.
 
 Module: `nomorals/core/endpoint_backends.py`
-Tests: `tests/test_endpoint_backends.py` (29 tests)
+Tests: `tests/test_endpoint_backends.py` (29 tests) and
+`tests/test_browser_fallback.py` (38 unit tests + 5 live tests, the
+live ones gated on `NM_BROWSER_FALLBACK_LIVE=1`)
 Status: `python -m nomorals.core.endpoint_backends status`
 (a per-call receipt is also logged on every call — see below)
 
@@ -19,9 +21,10 @@ Status: `python -m nomorals.core.endpoint_backends status`
 |---|---|
 | When is native used? | `auto` mode (the default): when the system probe says this machine has every native prerequisite for that capability — profile kind, GPU/VRAM, local LLM server, torch/diffusers + a local image model, Pillow, ffmpeg, rembg, edge-tts, faster-whisper. |
 | When is an external endpoint used? | `auto` mode: when the probe says native cannot run here. The receipt names what the system lacks (e.g. `no on-box LLM server reachable`, `torch not installed`). A phone profile (`termux`/`mobile`/`embedded`) sends the heavy rungs (image gen, video gen, removebg) external even if a stray binary exists. |
+| When is the browser used? | `auto` mode: **only** for capabilities with no API route at all — `threads_dm` (no public Threads API for DMs), `jiji_publish` (no Jiji seller API), `konga_publish` (no Konga seller API), and one-off `web_action` tasks. Auto ordering is native → external → browser → unavailable: a working API is never bypassed for the browser. The receipt carries `path=browser`, `provider=browser/<site>` (e.g. `browser/threads.com`), and a `reason` naming the missing API. The browser rung lives in `nomorals/browser/fallback.py` (DomDriver recipes); see `docs/BROWSER_FALLBACK_RECIPES.md` for the exact per-site steps and what is proven live vs login-gated. |
 | Are endpoints ever hidden/disabled because native works? | **No.** Both paths coexist and stay reachable everywhere. |
-| How does the user override it? | Per capability: `NM_BACKENDS_<CAP>_MODE=native\|external\|auto` (e.g. `NM_BACKENDS_VIDEO_GEN_MODE=external`); all capabilities at once: `NM_BACKENDS_MODE=...`; per call: `call(cap, ..., mode="external")`. `native` forces native even if the probe says it cannot run — honoured honestly: it raises `NativeUnavailable` instead of silently going external. `external` forces the endpoint even where native works. |
-| How do you see which path a call took? | Every `call()` returns `(result, receipt)`; the receipt has `path`, `provider`, `reason`, `missing`, `profile_kind`, `mode`, `latency_ms`, `degraded`, and a one-line form (`receipt.line()`, also logged): `[chat] path=external provider=openai profile=termux mode=auto — native unavailable on this system: no on-box LLM server reachable — falling back to the openai endpoint`. `status` / `status_report()` shows the decision for all seven capabilities at once. |
+| How does the user override it? | Per capability: `NM_BACKENDS_<CAP>_MODE=native\|external\|auto` (e.g. `NM_BACKENDS_VIDEO_GEN_MODE=external`); all capabilities at once: `NM_BACKENDS_MODE=...`; per call: `call(cap, ..., mode="external")`. `native` forces native even if the probe says it cannot run — honoured honestly: it raises `NativeUnavailable` instead of silently going external. `external` forces the endpoint even where native works. The browser-only capabilities (`threads_dm`, `jiji_publish`, `konga_publish`, `web_action`) also accept `browser` as a mode (`NM_BACKENDS_THREADS_DM_MODE=browser`); forcing `native` on one of them raises `NativeUnavailable` naming the missing API, and forcing `external` raises `ExternalUnavailable` (no external endpoint exists for them). |
+| How do you see which path a call took? | Every `call()` returns `(result, receipt)`; the receipt has `path`, `provider`, `reason`, `missing`, `profile_kind`, `mode`, `latency_ms`, `degraded`, and a one-line form (`receipt.line()`, also logged): `[chat] path=external provider=openai profile=termux mode=auto — native unavailable on this system: no on-box LLM server reachable — falling back to the openai endpoint`. `status` / `status_report()` shows the decision for all eleven capabilities at once. |
 | Where do keys come from? | Env first (`OPENAI_API_KEY`, `POLLINATIONS_API_KEY`, `REMOVE_BG_API_KEY`, plus `NM_*` variants), then the credential vault (`nm connectors connect --name openai` / `pollinations` / `remove.bg`). Never hardcoded. An unkeyed endpoint raises `ExternalUnavailable` naming the missing variable; if native is also missing, `BackendUnavailable` names both sides. |
 | Limits? | None hard-coded. Timeouts are configurable (`NM_BACKENDS_TIMEOUT_S`, default 120 s). No rate limit, no job cap, no call cap. |
 
@@ -49,6 +52,10 @@ check the provider's own page before budgeting.
 | TTS | edge-tts / Google TTS | OpenAI `POST /v1/audio/speech` (keyed) | edge-tts |
 | STT | OpenAI `whisper-1` (keyed) | OpenAI `POST /v1/audio/transcriptions` (keyed) | faster-whisper via `nomorals.integrations.stt.SpeechToText` |
 | OCR, QR, currency, lyrics, downloads, translate, weather, Wikipedia, units, short URLs, bible | tesseract, qrcode/jsQR, open.er-api, lrclib, yt-dlp, LibreTranslate, wttr.in/open-meteo, Wikipedia REST, is.gd, bible-api.com | Not wired here — these are already native-or-free in NoMorals (local binaries or free public APIs) and need no keyed fallback; the outward-facing endpoint surface for them lives on branch `feat/devon-endpoints` (`nomorals/api/devon_endpoints.py`, unmerged at the time of writing) | As on main |
+| Threads DMs | No public API for DMs | **Browser** (`browser/threads.com`, DomDriver recipe in `nomorals/browser/fallback.py`) — the adapter override lives in `nomorals/social/adapters/threads.py`; see `docs/BROWSER_FALLBACK_RECIPES.md` §1 | Nothing — no API route exists |
+| Jiji publish | No Jiji seller API | **Browser** (`browser/jiji.ng`) — fills the ad form from the listing pack; owner checkpoint kept as the manual-only option | Nothing — no API route exists |
+| Konga publish | No Konga seller API | **Browser** (`browser/konga.com`) — fills the Seller HQ product form from the listing pack; owner checkpoint kept as the manual-only option | Nothing — no API route exists |
+| One-off web tasks | — | **Browser** (`browser/web`) — generic `web_action` verbs over the DomDriver | — |
 
 ## Verification (2026-12-13, this VM)
 
@@ -92,3 +99,35 @@ the first real-key call should be watched once (it will appear in
 the receipt log with its provider and latency). Real neural video /
 diffusion on a GPU box is also unverified here — this box has no
 NVIDIA GPU, which is exactly the case the fallback exists for.
+
+## Browser rung (2026-12-14, this VM)
+
+`tests/test_browser_fallback.py` (38 unit tests, all passing) plus the
+live tests gated on `NM_BROWSER_FALLBACK_LIVE=1`:
+
+* `decide()` routes `threads_dm` / `jiji_publish` / `konga_publish` /
+  `web_action` to `browser` on a full system and on a bare system
+  (no key needed — the browser needs no API key); `mode=browser` on
+  `chat` (which has a native rung) is `unavailable`; `mode=native` on
+  `threads_dm` raises `NativeUnavailable` naming the missing API.
+* `call()` returns the standard receipt with `path=browser`,
+  `provider=browser/threads.com`, the reason naming the missing API,
+  `latency_ms`, and `degraded: false`.
+* API-first ordering: a working API never routes to the browser.
+* Fake-DomDriver tests: Threads DM send (incl. direct-navigate and
+  Enter-key fallbacks) and read; Jiji/Konga form-fill sequences
+  asserting exact field values (price `12345.00` from `price_minor`);
+  breaker opens after 3 site failures; manual-only keeps the owner
+  checkpoint; `ERROR_BROWSER` is never auto-retried.
+* Live mapping (logged-out, real DomDriver, sandbox relay): threads.com
+  home / login / inbox-redirect, the Arkose `challenge_wall` false
+  positive, the Messages-nav overlay block; jiji.ng Cloudflare
+  challenge (does not clear in 60 s on a fresh driver);
+  konga.com homepage with the `Sell on Konga` link,
+  `konga.com/seller-center` 404, Seller HQ at `shq.konga.com` with the
+  full register-form map. Full detail:
+  `docs/BROWSER_FALLBACK_RECIPES.md`.
+
+Not yet verified live: any login-gated step (no credentials exist on
+this box) — the DM compose/send and the Jiji/Konga form fills are
+DOCUMENTED-ONLY until the owner runs them on a signed-in session.

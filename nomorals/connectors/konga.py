@@ -130,6 +130,8 @@ class KongaConnector(Connector):
         browser_service: Any = None,
         clock: Callable[[], float] | None = None,
         sleeper: Callable[[float], None] | None = None,
+        driver: Any = None,
+        driver_factory: Any = None,
     ) -> None:
         super().__init__(vault, http)
         #: BrowserService instance (real one built lazily); tests inject a
@@ -146,6 +148,10 @@ class KongaConnector(Connector):
         self._detail_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._connected = False
         self._last_ok = 0.0
+        #: Browser-rung driver seam for publish_listing (see jiji.py):
+        #: an already-built driver, or a ``factory(site) -> driver``.
+        self._browser_driver = driver
+        self._browser_driver_factory = driver_factory
 
     def connect(self) -> ConnectResult:
         """Verify Konga is reachable and its product JSON-LD parses.
@@ -465,27 +471,58 @@ class KongaConnector(Connector):
 
     def publish_listing(self, product: dict[str, Any], *,
                         db: Any = None,
-                        context: Any = None) -> dict[str, Any]:
-        """Publish a product on Konga — owner-completed, Devon-prepared.
+                        context: Any = None,
+                        driver: Any = None,
+                        driver_factory: Any = None,
+                        manual_only: bool | None = None) -> dict[str, Any]:
+        """Publish a product on Konga — browser first, owner checkpoint as fallback.
 
-        Opens a human checkpoint with the complete listing pack and
-        exact publish steps; the owner creates the product in the Konga
+        The browser rung (capability ``konga_publish``) drives the
+        seller-centre form from the listing pack in a real Chromium
+        tab using the owner's stored session; on success it returns
+        the live product URL (``done: True, identity: "browser"``).
+        When the browser path cannot run — no session, login wall,
+        manual-only mode — it falls back to the human checkpoint
+        exactly as before: the owner creates the product in the Konga
         seller centre and resolves the checkpoint with the live URL.
-        Devon never automates the seller-centre form.
+        Devon never automates the seller-centre login; the form is
+        automated only on the owner's already-logged-in session.
         """
+        from ..commerce.marketplaces import try_browser_publish
         from .checkpoints import CheckpointKind
 
         pack = self.prepare_listing(product)
+        browser = try_browser_publish(
+            "konga", pack,
+            driver=driver if driver is not None else self._browser_driver,
+            driver_factory=(driver_factory if driver_factory is not None
+                            else self._browser_driver_factory),
+            manual_only=manual_only)
+        if browser is not None and browser.get("ok") and browser.get("url"):
+            return {
+                "done": True,
+                "identity": "browser",
+                "marketplace": "konga",
+                "url": str(browser["url"]),
+                "pack": pack,
+                "receipt": browser.get("receipt"),
+                "message": (f"Published the Konga product in the browser: "
+                            f"{browser['url']}"),
+            }
         if db is None:
             return {
                 "done": False,
                 "status": "draft_ready",
                 "marketplace": "konga",
                 "pack": pack,
+                "receipt": (browser or {}).get("receipt"),
                 "message": (
                     "Konga has no seller API — listing prepared. Publish "
                     "it in the seller centre (steps in the pack), then "
-                    "tell Devon the product URL."),
+                    "tell Devon the product URL."
+                    + (f" (browser attempt failed: "
+                       f"{browser.get('error', '')})"
+                       if browser is not None else "")),
             }
         cp = self.request_human(
             CheckpointKind.MANUAL_STEP,
@@ -500,6 +537,8 @@ class KongaConnector(Connector):
                 "",
                 "Resolve this checkpoint with the live product URL once "
                 "it is published.",
+                *([f"Browser attempt failed: {browser.get('error', '')}"]
+                  if browser is not None else []),
             ]),
             db=db,
             context=context,

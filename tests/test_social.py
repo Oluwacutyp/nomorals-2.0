@@ -397,9 +397,10 @@ class BuiltinAdapterTests(unittest.TestCase):
     def test_new_platforms_read_engagement_and_reply(self):
         """Structural truth for the new adapters: all three read
         engagement, all three thread replies; Instagram/Facebook
-        reply onto the comment id, Threads onto the post id; only
-        Instagram/Facebook have a DM route (Threads has no public
-        DM API)."""
+        reply onto the comment id, Threads onto the post id; all
+        three have a DM route — Instagram/Facebook via their APIs,
+        Threads via the browser rung (no public DM API; see
+        docs/BROWSER_FALLBACK_RECIPES.md)."""
         from nomorals.social.base import PlatformAdapter
         from nomorals.social.engagement import adapter_supports_engagement
 
@@ -413,13 +414,13 @@ class BuiltinAdapterTests(unittest.TestCase):
         self.assertEqual(
             social.adapters["facebook"].reply_target, "comment")
         self.assertEqual(social.adapters["threads"].reply_target, "post")
-        for name in ("instagram", "facebook"):
+        for name in ("instagram", "facebook", "threads"):
             self.assertIsNot(
                 type(social.adapters[name]).read_direct_messages,
                 PlatformAdapter.read_direct_messages, name)
-        self.assertIs(
-            type(social.adapters["threads"]).read_direct_messages,
-            PlatformAdapter.read_direct_messages)
+            self.assertIsNot(
+                type(social.adapters[name]).send_direct_message,
+                PlatformAdapter.send_direct_message, name)
 
     def test_mastodon_instance_is_derived_from_the_handle_domain(self):
         from nomorals.social.adapters.mastodon import Adapter

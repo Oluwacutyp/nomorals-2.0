@@ -811,6 +811,52 @@ class RuntimeReachMixin:
             self._give_jobs_inst = jobs
         return jobs
 
+    def _control_webnav(self, tail: str, *, chat_key: str = "",
+                        message: Any = None) -> str:
+        """Non-visual web navigation in chat: /webnav <url> [steps...].
+
+        One DomDriver session for the whole command — navigate once,
+        then run the step words in order (observe | extract [kind] |
+        find [role] <name> | click <target> | fill <target> = <value>
+        | submit | wait ... | eval <js> | box <ref> | ...). Owner-only
+        (the gate runs before dispatch); a missing Playwright /
+        Chromium or a dead route is reported honestly, never faked.
+        No login anywhere.
+        """
+        from ...tools.webnav import (
+            format_webnav_result,
+            parse_webnav_steps,
+            split_webnav_tail,
+            webnav_run,
+        )
+
+        words = split_webnav_tail(tail)
+        if not words:
+            return self._control_webnav_help()
+        url = words[0]
+        if url.lower() in ("help", "?"):
+            return self._control_webnav_help()
+        try:
+            steps = parse_webnav_steps(words[1:]) or [{"action": "observe"}]
+            result = webnav_run(url, steps)
+            return format_webnav_result(result)
+        except Exception as exc:  # noqa: BLE001 - chat replies, never traces
+            record_failure("runtime_reach._control_webnav", exc)
+            _log.exception("webnav command failed: %s", exc)
+            return f"webnav: failed ({exc})"
+
+    def _control_webnav_help(self) -> str:
+        return (
+            "webnav — non-visual web navigation (owner-only):\n"
+            "/webnav <url> — read the page as an accessibility tree\n"
+            "/webnav <url> extract [tables|headings|links|forms|text]\n"
+            "/webnav <url> find [role] <name> | click <target>\n"
+            "/webnav <url> fill <target> = <value> | submit [target]\n"
+            "/webnav <url> wait text <text> | wait url <pattern>\n"
+            "/webnav <url> eval <js> | back|forward|reload | box <ref>\n"
+            "steps run in order, in one browser session; "
+            "refs live only inside that session")
+
     def _control_browser_takeover(self, tail: str, *, chat_key: str = "",
                                   message: Any = None) -> str:
         """Owner-only: ``/browser takeover [url]``.

@@ -55,6 +55,23 @@ External endpoints wired (researched 2026-12-13; see
 * TTS — OpenAI ``/v1/audio/speech`` (keyed); STT — OpenAI
   ``/v1/audio/transcriptions`` (keyed, whisper-1).
 
+Browser rung (added 2026-12-14; see ``docs/BROWSER_FALLBACK_RECIPES.md``):
+
+* Some capabilities have **no API route at all** — no native rung and
+  no external endpoint. For those the router's third path is the
+  **browser**: a non-visual DOM driver (:mod:`nomorals.browser.dom_driver`)
+  drives the site's own web UI (Threads DMs, Jiji/Konga seller forms).
+  ``decide()`` routes ``auto`` to the browser only when native is
+  missing *and* no external endpoint exists — a working API is never
+  bypassed for the browser (lazy routing is a bug, not a fallback).
+  The browser rung needs a logged-in session (Playwright
+  ``storage_state``) for the site; without one it fails honestly with
+  a login-wall error and the caller falls back to the human checkpoint.
+  Capabilities on this rung: ``threads_dm``, ``jiji_publish``,
+  ``konga_publish`` and the generic ``web_action`` (one-off browser
+  tasks). Mode ``browser`` forces the rung; ``NM_BACKENDS_<CAP>_MODE``
+  works for these exactly like the others.
+
 Native entry points (extended, never duplicated):
 
 * chat — on-box llama.cpp server / Ollama (``nomorals.llm.local_server``).
@@ -105,6 +122,7 @@ __all__ = [
     "render_status",
     "NativeUnavailable",
     "ExternalUnavailable",
+    "BrowserUnavailable",
     "BackendUnavailable",
     "BackendCallError",
     "openai_chat",
@@ -138,6 +156,11 @@ class ExternalUnavailable(Exception):
     """The external endpoint cannot run — names the missing key/config."""
 
 
+class BrowserUnavailable(Exception):
+    """The browser rung cannot run — names what is missing (no Playwright /
+    Chromium, no logged-in session for the site, the site's breaker open)."""
+
+
 class BackendUnavailable(Exception):
     """Neither path can run — carries the native *and* external reasons."""
 
@@ -169,6 +192,13 @@ class Capability(str):
     REMOVEBG = "removebg"
     TTS = "tts"
     STT = "stt"
+    #: Browser-rung capabilities — no API route exists for these at all
+    #: (see the module docstring). ``native_missing`` reports a static
+    #: reason for them and ``decide()`` routes ``auto`` to the browser.
+    THREADS_DM = "threads_dm"
+    JIJI_PUBLISH = "jiji_publish"
+    KONGA_PUBLISH = "konga_publish"
+    WEB_ACTION = "web_action"
 
 
 CAPABILITIES: tuple[str, ...] = (
@@ -179,7 +209,41 @@ CAPABILITIES: tuple[str, ...] = (
     Capability.REMOVEBG,
     Capability.TTS,
     Capability.STT,
+    Capability.THREADS_DM,
+    Capability.JIJI_PUBLISH,
+    Capability.KONGA_PUBLISH,
+    Capability.WEB_ACTION,
 )
+
+#: Capabilities whose only route is the browser (no native rung, no
+#: external endpoint). ``decide()`` never routes these to native or
+#: external in ``auto``; ``mode=browser`` forces the rung, and
+#: ``mode=native`` / ``mode=external`` fail honestly.
+BROWSER_ONLY_CAPABILITIES: frozenset[str] = frozenset({
+    Capability.THREADS_DM,
+    Capability.JIJI_PUBLISH,
+    Capability.KONGA_PUBLISH,
+    Capability.WEB_ACTION,
+})
+
+#: The browser provider per browser-rung capability — the receipt's
+#: ``provider`` field (``browser/<site>``).
+_BROWSER_PROVIDERS: dict[str, str] = {
+    Capability.THREADS_DM: "browser/threads.com",
+    Capability.JIJI_PUBLISH: "browser/jiji.ng",
+    Capability.KONGA_PUBLISH: "browser/konga.com",
+    Capability.WEB_ACTION: "browser/web",
+}
+
+#: Why there is no API route, per browser-rung capability. This is the
+#: static part of ``native_missing`` for these capabilities and the
+#: ``reason`` the receipt carries when the browser rung is chosen.
+_BROWSER_REASONS: dict[str, str] = {
+    Capability.THREADS_DM: "no public Threads API for direct messages",
+    Capability.JIJI_PUBLISH: "no Jiji seller API",
+    Capability.KONGA_PUBLISH: "no Konga seller API",
+    Capability.WEB_ACTION: "no API route for this one-off web task",
+}
 
 #: Human labels for status output.
 _CAPABILITY_LABELS: dict[str, str] = {
@@ -190,6 +254,10 @@ _CAPABILITY_LABELS: dict[str, str] = {
     Capability.REMOVEBG: "background removal",
     Capability.TTS: "text-to-speech",
     Capability.STT: "speech-to-text",
+    Capability.THREADS_DM: "Threads direct messages (browser)",
+    Capability.JIJI_PUBLISH: "Jiji listing publish (browser)",
+    Capability.KONGA_PUBLISH: "Konga listing publish (browser)",
+    Capability.WEB_ACTION: "one-off browser task",
 }
 
 #: Native prerequisite per capability: probe flag → human "missing" text.
@@ -220,6 +288,15 @@ _NATIVE_REQUIREMENTS: dict[str, list[tuple[str, str]]] = {
     Capability.STT: [
         ("faster_whisper", "faster-whisper not installed"),
     ],
+}
+
+#: Static "native is missing" reasons for capabilities whose native
+#: path is absent by API existence, not by machine capability — the
+#: probe cannot discover these (there is no binary to find), so they
+#: are declared here and ``native_missing`` always reports them.
+#: ``_NATIVE_REQUIREMENTS`` stays the machine-probe table.
+_STATIC_NATIVE_MISSING: dict[str, list[str]] = {
+    cap: [reason] for cap, reason in _BROWSER_REASONS.items()
 }
 
 #: External provider per capability, and the env var holding its key
@@ -419,6 +496,11 @@ def native_missing(capability: str, probe: SystemProbe | None = None) -> list[st
     for flag, reason in _NATIVE_REQUIREMENTS.get(capability, []):
         if not probe.flag(flag):
             missing.append(reason)
+    # Static API-absence: no probe flag can ever clear these — the
+    # capability has no native route on any machine.
+    for reason in _STATIC_NATIVE_MISSING.get(capability, []):
+        if reason not in missing:
+            missing.append(reason)
     if probe.profile_kind in ("termux", "mobile", "embedded"):
         heavy = {
             Capability.IMAGE_GEN: "phone profile: local diffusion needs a GPU/box this system is not",
@@ -441,9 +523,11 @@ class BackendConfig:
     ``mode`` per capability: ``auto`` (probe decides — the default),
     ``native`` (always native, even if the probe says it cannot run —
     an explicit operator choice, honoured honestly: it raises
-    :class:`NativeUnavailable` instead of silently going external) or
+    :class:`NativeUnavailable` instead of silently going external),
     ``external`` (always the endpoint — both paths stay reachable even
-    where native works).  ``default_mode`` is the fallback for
+    where native works) or ``browser`` (always the browser rung — only
+    meaningful for capabilities that have one; for the rest it is an
+    honest ``unavailable``). ``default_mode`` is the fallback for
     capabilities without their own setting.
     """
 
@@ -458,7 +542,7 @@ class BackendConfig:
 
     def mode_for(self, capability: str) -> str:
         mode = (self.modes.get(capability) or self.default_mode or "auto").strip().lower()
-        return mode if mode in ("auto", "native", "external") else "auto"
+        return mode if mode in ("auto", "native", "external", "browser") else "auto"
 
 
 def config_from_env(env: dict[str, str] | None = None) -> BackendConfig:
@@ -563,7 +647,7 @@ def _clear_key_cache() -> None:
 @dataclass
 class RoutingDecision:
     capability: str
-    path: str  # "native" | "external" | "unavailable"
+    path: str  # "native" | "external" | "browser" | "unavailable"
     provider: str
     reason: str
     missing: list[str] = field(default_factory=list)
@@ -619,7 +703,14 @@ class CallReceipt:
 
 
 def _external_key_status(capability: str) -> tuple[str, str]:
-    """(provider, missing-key text) for the external backend, "" when keyed."""
+    """(provider, missing-key text) for the external backend, "" when keyed.
+
+    Capabilities with no external endpoint at all (the browser-only
+    set) report that honestly instead of naming a key that does not
+    exist.
+    """
+    if capability not in _EXTERNAL_PROVIDERS:
+        return "none", f"no external endpoint exists for {capability}"
     provider, key_desc = _EXTERNAL_PROVIDERS[capability]
     if capability == Capability.IMAGE_GEN:
         if _key("OPENAI_API_KEY", "NM_OPENAI_API_KEY") or _key("POLLINATIONS_API_KEY", "NM_POLLINATIONS_API_KEY"):
@@ -637,16 +728,20 @@ def decide(capability: str, *, mode: str | None = None,
     """Decide the path for one call, and say why.
 
     ``auto``: native when the probe says this system can do it,
-    otherwise the external endpoint when it is keyed, otherwise
-    ``unavailable`` naming both sides' gaps.  ``native`` / ``external``
-    force that path whatever the probe says — the override the user
-    asked for, so both paths stay reachable even where native works.
+    otherwise the external endpoint when it is keyed, otherwise the
+    browser rung when the capability has one, otherwise
+    ``unavailable`` naming every side's gap. The order is the API-first
+    rule: a working API (native or external) is never bypassed for the
+    browser — the browser is the fallback for capabilities with no API
+    route at all. ``native`` / ``external`` / ``browser`` force that
+    path whatever the probe says — the override the user asked for, so
+    all paths stay reachable even where native works.
     """
     if capability not in CAPABILITIES:
         raise ValueError(f"unknown capability: {capability!r} (known: {', '.join(CAPABILITIES)})")
     config = config or config_from_env()
     mode = (mode or config.mode_for(capability)).strip().lower()
-    if mode not in ("auto", "native", "external"):
+    if mode not in ("auto", "native", "external", "browser"):
         mode = "auto"
     probe = probe or probe_system()
     missing = native_missing(capability, probe)
@@ -659,7 +754,13 @@ def decide(capability: str, *, mode: str | None = None,
         Capability.REMOVEBG: "rembg",
         Capability.TTS: "edge-tts",
         Capability.STT: "faster-whisper",
+        Capability.THREADS_DM: "none",
+        Capability.JIJI_PUBLISH: "none",
+        Capability.KONGA_PUBLISH: "none",
+        Capability.WEB_ACTION: "none",
     }[capability]
+    browser_provider = _BROWSER_PROVIDERS.get(capability, "")
+    browser_reason = _BROWSER_REASONS.get(capability, "")
     if mode == "native":
         return RoutingDecision(
             capability=capability, path="native", provider=native_provider,
@@ -677,7 +778,20 @@ def decide(capability: str, *, mode: str | None = None,
             capability=capability, path="external", provider=provider,
             reason="explicit mode=external — operator override, native not consulted",
             missing=missing, profile_kind=probe.profile_kind, mode=mode)
-    # auto: the environmental decision.
+    if mode == "browser":
+        if not browser_provider:
+            return RoutingDecision(
+                capability=capability, path="unavailable", provider="none",
+                reason=(f"explicit mode=browser but no browser rung is wired for "
+                        f"{capability} — the browser rung exists only for "
+                        + ", ".join(sorted(_BROWSER_PROVIDERS))),
+                missing=missing, profile_kind=probe.profile_kind, mode=mode)
+        return RoutingDecision(
+            capability=capability, path="browser", provider=browser_provider,
+            reason=(f"explicit mode=browser — operator override; {browser_reason} "
+                    f"so the site is driven in a browser ({browser_provider})"),
+            missing=missing, profile_kind=probe.profile_kind, mode=mode)
+    # auto: the environmental decision, API first, browser last.
     if not missing:
         return RoutingDecision(
             capability=capability, path="native", provider=native_provider,
@@ -690,6 +804,13 @@ def decide(capability: str, *, mode: str | None = None,
             capability=capability, path="external", provider=provider,
             reason=("native unavailable on this system: " + "; ".join(missing)
                     + f" — falling back to the {provider} endpoint"),
+            missing=missing, profile_kind=probe.profile_kind, mode=mode)
+    if browser_provider:
+        return RoutingDecision(
+            capability=capability, path="browser", provider=browser_provider,
+            reason=("native unavailable on this system: " + "; ".join(missing)
+                    + f"; no external endpoint exists — falling back to the browser "
+                    f"rung ({browser_provider})"),
             missing=missing, profile_kind=probe.profile_kind, mode=mode)
     return RoutingDecision(
         capability=capability, path="unavailable", provider=provider,
@@ -905,6 +1026,18 @@ def openai_stt(audio_bytes: bytes, *, filename: str = "audio.mp3", model: str = 
 # Native implementations (thin delegates — the real code lives elsewhere)
 # ---------------------------------------------------------------------------
 
+def _native_absent(reason: str) -> Callable[..., Any]:
+    """A native rung that does not exist: the capability has no API
+    route on any machine, so a forced ``mode=native`` fails honestly
+    instead of pretending (the browser rung is the fallback)."""
+
+    def _fn(*args: Any, **kwargs: Any) -> Any:
+        raise NativeUnavailable(
+            f"{reason} — there is no native/API route; use the browser rung")
+
+    return _fn
+
+
 def native_chat(messages: list[dict[str, str]], **kwargs: Any) -> str:
     """On-box chat: llama.cpp server first, then Ollama. Returns reply text."""
     tried: list[str] = []
@@ -1056,10 +1189,25 @@ _NATIVE_FNS: dict[str, Callable[..., Any]] = {
     Capability.REMOVEBG: native_removebg,
     Capability.TTS: native_tts,
     Capability.STT: native_stt,
+    # Browser-only capabilities: no native rung exists anywhere, so the
+    # forced-native call fails honestly (see _native_absent).
+    Capability.THREADS_DM: _native_absent(_BROWSER_REASONS[Capability.THREADS_DM]),
+    Capability.JIJI_PUBLISH: _native_absent(_BROWSER_REASONS[Capability.JIJI_PUBLISH]),
+    Capability.KONGA_PUBLISH: _native_absent(_BROWSER_REASONS[Capability.KONGA_PUBLISH]),
+    Capability.WEB_ACTION: _native_absent(_BROWSER_REASONS[Capability.WEB_ACTION]),
 }
 
 
 def _external_fn(capability: str, config: BackendConfig) -> Callable[..., Any]:
+    if capability in BROWSER_ONLY_CAPABILITIES:
+        reason = _BROWSER_REASONS[capability]
+
+        def _no_external(*args: Any, **kwargs: Any) -> Any:
+            raise ExternalUnavailable(
+                f"{reason} and no external endpoint exists for it — "
+                "the only routes are native (absent) and browser")
+
+        return _no_external
     if capability == Capability.CHAT:
         return lambda messages, **kw: openai_chat(messages, config=config, **kw)
     if capability == Capability.IMAGE_GEN:
@@ -1082,17 +1230,47 @@ def _external_fn(capability: str, config: BackendConfig) -> Callable[..., Any]:
     raise ValueError(f"unknown capability: {capability!r}")
 
 
+def _browser_fn(capability: str, config: BackendConfig) -> Callable[..., Any]:
+    """The browser rung: delegate to :mod:`nomorals.browser.fallback`.
+
+    Lazily imported (the browser package pulls in Playwright-shaped
+    deps) and raising :class:`BrowserUnavailable` when the rung cannot
+    run at all. The fallback module owns the per-site recipes, the
+    per-site circuit breakers and the driver lifecycle; the router
+    only decides.
+    """
+    if capability not in _BROWSER_PROVIDERS:
+        def _no_browser(*args: Any, **kwargs: Any) -> Any:
+            raise BrowserUnavailable(
+                f"no browser rung is wired for {capability} — the browser "
+                "rung exists only for " + ", ".join(sorted(_BROWSER_PROVIDERS)))
+
+        return _no_browser
+
+    def _run(*args: Any, **kwargs: Any) -> Any:
+        try:
+            from ..browser.fallback import run_browser_capability
+        except Exception as exc:  # noqa: BLE001 - browser module optional
+            raise BrowserUnavailable(
+                f"browser fallback module unavailable: {exc}") from exc
+        return run_browser_capability(capability, *args, **kwargs)
+
+    return _run
+
+
 def call(capability: str, *args: Any, mode: str | None = None,
          probe: SystemProbe | None = None, config: BackendConfig | None = None,
          native_fn: Callable[..., Any] | None = None,
          external_fn: Callable[..., Any] | None = None,
+         browser_fn: Callable[..., Any] | None = None,
          **kwargs: Any) -> tuple[Any, CallReceipt]:
     """Run one capability call down the decided path.
 
-    Returns ``(result, receipt)``.  ``native_fn`` / ``external_fn`` let
-    callers (and tests) inject the implementations; by default the real
-    native delegates and external clients above are used.  A failed
-    chosen path raises :class:`BackendCallError` (or the native/external
+    Returns ``(result, receipt)``.  ``native_fn`` / ``external_fn`` /
+    ``browser_fn`` let callers (and tests) inject the implementations;
+    by default the real native delegates, external clients and the
+    browser fallback above are used.  A failed chosen path raises
+    :class:`BackendCallError` (or the native/external/browser
     ``*Unavailable`` error) with the receipt attached.
     """
     config = config or config_from_env()
@@ -1106,13 +1284,21 @@ def call(capability: str, *args: Any, mode: str | None = None,
         receipt.latency_ms = (time.monotonic() - started) * 1000.0
         _log.info(receipt.line())
         raise BackendUnavailable(decision.reason, receipt=receipt)
-    fn = (native_fn or _NATIVE_FNS[capability]) if decision.path == "native" \
-        else (external_fn or _external_fn(capability, config))
+    if decision.path == "native":
+        fn = native_fn or _NATIVE_FNS[capability]
+    elif decision.path == "external":
+        fn = external_fn or _external_fn(capability, config)
+    else:  # browser
+        fn = browser_fn or _browser_fn(capability, config)
     try:
         result = fn(*args, **kwargs)
-    except (NativeUnavailable, ExternalUnavailable) as exc:
+    except (NativeUnavailable, ExternalUnavailable, BrowserUnavailable) as exc:
         receipt.latency_ms = (time.monotonic() - started) * 1000.0
         receipt.detail = str(exc)
+        # Same shape as BackendCallError: the receipt rides on the
+        # exception so callers (marketplace publishes, DM sends) can
+        # record it without re-deriving it.
+        exc.receipt = receipt  # type: ignore[attr-defined]
         _log.info(receipt.line())
         raise
     except Exception as exc:  # noqa: BLE001 - the receipt must survive
@@ -1159,8 +1345,11 @@ def render_status(*, probe: SystemProbe | None = None,
         lines.append(f"{_CAPABILITY_LABELS[cap]:34s} [{cap}] {d['path']:11s} via {d['provider']}")
         lines.append(f"{'':34s} {d['reason']}")
     lines.append("")
-    lines.append("Override: NM_BACKENDS_<CAP>_MODE=native|external|auto "
+    lines.append("Override: NM_BACKENDS_<CAP>_MODE=native|external|browser|auto "
                  "(or NM_BACKENDS_MODE for all); mode= argument per call.")
+    lines.append("Browser rung: threads_dm / jiji_publish / konga_publish / "
+                 "web_action — no API route exists for these, so auto drives "
+                 "the site in a browser (needs a logged-in session).")
     lines.append("Sora is retired (OpenAI Videos API shut down 2026-09-24) — "
                  "video falls back to Pollinations, never to Sora.")
     return "\n".join(lines)

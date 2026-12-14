@@ -880,6 +880,13 @@ def _execute_dm_reply(
     close the engagement item, receipts) runs unchanged. A
     platform with no DM send is a failed outcome naming that —
     never a feed post, never a silent pass.
+
+    Browser fallback: when the adapter returns the base-class
+    "DMs not supported" refusal (it never overrode
+    ``send_direct_message``), the draft retries once through the
+    browser rung for that platform (``browser/fallback.py``
+    ``BROWSER_DM_CAPABILITIES`` — today: threads). A platform with
+    no browser DM rung keeps the honest refusal.
     """
     from .base import PostResult
     from .manager import PublishOutcome
@@ -911,8 +918,61 @@ def _execute_dm_reply(
         result = PostResult(
             platform=platform, ok=False,
             error=f"{type(exc).__name__}: {exc}")
+    if not result.ok and _is_dm_not_supported(result):
+        browser_result = _try_browser_dm_send(
+            platform, accounts[0], conversation_id, content)
+        if browser_result is not None:
+            result = browser_result
     outcome.results.append(result)
     return outcome
+
+
+def _is_dm_not_supported(result: Any) -> bool:
+    """True when a DM send failed only because the adapter has no DM
+    route — the base-class refusal, not a real send failure."""
+    error = str(getattr(result, "error", "") or "").lower()
+    return "direct messages are not supported on" in error
+
+
+def _try_browser_dm_send(
+    platform: str, account: Any, conversation_id: str, content: str,
+) -> Any | None:
+    """One browser-rung DM send for a platform whose adapter has no DM
+    route. Returns the browser ``PostResult``, or None when the
+    platform has no browser DM rung (the caller keeps the honest
+    refusal) — never raises into the caller.
+    """
+    from ..browser.fallback import browser_dm_capability
+    from .base import ERROR_BROWSER, PostResult
+
+    capability = browser_dm_capability(platform)
+    if not capability:
+        return None
+    try:
+        from ..browser.fallback import run_browser_capability
+        from ..core import endpoint_backends as eb
+
+        def _browser_fn(*args: Any, **kwargs: Any) -> Any:
+            return run_browser_capability(capability, *args, **kwargs)
+
+        result, receipt = eb.call(
+            capability, "send", account, conversation_id, content,
+            browser_fn=_browser_fn)
+    except Exception as exc:  # noqa: BLE001 - a browser failure is a result
+        return PostResult(
+            platform=platform, ok=False,
+            error=f"DM send via browser failed: {exc}",
+            error_code=ERROR_BROWSER)
+    return PostResult(
+        platform=platform, ok=True,
+        external_id=str(conversation_id),
+        url=str((result or {}).get("url") or ""),
+        metrics={
+            "path": "browser",
+            "provider": str(receipt.provider or ""),
+            "verified": bool((result or {}).get("verified", False)),
+            "receipt": receipt.to_dict(),
+        })
 
 
 def execute_post(

@@ -8406,6 +8406,8 @@ def _parser() -> argparse.ArgumentParser:
                      "nm browse rtab open <url> [--proxy P] | rtab tabs|shot|fill|click|submit|wait|extract|download\n"
                      "nm browse close | nm browse sessions\n"
                      "nm browse live — live tabs in this process (the daemon's, when it is up)\n"
+                     "nm browse webnav <url> [steps...] [--proxy URL] [--insecure] — one DomDriver session: observe | extract [kind] | find [role] <name> | click <target> | fill <target> = <value> | submit | wait ... | eval <js> | back|forward|reload | box <ref>\n"
+                     "nm browse tree <url> — webnav observe only: the page as an accessibility tree\n"
                      "nm browse daemon start|stop|status"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -8431,7 +8433,9 @@ def _parser() -> argparse.ArgumentParser:
     browse.add_argument("--organize", action="store_true",
                         help="download: file into a MIME-category subfolder")
     browse.add_argument("--proxy", default="",
-                        help="rtab open: proxy URL override for this tab")
+                        help="rtab open / webnav: proxy URL override for this tab/session")
+    browse.add_argument("--insecure", action="store_true",
+                        help="webnav: ignore TLS errors (sandbox MITM only)")
 
     repo = sub.add_parser("repo", aliases=CLI_ALIASES["repo"],
         help="code workspace: branches, worktrees, patches, test/build",

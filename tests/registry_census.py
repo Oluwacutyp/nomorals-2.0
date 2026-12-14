@@ -41,6 +41,7 @@ Currency-conversion lane 2026-12-12: tools 1058 → 1059 (+ currency_convert), c
 Image-edit lane 2026-12-12: tools 1059 (unchanged — media_edit already covers meme via explicit ops), control 762 → 763 (+ /imgedit), public 331 → 332, dispatch branches 535 → 536.
 OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR, vision_analyze covers QR read; no new brain tool), control 763 → 764 (+ /ocr; /qr already existed), public 332 → 333, dispatch branches 536 (unchanged — /ocr joins the existing makers set literal).
 System-profile access lane (slice C) 2026-12-13: tools 1059 → 1064 (+ host_access, run_code — the latter revived by registering execbox; the pin was already 3 behind the live 1062 on main, unaccounted by earlier lanes), control 767 → 768 (+ /host), public 333 (unchanged — /host is owner-only), dispatch branches 539 → 540 (+ /host kind branch).
+Browser-nav surfaces lane (slice C) 2026-12-14: tools 1071 → 1072 (+ webnav, the DomDriver brain tool), control 774 → 775 (+ /webnav, owner-only), public 335 (unchanged), dispatch branches 546 → 547 (+ /webnav kind branch). Provisioning: + playwright-chromium (ALL_IDS 110 → 111, EXTRA_ENTRIES 88 → 89, default working set 82 → 83).
 
 * tools: ``ToolRegistry().register_builtins()`` — 1063 names, 1063
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 80 of them
@@ -60,14 +61,14 @@ from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
 #: 1066 at six-branch merge 2026-12-13, recomputed.
-TOOL_CENSUS = 1071
+TOOL_CENSUS = 1072
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 82
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
-CONTROL_COMMAND_CENSUS = 774
+CONTROL_COMMAND_CENSUS = 775
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 PUBLIC_COMMAND_CENSUS = 335

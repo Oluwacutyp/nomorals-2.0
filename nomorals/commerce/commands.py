@@ -1427,8 +1427,11 @@ def _sell(store: CommerceStore, rest: str, *,
             jumia = jumia if "jumia" in injected else None
             shopify = shopify if "shopify" in injected else None
     try:
-        results = publish_product(product, targets, jumia=jumia,
-                                  shopify=shopify, store=store)
+        results = publish_product(
+            product, targets, jumia=jumia, shopify=shopify, store=store,
+            driver=injected.get("browser_driver"),
+            driver_factory=injected.get("browser_driver_factory"),
+            manual_only=injected.get("browser_manual_only"))
     except Exception as exc:  # noqa: BLE001 — connector errors are answers
         return (f"• {target}: failed — {exc} "
                 "(no listing was faked; connect the marketplace first)")
@@ -1436,6 +1439,8 @@ def _sell(store: CommerceStore, rest: str, *,
     for r in results:
         lines.append(f"• {r['marketplace']}: {r['status']} — "
                      f"{r.get('message', '')}")
+        if r.get("url"):
+            lines.append(f"  {r['url']}")
         if r.get("unverified_live"):
             lines.append("  (unverified live — no real shop/feed has "
                          "confirmed this yet)")

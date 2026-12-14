@@ -778,6 +778,26 @@ EXTRA_ENTRIES: tuple[ProvisionEntry, ...] = (
     _pip("kaggle", "tools", "Kaggle CLI", "kaggle", "kaggle", 30,
          key_env=("KAGGLE_USERNAME", "KAGGLE_KEY"),
          notes="token: kaggle.com/settings -> Create New Token (~/.kaggle/kaggle.json)"),
+    # The browser engine for the non-visual DOM driver (webnav /
+    # `nm browse webnav` / `/webnav`): the pip package alone is not
+    # enough — the warm step runs the existing self-provisioner
+    # (browser/provision.ensure_playwright), which fetches the
+    # headless Chromium (~170 MB) into PLAYWRIGHT_BROWSERS_PATH (or
+    # the per-OS default: %LOCALAPPDATA%\ms-playwright on Windows,
+    # ~/.cache/ms-playwright on Linux). Never a second installer.
+    _pip("playwright-chromium", "browser",
+         "Playwright + headless Chromium (non-visual browser driver)",
+         "playwright", "playwright", 170,
+         warm=("from nomorals.browser.provision import ensure_playwright; "
+               "raise SystemExit(0 if ensure_playwright() else 1)"),
+         aliases=("chromium",),
+         notes="the browser engine: /models install playwright-chromium "
+               "covers both the pip package and the Chromium binary; "
+               "in the default working set (not opt-in), so bare "
+               "/models install pulls it. Profiles that cannot host a "
+               "~170 MB browser (termux/mobile/embedded) refuse "
+               "honestly in ensure_playwright; under pytest the "
+               "provisioner no-ops by design."),
     ProvisionEntry("fonts", "system", "Font pack (boot autostock)", 300, 1.0, 1.0,
                    "media.typography.fontpack.ensure_font_pack", kind="delegate",
                    delegate="fonts"),

@@ -16063,6 +16063,9 @@ class PartnerRuntime(
         if kind == "browser":
             return self._control_browser(command.tail or arg, chat_key=chat_key,
                                          message=message)
+        if kind == "webnav":
+            return self._control_webnav(command.tail or arg, chat_key=chat_key,
+                                        message=message)
         if kind == "takeover":
             # Top-level alias of /browser takeover (2026-12-02: the
             # owner typed /takeover and it did not exist — parse

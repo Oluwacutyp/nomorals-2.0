@@ -417,6 +417,21 @@ class SocialManager:
         if not result.ok and result.status_code and result.error_code == ERROR_UNKNOWN:
             result.error_code = classify_http_error(result.status_code, result.error)
 
+        if not result.ok:
+            # Browser fallback hook: when a platform has a browser *post*
+            # rung wired (``browser/fallback.py``
+            # ``BROWSER_POST_CAPABILITIES``), a failed API post retries
+            # once through the browser before the row is marked FAILED —
+            # so the retry does not double-record. No post rung is wired
+            # in this slice (the browser rung covers DMs and marketplace
+            # publishes, not feed posts), so today this consults the
+            # registry, finds nothing, and the failed result stands
+            # unchanged. The hook is the seam the post slice will use.
+            browser_result = self._try_browser_post(
+                adapter, account, content, media_paths, reply_to, result)
+            if browser_result is not None:
+                result = browser_result
+
         if media_paths:
             self._annotate_media(result, media_paths)
 
@@ -430,6 +445,58 @@ class SocialManager:
             posted_at=self._clock() if result.ok else None,
         )
         return result
+
+    def _try_browser_post(
+        self,
+        adapter: Any,
+        account: Account,
+        content: str,
+        media_paths: Sequence[str],
+        reply_to: str,
+        failed: PostResult,
+    ) -> PostResult | None:
+        """One browser-rung retry of a failed API post, or None.
+
+        Returns None when the platform has no browser post rung wired
+        (the case for every platform in this slice — the registry is
+        consulted and the failed result stands), or when the browser
+        attempt itself fails (the ORIGINAL failed result is returned
+        by the caller, never replaced by the browser failure — the
+        browser error is appended to it so the row names both).
+        A browser success replaces the failed result, with
+        ``metrics["path"] == "browser"`` and the live post URL.
+        """
+        from ..browser.fallback import browser_post_capability
+
+        capability = browser_post_capability(account.platform)
+        if not capability:
+            return None
+        try:
+            from ..browser.fallback import run_browser_capability
+            from ..core import endpoint_backends as eb
+
+            def _browser_fn(*args: Any, **kwargs: Any) -> Any:
+                return run_browser_capability(capability, *args, **kwargs)
+
+            result, receipt = eb.call(
+                capability, "post", account, content,
+                media_paths=list(media_paths), reply_to=reply_to,
+                browser_fn=_browser_fn)
+        except Exception as exc:  # noqa: BLE001 - a browser failure keeps the original
+            failed.error = (f"{failed.error} (browser retry also failed: {exc})"
+                            if failed.error else f"browser retry failed: {exc}")
+            return None
+        if not isinstance(result, dict) or not result.get("ok"):
+            return None
+        return PostResult(
+            platform=account.platform, ok=True,
+            external_id=str(result.get("external_id") or ""),
+            url=str(result.get("url") or ""),
+            metrics={
+                "path": "browser",
+                "provider": str(receipt.provider or ""),
+                "receipt": receipt.to_dict(),
+            })
 
     @staticmethod
     def _annotate_media(result: PostResult, media_paths: Sequence[str]) -> None:

@@ -3582,6 +3582,7 @@ class ToolRegistry:
             "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "system_profile", "ssh_socks", "traindata", "trainruns", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
             "federated_search",  # federated search + retrieval spine brain tools
             "webgames",  # autonomous web-game farming — Lagos Life runner (craft-webgames round)
+            "webnav",  # non-visual DOM driver (browser-nav slice C)
             "security",
             "wisdom", "social", "whatsapp",
             "services",  # 28 service connectors bridged to the spine

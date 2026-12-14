@@ -10,13 +10,17 @@ Honesty contract — nothing here fakes a marketplace:
   the owner's box it refuses with ``needs_credentials`` — never a
   pretend listing.
 * **Jiji / Konga** have **no seller API** (their connectors are
-  read/search-only, and Jiji sits behind Cloudflare). There is no
-  honest way for Devon to press "publish" there herself. What she
-  *can* do is prepare the complete listing — title, price, description,
-  category, photos, ready-to-paste text — and open a human checkpoint
-  with exact publish steps for the owner, recording the listing as
-  ``draft_ready`` until the owner marks it ``published`` with the live
-  URL. A listing is never reported as live without that URL.
+  read/search-only, and Jiji sits behind Cloudflare). The browser rung
+  (:mod:`nomorals.browser.fallback`, capabilities ``jiji_publish`` /
+  ``konga_publish``) drives the ad / seller-centre form from the pack
+  in a real Chromium tab using the owner's already-logged-in session;
+  on success the listing is marked ``published`` with the live URL.
+  When the browser path cannot run (no session, login wall, or
+  manual-only mode) Devon falls back to preparing the complete listing
+  and opening a human checkpoint with exact publish steps for the
+  owner, recording the listing as ``draft_ready`` until the owner marks
+  it ``published`` with the live URL. A listing is never reported as
+  live without that URL.
 * **Shopify** has no in-repo connector until now — see
   :mod:`nomorals.connectors.shopify`. Products are created through the
   real Admin REST API with the shop's access token; without the token
@@ -43,6 +47,7 @@ __all__ = [
     "prepare_listing",
     "mark_listing_published",
     "publish_product",
+    "try_browser_publish",
 ]
 
 MARKETPLACES: tuple[str, ...] = ("jumia", "jiji", "konga", "shopify")
@@ -282,16 +287,77 @@ def mark_listing_published(store: Any, listing_id: str, url: str, *,
     return None
 
 
+def try_browser_publish(
+    marketplace: str,
+    pack: dict[str, Any],
+    *,
+    driver: Any = None,
+    driver_factory: Any = None,
+    manual_only: bool | None = None,
+) -> dict[str, Any] | None:
+    """One browser-rung publish attempt for a Jiji/Konga pack.
+
+    Returns the browser result ``{ok, url, receipt, ...}`` on success,
+    ``{ok: False, error, receipt}`` when the attempt ran and failed, or
+    ``None`` when no attempt was made at all — manual-only mode, or no
+    logged-in session to work with (``browser_session_ready``). The
+    caller keeps the honest ``draft_ready`` behaviour in the None case
+    and marks the listing published from the result in the success case.
+    Never raises: a browser failure is data for the caller, not an
+    exception into it.
+    """
+    from ..browser.fallback import (
+        browser_session_ready,
+        publish_listing_via_browser,
+    )
+    from ..browser.fallback import (
+        manual_only as _browser_manual_only,
+    )
+
+    target = (marketplace or "").strip().lower()
+    if target not in ("jiji", "konga"):
+        return None
+    if _browser_manual_only(target, manual_only):
+        return None
+    if not browser_session_ready(target, driver=driver,
+                                 driver_factory=driver_factory):
+        return None
+    try:
+        result, receipt = publish_listing_via_browser(
+            target, pack, driver=driver, driver_factory=driver_factory)
+    except Exception as exc:  # noqa: BLE001 - a browser failure is data
+        failed_receipt = getattr(exc, "receipt", None)
+        if hasattr(failed_receipt, "to_dict"):
+            failed_receipt = failed_receipt.to_dict()
+        return {
+            "ok": False,
+            "marketplace": target,
+            "error": str(exc),
+            "receipt": failed_receipt,
+        }
+    out = dict(result or {})
+    out["receipt"] = receipt
+    return out
+
+
 def publish_product(product: dict[str, Any],
                     marketplaces: list[str] | None = None, *,
                     jumia: Any = None, shopify: Any = None,
-                    store: Any = None) -> list[dict[str, Any]]:
+                    store: Any = None,
+                    driver: Any = None,
+                    driver_factory: Any = None,
+                    manual_only: bool | None = None) -> list[dict[str, Any]]:
     """Publish one product to each named marketplace.
 
     ``jumia``/``shopify`` are live connectors (or None → the result
-    says ``needs_credentials``). Jiji/Konga results are always
-    ``draft_ready`` packs — the owner publishes them — and are recorded
-    in ``store`` when one is given.
+    says ``needs_credentials``). Jiji/Konga first attempt the browser
+    rung with the prepared pack (needs the owner's logged-in session;
+    see :func:`try_browser_publish`) — on success the listing is
+    marked ``published`` with the live URL, on failure (or with no
+    session / manual-only mode) the result is the honest
+    ``draft_ready`` pack and the owner publishes it in their browser.
+    ``driver`` / ``driver_factory`` inject the browser driver (the
+    test seam); ``manual_only`` forces the owner checkpoint path.
     """
     targets = [m.strip().lower()
                for m in (marketplaces or ["jumia"])]
@@ -307,24 +373,55 @@ def publish_product(product: dict[str, Any],
         elif target == "shopify":
             results.append(publish_to_shopify(shopify, product))
         else:
-            if store is not None:
-                row = prepare_listing(store, product, target)
+            pack = listing_pack(product, target)
+            browser = try_browser_publish(
+                target, pack, driver=driver,
+                driver_factory=driver_factory, manual_only=manual_only)
+            if browser is not None and browser.get("ok") and browser.get("url"):
+                url = str(browser["url"])
+                listing_id = ""
+                if store is not None:
+                    row = prepare_listing(store, product, target)
+                    listing_id = row["id"]
+                    mark_listing_published(store, listing_id, url)
                 results.append({
                     "ok": True, "marketplace": target,
-                    "status": "draft_ready",
-                    "listing_id": row["id"],
-                    "pack": listing_pack(product, target),
-                    "message": (f"{target} has no seller API — listing "
-                                f"prepared (id {row['id']}); publish it "
-                                f"in your browser, then /store sell "
-                                f"published {row['id']} <url>"),
+                    "status": "published",
+                    "listing_id": listing_id,
+                    "url": url,
+                    "pack": pack,
+                    "receipt": browser.get("receipt"),
+                    "message": (f"{target} published in the browser: {url}"),
                 })
             else:
-                results.append({
-                    "ok": True, "marketplace": target,
-                    "status": "draft_ready",
-                    "pack": listing_pack(product, target),
-                    "message": (f"{target} has no seller API — listing "
-                                "prepared; publish it in your browser."),
-                })
+                if store is not None:
+                    row = prepare_listing(store, product, target)
+                    listing_id = row["id"]
+                    message = (f"{target} has no seller API — listing "
+                               f"prepared (id {row['id']}); publish it "
+                               f"in your browser, then /store sell "
+                               f"published {row['id']} <url>")
+                    results.append({
+                        "ok": True, "marketplace": target,
+                        "status": "draft_ready",
+                        "listing_id": listing_id,
+                        "pack": pack,
+                        "receipt": (browser or {}).get("receipt"),
+                        "message": message + (
+                            f" (browser attempt failed: "
+                            f"{browser.get('error', '')})"
+                            if browser is not None else ""),
+                    })
+                else:
+                    results.append({
+                        "ok": True, "marketplace": target,
+                        "status": "draft_ready",
+                        "pack": pack,
+                        "receipt": (browser or {}).get("receipt"),
+                        "message": (f"{target} has no seller API — listing "
+                                    "prepared; publish it in your browser."
+                                    + (f" (browser attempt failed: "
+                                       f"{browser.get('error', '')})"
+                                       if browser is not None else "")),
+                    })
     return results

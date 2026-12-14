@@ -9,7 +9,7 @@ in `tests/test_*.py`; regenerate with the same scan when markers
 change (the scan is a grep over the test tree, not a second source
 of truth — the markers in the test files are authoritative).
 
-Totals: **241 markers in 98 files**.
+Totals: **260 markers in 108 files**.
 
 ## Owed splits
 
@@ -37,6 +37,11 @@ Totals: **241 markers in 98 files**.
 ### `test_booksstall_fix.py`
 
 - line 300 — `skip()` — mongod binary not installed
+
+### `test_browser_fallback.py`
+
+- line 54 — `skip()` — live browser-fallback proof needs NM_BROWSER_FALLBACK_LIVE=1
+- line 74 — `skip()` — sandbox egress cannot reach the live host right now (retried)
 
 ### `test_browser_rendered.py`
 
@@ -109,6 +114,12 @@ Totals: **241 markers in 98 files**.
 ### `test_download_orchestration.py`
 
 - line 145 — `skip()` — ffmpeg absent
+
+### `test_dom_driver.py`
+
+- line 38 — `skip()` — live dom-driver proof needs NM_DOM_DRIVER_LIVE=1
+- line 995 — `skip()` — sandbox egress cannot reach the live host right now (retried)
+- line 1055 — `skip()` — no Chromium build to launch (live proxy test)
 
 ### `test_echelon_effects_port.py`
 
@@ -554,6 +565,16 @@ Totals: **241 markers in 98 files**.
 ### `test_web_security_headers.py`
 
 - line 85 — `skipif` — node not on PATH [cond: not shutil.which("node"), reason="node not on PATH"]
+
+### `test_webnav_live.py`
+
+- line 48 — `skip()` — live webnav proof needs NM_DOM_DRIVER_LIVE=1
+- line 50 — `skip()` — sandbox CONNECT relay 127.0.0.1:18080 is down
+- line 52 — `skip()` — egress route to the live host is down in this sandbox
+- line 70 — `skip()` — egress route died mid-run (retried once)
+- line 106 — `skip()` — httpbin route down in this sandbox
+- line 115 — `skip()` — sandbox egress refuses POST right now
+- line 142 — `skip()` — egress route to example.com died mid-run
 
 ### `test_ws1p2_archive_depth.py`
 

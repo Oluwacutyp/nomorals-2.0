@@ -564,7 +564,14 @@ def _cmd_browse(args: Any, context: Any) -> int:
               "       nm browse pacing [get] | nm browse pacing set preset=human|off|profile | enabled=true delay-ms=400 jitter-ms=300\n"
               "       nm browse shot [--out PATH] | nm browse download <url> [--organize]\n"
               "       nm browse history | nm browse close | nm browse sessions | nm browse live\n"
-              "       nm browse daemon start|stop|status",
+              "       nm browse daemon start|stop|status\n"
+              "       nm browse webnav <url> [steps...] [--proxy URL] [--insecure] [--json]\n"
+              "           one DomDriver session: observe | extract [kind] | find [role] <name>\n"
+              "           | click <target> | fill <target> = <value> | select <target> = <value>\n"
+              "           | check|uncheck <target> | submit [target] | press <key> | wait ...\n"
+              "           | eval <js> | back|forward|reload | box <ref> | scroll [up|down|top]\n"
+              "       nm browse tree <url> [--proxy URL] [--insecure] [--json]\n"
+              "           webnav observe only: the page as an accessibility tree",
               file=sys.stderr)
         return 2
     verb = words[0]
@@ -621,6 +628,10 @@ def _cmd_browse(args: Any, context: Any) -> int:
             return _browse_sessions(args, context)
         if verb == "live":
             return _browse_live(args, context)
+        if verb == "webnav":
+            return _browse_webnav(args, context, words[1:])
+        if verb == "tree":
+            return _browse_webnav(args, context, words[1:], tree_only=True)
         print(f"unknown browse verb: {verb}", file=sys.stderr)
         return 2
     except (BrowserError, DaemonError) as exc:
@@ -825,6 +836,46 @@ def _browse_live(args: Any, context: Any) -> int:
         print("Devon's own runtime sessions live in her process — "
               "watch those with /browser watch in chat.")
     return 0
+
+
+def _browse_webnav(args: Any, context: Any, rest: list[str],
+                   tree_only: bool = False) -> int:
+    """``nm browse webnav <url> [steps...]`` / ``nm browse tree <url>``.
+
+    One DomDriver session for the whole invocation: navigate once,
+    then run the step words in order (see
+    ``tools.webnav.parse_webnav_steps``). ``--proxy`` hands
+    Playwright a proxy URL; ``--insecure`` ignores TLS errors
+    (sandbox MITM only — on the user's box Chromium uses direct
+    internet and neither flag is needed). ``--json`` prints the
+    full result dict; otherwise the plain-text rendering.
+    """
+    from ...tools.webnav import (
+        format_webnav_result,
+        parse_webnav_steps,
+        webnav_run,
+    )
+
+    if not rest:
+        print("usage: nm browse webnav <url> [steps...] [--proxy URL] "
+              "[--insecure] [--json]", file=sys.stderr)
+        return 2
+    url = rest[0]
+    if tree_only:
+        steps = [{"action": "observe"}]
+    else:
+        steps = parse_webnav_steps(rest[1:]) or [{"action": "observe"}]
+    result = webnav_run(
+        url, steps,
+        proxy=getattr(args, "proxy", "") or None,
+        ignore_https_errors=bool(getattr(args, "insecure", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2, default=str))
+    else:
+        print(format_webnav_result(result))
+    return 0 if result.get("ok") else 1
+
 
 
 # ── new verbs: forms, uploads, cookies, proxies, downloads, rendered tabs ────

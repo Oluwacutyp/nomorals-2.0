@@ -78,6 +78,12 @@ def test_decide_full_system_goes_native(keyed):
     probe = full_probe()
     for cap in eb.CAPABILITIES:
         d = eb.decide(cap, probe=probe)
+        if cap in eb.BROWSER_ONLY_CAPABILITIES:
+            # No API route exists for these on any machine: even a full
+            # system routes them to the browser rung, never to a fake API.
+            assert d.path == "browser", (cap, d)
+            assert d.provider.startswith("browser/"), (cap, d)
+            continue
         assert d.path == "native", (cap, d)
         assert d.profile_kind == "laptop"
         assert "native on this system" in d.reason
@@ -87,6 +93,11 @@ def test_decide_bare_system_falls_back_to_external(keyed):
     probe = bare_probe()
     for cap in eb.CAPABILITIES:
         d = eb.decide(cap, probe=probe)
+        if cap in eb.BROWSER_ONLY_CAPABILITIES:
+            # No external endpoint exists for these either: the browser
+            # rung is the fallback, not a keyed endpoint.
+            assert d.path == "browser", (cap, d)
+            continue
         assert d.path == "external", (cap, d)
         assert d.missing, cap  # the reason names what the system lacks
         assert "native unavailable on this system" in d.reason
@@ -104,6 +115,12 @@ def test_decide_bare_unkeyed_is_honestly_unavailable(unkeyed):
     probe = bare_probe()
     for cap in eb.CAPABILITIES:
         d = eb.decide(cap, probe=probe)
+        if cap in eb.BROWSER_ONLY_CAPABILITIES:
+            # The browser rung needs no API key: it still routes, even
+            # unkeyed on a bare system.
+            assert d.path == "browser", (cap, d)
+            assert not d.external_key_missing, cap
+            continue
         assert d.path == "unavailable", (cap, d)
         assert d.external_key_missing, cap
         assert d.missing, cap
@@ -451,7 +468,7 @@ def test_probe_and_status_run_live():
     report = eb.status_report(probe=probe)
     assert set(report["capabilities"]) == set(eb.CAPABILITIES)
     for cap, dec in report["capabilities"].items():
-        assert dec["path"] in ("native", "external", "unavailable")
+        assert dec["path"] in ("native", "external", "browser", "unavailable")
         assert dec["reason"]
     text = eb.render_status(probe=probe)
     for cap in eb.CAPABILITIES:

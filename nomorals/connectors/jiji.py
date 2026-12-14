@@ -663,7 +663,8 @@ class JijiConnector(Connector):
     _SESSION_NAME = "jiji"
 
     def __init__(self, vault: Any, http: Any = None,
-                 browser: BrowserService | None = None) -> None:
+                 browser: BrowserService | None = None,
+                 driver: Any = None, driver_factory: Any = None) -> None:
         super().__init__(vault, http=http)
         self._browser_override = browser
         self._browser_svc: BrowserService | None = None
@@ -672,6 +673,12 @@ class JijiConnector(Connector):
         self._search_url_pattern: str = ""
         self._last_request_at = 0.0
         self._cache: dict[str, tuple[float, Any]] = {}
+        #: Browser-rung driver seam for publish_listing: an already-built
+        #: driver, or a ``factory(site) -> driver``. Both default to
+        #: None — the rung then builds its own driver from the stored
+        #: session (see browser/fallback.py).
+        self._browser_driver = driver
+        self._browser_driver_factory = driver_factory
 
     # ── browser plumbing ─────────────────────────────────────────
 
@@ -1067,27 +1074,58 @@ class JijiConnector(Connector):
 
     def publish_listing(self, product: dict[str, Any], *,
                         db: Any = None,
-                        context: Any = None) -> dict[str, Any]:
-        """Publish a product on Jiji — owner-completed, Devon-prepared.
+                        context: Any = None,
+                        driver: Any = None,
+                        driver_factory: Any = None,
+                        manual_only: bool | None = None) -> dict[str, Any]:
+        """Publish a product on Jiji — browser first, owner checkpoint as fallback.
 
-        Opens a human checkpoint with the complete listing pack and
-        exact publish steps; the owner posts the ad in their own
-        browser and resolves the checkpoint with the live ad URL.
-        Devon never automates the Jiji login or the ad form.
+        The browser rung (capability ``jiji_publish``) drives the ad
+        form from the listing pack in a real Chromium tab using the
+        owner's stored session; on success it returns the live ad URL
+        (``done: True, identity: "browser"``). When the browser path
+        cannot run — no session, login wall, manual-only mode — it
+        falls back to the human checkpoint exactly as before: the
+        owner posts the ad in their own browser and resolves the
+        checkpoint with the live ad URL. Devon never automates the
+        Jiji login; the ad form is automated only on the owner's
+        already-logged-in session.
         """
+        from ..commerce.marketplaces import try_browser_publish
         from .checkpoints import CheckpointKind
 
         pack = self.prepare_listing(product)
+        browser = try_browser_publish(
+            "jiji", pack,
+            driver=driver if driver is not None else self._browser_driver,
+            driver_factory=(driver_factory if driver_factory is not None
+                            else self._browser_driver_factory),
+            manual_only=manual_only)
+        if browser is not None and browser.get("ok") and browser.get("url"):
+            return {
+                "done": True,
+                "identity": "browser",
+                "marketplace": "jiji",
+                "url": str(browser["url"]),
+                "pack": pack,
+                "receipt": browser.get("receipt"),
+                "message": (f"Published the Jiji ad in the browser: "
+                            f"{browser['url']}"),
+            }
         if db is None:
             return {
                 "done": False,
                 "status": "draft_ready",
                 "marketplace": "jiji",
                 "pack": pack,
+                "receipt": (browser or {}).get("receipt"),
                 "message": (
                     "Jiji has no seller API — listing prepared. Publish "
                     "it in your browser (steps in the pack), then tell "
-                    "Devon the ad URL."),
+                    "Devon the ad URL."
+                    + (f" (browser attempt failed: "
+                       f"{browser.get('error', '')})"
+                       if browser is not None else "")),
             }
         cp = self.request_human(
             CheckpointKind.MANUAL_STEP,
@@ -1102,6 +1140,8 @@ class JijiConnector(Connector):
                 "",
                 "Resolve this checkpoint with the live ad URL once it "
                 "is published.",
+                *([f"Browser attempt failed: {browser.get('error', '')}"]
+                  if browser is not None else []),
             ]),
             db=db,
             context=context,

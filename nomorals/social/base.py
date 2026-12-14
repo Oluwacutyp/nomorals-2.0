@@ -23,7 +23,8 @@ from ..core.errors import NoMoralsError, ValidationError
 __all__ = [
     "SocialError", "PostResult", "Account", "PlatformAdapter", "PostStatus",
     "ERROR_AUTH", "ERROR_VALIDATION", "ERROR_POLICY", "ERROR_MEDIA",
-    "ERROR_QUOTA", "ERROR_TRANSIENT", "ERROR_UNKNOWN", "RETRYABLE_ERRORS",
+    "ERROR_QUOTA", "ERROR_TRANSIENT", "ERROR_UNKNOWN", "ERROR_BROWSER",
+    "RETRYABLE_ERRORS",
     "classify_http_error",
 ]
 
@@ -42,6 +43,10 @@ ERROR_MEDIA = "media"          # media upload/processing failure
 ERROR_QUOTA = "quota"          # rate limit / daily cap hit — retry later
 ERROR_TRANSIENT = "transient"  # network hiccup, 5xx — safe to retry
 ERROR_UNKNOWN = "unknown"
+ERROR_BROWSER = "browser"      # browser-rung failure (login wall, site layout
+                               # change, breaker open) — never auto-retried:
+                               # re-driving a site that just failed can
+                               # re-send a DM/publish that already went out
 
 #: Error codes that are worth retrying with backoff.
 RETRYABLE_ERRORS = frozenset({ERROR_QUOTA, ERROR_TRANSIENT, ERROR_MEDIA})

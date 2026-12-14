@@ -42,8 +42,8 @@ CATALOG_IDS = {
 def test_registry_count_and_new_entries():
     from nomorals.tools.models_provision import ALL_IDS
     from nomorals.tools.provisioning_registry import EXTRA_ENTRIES
-    assert len(ALL_IDS) == 110
-    assert len(EXTRA_ENTRIES) == 88
+    assert len(ALL_IDS) == 111
+    assert len(EXTRA_ENTRIES) == 89
     assert len(set(ALL_IDS)) == len(ALL_IDS)
     assert NEW_IDS <= set(ALL_IDS)
     assert CATALOG_IDS <= set(ALL_IDS)

@@ -81,6 +81,10 @@ LIMITS: dict[str, tuple[str, float, str, str]] = {
     "navigator_nodes": (
         "NM_BROWSER_NAVIGATOR_MAX_NODES", 200, "protective",
         "nodes in a navigator observation"),
+    "dom_scroll_rounds": (
+        "NM_BROWSER_DOM_SCROLL_ROUNDS", 5, "attempt",
+        "scroll-reveal rounds in a dom-driver observe (0 = the "
+        "default 5 rounds)"),
     "navigator_chars": (
         "NM_BROWSER_NAVIGATOR_MAX_CHARS", 8000, "protective",
         "chars in a navigator observation"),

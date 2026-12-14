@@ -12,11 +12,16 @@ Hard boundaries, stated honestly:
 * media publishes from a PUBLIC https URL (Meta fetches it itself) —
   a local file path fails naming the manual step, exactly like
   Instagram and Facebook;
-* there is NO public Threads API for direct messages — DMs are not
-  readable or sendable through this adapter, and the adapter says so
-  rather than pretending (the Muse-side threads-messages CLI is a
-  separate surface; Devon on her own box has no DM route here until
-  Meta ships one).
+* there is NO public Threads API for direct messages — so DMs go
+  through the **browser rung** instead
+  (:mod:`nomorals.browser.fallback`, capability ``threads_dm``): the
+  driver opens threads.com's inbox in a real Chromium tab and reads /
+  sends there. That needs a logged-in session (Playwright
+  ``storage_state``) on the owner's box; without one the DM methods
+  fail honestly with a login-wall error instead of pretending. See
+  ``docs/BROWSER_FALLBACK_RECIPES.md`` for the mapped steps (the
+  logged-in steps are DOCUMENTED-ONLY — mapped from the public
+  surface, not proven live here).
 """
 
 from __future__ import annotations
@@ -24,9 +29,11 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from ...browser.fallback import threads_dm_via_browser
 from ...core.http import HttpClient
 from ..base import (
     ERROR_AUTH,
+    ERROR_BROWSER,
     ERROR_MEDIA,
     Account,
     PlatformAdapter,
@@ -103,7 +110,12 @@ class _ThreadsClient:
 
 
 class ThreadsAdapter(PlatformAdapter):
-    """Native Threads publishing + replies + insights over the Threads API."""
+    """Native Threads publishing + replies + insights over the Threads API.
+
+    DMs go through the browser rung (no public Threads API exists for
+    them) — see :func:`read_direct_messages` /
+    :func:`send_direct_message`.
+    """
 
     name = "threads"
     max_chars = 500
@@ -111,8 +123,16 @@ class ThreadsAdapter(PlatformAdapter):
     supports_thread = True
     supports_reply = True  # post() threads reply_to_id onto a post
 
-    def __init__(self, http: HttpClient | None = None) -> None:
+    def __init__(self, http: HttpClient | None = None, *,
+                 driver: Any = None,
+                 driver_factory: Any = None) -> None:
         self._http = http
+        #: Test / wiring seam for the browser DM rung: an already-built
+        #: driver (the caller keeps owning it) or a ``factory(site) ->
+        #: driver``. Both default to None — the rung then builds its own
+        #: driver from the site's stored session.
+        self._browser_driver = driver
+        self._browser_driver_factory = driver_factory
 
     def _client(self, account: Account) -> _ThreadsClient:
         return _ThreadsClient(
@@ -332,6 +352,70 @@ class ThreadsAdapter(PlatformAdapter):
                 "created_at": parse_ts(reply.get("timestamp")),
             })
         return items
+
+    # ── direct messages (browser rung — no public API exists) ──────
+
+    def read_direct_messages(
+        self, account: Account,
+    ) -> list[dict[str, Any]]:
+        """Inbound DMs, read through the browser rung.
+
+        There is no public Threads API for DMs, so the driver opens
+        threads.com's inbox in a real Chromium tab (logged-in session
+        from the browser-fallback storage state). Items are in the
+        engagement shape (``item_id, author, text, kind="dm",
+        created_at, dm_conversation_id``) — one item per conversation
+        (see ``browser/fallback.py`` for the parsing contract). Raises
+        on a failed read, same as the other adapters: ``[]`` means the
+        inbox is genuinely empty.
+        """
+        started = time.perf_counter()
+        try:
+            items, _receipt = threads_dm_via_browser(
+                "read", account,
+                driver=self._browser_driver,
+                driver_factory=self._browser_driver_factory)
+        except Exception as exc:  # noqa: BLE001 - a failed read raises
+            raise SocialError(
+                f"threads DM read via browser failed "
+                f"({time.perf_counter() - started:.1f}s): {exc}") from exc
+        return items
+
+    def send_direct_message(
+        self, account: Account, conversation_id: str, text: str,
+    ) -> PostResult:
+        """Send one DM into a conversation, through the browser rung.
+
+        Only called for a draft the owner approved through the draft
+        queue — never by the poll, never unprompted. A failed send is
+        a failed ``PostResult`` with ``error_code="browser"`` (never
+        retried automatically: re-sending a DM that may already have
+        gone out is not safe). Success carries the live conversation
+        URL and ``metrics["path"] == "browser"``.
+        """
+        started = time.perf_counter()
+        try:
+            result, receipt = threads_dm_via_browser(
+                "send", account, conversation_id, text,
+                driver=self._browser_driver,
+                driver_factory=self._browser_driver_factory)
+        except Exception as exc:  # noqa: BLE001 - a send failure is a result
+            return PostResult(
+                platform=self.name, ok=False,
+                error=f"threads DM send via browser failed: {exc}",
+                error_code=ERROR_BROWSER,
+                seconds=time.perf_counter() - started)
+        return PostResult(
+            platform=self.name, ok=True,
+            external_id=str(conversation_id),
+            url=str((result or {}).get("url") or ""),
+            metrics={
+                "path": "browser",
+                "provider": str(receipt.get("provider") or "browser/threads.com"),
+                "verified": bool((result or {}).get("verified", False)),
+                "receipt": receipt,
+            },
+            seconds=time.perf_counter() - started)
 
     # ── metrics ──────────────────────────────────────────────────
 

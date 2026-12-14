@@ -20,10 +20,10 @@ brain tool, unknown names silently filtered, disk measured at
 ACE-Step `uv sync` in the process cwd, `nm models setup` unreachable,
 lifecycle download shape, piper kwarg, madmom Windows paths).
 
-After: **110 registry entries, ~1008.6 GB nominal if everything were
-installed** — the 22 legacy backends (48.7 GB) plus 88 extra entries.
+After: **111 registry entries, ~1008.8 GB nominal if everything were
+installed** — the 22 legacy backends (48.7 GB) plus 89 extra entries.
 The default working set — what bare `/models install` actually pulls
-— is **82 entries, ~237.4 GB nominal**; the other **28 entries
+— is **83 entries, ~237.6 GB nominal**; the other **28 entries
 (~771.2 GB) are opt-in** (see below) and install only by explicit
 name. New since the 68-entry round: brain-qwen3-0.6b (house small
 tier), brain-qwen4-35b-a3b (opt-in), brain-codebeast-7b-vl and
@@ -37,7 +37,11 @@ delegates), `vits-tinybert`, `tts-orpheus-snac`, `stt-vosk-model`
 (named Vosk model), `stt-openai-whisper`, `sam-weights` and
 `realesrgan-weights` (delegates to the existing self-provisioners, so
 `/models verify` can see the weights), and
-`train-base-qwen2.5-7b-abliterated` (opt-in fine-tune base). Corrected
+`train-base-qwen2.5-7b-abliterated` (opt-in fine-tune base), and
+`playwright-chromium` (the browser engine for the non-visual DOM
+driver — pip package + headless Chromium via the existing
+`browser/provision.ensure_playwright` self-provisioner, in the
+default working set, not opt-in). Corrected
 in the same round: `video-wan` is now the model the backend actually
 loads (Wan2.2-TI2V-5B-Diffusers, ~34.2 GB — it was the wrong
 Wan2.1-T2V-1.3B); `video-ltx` fetches the diffusers layout only
