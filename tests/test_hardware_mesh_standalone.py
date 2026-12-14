@@ -220,7 +220,14 @@ def test_power_tool_status_scheduler_enqueue_poll(_tmp_home):
 
     status = power_sync(action="status")
     assert status["ok"] is True
-    assert status["degradation_level"] == 0  # fail-open, no sampler
+    # System-profile lane: the tool status now measures with the real
+    # sampler (ResourceManager, like `nm power battery`) instead of
+    # the sampler-less fail-open monitor. The level is the live
+    # measurement (0-4 with the machine's actual pressure), never a
+    # hardcoded 0, and the fail-open reason is gone.
+    assert status["degradation_level"] in (0, 1, 2, 3, 4)
+    assert "no sampler configured" not in " ".join(status["reasons"])
+    assert "battery_pct" in status
     sched = power_sync(action="scheduler")
     assert sched["ok"] is True
     assert sched["pending"] == {"light": 0, "medium": 0, "heavy": 0}
@@ -347,7 +354,7 @@ def test_chat_manifest_has_new_commands():
     from nomorals.social.chat.control import CONTROL_COMMANDS
 
     for kind in ("kinect", "mesh", "hubserver", "native", "offline",
-                 "devonos", "powerplan"):
+                 "devonos", "powerplan", "sysprofile"):
         assert kind in CONTROL_COMMANDS, f"/{kind} missing from manifest"
 
 
@@ -363,6 +370,7 @@ def test_chat_mixin_renders(_tmp_home):
     assert "offline" in mixin._control_offline_help()
     assert "devonos" in mixin._control_devonos_help()
     assert "powerplan" in mixin._control_powerplan_help()
+    assert "sysprofile" in mixin._control_sysprofile_help()
     assert "No Kinect SDK" in mixin._control_kinect("status", "test")
     assert "no nodes" in mixin._control_mesh("nodes", "test")
     assert "not running" in mixin._control_hubserver("status", "test")
@@ -394,6 +402,12 @@ def test_cli_parsers():
     assert args.tier == "bulk"
     args = _parser().parse_args(["power", "battery"])
     assert args.power_action == "battery"
+    args = _parser().parse_args(["sysprofile", "--line"])
+    assert args.command == "sysprofile"
+    assert args.line is True
+    args = _parser().parse_args(["doctor", "--json"])
+    assert args.command == "doctor"
+    assert args.json is True
 
 
 def test_cli_dispatch_has_new_commands():
@@ -402,6 +416,7 @@ def test_cli_dispatch_has_new_commands():
     assert "kinect" in _COMMANDS
     assert "hubserver" in _COMMANDS
     assert "mesh" in _COMMANDS and "power" in _COMMANDS
+    assert "sysprofile" in _COMMANDS
 
 
 def test_cli_kinect_and_power_scheduler(_tmp_home, capsys):

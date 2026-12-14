@@ -423,6 +423,18 @@ class KongaConnector(Connector):
                 "not resolved — the owner must complete the purchase first"
             )
         stage = (checkpoint.resume_state or {}).get("stage", "")
+        if stage == "publish_listing":
+            return {
+                "done": True,
+                "identity": "owner",
+                "marketplace": "konga",
+                "pack": (checkpoint.resume_state or {}).get("pack", {}),
+                "message": (
+                    "Owner published the Konga product personally — Devon "
+                    "prepared the listing and did not automate any "
+                    "Konga step."
+                ),
+            }
         if stage != "owner_checkout":
             raise KongaError(
                 f"konga cannot resume checkpoint stage {stage!r}"
@@ -436,6 +448,64 @@ class KongaConnector(Connector):
                 "Devon did not automate any checkout step."
             ),
         }
+
+    # ── selling (no seller API — Devon prepares, owner publishes) ───
+
+    def prepare_listing(self, product: dict[str, Any]) -> dict[str, Any]:
+        """Build the complete Konga listing pack for a catalog product.
+
+        Konga has no seller API, so Devon cannot publish a product
+        herself — this pack is the honest selling step: title, price,
+        description, category and ready-to-paste text for the owner to
+        post. See :meth:`publish_listing`.
+        """
+        from ..commerce.marketplaces import listing_pack
+
+        return listing_pack(product, "konga")
+
+    def publish_listing(self, product: dict[str, Any], *,
+                        db: Any = None,
+                        context: Any = None) -> dict[str, Any]:
+        """Publish a product on Konga — owner-completed, Devon-prepared.
+
+        Opens a human checkpoint with the complete listing pack and
+        exact publish steps; the owner creates the product in the Konga
+        seller centre and resolves the checkpoint with the live URL.
+        Devon never automates the seller-centre form.
+        """
+        from .checkpoints import CheckpointKind
+
+        pack = self.prepare_listing(product)
+        if db is None:
+            return {
+                "done": False,
+                "status": "draft_ready",
+                "marketplace": "konga",
+                "pack": pack,
+                "message": (
+                    "Konga has no seller API — listing prepared. Publish "
+                    "it in the seller centre (steps in the pack), then "
+                    "tell Devon the product URL."),
+            }
+        cp = self.request_human(
+            CheckpointKind.MANUAL_STEP,
+            f"Publish on Konga: {pack['title']}",
+            "\n".join([
+                "Konga has no seller API, so this step is yours — Devon "
+                "prepared everything:",
+                "",
+                pack["paste_text"],
+                "",
+                *("  " + s for s in (pack.get("publish_steps") or [])),
+                "",
+                "Resolve this checkpoint with the live product URL once "
+                "it is published.",
+            ]),
+            db=db,
+            context=context,
+            resume_state={"stage": "publish_listing", "pack": pack},
+        )
+        return self.resume_checkpoint(cp, db=db, context=context)
 
     # ── page plumbing ────────────────────────────────────────────
 

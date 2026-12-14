@@ -1,0 +1,288 @@
+"""Devon endpoints — live HTTP tests on loopback.
+
+Hermetic except for the endpoints that are network by nature
+(currency, weather, wikipedia, lyrics, bible, shorten): those assert
+a 200 with real data when the network answers, and tolerate a 502/503
+when it does not, so the suite stays green offline. Everything else
+runs locally: chat via the offline mock (DEVON_ENDPOINTS_ALLOW_MOCK=1),
+image ops via Pillow, video via the local motion renderer.
+"""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from nomorals.api.devon_endpoints import Config, convert_units, serve
+
+HAS_QRCODE = importlib.util.find_spec("qrcode") is not None
+# Decode rides pyzbar/zbar through the vision organ; without it the
+# endpoint honestly 503s, so the round trip needs both halves.
+HAS_QR_DECODE = HAS_QRCODE and importlib.util.find_spec("pyzbar") is not None
+
+
+def _png_bytes(color=(200, 30, 30), size=(400, 300)):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", size, color)
+    ImageDraw.Draw(im).text((20, 20), "HELLO DEVON", fill=(255, 255, 255))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class DevonEndpointsTest(unittest.TestCase):
+    def setUp(self):
+        # Hermetic: image jobs must fail honestly naming the missing
+        # rung, never download multi-GB checkpoints mid-suite.
+        os.environ["NM_IMGGEN_NO_PROVISION"] = "1"
+        self._tmp = tempfile.TemporaryDirectory()
+        config = Config(host="127.0.0.1", port=0,
+                        home=Path(self._tmp.name), allow_mock=True)
+        self.server = serve(config)
+        self.port = self.server.server_address[1]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    # -- plumbing ------------------------------------------------------
+
+    def call(self, method, path, body=None, raw=None, ctype="application/json"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=120)
+        data = raw
+        headers = {}
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = ctype
+        elif raw is not None:
+            headers["Content-Type"] = ctype
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        payload = resp.read()
+        conn.close()
+        return resp.status, resp.getheader("Content-Type", ""), payload
+
+    def call_json(self, method, path, body=None, **kw):
+        status, ctype, payload = self.call(method, path, body=body, **kw)
+        try:
+            return status, json.loads(payload.decode())
+        except Exception:
+            return status, {"_raw": payload[:200]}
+
+    def poll_job(self, job_id, timeout=240.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            status, job = self.call_json("GET", f"/v1/jobs/{job_id}")
+            self.assertEqual(status, 200)
+            if job.get("status") in ("completed", "failed", "cancelled"):
+                return job
+            time.sleep(5)
+        self.fail(f"job {job_id} did not finish in {timeout}s: {job}")
+
+    # -- surface ---------------------------------------------------------
+
+    def test_index_health_models(self):
+        status, body = self.call_json("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["service"], "devon-endpoints")
+        self.assertTrue(any(r["path"] == "/v1/chat/completions"
+                            for r in body["routes"]))
+        status, body = self.call_json("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        status, body = self.call_json("GET", "/v1/models")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(m["id"] == "devon" for m in body["data"]))
+
+    def test_unknown_route_and_bad_chat(self):
+        status, body = self.call_json("GET", "/v1/nope")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"]["code"], "not_found")
+        status, body = self.call_json("POST", "/v1/chat/completions", {})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"]["code"], "bad_messages")
+
+    def test_chat_mock_and_stream(self):
+        status, body = self.call_json("POST", "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "say hello"}],
+            "max_tokens": 64})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["object"], "chat.completion")
+        self.assertTrue(body["choices"][0]["message"]["content"])
+        # The mock is labelled as the mock, with the real providers'
+        # failures named — never mistaken for a real model.
+        self.assertEqual(body["devon"]["provider"], "mock")
+        self.assertTrue(body["devon"]["degraded"])
+        status, ctype, payload = self.call("POST", "/v1/chat/completions", {
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True, "max_tokens": 32})
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", ctype)
+        self.assertIn(b"data: [DONE]", payload)
+
+    def test_embeddings(self):
+        status, body = self.call_json("POST", "/v1/embeddings",
+                                      {"input": "hello world"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["data"]), 1)
+        self.assertTrue(len(body["data"][0]["embedding"]) > 0)
+
+    def test_translate_mock(self):
+        status, body = self.call_json("POST", "/v1/devon/translate", {
+            "text": "Hello", "target": "fr"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["target"], "fr")
+        self.assertTrue(body["translation"])
+
+    # -- images ----------------------------------------------------------
+
+    def test_images_edits_json_and_ops(self):
+        img_b64 = base64.b64encode(_png_bytes()).decode()
+        status, body = self.call_json("POST", "/v1/images/edits", {
+            "image_b64": img_b64, "prompt": "filter grayscale"})
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(body["data"][0]["b64_json"])
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        self.assertEqual(im.size, (400, 300))
+        status, body = self.call_json("POST", "/v1/images/edits", {
+            "image_b64": img_b64,
+            "ops": [{"op": "resize", "width": 100, "height": 100}]})
+        self.assertEqual(status, 200)
+        raw = base64.b64decode(body["data"][0]["b64_json"])
+        im = Image.open(io.BytesIO(raw))
+        # resize fits inside the box, preserving aspect: 400x300 -> 100x75
+        self.assertEqual(im.size, (100, 75))
+        status, body = self.call_json("POST", "/v1/images/edits", {
+            "image_b64": img_b64, "prompt": ""})
+        self.assertEqual(status, 400)
+
+    def test_sticker_and_meme(self):
+        img_b64 = base64.b64encode(_png_bytes()).decode()
+        status, ctype, payload = self.call("POST", "/v1/devon/sticker",
+                                           {"image_b64": img_b64})
+        self.assertEqual(status, 200)
+        self.assertIn("webp", ctype)
+        from PIL import Image
+        im = Image.open(io.BytesIO(payload))
+        self.assertEqual(im.size, (512, 512))
+        status, ctype, payload = self.call("POST", "/v1/devon/meme", {
+            "image_b64": img_b64, "top": "TOP", "bottom": "BOTTOM"})
+        self.assertEqual(status, 200)
+        self.assertIn("png", ctype)
+        im = Image.open(io.BytesIO(payload))
+        self.assertEqual(im.size, (400, 300))
+
+    @unittest.skipUnless(HAS_QR_DECODE, "qrcode/pyzbar not installed")
+    def test_qr_round_trip(self):
+        status, ctype, payload = self.call("POST", "/v1/devon/qr",
+                                           {"text": "https://example.com"})
+        self.assertEqual(status, 200)
+        self.assertIn("png", ctype)
+        img_b64 = base64.b64encode(payload).decode()
+        status, body = self.call_json("POST", "/v1/devon/qr/decode",
+                                      {"image_b64": img_b64})
+        self.assertEqual(status, 200)
+        self.assertTrue(any(c["data"] == "https://example.com"
+                            for c in body["codes"]))
+
+    def test_ocr_and_removebg_honest_when_missing(self):
+        # Either the tool is installed and works, or the endpoint says
+        # exactly what is missing — never a fake transcription/cutout.
+        img_b64 = base64.b64encode(_png_bytes()).decode()
+        status, body = self.call_json("POST", "/v1/devon/ocr",
+                                      {"image_b64": img_b64})
+        self.assertIn(status, (200, 503))
+        if status == 503:
+            self.assertEqual(body["error"]["code"], "ocr_unavailable")
+        status, _ctype, _payload = self.call("POST", "/v1/devon/removebg",
+                                             {"image_b64": img_b64})
+        self.assertIn(status, (200, 503))
+
+    # -- utilities --------------------------------------------------------
+
+    def test_units_exact(self):
+        self.assertAlmostEqual(convert_units(5, "km", "mi"), 3.10685596, 5)
+        self.assertAlmostEqual(convert_units(100, "c", "f"), 212.0)
+        self.assertAlmostEqual(convert_units(1, "kg", "lb"), 2.20462262, 5)
+        with self.assertRaises(ValueError):
+            convert_units(1, "km", "kg")
+        status, body = self.call_json("POST", "/v1/devon/units/convert", {
+            "value": 5, "from": "km", "to": "mi"})
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(body["converted"], 3.10685596, 5)
+
+    def test_currency_live_or_honest(self):
+        status, body = self.call_json("POST", "/v1/devon/currency/convert", {
+            "amount": 100, "from": "USD", "to": "NGN"})
+        self.assertIn(status, (200, 502, 503))
+        if status == 200:
+            self.assertAlmostEqual(body["converted"],
+                                   100 * body["rate"], places=2)
+            self.assertGreater(body["rate"], 100)  # NGN per USD, sane range
+
+    def test_network_utilities_live_or_honest(self):
+        for path in ("/v1/devon/weather?place=Lagos",
+                     "/v1/devon/wikipedia?q=Nigeria",
+                     "/v1/devon/lyrics?title=Hello&artist=Adele",
+                     "/v1/devon/bible?ref=John+3:16"):
+            status, body = self.call_json("GET", path)
+            self.assertIn(status, (200, 502, 503), path)
+        status, body = self.call_json("POST", "/v1/devon/shorten",
+                                      {"url": "https://example.com/x"})
+        self.assertIn(status, (200, 502, 503))
+        if status == 200:
+            self.assertTrue(body["short"].startswith("http"))
+
+    # -- async jobs ---------------------------------------------------------
+
+    def test_video_motion_completes(self):
+        status, body = self.call_json("POST", "/v1/videos", {
+            "prompt": "a red ball bouncing", "model": "devon-motion",
+            "seconds": 4})
+        self.assertEqual(status, 202)
+        job = self.poll_job(body["id"], timeout=300)
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        status, ctype, payload = self.call(
+            "GET", f"/v1/videos/{body['id']}/content")
+        self.assertEqual(status, 200)
+        self.assertIn("video/mp4", ctype)
+        self.assertTrue(payload[:4] == b"\x00\x00\x00\x18" or
+                        b"ftyp" in payload[:16])
+
+    def test_image_generation_job_terminal(self):
+        status, body = self.call_json("POST", "/v1/images/generations", {
+            "prompt": "a red cat in space", "size": "256x256"})
+        self.assertEqual(status, 202)
+        job = self.poll_job(body["id"], timeout=300)
+        # No torch/checkpoint on this box: the honest outcome is failed
+        # naming the missing rung. On a provisioned box it completes.
+        self.assertIn(job["status"], ("completed", "failed"))
+        if job["status"] == "failed":
+            self.assertEqual(job["error"]["code"], "generation_failed")
+
+    def test_download_bad_url_fails_honestly(self):
+        status, body = self.call_json("POST", "/v1/devon/download", {
+            "url": "https://example.com/no-such-video.mp4"})
+        self.assertEqual(status, 202)
+        job = self.poll_job(body["id"], timeout=180)
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["error"]["code"], "download_failed")
+
+    def test_jobs_list(self):
+        status, body = self.call_json("GET", "/v1/jobs?limit=5")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["object"], "list")
+
+
+if __name__ == "__main__":
+    unittest.main()

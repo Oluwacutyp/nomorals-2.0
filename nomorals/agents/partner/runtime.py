@@ -152,13 +152,35 @@ def _reexec_or_exit() -> None:
     shape behind the 2026-12-04 `core.trust` "database is closed"
     errors repeating every second while the process lived on. Exit
     instead; the supervisor (or the owner) restarts a clean process.
+
+    The exit itself is LOUD, never silent (2026-12-13: a failed
+    re-exec once closed the database and stopped the process with
+    no logged reason — the terminal just froze). The failure is
+    logged at ERROR, recorded on the failure ledger, and the logging
+    subsystem is flushed before `_exit`, so the owner can see why
+    the process died instead of finding a frozen terminal.
     """
+    import logging as _logging
     import os as _os
     import sys as _sys
 
     try:
         _os.execv(_sys.executable, [_sys.executable, *_sys.argv])
-    except BaseException:  # noqa: BLE001 - a failed re-exec exits, always
+    except BaseException as exc:  # noqa: BLE001 - a failed re-exec exits, always
+        try:
+            _log.error(
+                "restart re-exec failed (%s) — exiting instead of "
+                "serving with a closed database. Restart Devon "
+                "manually; the database was closed cleanly by stop().",
+                exc)
+            record_failure("runtime.PartnerRuntime.reexec",
+                           RuntimeError(f"re-exec failed: {exc}"))
+        except Exception:  # noqa: BLE001 - the exit must not fail on logging
+            pass
+        try:
+            _logging.shutdown()
+        except Exception:  # noqa: BLE001 - best-effort flush
+            pass
         _os._exit(1)
 
 
@@ -674,6 +696,15 @@ class PartnerRuntime(
             max_workers=1,
             thread_name_prefix="partner-owner",
         )
+        #: Conversation router (vCPU-spawn round, phase 2): routes chat
+        #: turns onto the EXISTING Workspace farm (the in-process
+        #: vCPUs that served only /workspace before — the chat path
+        #: never used them) with per-chat serialisation + owner lane.
+        #: Built lazily by :meth:`_conversation_router` on first
+        #: inbound; None means "pool path" (flag off or build failed).
+        #: The old pool path stays the fallback, always.
+        self._router: Any = None
+        self._metrics_exporter: Any = None
         self._queues: dict[str, deque[ChatMessage]] = {}
         self._draining: dict[str, bool] = {}
         self._queue_guard = threading.Lock()
@@ -803,6 +834,24 @@ class PartnerRuntime(
                 us_chats=us_chats,
                 adapter_builder=self._build_adapter,
                 session_bridge=self._session_bridge,
+                # Bot-first sender arbitration (duplicate-sends
+                # fix): the Telegram bots own a shared chat; the
+                # userbot covers only when the bots are proven
+                # really down. Read from ChatSettings so the owner
+                # can flip it; a missing settings tree keeps the
+                # gateway's env-knob defaults.
+                bot_first=getattr(
+                    getattr(self.settings, "chat", None),
+                    "telegram_bot_first", None),
+                userbot_fallback=getattr(
+                    getattr(self.settings, "chat", None),
+                    "telegram_userbot_fallback", None),
+                bot_down_probes=getattr(
+                    getattr(self.settings, "chat", None),
+                    "telegram_bot_down_probes", None),
+                bot_down_probe_interval_s=getattr(
+                    getattr(self.settings, "chat", None),
+                    "telegram_bot_down_probe_interval_s", None),
                 # Cross-platform identity: inbound senders register in
                 # the store and carry a unified person_id downstream.
                 identity_store=IdentityStore(),
@@ -1147,6 +1196,59 @@ class PartnerRuntime(
             return False
         return self._is_operator(message)
 
+    def _router_enabled(self) -> bool:
+        """Whether chat turns route via the ConversationRouter.
+
+        Env ``NM_VCPU_ROUTER`` (default on; 0/off/no/false disables).
+        Off means the old pool path, byte-for-byte as before.
+        """
+        return os.environ.get("NM_VCPU_ROUTER", "1").strip().lower() \
+            not in {"0", "off", "no", "false"}
+
+    def _conversation_router(self) -> Any | None:
+        """The chat-turn router over the EXISTING Workspace farm.
+
+        Lazy + cached + fail-open: any build failure returns None
+        and the caller falls back to the pool path. The router's
+        callable mode runs turns on the Workspace's own vCPUs
+        (``Workspace.submit``) — no new thread machinery for chat;
+        the router only serialises per chat and prioritises the
+        owner lane. Per-chat FIFO, the owner lane, and the pump
+        watchdog all compose unchanged: the pump still drains its
+        own queue, the watchdog still tracks its generation.
+        """
+        router = getattr(self, "_router", None)
+        if router is not None:
+            return router
+        try:
+            ws = getattr(self.context, "workspace", None)
+            if ws is None:
+                from ...workspace import Workspace
+
+                ws = Workspace(self.context)
+                try:
+                    setattr(self.context, "workspace", ws)
+                except Exception:  # noqa: BLE001 - cache is best-effort
+                    pass
+            from ...workspace.spawn import ConversationRouter
+
+            owner_keys: set[str] = set()
+            try:
+                owner_keys = set(_key_set(
+                    self.settings.partner.owner_chats))
+            except Exception:  # noqa: BLE001 - owner lane degrades to per-turn flag
+                pass
+            router = ConversationRouter(workspace=ws,
+                                        owner_chat_keys=owner_keys)
+            self._router = router
+            _log.info("chat turns route via ConversationRouter over "
+                      "the Workspace farm (%d vcpus)",
+                      len(ws.vcpus()))
+            return router
+        except Exception as exc:  # noqa: BLE001 - router is optional
+            record_failure("runtime.PartnerRuntime.router_build", exc)
+            return None
+
     def on_message(self, message: ChatMessage) -> None:
         # /ping stage stamp: the moment the runtime took this message
         # in (receipt). The platform's own timestamp on the message is
@@ -1200,6 +1302,33 @@ class PartnerRuntime(
         # Owner chats ride the reserved owner pool (see _is_owner_pump);
         # everything else rides the main pool. One _pump, one queue per
         # chat either way — per-chat FIFO is unchanged.
+        #
+        # vCPU-spawn round, phase 2: when the router is enabled, the
+        # pump rides it instead — the turn runs on the EXISTING
+        # Workspace farm with per-chat serialisation + owner lane,
+        # and a long turn blocks only its own chat (the old pump held
+        # a pool worker for the whole drain loop). Any router failure
+        # falls back to the pool path below; the pool path is also
+        # the whole behaviour when the router is disabled. The pump
+        # watchdog tracks the pump the same way on either path.
+        routed = False
+        if self._router_enabled():
+            try:
+                router = self._conversation_router()
+                if router is not None:
+                    fut = router.submit_turn(
+                        key, self._pump, key, gen,
+                        owner=self._is_owner_pump(message))
+                    self._track_inflight(fut)
+                    routed = True
+                    with self._queue_guard:
+                        state = self._pump_state.get(key)
+                        if state is not None and state.get("gen") == gen:
+                            state["via"] = "router"
+            except Exception as exc:  # noqa: BLE001 - fall back to the pool
+                record_failure("runtime.PartnerRuntime.router_submit", exc)
+        if routed:
+            return
         pool = self._owner_pool if self._is_owner_pump(message) else self._pool
         try:
             self._track_inflight(pool.submit(self._pump, key, gen))
@@ -1470,6 +1599,9 @@ class PartnerRuntime(
             "watchdog_running": (
                 self._pump_watchdog_thread is not None
                 and self._pump_watchdog_thread.is_alive()),
+            "router": (
+                self._router.status()
+                if getattr(self, "_router", None) is not None else None),
             "pumps": pumps,
         }
 
@@ -6118,6 +6250,13 @@ class PartnerRuntime(
             self._start_pump_watchdog()
         except Exception as exc:  # noqa: BLE001 - watchdog is optional
             _log.warning("pump watchdog not started: %s", exc)
+        # Prometheus export of the vcpu_spawn_* metrics (and the rest
+        # of the registry): opt-in via NM_METRICS_EXPORT_PATH, off
+        # by default. Best-effort — a bad path never breaks the boot.
+        try:
+            self._start_metrics_exporter()
+        except Exception as exc:  # noqa: BLE001 - exporter is optional
+            _log.warning("metrics exporter not started: %s", exc)
         return started
 
     def _recover_interrupted_update(
@@ -6950,6 +7089,44 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime.stop:swarm_pool", exc)
 
+    def _start_metrics_exporter(self) -> None:
+        """Prometheus export of the shared metrics registry (which
+        carries the ``vcpu_spawn_*`` turn-latency / queue-wait /
+        worker metrics). Opt-in: ``NM_METRICS_EXPORT_PATH`` names
+        the file to snapshot to every 15s; unset means off. Never
+        raises — a bad path leaves the exporter off and is recorded.
+        """
+        import os as _os
+
+        path = _os.environ.get("NM_METRICS_EXPORT_PATH", "").strip()
+        self._metrics_exporter = None
+        if not path:
+            return
+        from ...core.observability import MetricsExporter, global_metrics
+
+        try:
+            self._metrics_exporter = MetricsExporter(
+                global_metrics, path=path).start()
+            _log.info("metrics exporter started (path: %s)", path)
+        except Exception as exc:  # noqa: BLE001 - exporter is optional
+            record_failure(
+                "runtime.PartnerRuntime.start:metrics_exporter", exc)
+            self._metrics_exporter = None
+
+    def _stop_metrics_exporter(self) -> None:
+        """Stop the Prometheus exporter. Idempotent; a second call
+        is a no-op. Writes one final snapshot first so the file
+        reflects the run's last state."""
+        exporter = getattr(self, "_metrics_exporter", None)
+        self._metrics_exporter = None
+        if exporter is None:
+            return
+        try:
+            exporter.stop()
+        except Exception as exc:  # noqa: BLE001 - best-effort teardown
+            record_failure(
+                "runtime.PartnerRuntime.stop:metrics_exporter", exc)
+
     def stop(self) -> None:
         self._stopped.set()
         try:
@@ -7008,7 +7185,14 @@ class PartnerRuntime(
         self._drain_chat_pool()
         self._pool.shutdown(wait=False)
         self._owner_pool.shutdown(wait=False)
+        router = getattr(self, "_router", None)
+        if router is not None:
+            try:
+                router.shutdown()
+            except Exception as e:  # noqa: BLE001 - best-effort teardown
+                record_failure("runtime.PartnerRuntime.stop:router", e)
         self._stop_download_swarm_pool()
+        self._stop_metrics_exporter()
         # final beacon, marked stopped — `nm status` then reports a clean
         # "stopped" instead of "went stale"
         try:
@@ -7942,6 +8126,28 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - unproven: not present
             return False
 
+    def _bot_proven_down(self) -> bool:
+        """True only when every configured Telegram bot is PROVEN down.
+
+        The down-detector's sustained verdict (bot_down.py): at
+        least ``NM_TELEGRAM_BOT_DOWN_PROBES`` consecutive failed
+        probe rounds, each failing BOTH the poll-liveness and the
+        getMe round-trip. A slow or busy bot is never down; a
+        suspect bot (one failed round) is never down; an unknown
+        bot (never started, no adapter) is never down; no bot
+        configured at all is never down. A missing detector or
+        gateway reads as "not down" — the stand-down rules keep
+        their old shape rather than failing open. Never raises.
+        """
+        try:
+            gateway = getattr(self, "gateway", None)
+            detector = getattr(gateway, "bot_down", None)
+            if detector is None:
+                return False
+            return bool(detector.bots_down())
+        except Exception:  # noqa: BLE001 - unknown is not down
+            return False
+
     def _operates_public_bot(self, platform: str) -> bool | None:  # type: ignore[no-untyped-def]
         """True when THIS copy provably operates the public bot
         account on ``platform``; False when it provably does NOT
@@ -8375,10 +8581,16 @@ class PartnerRuntime(
                     # where the bot is verified present — stand
                     # down, no failover; the bot's own copy
                     # answers. Unproven keeps the defer.
+                    # duplicate-sends fix: the stand-down holds
+                    # only while the bot is alive. A bot PROVEN
+                    # really down (sustained down-detector verdict)
+                    # cannot answer — the command defers instead,
+                    # and the sweep fails over to this surface.
                     if (self._operates_public_bot(platform)
                             is False
                             and self._group_bot_verified_present(
-                                message)):
+                                message)
+                            and not self._bot_proven_down()):
                         return "down"
                     return "defer"
         # (1.5) A group game command belongs to the runtime that
@@ -8417,10 +8629,15 @@ class PartnerRuntime(
                     # fails over) as before, and a bot-less group
                     # keeps the defer + failover. Unproven
                     # bot-ness defers too.
+                    # duplicate-sends fix: as in rule (1) — a bot
+                    # PROVEN really down cannot end the game, so
+                    # the stand-down does not fire and the defer +
+                    # sweep failover covers instead.
                     if (self._operates_public_bot(platform)
                             is False
                             and self._group_bot_verified_present(
-                                message)):
+                                message)
+                            and not self._bot_proven_down()):
                         return "down"
                     return "defer"
         # (2) A bot's DM belongs to that bot: a non-bot surface
@@ -8530,7 +8747,8 @@ class PartnerRuntime(
                         addressed_here = True
                 if (not addressed_here
                         and self._operates_public_bot(platform)
-                        is False):
+                        is False
+                        and not self._bot_proven_down()):
                     return "down"
                 proven, _stamp = self._answer_proof(message)
                 if proven:
@@ -13700,6 +13918,14 @@ class PartnerRuntime(
         if kind == "status":
             return self._control_status(command.tail or "")
 
+        if kind == "syshealth":
+            # System health is owner-only, like /errors: it names
+            # live infrastructure state. NOT /health — that is
+            # patient health.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            return self._control_syshealth(command.tail or "")
+
         if kind == "ping":
             return self._control_ping(message)
 
@@ -14683,6 +14909,9 @@ class PartnerRuntime(
         if kind == "computer":
             return self._control_computer(command.tail or "", message)
 
+        if kind == "installed":
+            return self._control_installed(command.tail or "", message)
+
         if kind == "doctor":
             return self._control_doctor()
 
@@ -15441,6 +15670,18 @@ class PartnerRuntime(
                 context=self.context,
                 chat=chat,
             )
+        if kind == "shop":
+            # Shop profile + business authority — owner-editable shop
+            # facts and what Devon may decide vs must ask (SAFE
+            # default), owner-only.
+            if message is not None and not self._is_operator(message):
+                return "that one's just for the owner."
+            from ...commerce.shop_profile import control_shop
+            return control_shop(
+                command.tail or arg,
+                context=self.context,
+                chat=chat,
+            )
         if kind == "brief":
             # Brief-first content pipeline (#99) — SERP-derived briefs,
             # owner-only.
@@ -16047,6 +16288,17 @@ class PartnerRuntime(
             # as a fresh media send (WhatsApp can't edit media in
             # place). Handler lives beside /removebg in runtime_makers.
             return self._control_imgedit(command.tail or "", message)
+        if kind == "productshot":
+            # One-shot product photo: bg-remove → clean studio
+            # background → per-platform resize → watermark / price
+            # overlay, filed under a SKU when one is given.
+            return self._control_productshot(command.tail or "", message)
+        if kind == "flyer":
+            # Post-ready promo flyer for a shop product (owner-only):
+            # price/stock come from the real shop catalog, never
+            # invented. Handler lives beside /productshot in
+            # runtime_makers.
+            return self._control_flyer(command.tail or "", message)
         if kind in {
                 "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
                 "fakemsg", "fakettc", "nokiamsg", "fakeff",
@@ -16536,9 +16788,15 @@ class PartnerRuntime(
         if kind == "devonos":
             return self._control_devonos(command.tail, chat_key,
                                          message=message)
+        if kind == "host":
+            return self._control_host(command.tail, chat_key,
+                                      message=message)
         if kind == "powerplan":
             return self._control_powerplan(command.tail, chat_key,
                                            message=message)
+        if kind == "sysprofile":
+            return self._control_sysprofile(command.tail, chat_key,
+                                            message=message)
         if kind == "vtuber":
             return self._control_vtuber(command.tail, chat_key,
                                         message=message)

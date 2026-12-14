@@ -829,7 +829,126 @@ class RuntimeMetaMixin:
         from .failures import failure_count, format_failures
         if failure_count():
             card.block_lines(format_failures(limit=5).splitlines())
+        # Workspace farm line (vCPU-spawn round): one line naming
+        # the farm the chat turns run on — never created by a
+        # status read (an absent farm stays absent).
+        ws = getattr(self.context, "workspace", None)
+        if ws is not None:
+            try:
+                card.block_lines([f"farm: {ws.summary_line()}"])
+            except Exception:  # noqa: BLE001 - a farm line never breaks /status
+                pass
+        # Gateway rate limits (2026-12-13): surfaced ONLY when drops
+        # or chatter filtering actually fired — silence when healthy.
+        gw = getattr(self, "gateway", None)
+        if gw is not None:
+            try:
+                rl = (gw.status().get("_rate_limits", {}) or {})
+                dropped = int(rl.get("dropped_rate_limited") or 0)
+                chatter = int(rl.get("machine_chatter_ignored") or 0)
+                if dropped or chatter:
+                    card.block_lines([
+                        f"rate limits: {dropped} inbound dropped, "
+                        f"{chatter} machine-chatter ignored — "
+                        f"/syshealth for the list"])
+            except Exception:  # noqa: BLE001 - never breaks /status
+                pass
         return card_text(card)
+
+    def _control_syshealth(self, tail: str = "") -> str:
+        """``/syshealth`` — system health, NOT /health (patient health).
+
+        The HealthChecker liveness + readiness probes (process
+        uptime / memory / threads) plus the vCPU farm, the chat
+        router, and the gateway rate limiter with its recent drops.
+        Owner-only. Probes are cheap and bounded; a failing probe
+        reports, never raises.
+        """
+        from ...core.observability import HealthChecker
+
+        checker = HealthChecker(version="2.0")
+        checker.register_default_checks()
+        ws = getattr(self.context, "workspace", None)
+        if ws is not None:
+            def _ws_probe(ws=ws):  # type: ignore[no-untyped-def]
+                try:
+                    n = len(ws.vcpus())
+                    return {"ok": n > 0, "detail": f"{n} vcpu(s) live"}
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "detail": str(exc)}
+
+            checker.register("workspace", _ws_probe, kind="readiness",
+                             ttl=5.0)
+        router = getattr(self, "_router", None)
+        if router is not None:
+            def _router_probe(router=router):  # type: ignore[no-untyped-def]
+                try:
+                    rs = router.status()
+                    return {"ok": True,
+                            "detail": f"{rs.get('active_chats')} active "
+                            f"chat(s), {rs.get('queued_turns')} queued"}
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "detail": str(exc)}
+
+            checker.register("router", _router_probe, kind="readiness",
+                             ttl=5.0)
+        gw = getattr(self, "gateway", None)
+        if gw is not None:
+            def _gw_probe(gw=gw):  # type: ignore[no-untyped-def]
+                try:
+                    rl = (gw.status().get("_rate_limits", {}) or {})
+                    dropped = int(rl.get("dropped_rate_limited") or 0)
+                    return {"ok": True,
+                            "detail": f"{dropped} rate-limit drop(s) "
+                            "this session"}
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "detail": str(exc)}
+
+            checker.register("gateway", _gw_probe, kind="readiness",
+                             ttl=5.0)
+        report = checker.run()
+        lines = [f"🩺 system health — {report.as_text()}"]
+        if ws is not None:
+            try:
+                lines.append(f"🖥 {ws.summary_line()}")
+            except Exception:  # noqa: BLE001
+                pass
+        if router is not None:
+            try:
+                rs = router.status()
+                lines.append(f"router: {rs.get('active_chats')} active, "
+                             f"{rs.get('queued_turns')} queued, "
+                             f"{rs.get('stats', {}).get('completed', 0)} "
+                             "turns done")
+            except Exception:  # noqa: BLE001
+                pass
+        if gw is not None:
+            try:
+                rl = (gw.status().get("_rate_limits", {}) or {})
+                lines.append(
+                    f"rate limits: {rl.get('dropped_rate_limited', 0)} "
+                    f"dropped, {rl.get('machine_chatter_ignored', 0)} "
+                    "chatter ignored")
+                for d in (rl.get("recent_drops") or [])[:5]:
+                    lines.append(
+                        f"  ⛔ drop {d.get('chat_key')} sender "
+                        f"{d.get('sender_id')}: {d.get('reason')} — "
+                        f"{str(d.get('text', ''))[:60]}")
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            from ...workspace.spawn import spawn_metrics_summary
+
+            ms = spawn_metrics_summary()
+            turn = ms.get("turn_seconds", {}) or {}
+            if turn.get("count"):
+                lines.append(
+                    f"reply latency p50 {turn.get('p50', 0):.2f}s "
+                    f"p95 {turn.get('p95', 0):.2f}s "
+                    f"(n={turn.get('count')})")
+        except Exception:  # noqa: BLE001
+            pass
+        return "\n".join(lines)
 
     #: Failures per page of the /status errors drill-in: each group
     #: is a few lines, so five groups stay far inside the Telegram
@@ -2206,9 +2325,13 @@ class RuntimeMetaMixin:
         sends the HTML file. ``/scene clear`` empties the board.
         ``/scene status`` reports the board, the cursor, the idle
         trigger and the bridge. ``/scene idle on|off|status`` arms
-        the breakpoint detector. Owner-only. A render or send
-        failure reports in words — never silence, never a fake
-        image.
+        the breakpoint detector. ``/scene 3d [software|chromium]``
+        renders the demo 3D scene headlessly — no visible window —
+        and sends the PNG with what the render shows (the render →
+        perceive → understand loop, structural reading; a
+        vision-model description joins it when a vision provider is
+        wired). Owner-only. A render or send failure reports in
+        words — never silence, never a fake image.
         """
         from ...visuals.annotations import get_board
         from ...visuals.flight import flight_frames
@@ -2220,10 +2343,10 @@ class RuntimeMetaMixin:
         words = (tail or "").split()
         verb = words[0].lower() if words else "status"
         if verb not in ("point", "tag", "clear", "status", "page",
-                        "idle"):
+                        "idle", "3d"):
             return ("usage: /scene point <x> <y> [label] | tag <text "
                     "with [POINT:...] tags> | clear | status | page | "
-                    "idle [on|off|status]")
+                    "idle [on|off|status] | 3d [software|chromium]")
         settings = getattr(self.context, "settings", None)
         home = getattr(settings, "home", None) if settings is not None else None
         home = str(home or Path("~/.nomorals").expanduser())
@@ -2318,6 +2441,39 @@ class RuntimeMetaMixin:
             if failed is not None:
                 return failed
             return "live page sent — open it to see the flight."
+        if verb == "3d":
+            from ...tools.vision import describe as _vision_describe
+            from ...visuals.raster3d import default_3d_spec
+            from ...visuals.understand import understand_scene
+
+            engine = (words[1].lower() if len(words) > 1 else "auto")
+            if engine not in ("auto", "software", "chromium"):
+                return ("usage: /scene 3d [software|chromium] — "
+                        f"got {engine!r}")
+            spec = {"kind": "scene", "title": "Devon 3D demo",
+                    **default_3d_spec()}
+
+            def _describe(data: bytes, prompt: str) -> str:
+                result = _vision_describe(self.context, data, prompt)
+                return str(result.get("description", "") or "")
+
+            try:
+                understood = understand_scene(
+                    spec, out_dir=out_dir, engine=engine,
+                    vision_describe=_describe)
+            except Exception as exc:  # noqa: BLE001 - honest refusal
+                return f"3D scene failed: {exc}"
+            path = understood["render"]["path"]
+            if message is None:
+                return (f"{understood['understanding']}\nrendered to "
+                        f"{path} — run /scene from a chat to have the "
+                        "image sent there.")
+            failed = self._scene_send_file(
+                path, message, "headless 3D demo — rendered inside the "
+                               "code, no screen involved")
+            if failed is not None:
+                return failed
+            return understood["understanding"]
         if verb == "idle":
             trigger = get_idle_trigger(home)
             sub = words[1].lower() if len(words) > 1 else "status"

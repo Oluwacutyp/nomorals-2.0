@@ -8,6 +8,7 @@ Adding a service: subclass :class:`Connector`, decorate with
 :func:`register_connector`, and it appears in ``nm connectors list``.
 Shipped: GitHub, Mono (NG bank data), Plaid (US/EU bank data), virtual
 cards (Flutterwave), proxy pool, Jumia seller API, Konga buyer browse,
+Shopify selling (Admin REST API),
 Jiji listings, Telegram Bot API, Discord Bot API, Gmail, Google Drive,
 Paystack (NG payments), Stripe (payments), Binance spot, Coinbase
 Advanced Trade, Exness (forex/CFD trading), Wise transfers, Notion,
@@ -46,6 +47,7 @@ from .github import GitHubConnector, GitHubError
 from .jiji import JijiConnector, JijiError
 from .jumia import JumiaConnector
 from .konga import KongaConnector, KongaError
+from .shopify import ShopifyConnector, ShopifyError
 from .mono import MonoConnector
 from .plaid import PlaidConnector
 from .proxypool import ProxyPoolConnector
@@ -161,6 +163,8 @@ __all__ = [
     "LinkedInError",
     "KongaConnector",
     "KongaError",
+    "ShopifyConnector",
+    "ShopifyError",
     "LeonardoConnector",
     "LeonardoError",
     "MonoConnector",

@@ -41,13 +41,14 @@ def register(registry: Any) -> None:
         "visuals_status",
         description=(
             "Measured status of the visuals (scene-spec) organ: "
-            "modules, renderers (PNG/live HTML/terminal, with the "
-            "honest gaps — 3D has no PNG rung and its live page "
-            "needs the three.js CDN), annotation board, idle "
-            "trigger, bridge running state, every NM_VISUALS_* "
-            "limit (0 = unlimited), and the imggen seam (raster "
-            "generation/editing delegates to image_generate, not "
-            "here)."
+            "modules, renderers (PNG/live HTML/terminal — 3D renders "
+            "headlessly to PNG via the deterministic software "
+            "rasterizer, or via headless Chromium for fidelity; the "
+            "live 3D page still needs the three.js CDN), annotation "
+            "board, idle trigger, bridge running state, every "
+            "NM_VISUALS_* limit (0 = unlimited), and the imggen seam "
+            "(raster generation/editing delegates to image_generate, "
+            "not here)."
         ),
         capability=Capability.MEDIA,
     )
@@ -58,18 +59,24 @@ def register(registry: Any) -> None:
         "visuals_action",
         description=(
             "Drive the revived visuals surfaces. action=status|"
-            "probe|render|codegraph|bridge|profile. probe renders "
-            "a real scene to PNG and measures bytes/dimensions/ms. "
-            "render takes a spec dict + target=auto|live|chat|"
-            "terminal. codegraph takes root (repo path) + symbol "
-            "(qualified name) + depth (0 = walk until exhausted) + "
-            "limit (0 = unlimited) and returns the call-graph "
-            "diagram spec, optionally rendered (render=true). "
-            "bridge takes verb=status|start|stop (+port) for the "
-            "authenticated localhost scene bridge. profile takes a "
-            "spec + surface/profile_kind and returns the renderer "
-            "target pick (live|chat|terminal; profile never clamps "
-            "a renderer away)."
+            "probe|render|understand|codegraph|bridge|profile. probe "
+            "renders a real scene to PNG and measures "
+            "bytes/dimensions/ms. render takes a spec dict + "
+            "target=auto|live|chat|terminal + engine=auto|software|"
+            "chromium + t (fixed spin time). understand runs the "
+            "render → perceive → understand loop on a 3D scene spec: "
+            "renders it headlessly, measures the PNG, reasons from "
+            "the projected geometry, and adds a vision-model "
+            "description when a vision provider is wired (otherwise "
+            "it says so and keeps the structural reading). codegraph "
+            "takes root (repo path) + symbol (qualified name) + depth "
+            "(0 = walk until exhausted) + limit (0 = unlimited) and "
+            "returns the call-graph diagram spec, optionally rendered "
+            "(render=true). bridge takes verb=status|start|stop "
+            "(+port) for the authenticated localhost scene bridge. "
+            "profile takes a spec + surface/profile_kind and returns "
+            "the renderer target pick (live|chat|terminal; profile "
+            "never clamps a renderer away)."
         ),
         capability=Capability.MEDIA,
     )
@@ -87,13 +94,25 @@ def register(registry: Any) -> None:
             port: int | None = None,
             surface: str | None = None,
             profile_kind: str | None = None,
-            render: bool = False) -> dict[str, Any]:
+            render: bool = False,
+            engine: str = "auto",
+            t: float = 0.0,
+            question: str = "") -> dict[str, Any]:
         home = _home_of(context)
         if not out_dir and home and action in ("render", "codegraph",
-                                               "probe"):
+                                               "probe", "understand"):
             out_dir = str(Path(home) / "visuals")
+        vision_describe = None
+        if action == "understand":
+            from .vision import describe as _vision_describe
+
+            def vision_describe(data: bytes, prompt: str) -> str:
+                result = _vision_describe(context, data, prompt)
+                return str(result.get("description", "") or "")
         return _action(
             action, home=home, spec=spec, target=target, title=title,
             out_dir=out_dir, root=root, symbol=symbol, depth=depth,
             limit=limit, verb=verb, port=port, surface=surface,
-            profile_kind=profile_kind, render=render)
+            profile_kind=profile_kind, render=render, engine=engine,
+            t=float(t), question=question,
+            vision_describe=vision_describe)

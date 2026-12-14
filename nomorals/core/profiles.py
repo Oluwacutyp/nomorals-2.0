@@ -11,6 +11,16 @@ Detection reuses :mod:`nomorals.core.profile` (``detect_profile``), which
 already handles Termux/Android heuristics. ``NM_PROFILE`` env var pins
 a profile explicitly (overrides detection).
 
+Single source of truth (system-profile reconciliation, 2026-12-13):
+this module is the *tuning-value facade* only — it never detects
+anything itself. The detected environment kind lives in exactly one
+place, :mod:`nomorals.core.profile`; :mod:`nomorals.system_profile`
+assembles that detection with the other sensors into the live system
+profile. There is no third profile system: a caller that needs "what
+kind of machine is this" asks ``core.profile``, a caller that needs
+"what knobs follow from that kind" asks here, and a caller that
+needs the whole machine asks ``system_profile``.
+
 Usage::
 
     from nomorals.core.profiles import get_profile, profile_value

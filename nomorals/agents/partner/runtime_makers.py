@@ -47,6 +47,67 @@ _log = logging.getLogger(__name__)
 _BIBLE_VERSE_CAP = 40
 
 
+def _parse_productshot_tail(tail: str) -> dict[str, object]:
+    """``/productshot`` options: ``sku <id>``, ``bg <#hex>``,
+    ``platforms <a,b>``; ``price <text>`` / ``watermark <text>``
+    run to the next option keyword (or the end). Unknown words
+    are ignored — the photo is the command, the tail only tunes it."""
+    import re as _re
+
+    text = str(tail or "")
+    sku_m = _re.search(r"\bsku\s+(\S+)", text)
+    bg_m = _re.search(r"\bbg\s+(#[0-9a-fA-F]{3,8}|\S+)", text)
+    plat_m = _re.search(r"\bplatforms\s+([\w,\s-]+?)(?=\s+\b(?:sku|bg|price|watermark)\b|$)",
+                        text)
+
+    def _rest(key: str) -> str:
+        m = _re.search(rf"\b{key}\s+(.+?)(?=\s+\b(?:sku|bg|platforms|price|watermark)\b|$)",
+                       text)
+        return m.group(1).strip() if m else ""
+
+    platforms = []
+    if plat_m:
+        platforms = [p.strip().lower() for p in plat_m.group(1).split(",")
+                     if p.strip()]
+    return {"sku": sku_m.group(1) if sku_m else "",
+            "background": bg_m.group(1) if bg_m else "#ffffff",
+            "platforms": platforms,
+            "price": _rest("price"),
+            "watermark": _rest("watermark")}
+
+
+def _parse_flyer_tail(tail: str) -> tuple[str, str, str, str, str | None]:
+    """``/flyer <product> | <offer> [template=X] [size=Y]
+    [art=<prompt>]`` → (product, offer, template, size, art_prompt).
+    Without a ``|`` the whole tail is the product query and the
+    offer is empty."""
+    import re as _re
+
+    text = str(tail or "").strip()
+    if "|" in text:
+        product_q, rest = text.split("|", 1)
+    else:
+        product_q, rest = text, ""
+    product_q = product_q.strip()
+    rest = rest.strip()
+
+    def _opt(key: str, default: str = "") -> str:
+        m = _re.search(rf"\b{key}=(\S+)", rest)
+        return m.group(1) if m else default
+
+    template = _opt("template", "sale").strip().lower()
+    size = _opt("size", "instagram_portrait").strip().lower()
+    art_m = _re.search(r"\bart=(.+)$", rest)
+    art_prompt = art_m.group(1).strip() if art_m else None
+    offer = rest
+    if art_prompt is not None:
+        # art= runs to the end of the tail; strip it first.
+        offer = offer[:art_m.start()].strip()
+    offer = _re.sub(r"\b(?:template|size)=\S+", "", offer).strip()
+    offer = _re.sub(r"\s+", " ", offer).strip(" |")
+    return product_q, offer, template, size, art_prompt
+
+
 class RuntimeMakersMixin:
     """Maker & tool commands for PartnerRuntime."""
 
@@ -314,6 +375,189 @@ class RuntimeMakersMixin:
             return ""
         return str(getattr(sent, "error", "")
                    or "this surface couldn't send the edited photo")
+
+    # ---- productshot ------------------------------------------------
+    def _control_productshot(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """``/productshot`` — the one-shot product-photo preset.
+
+        Reply to a product photo with it, or send a photo with it
+        as the caption: bg-remove → clean studio background →
+        per-platform resize → watermark / price overlay, via
+        ``media_edit.productshot``. Tail options (all optional):
+        ``sku <id>`` files every output in the photo library under
+        that SKU; ``bg <#hex>`` picks the background colour;
+        ``platforms <a,b>`` picks the platforms (default: all);
+        ``price <text>`` stamps a price band; ``watermark <text>``
+        stamps a text mark. The square shot comes back as a fresh
+        media send (WhatsApp can't edit media in place); the rest
+        of the platform files are named in the caption.
+        """
+        from ...media_edit.images import MediaEditError
+        from ...media_edit.productshot import (
+            PhotoLibrary, default_photo_library_path, product_shot)
+        from ...social.chat.base import MediaRef
+
+        tail = str(tail or "").strip()
+        if message is None:
+            return ("productshot needs a photo in a chat — reply to one "
+                    "with /productshot, or send one with /productshot as "
+                    "its caption.\n"
+                    "/productshot [sku <id>] [bg <#hex>] "
+                    "[platforms <a,b>] [price <text>] [watermark <text>]")
+        if not self._group_gate(message, "productshot"):
+            return ("this room isn't claimed for my bot systems "
+                    "(§33) — my makers only run where my bot runs.")
+        found = self._replied_media_local(message)
+        if not found or not found[0]:
+            return ("productshot needs a photo — reply to a product photo "
+                    "with /productshot, or send a photo with /productshot "
+                    "as its caption.")
+        src = Path(str(found[0]))
+        kind = str(found[1] or "")
+        if (kind not in ("image", "photo", "")
+                and src.suffix.lower() not in
+                (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+                 ".tiff")):
+            return "that's not a photo — /productshot works on pictures."
+        opts = _parse_productshot_tail(tail)
+        home = Path(str(getattr(self.settings, "home", "") or "~")).expanduser()
+        out_dir = home / "generated" / "product_shots"
+        try:
+            result = product_shot(
+                src, background=opts["background"],
+                platforms=opts["platforms"] or None,
+                watermark=opts["watermark"] or None,
+                price_text=opts["price"] or None,
+                out_dir=out_dir)
+        except MediaEditError as exc:
+            return str(exc)
+        sku = opts["sku"]
+        if sku:
+            lib = PhotoLibrary(default_photo_library_path(home))
+            lib.link(sku, result["master"], role="master")
+            for platform, path in result["outputs"].items():
+                lib.link(sku, path, platform=platform, role=platform)
+        outputs = result["outputs"]
+        first_key = ("instagram_square" if "instagram_square" in outputs
+                     else next(iter(outputs)))
+        out_path = Path(str(outputs[first_key]))
+        mime = {".png": "image/png", ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(
+                    out_path.suffix.lower(), "image/jpeg")
+        others = ", ".join(f"{p} ({Path(v).name})"
+                           for p, v in outputs.items() if p != first_key)
+        bg_note = ("background removed"
+                   if result["background_removed"]
+                   else f"background kept ({result['bg_detail']})")
+        caption = (f"product shot — {bg_note}; "
+                   f"{len(outputs)} platform file(s)"
+                   + (f"; also: {others}" if others else "")
+                   + (f"; filed under SKU {sku}" if sku else ""))
+        ref = MediaRef(path=str(out_path), mime=mime, kind="image",
+                       name=out_path.name,
+                       audience=self._makers_audience(message))
+        try:
+            sent = self._expression_send(message, ref, caption=caption)
+        except Exception as exc:  # noqa: BLE001 - delivery failure
+            record_failure("makers.productshot.send", exc)
+            return (f"the product shot is done but I couldn't send it "
+                    f"({exc}) — saved at {out_path}")
+        if sent is not None and getattr(sent, "ok", True):
+            return ""
+        return str(getattr(sent, "error", "")
+                   or "this surface couldn't send the product shot")
+
+    # ---- flyer ------------------------------------------------------
+    def _control_flyer(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """``/flyer`` — a post-ready promo flyer for a shop product.
+
+        Owner-only (it publishes the shop's prices): ``/flyer
+        <product> | <offer>`` — e.g. ``/flyer ankara dress | 20%
+        off`` — with optional ``template=sale|new_arrival|restock``
+        and ``size=<platform>``. The product is resolved from the
+        real shop catalog, so the price and stock on the flyer are
+        the shop's own numbers; a product the shop does not carry
+        is an honest error, never a flyer with an invented price.
+        The product's photo comes from the photo library when one
+        is filed under its SKU. The flyer comes back as a fresh
+        media send; its editable design document is saved beside it.
+        """
+        from ...commerce.store import CommerceStore, default_commerce_path
+        from ...media.promo import (
+            BrandKit, default_brand_kit_path, find_product_candidates,
+            make_flyer, resolve_product)
+        from ...media_edit.productshot import (
+            PhotoLibrary, default_photo_library_path)
+        from ...social.chat.base import MediaRef
+
+        tail = str(tail or "").strip()
+        if message is not None and not self._is_operator(message):
+            return "that one's just for the owner."
+        if not tail:
+            return ("usage: /flyer <product> | <offer> "
+                    "[template=sale|new_arrival|restock] "
+                    "[size=instagram_portrait|instagram_square|"
+                    "instagram_story|facebook_feed|whatsapp_status]\n"
+                    "e.g. /flyer ankara dress | 20% off "
+                    "template=sale")
+        product_q, offer, template, size, art_prompt = _parse_flyer_tail(tail)
+        home = Path(str(getattr(self.settings, "home", "") or "~")).expanduser()
+        store = CommerceStore(default_commerce_path(home))
+        try:
+            products = [dict(p) for p in store.catalog().list()]
+        except Exception:  # noqa: BLE001 - unreadable catalog is empty
+            products = []
+        row = resolve_product(products, product_q)
+        if row is None:
+            cands = find_product_candidates(products, product_q)
+            if cands:
+                names = ", ".join(str(c.get("name") or c.get("id"))
+                                  for c in cands[:5])
+                return (f"no single product matches {product_q!r}; did "
+                        f"you mean one of: {names}?")
+            return (f"no product {product_q!r} in the shop — list it "
+                    f"with /store products add first; a flyer never "
+                    f"invents a product or a price.")
+        photo = None
+        lib = PhotoLibrary(default_photo_library_path(home))
+        shots = lib.photos_for(str(row.get("id") or ""),
+                               platform="instagram_portrait")
+        if not shots:
+            shots = lib.photos_for(str(row.get("id") or ""))
+        if shots:
+            photo = str(shots[-1].get("path") or "") or None
+        kit = BrandKit.load(default_brand_kit_path(home))
+        out_dir = home / "generated" / "flyers"
+        try:
+            result = make_flyer(row, template=template, offer=offer,
+                                brand_kit=kit, photo_path=photo,
+                                size=size, out_dir=out_dir,
+                                art_prompt=art_prompt or None)
+        except ValueError as exc:
+            return str(exc)
+        out_path = Path(str(result["path"]))
+        price_note = (f"price {result.get('price_text')}"
+                      if result.get("price_shown")
+                      else "no price in the shop record — none shown")
+        stock_note = (f" · {result.get('stock_text')}"
+                      if result.get("stock_shown") else "")
+        caption = (f"{template} flyer for {row.get('name')} "
+                   f"({price_note}{stock_note})")
+        if message is None:
+            return f"flyer saved at {out_path} — {caption}"
+        ref = MediaRef(path=str(out_path), mime="image/png", kind="image",
+                       name=out_path.name,
+                       audience=self._makers_audience(message))
+        try:
+            sent = self._expression_send(message, ref, caption=caption)
+        except Exception as exc:  # noqa: BLE001 - delivery failure
+            record_failure("makers.flyer.send", exc)
+            return (f"the flyer is done but I couldn't send it ({exc}) "
+                    f"— saved at {out_path}")
+        if sent is not None and getattr(sent, "ok", True):
+            return ""
+        return str(getattr(sent, "error", "")
+                   or "this surface couldn't send the flyer")
 
     # ---- qr ---------------------------------------------------------
     def _makers_qr(self, tail: str, message) -> str:  # type: ignore[no-untyped-def]

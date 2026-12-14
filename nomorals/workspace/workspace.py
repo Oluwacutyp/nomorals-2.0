@@ -129,6 +129,64 @@ class Workspace:
         #: attached it is an empty farm with the local slot only.
         self._remote_farm: RemoteFarm | None = None
 
+        #: Box farm (vCPU-spawn round, phase 1) — durable box registry
+        #: + process pools + hub transport, created lazily by
+        #: :meth:`box_farm`.  None until first use so a plain Workspace
+        #: never pays for a box database it does not need.
+        self._box_farm: Any = None
+        self._box_registry: Any = None
+
+    # ── box farm (vCPU spawning) ─────────────────────────────────────
+    def box_registry(self, db: Any = None) -> Any:
+        """The durable :class:`nomorals.workspace.spawn.BoxRegistry`.
+
+        ``db`` wins; otherwise the context's database when it has one;
+        otherwise a fresh in-memory database (registrations then do
+        not survive a restart — pass a real db for durability)."""
+        if self._box_registry is None:
+            from .spawn import BoxRegistry
+            if db is None:
+                db = getattr(self.context, "db", None) if self.context else None
+            if db is None:
+                from ..storage.db import Database
+                db = Database(":memory:")
+            self._box_registry = BoxRegistry(db)
+        return self._box_registry
+
+    def box_farm(self, db: Any = None, mesh_tasks: Any = None,
+                 origin_node: str = "local") -> Any:
+        """The :class:`nomorals.workspace.spawn.BoxFarm` over this
+        workspace's remote farm: boxes, process pools, hub transport,
+        shedding.  Created lazily and cached."""
+        if self._box_farm is None:
+            from .spawn import BoxFarm
+            self._box_farm = BoxFarm(
+                self.box_registry(db), workspace=self,
+                mesh_tasks=mesh_tasks, origin_node=origin_node)
+        return self._box_farm
+
+    def attach_box(self, box_id: str, **kwargs: Any) -> dict[str, Any]:
+        """Attach a registered box to the remote farm (see
+        :meth:`nomorals.workspace.spawn.BoxFarm.attach_box`)."""
+        return self.box_farm().attach_box(box_id, **kwargs)
+
+    def detach_box(self, box_id: str) -> bool:
+        """Detach a box (and shut down its local process pool)."""
+        return self.box_farm().detach_box(box_id)
+
+    def shed_box(self, box_id: str) -> dict[str, Any]:
+        """A box went away: shed its conversations cleanly to other
+        boxes (re-queue, never silently drop)."""
+        return self.box_farm().shed_box(box_id)
+
+    def box_status(self) -> dict[str, Any]:
+        """Boxes + process pools + remote farm, in one dict."""
+        return self.box_farm().status()
+
+    def submit_envelope(self, envelope: Any, **kwargs: Any) -> Any:
+        """Route a serializable :class:`TaskEnvelope` to a box."""
+        return self.box_farm().submit_envelope(envelope, **kwargs)
+
     # ── remote farm ──────────────────────────────────────────────────
     def remote_farm(self) -> RemoteFarm:
         """The cross-machine farm (see :mod:`nomorals.workspace.remote_vcpu`).
@@ -555,6 +613,8 @@ class Workspace:
             "details": vcpu_rows,
             "remote": (self._remote_farm.to_dict()
                        if self._remote_farm is not None else None),
+            "boxes": (self._box_farm.status()
+                      if self._box_farm is not None else None),
         }
 
     def summary_line(self) -> str:

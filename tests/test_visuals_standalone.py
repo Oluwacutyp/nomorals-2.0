@@ -123,7 +123,9 @@ class StatusAndProbeTests(unittest.TestCase):
             status = visuals_status(tmp)
             self.assertTrue(status["ok"], status["modules"])
             self.assertIn("codegraph", status["modules"])
-            self.assertFalse(
+            # The headless 3D rung exists now: the software
+            # rasterizer is the PNG rung for 3D scenes.
+            self.assertTrue(
                 status["renderers"]["png_scene_3d"]["available"])
             self.assertIn("CDN", status["renderers"]
                           ["live_html_scene_3d"]["honest"])
@@ -190,7 +192,7 @@ class RevivedSurfaceTests(unittest.TestCase):
                 "profile", home=tmp,
                 spec={"kind": "scene", "objects": []},
                 profile_kind="termux")
-            self.assertEqual(picked["target"], "live")
+            self.assertEqual(picked["target"], "chat")
             started = visuals_action("bridge", home=tmp, verb="start",
                                      port=0)
             try:
@@ -236,7 +238,7 @@ class CliReadyTests(unittest.TestCase):
             self.assertIn("probe png:", probe["text"])
             profile = run_visuals_command(["profile", "scene"],
                                           home=tmp)
-            self.assertIn("target=live", profile["text"])
+            self.assertIn("target=chat", profile["text"])
             bad = run_visuals_command(["nope"], home=tmp)
             self.assertEqual(bad["exit_code"], 2)
 

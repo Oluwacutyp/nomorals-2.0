@@ -957,6 +957,27 @@ class ChatSettings:
     #: IDs / owner_chats) governs regardless — this is an extra filter.
     telegram_personal_bot_chats: str = ""
     telegram_personal_bot_partner_context: bool = True
+    #: ── bot-first sender arbitration (duplicate-sends fix) ──────
+    #: Where the Telegram bots and the userbot both exist in a
+    #: chat, ONLY the bots reply; the userbot stands down and
+    #: covers only when the bots are PROVEN really down
+    #: (bot_down.py — sustained multi-signal down-detection,
+    #: never a single timeout). Bot-first is the default the
+    #: user asked for; all four knobs are owner-flippable.
+    #: Env: NM_CHAT_TELEGRAM_BOT_FIRST (+ the NM_TELEGRAM_*
+    #: names bot_down.py reads when no settings are passed).
+    telegram_bot_first: bool = True
+    #: The userbot may cover a chat when the bots are really down.
+    #: Off = a dead bot's chats simply get no reply (no fallback).
+    telegram_userbot_fallback: bool = True
+    #: Consecutive failed probe rounds before a bot is declared
+    #: really down (1 = a single failed round would count — the
+    #: user explicitly does not want that; 2 is the floor).
+    telegram_bot_down_probes: int = 2
+    #: Minimum seconds between two probe rounds for the same bot.
+    #: Probes are lazy (a verdict is never older than one
+    #: interval) and a successful round recovers instantly.
+    telegram_bot_down_probe_interval_s: float = 30.0
     discord_enabled: bool = True
     discord_token: str = ""
     discord_channels: str = ""
@@ -2290,6 +2311,10 @@ _ENV_MAP: dict[str, str] = {
     "NM_CHAT_TELEGRAM_PERSONAL_BOT_TOKEN": "chat.telegram_personal_bot_token",
     "NM_CHAT_TELEGRAM_PERSONAL_BOT_CHATS": "chat.telegram_personal_bot_chats",
     "NM_CHAT_TELEGRAM_PERSONAL_BOT_PARTNER_CONTEXT": "chat.telegram_personal_bot_partner_context",
+    "NM_CHAT_TELEGRAM_BOT_FIRST": "chat.telegram_bot_first",
+    "NM_CHAT_TELEGRAM_USERBOT_FALLBACK": "chat.telegram_userbot_fallback",
+    "NM_CHAT_TELEGRAM_BOT_DOWN_PROBES": "chat.telegram_bot_down_probes",
+    "NM_CHAT_TELEGRAM_BOT_DOWN_PROBE_INTERVAL_S": "chat.telegram_bot_down_probe_interval_s",
     "NM_CHAT_DISCORD_ENABLED": "chat.discord_enabled",
     "NM_CHAT_DISCORD_TOKEN": "chat.discord_token",
     "NM_CHAT_DISCORD_CHANNELS": "chat.discord_channels",

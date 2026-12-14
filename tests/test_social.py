@@ -381,11 +381,45 @@ class BuiltinAdapterTests(unittest.TestCase):
         social = SocialManager(self.context).register_builtins()
         self.assertIn("mastodon", social.adapters)
         self.assertIn("bluesky", social.adapters)
+        # Business-devon social slice: the shop's core surfaces.
+        self.assertIn("instagram", social.adapters)
+        self.assertIn("facebook", social.adapters)
+        self.assertIn("threads", social.adapters)
 
     def test_platform_character_limits_are_the_real_ones(self):
         social = SocialManager(self.context).register_builtins()
         self.assertEqual(social.adapters["mastodon"].max_chars, 500)
         self.assertEqual(social.adapters["bluesky"].max_chars, 300)
+        self.assertEqual(social.adapters["instagram"].max_chars, 2200)
+        self.assertEqual(social.adapters["facebook"].max_chars, 63206)
+        self.assertEqual(social.adapters["threads"].max_chars, 500)
+
+    def test_new_platforms_read_engagement_and_reply(self):
+        """Structural truth for the new adapters: all three read
+        engagement, all three thread replies; Instagram/Facebook
+        reply onto the comment id, Threads onto the post id; only
+        Instagram/Facebook have a DM route (Threads has no public
+        DM API)."""
+        from nomorals.social.base import PlatformAdapter
+        from nomorals.social.engagement import adapter_supports_engagement
+
+        social = SocialManager(self.context).register_builtins()
+        for name in ("instagram", "facebook", "threads"):
+            adapter = social.adapters[name]
+            self.assertTrue(adapter_supports_engagement(adapter), name)
+            self.assertTrue(adapter.supports_reply, name)
+        self.assertEqual(
+            social.adapters["instagram"].reply_target, "comment")
+        self.assertEqual(
+            social.adapters["facebook"].reply_target, "comment")
+        self.assertEqual(social.adapters["threads"].reply_target, "post")
+        for name in ("instagram", "facebook"):
+            self.assertIsNot(
+                type(social.adapters[name]).read_direct_messages,
+                PlatformAdapter.read_direct_messages, name)
+        self.assertIs(
+            type(social.adapters["threads"]).read_direct_messages,
+            PlatformAdapter.read_direct_messages)
 
     def test_mastodon_instance_is_derived_from_the_handle_domain(self):
         from nomorals.social.adapters.mastodon import Adapter

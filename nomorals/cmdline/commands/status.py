@@ -82,16 +82,29 @@ def _cmd_status(args: argparse.Namespace, context: Any) -> int:
     blocks: list[list[str]] = []
 
     def _system() -> tuple[dict[str, Any], list[str]]:
+        # The profile status shows is the DETECTED environment kind
+        # (core.profile — the single source of truth), not the config
+        # pin; the pin rides alongside as profile_configured.
+        try:
+            from ...core.profile import detect_profile
+
+            _detected = detect_profile().kind
+        except Exception:  # noqa: BLE001 - status must degrade, not crash
+            _detected = context.settings.profile
         data = {
             "available": True,
             "version": __version__,
-            "profile": context.settings.profile,
+            "profile": _detected,
+            "profile_configured": context.settings.profile,
             "platform": _platform.platform(),
             "python": _platform.python_version(),
             "cpu_count": __import__("os").cpu_count(),
         }
         text = [f"system:   NoMorals Core {data['version']}  "
-                f"profile={data['profile']}"]
+                f"profile={data['profile']}"
+                + (f" (config: {data['profile_configured']})"
+                   if data["profile_configured"] != data["profile"]
+                   else "")]
         text.append(f"          {data['platform']}  "
                     f"py={data['python']}  cpus={data['cpu_count']}")
         return data, text

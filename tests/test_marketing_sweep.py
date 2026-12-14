@@ -663,3 +663,44 @@ def test_control_competitor_legacy_still_works():
     assert "rival" in C.control_competitor("list", store=st)
     assert "digest" in C.control_competitor("digest", store=st).lower() or \
            "history" in C.control_competitor("digest", store=st).lower()
+
+
+# ── business-operator Devon, slice D: best times, honestly ───────────
+# ``competitor.best_times`` ranks real posts when there are enough of
+# them and stays empty otherwise — the default scrape seam is honestly
+# empty (no injected scrape_fn → no posts → no best time), and this
+# pins that: no fabricated schedule ever appears.
+
+
+def _rival_post(ts, likes, comments=0, shares=0):
+    return C.Post(platform="instagram", account="rival", posted_at=ts,
+                  likes=likes, comments=comments, shares=shares)
+
+
+def test_best_times_ranks_real_posts():
+    base = 1_767_000_000
+    posts = [
+        _rival_post(base, 100, 10, 5),
+        _rival_post(base + 3600, 90, 9, 4),
+        _rival_post(base + 7200, 80, 8, 3),
+        _rival_post(base + 30 * 3600, 1, 0, 0),
+    ]
+    result = C.best_times(posts)
+    assert result["best_hour"] is not None
+    assert result["by_hour"][0]["avg_eng"] >= result["by_hour"][-1]["avg_eng"]
+    assert result["best_weekday"] is not None
+
+
+def test_best_times_empty_without_enough_posts():
+    assert C.best_times([])["best_hour"] is None
+    assert C.best_times([_rival_post(1_767_000_000, 5)])["best_hour"] is None
+    assert C.best_times([_rival_post(1_767_000_000, 5),
+                         _rival_post(1_767_000_001, 6)])["best_hour"] is None
+
+
+def test_competitor_default_scrape_stays_honestly_empty():
+    st = C.CompetitorStore(":memory:")
+    report = st.analyze("rival", "instagram")
+    assert report.post_count == 0
+    assert report.source == "no-source"
+    assert "no public posts found" in report.format()

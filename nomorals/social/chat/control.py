@@ -258,7 +258,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "qcard", "canvasquote", "iqc", "wndwqute", "meme2",
     "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
     "ffgirl",
-    "removebg", "imgedit", "qr", "ocr", "shorturl", "unshorten", "bible",
+    "removebg", "imgedit", "productshot", "flyer", "qr", "ocr", "shorturl", "unshorten", "bible",
     "couplepp", "pp",
     "balance", "mine", "work", "pay", "gshop", "thanks", "quests", "treasury",
     "welcomequests", "referral", "directory", "motw", "addbot", "modsync",
@@ -431,6 +431,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "plan": (0, None),      # /plan <task> | list | show <id> | status [<id>] | cancel <id> — survey-first planning: the code graph is surveyed before anything is planned, the Implementation Plan is saved durably and shown in chat, and its delegation runs are spawned at once. No review-before-run gate (owner order 2026-11-16). Owner-only.
     "grill-me": (0, None),  # /grill-me [plans | commitments | runs] — an honest roast from the owner's own records: saved plans, the commitment ledger, live delegation runs. Every line names a real record. Owner-only.
     "computer": (0, None),  # /computer [status|open|close|view|watch|unwatch|takeover|handback|stop|resume] — Devon's own desktop: persistent sessions she drives herself; owner watch (live stream) + takeover; sticky owner stop. Owner-only.
+    "installed": (0, None),  # /installed [list|search <q>|launch <name>|running [name]|focus <name|pid|window>|kill <name|pid|window>|refresh|status] — installed apps on this machine: the inventory (registry/.desktop/bundles/PATH) and the access to it (launch/focus/kill through the computer organ). Owner-only.
     "doctor": (0, 0),  # /doctor — system health: registry + config + stores + adapters + providers (owner-only)
     "registry": (0, None),  # /registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [mode]|least <tool>] — tool registry + capability policy inspection: grant inspector, explain-why-denied, dry-run simulator, audit dashboard (owner-only)
     "cognition": (0, None),  # /cognition [overview|failures|calibration|thresholds|trajectories|thinking|abstention|lessons|proposals [approve <n>]] — Devon inspecting her own learning: failure clusters, calibrated confidence, abstention, self-improvement proposals (owner-only)
@@ -652,6 +653,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "ffgirl": (0, None),      # /fakemsg, ff style
     "removebg": (0, None),    # /removebg as a reply to a photo
     "imgedit": (0, None),     # /imgedit filter|crop|resize|rotate|flip|text|watermark|meme|<free text> — reply to a photo, or photo caption
+    "productshot": (0, None),  # /productshot [sku <id>] [bg <#hex>] [platforms <a,b>] [price <text>] [watermark <text>] — reply to a product photo, or photo caption
+    "flyer": (0, None),       # /flyer <product> | <offer> [template=sale|new_arrival|restock] [size=<platform>] — owner-only
     "qr": (0, None),          # /qr <text> · /qr read (reply)
     "ocr": (0, None),         # /ocr — reply to a photo, or photo caption; optional tesseract language code
     "shorturl": (1, None),    # /shorturl <url>
@@ -757,7 +760,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "learn": (0, None),        # /learn tutor|quiz|flashcards|mastery|waec|jamb — one front door over learn/
     "immune": (0, None),      # /immune status|scan|antibodies|corpus|feeds|mark-fp|quarantine|disarm|arrest|fever|drift|casefile — defensive immune system (owner-only)
     "impossible": (0, None),  # /impossible solve <problem> | status | attempt | dossier | queue | charter | lattice | examples — always-on conceive-and-solve (owner-only)
-    "scene": (0, None),  # /scene point <x> <y> [label] | tag <text> | clear | status | page | idle — Clicky interaction mechanisms on the scene organ (owner-only)
+    "scene": (0, None),  # /scene point <x> <y> [label] | tag <text> | clear | status | page | idle | 3d [software|chromium] — Clicky interaction mechanisms on the scene organ (owner-only)
     "board": (0, None),  # /board new <title> | add <board> <type> <label> [x y w h] | move | remove | bind | undo | redo | show | list | render | page — whiteboard organ (owner-only)
     "photo": (0, None),  # /photo open <path.psd> | edit <id> <op> ... | undo | redo | show | list | save | render | page — Studio photo editor, the PhotoCraft port (owner-only)
     "extensions": (0, None),  # /extensions | install <path-or-url> [sha256=… size=…] | enable|disable <id> | uninstall <id> | theme <id>|none | themes | panels [page] — Studio extensions, the craft-extensions port (owner-only; /studio stays the AniList studio lookup)
@@ -803,6 +806,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "routine": (0, None),     # /routine <natural language> | confirm <id> | list
     "home": (0, None),        # /home status | what changed | unusual?
     "store": (0, None),       # /store provision <biz> | woo <biz> <url> | list | catalog <id> <desc> | products ... | page <id> | pay ... | invoice ... | subscribe ... | ship ... | reconcile ... | ticket ... | report [YYYY-MM] | tax <kobo> [cc] | <id> <instruction>
+    "shop": (0, None),        # /shop | set <field> <value> | policy [key value] | autonomy <account> <mode> | product <id> <name> <price_kobo> [sizes] | products | faq <q> | <a> | faq list | ask <question> — shop profile + business authority (owner only)
     "mandate": (0, None),     # /mandate issue <scope> <per-txn> [per-day] [days] | list | revoke <id> | stop all
     "track": (0, None),       # /track LOS LHR 2026-12-01 [under 400k] | list
     "untrack": (1, None),     # /untrack <watch_id>
@@ -1009,7 +1013,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "security": (0, 1),      # /security [status|caps|modules|backends|plugins] — security arsenal honest status (owner-only)
     "av": (0, None),         # /av [status] | /av scan <path> | /av quarantine | /av restore <id> | /av purge <id> — antivirus console (owner-only)
     "toolhub": (0, 2),       # /toolhub | /toolhub proxy [run] | /toolhub bin [digits] | /toolhub help — button tool hub (owner-only; NOT /hub, which is the media hub)
-    "workspace": (0, 4),     # /workspace [status|scale <n>|up|down|pause|resume|add|remove]
+    "workspace": (0, 4),     # /workspace [status|scale <n>|up|down|pause|resume|add|remove|boxes|spawn|shed|workers|metrics]
+    "syshealth": (0, 2),    # /syshealth — system health (NOT /health, which is patient health): liveness/readiness probes, farm, router, rate limits
     "gen": (2, None),        # /gen <kind> <name> [json config]
     "osint": (1, None),      # /osint <target> | campaign <seeds> | graph <verb>…
     "record": (0, None),     # /record start <name>|stop|step <tool> [json]|status
@@ -1042,7 +1047,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "native": (0, None),    # /native … — C++ kernels: status, build, benchmark (owner-only)
     "offline": (0, None),   # /offline … — offline queue, matrix, sync (owner-only)
     "devonos": (0, None),   # /devonos … — Devon's OS kernel: status, services, health, snapshots (owner-only)
+    "host": (0, None),      # /host … — the host machine itself: processes, host services, clipboard, notify, volume, brightness, display, settings, camera, mic (owner-only)
     "powerplan": (0, None), # /powerplan … — battery/thermal-aware scheduling (owner-only; /power is the owner-seal power mode)
+    "sysprofile": (0, 1),   # /sysprofile [show|line|refresh|gaps|live] — live system profile: what Devon sees on this machine (owner-only)
     "clonevoice": (1, 1),  # /clonevoice <name> — attach a voice note, clone it
     "voices": (0, 0),      # /voices — list every voice, cloned vs built-in
     "bet": (0, None),        # /bet analyze <home> vs <away> [odds…] | bankroll | backtest
@@ -1416,7 +1423,8 @@ _HELP_TEXT = "\n".join(
         "  /proxy ssh start <name> <host> <user> [key] [port] — SSH → SOCKS5 tunnel",
         "  /tor status                               Tor presence: SOCKS/control, rotation",
         "  /onion validate <addr> | fetch <url> [--rotate] — through Tor, never direct",
-        "  /workspace [status|scale <n>|up|down|pause|resume|add|remove] the virtual CPU farm",
+        "  /workspace [status|scale <n>|up|down|pause|resume|add|remove|boxes|spawn|shed|workers|metrics] the virtual CPU farm",
+        "  /syshealth system health (liveness/readiness, farm, router, rate limits)",
         "  /gen <kind> <name> [json]               generate a validated script",
         "  /osint <domain|ip|url|email>            read-only public-intel report",
         "  /osint campaign <seeds…>                automated investigation walk",
@@ -2657,6 +2665,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/computer  ·  /computer open  ·  /computer view  ·  /computer watch  ·  /computer unwatch  ·  /computer takeover  ·  /computer handback  ·  /computer stop  ·  /computer resume  ·  /computer close",
              "example": "/computer   ·   /computer open   ·   /computer view",
              "related": "/delegate /mission /webshot"},
+    "installed": {"what": "Installed apps on the machine Devon runs on: what is installed, and the access to it. Windows reads the Uninstall registry keys + Start Menu + winget; Linux reads .desktop files + PATH; macOS reads /Applications bundles. The inventory is cached (TTL NM_APPS_CACHE_TTL_SECONDS, default 900) and every listing says when it was scanned and whether it is stale; refresh re-scans now. Launch opens a desktop session when none is open and runs the app through the computer organ; running lists its windows (bridge) plus its /proc processes on Linux; focus/kill use the organ's focus/kill/close_window verbs. Owner-only.",
+             "usage": "/installed  ·  /installed list [--source desktop|path|registry|start_menu|winget|bundle]  ·  /installed search <query>  ·  /installed launch <name>  ·  /installed running [name]  ·  /installed focus <name|pid|window>  ·  /installed kill <name|pid|window>  ·  /installed refresh  ·  /installed status",
+             "example": "/installed list   ·   /installed search firefox   ·   /installed launch firefox",
+             "related": "/computer · /apps"},
     "model": {"what": "switch the active model live (up to 5 fallbacks); no argument shows the chain.",
               "usage": "/model [provider [fallback …]]", "example": "/model local",
               "related": "/status /providers"},
@@ -2798,8 +2810,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/impossible solve <problem> [--software] [--fetch-art] | status <id> | attempt <id> | dossier <id> | queue | charter | lattice | examples",
                 "example": "/impossible solve a house that stays cool without grid power",
                 "related": "/research /code"},
-    "scene": {"what": "Clicky interaction mechanisms on the scene organ — tag protocol, Bezier flight, annotation board, interactive live page, idle trigger, authenticated localhost bridge. The brain tags, flies and annotates her own scenes; the owner drives the board from chat. Owner only.",
-                "usage": "/scene point <x> <y> [label] | tag <text with [POINT:...] tags> | clear | status | page | idle [on|off|status]",
+    "scene": {"what": "Clicky interaction mechanisms on the scene organ — tag protocol, Bezier flight, annotation board, interactive live page, idle trigger, authenticated localhost bridge, headless 3D rendering (the demo scene rendered inside the code, no screen, and the render → perceive → understand loop). The brain tags, flies and annotates her own scenes; the owner drives the board from chat. Owner only.",
+                "usage": "/scene point <x> <y> [label] | tag <text with [POINT:...] tags> | clear | status | page | idle [on|off|status] | 3d [software|chromium]",
                 "example": "/scene point 0.5 0.3 the button",
                 "related": "/impossible /video"},
     "board": {"what": "The whiteboard: boards of shapes, arrows, text, sticky notes and freehand strokes the owner and the brain draw on as data, rendered to PNG or to a live page they can keep drawing on. Owner only.",
@@ -3419,7 +3431,15 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "imgedit": {"what": "edit a photo in chat — filters, crop, resize, rotate, flip, blur, sharpen, invert, sepia, duotone, text overlay, watermark, or a meme made from your own photo — plus free text ('make it black and white and crop square') via the intent parser. The edited photo comes back as a fresh picture: WhatsApp can't edit media in place. /meme only fetches a meme; /imgedit meme makes one from your photo.",
               "usage": "/imgedit filter <name> | crop [square|16:9|4:3|9:16|WxH] | resize <WxH> | rotate <deg>|left|right | flip [h|v] | text [top|bottom] <words> | watermark <words> | meme <top> | <bottom> | <free text> (as a reply to a photo, or as the photo's caption)",
               "example": "/imgedit filter vintage",
-              "related": "/removebg · /meme · /sticker · /convert"},
+              "related": "/removebg · /meme · /sticker · /convert · /productshot · /flyer"},
+    "productshot": {"what": "one-shot product photo: background removed, product on a clean studio background with a soft shadow, graded, and resized per platform (Instagram square/portrait/story, Facebook feed, WhatsApp status) with an optional watermark and price band. With sku <id> every output is filed in the photo library under that SKU. The square shot comes back as a fresh picture; the other platform files are named in the caption.",
+              "usage": "/productshot [sku <id>] [bg <#hex>] [platforms <a,b>] [price <text>] [watermark <text>] (as a reply to a product photo, or as the photo's caption)",
+              "example": "/productshot sku ANK-01 price ₦12,500",
+              "related": "/imgedit · /removebg · /flyer"},
+    "flyer": {"what": "a post-ready promo flyer for a shop product — sale / new arrival / restock template, brand-kit colours and fonts, the product's photo from the photo library, and its real price and stock from the shop record. A price is never invented: a product with no price in the shop gets a flyer with no price on it. Owner-only.",
+              "usage": "/flyer <product> | <offer> [template=sale|new_arrival|restock] [size=instagram_portrait|instagram_square|instagram_story|facebook_feed|whatsapp_status] [art=<AI-art background prompt>]",
+              "example": "/flyer ankara dress | 20% off template=sale",
+              "related": "/productshot · /store · /imgedit"},
     "qr": {"what": "QR codes both ways: /qr <text> renders a scannable QR PNG and attaches it; /qr read on a replied picture decodes it with the vision organ's real decoder (pyzbar first, OpenCV QRCodeDetector fallback) — when neither rung is provisioned the reply names it instead of guessing.",
               "usage": "/qr <text or link> · /qr read (as a reply to a picture)",
               "example": "/qr https://example.com",
@@ -3926,6 +3946,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/store provision <business> | /store woo <business> <url> | /store list | /store catalog <id> <desc> | /store <id> <instruction>",
               "example": "/store provision SuyaSpot",
               "related": "/routine"},
+    "shop": {"what": "shop profile + business authority — the owner-editable shop facts (brand voice, prices, delivery/return policy, product facts, FAQs) and what Devon may decide alone vs must ask about (discounts, refunds, delivery-date promises, posts, DMs), per account, defaulting to SAFE.",
+             "usage": "/shop | /shop set <field> <value> | /shop policy [key value] | /shop autonomy <account> <safe|standard|trusted> | /shop product <id> <name> <price_kobo> [sizes] | /shop faq <question> | <answer> | /shop ask <question>",
+             "example": "/shop policy discount 0",
+             "related": "/store"},
     "mandate": {"what": "payment mandates — the agent's standing authority to move money (scope, per-transaction and daily caps, expiry). Every money-moving dispatch checks the active mandate.",
               "usage": "/mandate issue <scope> <per-txn-₦> [per-day-₦] [days-valid] | /mandate list | /mandate revoke <id> | /mandate stop all",
               "example": "/mandate issue transfer 50000 200000 30",
@@ -4819,10 +4843,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "ports": {"what": "what is listening on this machine.",
               "usage": "/ports", "example": "/ports",
               "related": "/scan"},
-    "workspace": {"what": "the virtual CPU farm: environment profile, every core's status/load, autoscaling. /workspace [status|scale <n>|up|down|pause|resume <vcpu>|add <kind>|remove <vcpu>].",
-              "usage": "/workspace [status|scale <n>|up|down|pause|resume|add|remove]",
-              "example": "/workspace",
+    "workspace": {"what": "the virtual CPU farm: environment profile, every core's status/load, autoscaling, boxes + worker processes, router, measured reply latency. /workspace [status|scale <n>|up|down|pause|resume|add|remove|boxes|spawn <box> <n>|shed <box>|workers|metrics].",
+              "usage": "/workspace [status|scale <n>|up|down|pause|resume|add|remove|boxes|spawn|shed|workers|metrics]",
+              "example": "/workspace boxes",
               "related": "/status /arena"},
+    "syshealth": {"what": "system health (not /health — that is patient health): liveness/readiness probes over the process, the vCPU farm, the chat router, and the gateway rate limiter, with recent rate-limit drops.",
+              "usage": "/syshealth",
+              "example": "/syshealth",
+              "related": "/status /workspace"},
     "proxy": {"what": "route outbound traffic through your proxies; free-proxy lab (health-tracked sources + internet-wide discovery, scored + decayed ranking, per-site affinity, protocol-aware picks); SSH→SOCKS5 tunnels.",
               "usage": "/proxy status|list|test|set <url>|clear | scrape|refresh|health|pool [scheme]|pick [udp] [country=XX] | affinity bind|lookup|release|list | discover [seeds] | sources | schedule on [min] | rotate on | ssh start <n> <host> <user>",
               "example": "/proxy health",
@@ -5166,10 +5194,18 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/devonos status | services | health | snapshots | snapshot [label] | resources",
               "example": "/devonos status",
               "related": "/doctor /update"},
+    "host": {"what": "The host machine itself, reached directly — not Devon's own in-process services (those are /devonos) and not the desktop bridge (that is /computer): running processes (find the PID before killing it), host OS services (systemd / Windows SCM / launchd), clipboard read/write, OS notifications, speaker volume, display brightness, display info, system-settings shortcuts, live camera frame capture and mic recording. Every capability reports available/unavailable with the reason — nothing is faked. (The `host_access` brain tool and `nm host` CLI drive the same host.) Owner only.",
+             "usage": "/host | /host processes [name] | /host services [name] | /host service <start|stop|restart|status> <name> | /host clipboard [read|write <text>] | /host notify <title> [body] | /host volume [get|set <0-100>|mute|unmute] | /host brightness [get|set <0-100>] | /host display | /host settings [panel] | /host camera | /host mic [seconds]",
+             "example": "/host processes python",
+             "related": "/devonos /computer /doctor"},
     "powerplan": {"what": "Battery/thermal-aware scheduling — the power monitor's degradation ladder and the power-aware scheduler (light/medium/heavy classes, tier shedding, subsystem budgets, durable deferral, energy ledger). Heavy work genuinely waits for good power; the 5-minute power tick names what is waiting and why. (The `power` brain tool and `nm power scheduler` CLI drive the same scheduler; `/power` itself is the owner-seal power mode.) Owner only.",
               "usage": "/powerplan status | scheduler | enqueue <type> [class] [tier] | deferred [class] | ledger | tick",
               "example": "/powerplan scheduler",
               "related": "/doctor"},
+    "sysprofile": {"what": "Live system profile — what Devon sees when she looks at the machine she runs on: detected kind vs config pin, OS/distro, CPU model/vendor/flags, RAM, disks + SMART, host uptime, hostname + interfaces + public IP + DNS resolvers, battery/thermal/degradation, GPU, antivirus. Gaps are named honestly, never faked. (The `system_profile` brain tool and `nm sysprofile` CLI drive the same profile.) Owner only.",
+              "usage": "/sysprofile [show] | line | refresh | gaps | live",
+              "example": "/sysprofile",
+              "related": "/doctor /powerplan"},
     "shorts": {"what": "Devon's short-form content empire: niche → script → voiceover → AI visuals → beat-synced edit → captions → publish.",
               "usage": "/shorts make <niche> \"<topic>\" [--now] | /shorts niches | /shorts status | /shorts calendar | /shorts ledger",
               "example": "/shorts make motivation \"discipline beats motivation\" --now",
@@ -5748,7 +5784,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("tools & automation", ["schedule", "db", "artifact", "api", "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt", "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion",
                             "gcal", "trello", "proxy", "workspace", "record",
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
-                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
+                            "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
                            "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
@@ -6015,7 +6051,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["code", "py", "devon", "general", "swarm", "task", "gen", "data", "evolve",
       "upgrade", "arena", "trial", "identity", "book", "exec", "apps", "fix", "structure",
       "deliver", "checkpoint", "checkpoints", "rewind", "novel", "books",
-      "skills", "plugin", "plugins", "delegate", "workflow", "plan", "grill-me", "computer", "build"]),
+      "skills", "plugin", "plugins", "delegate", "workflow", "plan", "grill-me", "computer", "host", "installed", "build"]),
     ("media system — music · playback · video · podcast",
      ["media", "music", "play", "mylist", "save", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
@@ -6045,7 +6081,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("makers & tools — cards · qr · links · bible",
      ["qcard", "canvasquote", "iqc", "wndwqute", "meme2",
       "fakemsg", "fakettc", "nokiamsg", "fakeff", "fakeffduo",
-      "ffgirl", "removebg", "imgedit", "qr", "ocr", "shorturl", "unshorten",
+      "ffgirl", "removebg", "imgedit", "productshot", "flyer", "qr", "ocr", "shorturl", "unshorten",
       "bible", "couplepp", "pp"]),
     ("mock screens — authored chat screens",
      ["mock"]),
@@ -6086,15 +6122,15 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "vision", "voices", "clonevoice", "sing", "translate", "tl",
       "i18n", "sentence"]),
     ("tools & automation",
-     ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "record", "macro", "file", "files",
+     ["schedule", "db", "storage", "artifact", "api", "proxy", "tor", "onion", "combo", "enum", "recon", "subbrute", "chain", "disclose", "seed", "bin", "toolhub", "workspace", "syshealth", "record", "macro", "file", "files",
       "publish", "notify", "proactive", "mission", "features", "decode", "cookies", "cookielab", "cipher",
-      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
+      "monitor", "watcher", "investigate", "breach", "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scam", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "panel",
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
       "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
       "checkmail", "vnumber", "checksms", "browser", "takeover", "paper", "backup", "env", "mesh",
-      "hubserver", "native", "offline", "devonos", "powerplan", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
+      "hubserver", "native", "offline", "devonos", "powerplan", "sysprofile", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
@@ -6260,7 +6296,8 @@ LIST_ONELINERS: dict[str, str] = {
     "cipher": "real crypto: AES-256 sealed blobs + classic ciphers + vault",
     "monitor": "watch a target on a cadence, alert on change",
     "watcher": "proactive watchers: list, pause/resume one by id, read its history",
-    "workspace": "the VCPU farm: status/scale/up/down/pause/resume",
+    "workspace": "the VCPU farm: status/scale/up/down/pause/resume/boxes/spawn/shed/workers/metrics",
+    "syshealth": "system health: liveness/readiness, farm, router, rate limits",
     "searchdeep": "deep multi-query research (power mode)",
     "searchleads": "legit paid-task platforms report",
     "money": "money-making opportunities hunter",
@@ -6351,6 +6388,8 @@ LIST_ONELINERS: dict[str, str] = {
     "ffgirl": "a game-profile style card — /ffgirl Luna | clutch or kick",
     "removebg": "cut a photo's background out — reply to it with /removebg",
     "imgedit": "edit a photo in chat — /imgedit filter vintage · crop square · meme top | bottom · or free text",
+    "productshot": "shop-ready product photo — reply to a product photo with /productshot sku ANK-01 price ₦12,500",
+    "flyer": "promo flyer for a shop product — /flyer ankara dress | 20% off template=sale",
     "qr": "make a QR code — /qr <text>; decode one — /qr read as a reply",
     "ocr": "read the text out of a photo — reply to it with /ocr",
     "shorturl": "shorten a link, destination shown — /shorturl <url>",
@@ -6472,6 +6511,7 @@ LIST_ONELINERS: dict[str, str] = {
     "aeo": "AEO/GEO visibility tracking — share of answer (owner only)",
     "send": "self-hosted send layer — campaigns, queue, bounce handling (owner only)",
     "leads": "comment → DM → lead loop — keyword triggers, lead CRM (owner only)",
+    "shop": "shop profile + business authority — shop facts and what Devon may decide vs must ask (owner only)",
     "brief": "SERP-derived content brief — keywords, questions, angles (owner only)",
     "content": "brief-first pipeline — score, predict, schedule (owner only)",
     "guardrails": "rule-based ad-spend guardrails — pause/scale rules, mandate-gated (owner only)",
@@ -6551,6 +6591,7 @@ LIST_ONELINERS: dict[str, str] = {
     "offline": "offline queue + matrix + sync — /offline status | queue | matrix | sync",
     "devonos": "Devon's OS kernel — /devonos status | services | health | snapshots | snapshot",
     "powerplan": "power-aware scheduling — /powerplan status | scheduler | enqueue | deferred | tick",
+    "sysprofile": "live system profile — /sysprofile [line | refresh | gaps | live]",
     "image": "look up an image (format, dims, seen-before) — or generate one from a prompt",
     "lens": "reverse image search",
     "schedule": "cron-style in-process jobs — add/list/run, or 'cron <expr>' to inspect an expression",
@@ -6609,6 +6650,8 @@ LIST_ONELINERS: dict[str, str] = {
     "plan": "survey-first planning: /plan <task> surveys the real code, saves the Implementation Plan, shows it, and runs it at once — no approval wait; /plan list shows saved plans, /plan show <id> renders one, /plan cancel <id> stops a running one",
     "grill-me": "an honest roast from your own records: saved plans, the commitment ledger, live runs — every line names a real record",
     "computer": "her own desktop: /computer shows sessions + gate, open starts one, view sends the live frame, watch streams it live, takeover/handback and the sticky stop are the owner's hands",
+    "host": "the host machine itself — /host processes | services | clipboard | notify | volume | brightness | display | settings | camera | mic (every capability honest about availability)",
+    "installed": "installed apps on this machine: /installed lists the inventory (registry/.desktop/bundles/PATH) with its scan age, search narrows it, launch/focus/kill act through the computer organ",
     "email": "mailbox (Gmail): inbox/search/read/thread + triage + draft queue; sends need your explicit 'send it'",
     "gmail": "alias of /email — the owner's mailbox over Gmail",
     "mail": "alias of /email — the owner's mailbox over Gmail",
@@ -6756,7 +6799,7 @@ LIST_ONELINERS: dict[str, str] = {
     "diagnose": "error doctor: /diagnose <pasted traceback> | /diagnose last (owner only)",
     "immune": "defensive immune system: /immune status|scan|antibodies|corpus|feeds|mark-fp|quarantine|disarm|arrest|fever|drift|casefile",
     "impossible": "Impossible Made Possible: /impossible solve <problem> | status | attempt | dossier | queue | charter | lattice | examples",
-    "scene": "Clicky interaction mechanisms: /scene point <x> <y> [label] | tag <text> | clear | status | page | idle",
+    "scene": "Clicky interaction mechanisms: /scene point <x> <y> [label] | tag <text> | clear | status | page | idle | 3d [software|chromium]",
     "board": "Whiteboard: /board new <title> [--theme sketch] | add <board> <type> <label> [x y w h] | move | remove | bind | undo | redo | show | list | render | page",
     "photo": "Photo editor: /photo open <path.psd> | edit <id> crop <l> <t> <r> <b> | edit <id> enhance [brightness <n>] | edit <id> develop [...] | undo | redo | show | list | save | render | page",
     "extensions": "Studio extensions: /extensions | install <path-or-url> [sha256=… size=…] | enable|disable <id> | uninstall <id> | theme <id>|none | themes | panels [page]",

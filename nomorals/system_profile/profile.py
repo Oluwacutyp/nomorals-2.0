@@ -1,0 +1,345 @@
+"""The live system profile — one assembled view of the machine Devon
+runs on.
+
+Single source of truth (the reconciliation the census asked for):
+
+* **Detection** lives in exactly one place:
+  :mod:`nomorals.core.profile` (``detect_profile``). The detected
+  environment kind (``termux`` / ``pc`` / ``vps`` / ``workstation`` /
+  ``embedded``) comes from there and nowhere else.
+* **Tuning values** live in :mod:`nomorals.core.profiles` — a facade
+  mapping the detected kind onto per-kind knobs (threads, context,
+  step budget). It is *not* a second detector; it delegates detection
+  to ``core.profile``.
+* This package **assembles** both, plus the sensors that already
+  exist (GPU, antivirus, resource sampling, battery/thermal, disk,
+  network identity) and the genuinely-new detectors in
+  :mod:`nomorals.system_profile.detect`, into one
+  :class:`SystemProfile`. It does not add a third profile system.
+
+A profile carries three kinds side by side so they can never be
+confused again: ``detected_kind`` (what the machine is),
+``tuning_kind`` (the knob set that follows from it) and
+``configured_kind`` (what config pinned, if anything — the value
+``nm doctor`` used to print as if it were the detection).
+
+Everything here is best-effort and honest: a section that cannot be
+read is present with ``available: False`` and a ``gap`` naming the
+reason, never a faked zero. Use :func:`detect_system_profile` for a
+fresh snapshot, :func:`format_system_profile` for the one-screen
+render, and :class:`nomorals.system_profile.live.LiveSystemProfile`
+to keep a snapshot live across re-detects.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Any
+
+from .detect import (
+    detect_boot_time,
+    detect_cpu_detail,
+    detect_disks,
+    detect_network_identity,
+    detect_os_release,
+)
+
+__all__ = [
+    "SystemProfile",
+    "detect_system_profile",
+    "format_system_profile",
+    "system_profile_line",
+]
+
+
+@dataclass
+class SystemProfile:
+    """One assembled, JSON-plain snapshot of this machine."""
+
+    detected_kind: str
+    tuning_kind: str
+    configured_kind: str | None
+    detail: str
+    cloud: str
+    os: dict[str, Any] = field(default_factory=dict)
+    cpu: dict[str, Any] = field(default_factory=dict)
+    memory: dict[str, Any] = field(default_factory=dict)
+    disks: dict[str, Any] = field(default_factory=dict)
+    boot: dict[str, Any] = field(default_factory=dict)
+    network: dict[str, Any] = field(default_factory=dict)
+    power: dict[str, Any] = field(default_factory=dict)
+    resources: dict[str, Any] = field(default_factory=dict)
+    environment: dict[str, Any] = field(default_factory=dict)
+    platform: dict[str, Any] = field(default_factory=dict)
+    gpu: dict[str, Any] = field(default_factory=dict)
+    antivirus: dict[str, Any] = field(default_factory=dict)
+    tuning: dict[str, Any] = field(default_factory=dict)
+    line: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "detected_kind": self.detected_kind,
+            "tuning_kind": self.tuning_kind,
+            "configured_kind": self.configured_kind,
+            "detail": self.detail,
+            "cloud": self.cloud,
+            "os": self.os,
+            "cpu": self.cpu,
+            "memory": self.memory,
+            "disks": self.disks,
+            "boot": self.boot,
+            "network": self.network,
+            "power": self.power,
+            "resources": self.resources,
+            "environment": self.environment,
+            "platform": self.platform,
+            "gpu": self.gpu,
+            "antivirus": self.antivirus,
+            "tuning": self.tuning,
+            "line": self.line,
+            "gaps": self.gaps(),
+        }
+
+    def gaps(self) -> list[str]:
+        """Every honest gap across all sections, in section order."""
+        out: list[str] = []
+        for section in ("os", "cpu", "boot"):
+            gap = getattr(self, section).get("gap")  # type: ignore[attr-defined]
+            if gap:
+                out.append(f"{section}: {gap}")
+        for gap in self.disks.get("gaps") or []:
+            out.append(f"disks: {gap}")
+        for gap in self.network.get("gaps") or []:
+            out.append(f"network: {gap}")
+        if self.network.get("public_ip_gap"):
+            out.append(f"network: {self.network['public_ip_gap']}")
+        if not self.power.get("available", True):
+            out.append(f"power: {self.power.get('gap') or 'unavailable'}")
+        if not self.resources.get("available", True):
+            out.append(f"resources: {self.resources.get('gap') or 'unavailable'}")
+        return out
+
+
+def _sample_resources(sample: Any = None) -> dict[str, Any]:
+    """Live resource sample via the existing L6 sampler.
+
+    ``sample`` is an injectable for tests (a ``ResourceSample`` or a
+    plain dict); otherwise a fresh :class:`ResourceManager` samples
+    this machine. Never raises — failure is an unavailable section.
+    """
+    try:
+        if sample is None:
+            from ..os.resources import ResourceManager
+
+            sample = ResourceManager().sample()
+        data = sample.to_dict() if hasattr(sample, "to_dict") else dict(sample)
+        data["available"] = True
+        return data
+    except Exception as exc:  # noqa: BLE001 - profile never raises
+        return {"available": False, "gap": f"resource sample failed: "
+                                           f"{type(exc).__name__}: {exc}"}
+
+
+def _power_status() -> dict[str, Any]:
+    """Battery/thermal/degradation via the real sampler (never the
+    sampler-less fail-open monitor — that is the bug the census
+    caught in the tool-layer ``power status``)."""
+    try:
+        from ..os.resources import ResourceManager
+        from ..power.monitor import PowerMonitor
+
+        st = PowerMonitor(sampler=ResourceManager).status()
+        data = st.to_dict()
+        data["available"] = True
+        data["should_defer_heavy"] = st.should_defer_heavy
+        data["should_defer_medium"] = st.should_defer_medium
+        return data
+    except Exception as exc:  # noqa: BLE001 - profile never raises
+        return {"available": False, "gap": f"power status failed: "
+                                           f"{type(exc).__name__}: {exc}"}
+
+
+def detect_system_profile(
+        *, configured_kind: str = "",
+        include_public_ip: bool = True,
+        refresh_gpu: bool = False,
+        refresh_antivirus: bool = False,
+        sample: Any = None) -> SystemProfile:
+    """Assemble a fresh live system profile for this machine.
+
+    ``configured_kind`` is the config pin (``settings.profile`` /
+    ``NM_PROFILE``) when the caller knows it — it is reported
+    alongside the detection, never as the detection. ``sample`` is an
+    injectable live resource sample (tests); ``include_public_ip``
+    controls the STUN probe (a short UDP round-trip; off keeps the
+    call fully offline).
+    """
+    from ..core.platform import detect_platform
+    from ..core.profile import detect_profile
+    from ..core.profile_visible import profile_visible_line
+    from ..core.profiles import get_profile, get_profile_kind
+    from ..os.resources import detect_environment
+
+    env_profile = detect_profile(refresh_gpu=refresh_gpu,
+                                 refresh_antivirus=refresh_antivirus)
+    tuning_kind = get_profile_kind()
+    configured = (configured_kind or "").strip().lower() or None
+    if configured is None:
+        pinned = (os.environ.get("NM_PROFILE") or "").strip().lower()
+        configured = pinned or None
+
+    resources = _sample_resources(sample)
+    memory: dict[str, Any] = {"available": True}
+    if resources.get("available"):
+        memory.update({
+            "total_mb": resources.get("mem_total_mb"),
+            "available_mb": resources.get("mem_available_mb"),
+            "used_percent": resources.get("mem_percent"),
+            "swap_used_percent": resources.get("swap_used_percent"),
+            "effective_mb": resources.get("effective_mem_mb"),
+        })
+    else:
+        memory = {"available": False, "total_mb": env_profile.memory_mb,
+                  "gap": resources.get("gap")}
+
+    try:
+        platform_info = detect_platform().to_dict()
+    except Exception as exc:  # noqa: BLE001
+        platform_info = {"available": False,
+                         "gap": f"{type(exc).__name__}: {exc}"}
+    try:
+        environment = detect_environment().to_dict()
+    except Exception as exc:  # noqa: BLE001
+        environment = {"available": False,
+                       "gap": f"{type(exc).__name__}: {exc}"}
+
+    try:
+        line = profile_visible_line(env_profile)
+    except Exception:  # noqa: BLE001
+        line = f"{env_profile.kind} {env_profile.cpu} vcpu"
+
+    return SystemProfile(
+        detected_kind=env_profile.kind,
+        tuning_kind=tuning_kind,
+        configured_kind=configured,
+        detail=env_profile.detail,
+        cloud=env_profile.cloud,
+        os=detect_os_release(),
+        cpu=detect_cpu_detail(),
+        memory=memory,
+        disks=detect_disks(),
+        boot=detect_boot_time(),
+        network=detect_network_identity(
+            include_public_ip=include_public_ip),
+        power=_power_status(),
+        resources=resources,
+        environment=environment,
+        platform=platform_info,
+        gpu=env_profile.gpu.to_dict(),
+        antivirus=env_profile.antivirus.to_dict(),
+        tuning=get_profile(tuning_kind),
+        line=line,
+    )
+
+
+def _gb(mb: Any) -> str:
+    try:
+        return f"{float(mb) / 1024:.1f}GB"
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _bytes(n: Any) -> str:
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024:
+            return f"{n:.0f}{unit}"
+        n /= 1024
+    return f"{n:.0f}PB"
+
+
+def format_system_profile(profile: SystemProfile) -> str:
+    """One-screen text render of a profile (plain text; the chat/CLI
+    surface prints this verbatim). Gaps are named, never hidden."""
+    lines = [f"system profile — {profile.line}"]
+    lines.append(f"  detected: {profile.detected_kind} "
+                 f"(tuning: {profile.tuning_kind})"
+                 + (f" · config pinned: {profile.configured_kind}"
+                    if profile.configured_kind else "")
+                 + f" · cloud: {profile.cloud}")
+    os_info = profile.os
+    lines.append(f"  os: {os_info.get('pretty') or os_info.get('system')}"
+                 + (f" — gap: {os_info['gap']}"
+                    if os_info.get("gap") else ""))
+    cpu = profile.cpu
+    lines.append(f"  cpu: {cpu.get('model') or 'unknown model'} "
+                 f"({cpu.get('cores') or '?'} cores"
+                 + (f", {len(cpu.get('flags') or [])} flags"
+                    if cpu.get("flags") else "")
+                 + (f", vendor {cpu['vendor']}" if cpu.get("vendor") else "")
+                 + ")"
+                 + (f" — gap: {cpu['gap']}" if cpu.get("gap") else ""))
+    mem = profile.memory
+    lines.append(f"  ram: {_gb(mem.get('total_mb'))} total, "
+                 f"{_gb(mem.get('available_mb'))} available"
+                 + (f" ({mem.get('used_percent'):.0f}% used)"
+                    if isinstance(mem.get("used_percent"), (int, float))
+                    else ""))
+    boot = profile.boot
+    if boot.get("uptime_s") is not None:
+        up = float(boot["uptime_s"])
+        days, rem = divmod(int(up), 86400)
+        hrs, rem = divmod(rem, 3600)
+        mins, _secs = divmod(rem, 60)
+        lines.append(f"  uptime: {days}d {hrs}h {mins}m")
+    elif boot.get("gap"):
+        lines.append(f"  uptime: unknown — {boot['gap']}")
+    for mnt in (profile.disks.get("mounts") or [])[:4]:
+        lines.append(f"  disk {mnt.get('mountpoint')}: "
+                     f"{_bytes(mnt.get('free_bytes'))} free of "
+                     f"{_bytes(mnt.get('total_bytes'))}")
+    for dev in (profile.disks.get("devices") or [])[:4]:
+        ident = dev.get("model") or dev.get("name")
+        lines.append(f"  disk {dev.get('path')}: {ident}"
+                     + (f" s/n {dev['serial']}" if dev.get("serial") else "")
+                     + (" (SMART ok)" if dev.get("smart_available") else
+                        " (SMART unreadable)"))
+    net = profile.network
+    lines.append(f"  host: {net.get('hostname') or 'unknown'}"
+                 + (f" · public IP {net['public_ip']}"
+                    if net.get("public_ip") else " · public IP unknown")
+                 + (f" · resolvers: {', '.join(net.get('resolvers') or [])}"
+                    if net.get("resolvers") else ""))
+    for iface in (net.get("interfaces") or [])[:6]:
+        lines.append(f"    {iface.get('name')}: "
+                     f"{', '.join(iface.get('ips') or []) or 'no address'}"
+                     + (f" · {iface['operstate']}"
+                        if iface.get("operstate") else ""))
+    power = profile.power
+    if power.get("available"):
+        bat = power.get("battery_pct")
+        lines.append(f"  power: {'battery ' + format(bat, '.0f') + '%' if bat is not None else 'no battery'}"
+                     f" · thermal {power.get('thermal_state') or 'unknown'}"
+                     f" · degradation {power.get('degradation_name')} "
+                     f"(level {power.get('degradation_level')})")
+    gpu = profile.gpu
+    lines.append(f"  gpu: {gpu.get('detail') or 'no GPU detected'}")
+    av = profile.antivirus
+    lines.append(f"  antivirus: {av.get('detail') or 'no engine detected'}")
+    gaps = profile.gaps()
+    if gaps:
+        lines.append("  gaps (honest, not faked):")
+        for gap in gaps:
+            lines.append(f"    - {gap}")
+    return "\n".join(lines)
+
+
+def system_profile_line(profile: SystemProfile | None = None) -> str:
+    """The one line (``profile_visible_line`` over the detected
+    environment); detects fresh when no profile is given."""
+    if profile is not None:
+        return profile.line
+    return detect_system_profile().line

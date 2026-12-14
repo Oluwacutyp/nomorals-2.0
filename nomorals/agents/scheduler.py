@@ -1008,7 +1008,8 @@ class Scheduler:
                  min_interval_s: float | None = None,
                  retry_delay_floor_s: float | None = None,
                  max_interval_s: float | None = None,
-                 due_batch_size: int | None = None) -> None:
+                 due_batch_size: int | None = None,
+                 max_abandoned_workers: int | None = None) -> None:
         # Every cap/floor below is configurable (kwarg, else
         # NM_SCHEDULER_* env, else the historical default).  0 means
         # unlimited / no floor where that is meaningful — no hard cap
@@ -1216,12 +1217,28 @@ class Scheduler:
         #: released in a finally after the join, so the count is
         #: exact.  ``_max_total_abandoned`` caps live abandoned
         #: workers across ALL jobs — the per-job ghost gate alone
-        #: cannot stop different jobs piling them up.  Total live
-        #: payload-origin threads are therefore bounded by
-        #: ``max_concurrent + _max_total_abandoned``.
+        #: cannot stop different jobs piling them up — and defaults
+        #: to 0 = unlimited (2026-12-13 distill stall: the old
+        #: default, ``max_concurrent`` = 2, latched the whole
+        #: scheduler — two abandoned workers, one of them a distill
+        #: tick grinding pure-Python forwards, made EVERY tick fail
+        #: with "abandoned worker cap reached ... the box is out of
+        #: threads").  The box is now protected the other way: the
+        #: in-flight bound still limits running payload threads,
+        #: abandoned workers unwind promptly on the abandoned flag
+        #: instead of lingering, and a thread that cannot start
+        #: defers its own job with backoff — one stuck job can no
+        #: longer take down every other job.  An explicit kwarg or
+        #: ``NM_SCHEDULER_MAX_ABANDONED_WORKERS`` restores a cap.
         self._payload_in_flight = 0
         self._payload_start_lock = threading.Lock()
-        self._max_total_abandoned = max(1, int(self.max_concurrent))
+        self._max_abandoned_configured = (
+            max_abandoned_workers if max_abandoned_workers is not None
+            else (int(_env_float("NM_SCHEDULER_MAX_ABANDONED_WORKERS", 0))
+                  if os.environ.get("NM_SCHEDULER_MAX_ABANDONED_WORKERS")
+                  not in (None, "") else None))
+        self._max_total_abandoned = max(
+            0, int(self._max_abandoned_configured or 0))
         #: Detail of the most recent guarded-run timeout (stuck call
         #: + outstanding abandoned count), for the failure alert's
         #: reason line.  Set only by _run_payload_guarded on a
@@ -4776,7 +4793,8 @@ class Scheduler:
             self._payload_in_flight = 0
         if not hasattr(self, "_max_total_abandoned"):
             self._max_total_abandoned = max(
-                1, int(getattr(self, "max_concurrent", 2) or 2))
+                0, int(_env_float(
+                    "NM_SCHEDULER_MAX_ABANDONED_WORKERS", 0)))
         if not hasattr(self, "_abandoned"):
             self._abandoned = {}
         if not hasattr(self, "_lock"):
@@ -4808,8 +4826,12 @@ class Scheduler:
             # the cap.  (A combined in_flight + abandoned check
             # would let abandoned grow past the cap whenever no
             # payload is running — the cap would be no cap at all.)
+            # A cap of 0 is unlimited: the gate never refuses on
+            # abandoned count (2026-12-13: the old default latched
+            # the scheduler after two abandonments).
             abandoned = self.total_abandoned_count()
-            if abandoned >= self._max_total_abandoned:
+            if self._max_total_abandoned > 0 \
+                    and abandoned >= self._max_total_abandoned:
                 return ("abandoned worker cap reached "
                         f"({abandoned} live abandoned "
                         f"workers, cap {self._max_total_abandoned} — "

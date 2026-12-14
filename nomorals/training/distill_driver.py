@@ -633,6 +633,6 @@ def ensure_distill_job(scheduler: Any, *,
     try:
         return ensure_job(scheduler, DISTILL_JOB, spec, "tool",
                              {"tool": DISTILL_TOOL, "args": {}},
-                             routine=True)
+                             routine=True, progress_unit="train_batches")
     except Exception:  # noqa: BLE001 - scheduling is best-effort
         return None

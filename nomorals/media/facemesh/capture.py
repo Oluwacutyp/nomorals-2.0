@@ -14,11 +14,13 @@ neutral expression for a frame nobody was in. The capture
 reports how many frames were skipped; a video with no face
 at all is refused (kind ``no_face``), never an empty take.
 
-Live camera is NOT here: no live-camera capture exists
-anywhere in the repo (``VideoCapture`` is used only on file
-paths), so there is no path to wire. It is the named next
-rung — ``capture_camera`` raises ``camera_unavailable``
-until one is built, rather than a stub that pretends.
+Live camera is captured through :mod:`nomorals.os.host_access`
+(OpenCV when installed, else ffmpeg with the platform capture
+device) — ``capture_camera`` grabs one frame from the host camera
+and runs it through the same IMAGE-mode landmark pass as
+``capture_image``. Where no camera backend exists the host layer
+says so with the reason, and ``capture_camera`` refuses by name
+(kind ``camera_unavailable``) rather than a stub that pretends.
 """
 
 from __future__ import annotations
@@ -419,12 +421,34 @@ def capture_image(path: str | Path, *, name: str | None = None,
 
 
 def capture_camera(*args, **kwargs):
-    """Live camera capture — NOT BUILT. No live-camera path
-    exists anywhere in the repo, so there is nothing to wire;
-    this refuses by name (kind ``camera_unavailable``) rather
-    than a stub that pretends to open a camera."""
-    raise FaceMeshError(
-        "live camera capture is not built — no camera path "
-        "exists in the repo to wire it to; video files work "
-        "now (facemesh capture <video>)",
-        kind="camera_unavailable")
+    """Live camera capture — one frame from the host camera, as a take.
+
+    Grabs a still through :mod:`nomorals.os.host_access` (OpenCV when
+    installed, else ffmpeg) and runs it through the same IMAGE-mode
+    landmark pass as :func:`capture_image`. ``name`` names the take;
+    ``device`` picks the camera index (default 0). Where no camera
+    backend exists this refuses by name (kind
+    ``camera_unavailable``), with the host layer's reason.
+    """
+    import tempfile  # noqa: PLC0415 - only the camera path needs it
+
+    from ...os.host_access import capture_camera_image
+
+    name = kwargs.pop("name", None) or "camera"
+    device = int(kwargs.pop("device", 0) or 0)
+    width = int(kwargs.pop("width", 1280) or 1280)
+    height = int(kwargs.pop("height", 720) or 720)
+    grabbed = capture_camera_image(
+        Path(tempfile.mkdtemp(prefix="devon-camera-")) / "frame.jpg",
+        device=device, width=width, height=height)
+    if not grabbed.get("ok"):
+        raise FaceMeshError(
+            "live camera capture unavailable — "
+            f"{grabbed.get('reason') or grabbed.get('error')}",
+            kind="camera_unavailable")
+    try:
+        return capture_image(grabbed["path"], name=name)
+    finally:
+        with contextlib.suppress(OSError):
+            Path(grabbed["path"]).unlink()
+            Path(grabbed["path"]).parent.rmdir()

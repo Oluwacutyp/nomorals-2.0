@@ -107,11 +107,14 @@ class SocialManager:
     def register_builtins(self) -> "SocialManager":
         """Wire up the shipped adapters. Returns self so it can be chained."""
         from .adapters import bluesky, mastodon
+        from .adapters.facebook import FacebookAdapter
+        from .adapters.instagram import InstagramAdapter
         from .adapters.linkedin import LinkedInAdapter
         from .adapters.personal import (
             TelegramChannelAdapter,
             WhatsAppStatusAdapter,
         )
+        from .adapters.threads import ThreadsAdapter
         from .adapters.x import XAdapter
 
         for module in (mastodon, bluesky):
@@ -122,6 +125,13 @@ class SocialManager:
         # personal surfaces (WhatsApp status, Telegram channel).
         self.register_adapter(LinkedInAdapter())
         self.register_adapter(XAdapter())
+        # Business-devon social slice: the shop's core surfaces,
+        # native over the Meta Graph / Threads APIs — Instagram
+        # wires the existing Graph connector's endpoints into the
+        # spine; Facebook and Threads are native adapters.
+        self.register_adapter(InstagramAdapter())
+        self.register_adapter(FacebookAdapter())
+        self.register_adapter(ThreadsAdapter())
         self.register_adapter(WhatsAppStatusAdapter(context=self.context))
         self.register_adapter(TelegramChannelAdapter(context=self.context))
         self.register_postiz()

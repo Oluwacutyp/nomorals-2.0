@@ -175,6 +175,7 @@ from .commands.extensions import _cmd_extensions
 from .commands.publicface import _cmd_publicface
 from .commands.pulses import _cmd_pulses
 from .commands.status import _cmd_status
+from .commands.sysprofile import _cmd_sysprofile
 from .commands.session import _cmd_session
 from .commands.chat import _cmd_chat
 from .commands.completion import _cmd_completion
@@ -204,6 +205,10 @@ from .commands.g2p import _cmd_g2p
 from .commands.sentence import _cmd_sentence
 from .commands.show import _cmd_show
 from .commands.smarthome import _cmd_smarthome
+from .commands.host import _cmd_host
+from .commands.os import _cmd_os
+from .commands.computer import _cmd_computer
+from .commands.installed import _cmd_installed
 from .commands.camwall import _cmd_camwall
 from .commands.env import _cmd_env
 from .commands.robot import _cmd_robot
@@ -607,6 +612,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "zip": _CommandSpec(_cmd_zip),
     "deliver": _CommandSpec(_cmd_deliver),
     "status": _CommandSpec(_cmd_status),
+    "sysprofile": _CommandSpec(_cmd_sysprofile, needs_context=False),
     "session": _CommandSpec(_cmd_session),
     "chat": _CommandSpec(_cmd_chat),
     "mind": _CommandSpec(_cmd_mind),
@@ -695,6 +701,10 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "sentence": _CommandSpec(_cmd_sentence),
     "show": _CommandSpec(_cmd_show),
     "smarthome": _CommandSpec(_cmd_smarthome),
+    "host": _CommandSpec(_cmd_host),
+    "os": _CommandSpec(_cmd_os),
+    "computer": _CommandSpec(_cmd_computer),
+    "installed": _CommandSpec(_cmd_installed),
     "camwall": _CommandSpec(_cmd_camwall),
     "env": _CommandSpec(_cmd_env),
     "robot": _CommandSpec(_cmd_robot),

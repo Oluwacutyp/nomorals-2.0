@@ -9,9 +9,15 @@ The gateway owns:
 * **Ordering.** Sends to the same chat are serialized with a per-chat lock,
   so the runtime and the autonomy agent (which may send at the same moment)
   never interleave badly.
-* **Rate limiting.** A per-platform rolling one-hour window, enforced here
-  and never trusted to the platform — this is what keeps a userbot account
-  from getting flagged in the first week.
+* **Rate limiting.** A per-sender-per-chat rolling one-hour window,
+  enforced here and never trusted to the platform — this is what keeps a userbot account
+  from getting flagged in the first week. One sender's flood exhausts
+  only ITS window, never the whole chat's (2026-12-13: a 128-message
+  bot flood filled the chat's window and silenced the owner's
+  commands). Every drop is registered (in-memory ring + durable
+  ``gateway_drops`` table) and visible in :meth:`ChatGateway.status` —
+  a drop is never silent. Machine chatter (engine warmup lines) is
+  filtered before the window entirely.
 * **Registry.** Every chat the companion ever sees is upserted into the
   ``chats`` table, tagged as owner (primary partner) or US-based per config.
 * **Dry run.** In dry-run mode sends are logged and acknowledged but never
@@ -56,7 +62,7 @@ from .platform_limits import for_platform
 from .send_retry import send_with_retry
 
 __all__ = ["ChatGateway", "OwnerTarget", "PLATFORM_CATALOGUE",
-           "parse_chat_keys", "resolve_owner_targets"]
+           "is_machine_chatter", "parse_chat_keys", "resolve_owner_targets"]
 
 #: Every platform the builder can construct, in boot order. The
 #: single catalogue behind ``build_adapters`` and the /platforms
@@ -238,6 +244,74 @@ class _HourWindow:
             self.limit = int(limit)
 
 
+#: Machine chatter that must never be delivered as chat inbound
+#: (2026-12-13: an external signal bot's MT5 engine warmup — one
+#: message per indicator, 128 in a startup burst — arrived as chat
+#: inbound, filled the chat's 60/hour window, and silenced the whole
+#: chat including the owner's commands).
+#:
+#: * STRONG patterns match on text alone: they are engine-progress
+#:   lines no human types ("warmup rsi_50_hier_m1 done in 1s").
+#: * WEAK patterns match only when the sender is a bot (adapters stamp
+#:   ``meta["sender_is_bot"]``): generic engine progress that could
+#:   plausibly be a human's status line.
+#: * ``NM_MACHINE_CHATTER_SENDERS`` (comma-separated sender ids or
+#:   @usernames) names chatter sources outright — the operator pins
+#:   the noisy bot instead of waiting for a pattern to match it.
+#: Filtered messages are log-only (DEBUG) + counted on stats: they
+#: never reach the brain, never consume a rate window, and never
+#: produce a reply. Real signal content from the same bot (an actual
+#: alert, not a warmup line) is NOT chatter and still flows.
+_MACHINE_CHATTER_STRONG: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\s*warmup\s+\S+\s+done in\s+\d+(\.\d+)?s?\s*$", re.I),
+    re.compile(r"^\s*warmup\s+\S+\s+(failed|error|timeout)\b", re.I),
+    re.compile(r"^\s*engine warmup\b.*\bdone\b", re.I),
+)
+_MACHINE_CHATTER_WEAK: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^\s*(loading|initiali[sz]ing|syncing|calibrating|"
+               r"preloading|warming up)\b.*\b(done|complete|ok|ready)\b",
+               re.I),
+    re.compile(r"^\s*\S+\s+done in\s+\d+(\.\d+)?s?\s*$", re.I),
+)
+
+
+def _machine_chatter_senders() -> set[str]:
+    """Sender ids/usernames pinned as machine-chatter sources."""
+    raw = os.environ.get("NM_MACHINE_CHATTER_SENDERS", "") or ""
+    return {s.strip().lstrip("@").lower()
+            for s in raw.split(",") if s.strip()}
+
+
+def is_machine_chatter(text: str, *, sender_is_bot: bool = False,
+                       sender_id: str = "",
+                       sender_username: str = "") -> bool:
+    """True when ``text`` is engine/machine chatter, never a turn.
+
+    Never raises; a bad pattern match degrades to "not chatter"
+    (the message flows normally) rather than dropping real chat.
+    """
+    try:
+        body = str(text or "")
+        if not body.strip():
+            return False
+        for pat in _MACHINE_CHATTER_STRONG:
+            if pat.search(body):
+                return True
+        pinned = _machine_chatter_senders()
+        if pinned and (
+                str(sender_id or "").strip().lower() in pinned
+                or str(sender_username or "").strip().lstrip("@").lower()
+                in pinned):
+            return True
+        if sender_is_bot:
+            for pat in _MACHINE_CHATTER_WEAK:
+                if pat.search(body):
+                    return True
+        return False
+    except Exception:  # noqa: BLE001 - the filter must never eat intake
+        return False
+
+
 class ChatGateway:
     """Runs N chat adapters at once and funnels everything through one callback."""
 
@@ -261,6 +335,15 @@ class ChatGateway:
         outbox: Outbox | None = None,
         durable_drain_sync: bool = True,
         retry_policy: BackoffPolicy | None = None,
+        # Bot-first sender arbitration (duplicate-sends fix): the
+        # Telegram bots own a shared chat; the userbot only covers
+        # when the bots are really down (see bot_down.py). None
+        # means "read the env knob at construction" — the runtime
+        # passes the ChatSettings values through here.
+        bot_first: bool | None = None,
+        userbot_fallback: bool | None = None,
+        bot_down_probes: int | None = None,
+        bot_down_probe_interval_s: float | None = None,
     ) -> None:
         """Create the gateway.
 
@@ -399,18 +482,62 @@ class ChatGateway:
         #: every adapter thread plus the pool; ``+=`` on a dict value is a
         #: read-modify-write and lost increments otherwise.
         self._stats_lock = threading.Lock()
-        #: Inbound windows are PER-CHAT, not per-platform. A single spam group
-        #: flooding the platform must not starve the owner's DMs (that bug
-        #: dropped the owner's own /help while a group posted 30 times an hour).
-        #: Keyed by chat.key, created lazily on first message.
+        #: Inbound windows are PER SENDER PER CHAT, not per chat and
+        #: not per platform (2026-12-13: one sender's 128-message
+        #: startup flood filled the whole chat's 60/hour window and
+        #: silenced the owner's commands in that chat). A single spam
+        #: sender exhausts ONLY its own window now; every other
+        #: sender in the same chat keeps its own budget. Keyed by
+        #: ``chat.key`` + sender id (an anonymous sender — no id at
+        #: all — shares the chat's bare key, the conservative
+        #: fallback), created lazily on first message.
         self._windows: dict[str, _HourWindow] = {}
+        #: Sender ids LEARNED to be the owner: whenever a message
+        #: passes as owner-exempt (owner chat, owner sender id,
+        #: self-chat stamp), its sender id is remembered, so the
+        #: owner's commands in a GROUP stay exempt even when
+        #: ``partner.owner_sender_ids`` was never configured — the
+        #: group chat key is never in owner_chats, and without this
+        #: the owner in a group was rate-limited like a stranger.
+        #: In-memory for the session; configured ids always win.
+        self._learned_owner_senders: set[str] = set()
+        #: Recent rate-limit drops, newest last (bounded ring): every
+        #: drop is REGISTERED here and (when a db exists) in the
+        #: durable ``gateway_drops`` table — a drop is never silent
+        #: or invisible. ``drops()`` / ``status()`` expose them.
+        self._recent_drops: list[dict[str, Any]] = []
+        self._recent_drops_lock = threading.Lock()
+        self._drops_table_ready = False
         #: Last honest rate-limit reply per chat key (epoch seconds): a
         #: limited sender hears WHY once per hour per chat, never once
         #: per dropped message — the reply itself must never become a
         #: flood. See _notify_rate_limited.
         self._limited_reply_at: dict[str, float] = {}
         self._max_per_hour = int(max_per_hour)
-        self.stats = {"dropped_rate_limited": 0, "dry_run_sends": 0, "inbound": 0}
+        self.stats = {"dropped_rate_limited": 0, "dry_run_sends": 0,
+                      "inbound": 0, "machine_chatter_ignored": 0}
+        #: Bot-first sender arbitration (duplicate-sends fix,
+        #: bot_down.py): the sustained down-detector for the
+        #: Telegram BotFather bots, plus the two policy knobs.
+        #: Built here so every sender in this gateway — the
+        #: Notifier, the runtime's arbitration, the tick markers
+        #: — reads ONE verdict. The detector reads the live
+        #: adapter map, so hot-started adapters are seen.
+        from .bot_down import (
+            BotDownDetector, bot_first_enabled,
+            userbot_fallback_enabled)
+        self.bot_first = (True if bot_first is None
+                          else bool(bot_first))
+        if bot_first is None:
+            self.bot_first = bot_first_enabled()
+        self.userbot_fallback = (True if userbot_fallback is None
+                                 else bool(userbot_fallback))
+        if userbot_fallback is None:
+            self.userbot_fallback = userbot_fallback_enabled()
+        self.bot_down = BotDownDetector(
+            self._snapshot_adapters,
+            probes=bot_down_probes,
+            probe_interval_s=bot_down_probe_interval_s)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
     def _bump(self, key: str, amount: int = 1) -> None:
@@ -587,7 +714,101 @@ class ChatGateway:
         with self._stats_lock:
             out["_stats"] = dict(self.stats)
         out["_delivery_mode"] = self.delivery_mode
+        # Rate-limit state, inspectable from the terminal: what was
+        # dropped, where, and how full each sender's window is — the
+        # 2026-12-13 silence was invisible exactly because none of
+        # this existed anywhere queryable.
+        out["_rate_limits"] = {
+            "dropped_rate_limited": self.stats.get(
+                "dropped_rate_limited", 0),
+            "machine_chatter_ignored": self.stats.get(
+                "machine_chatter_ignored", 0),
+            "recent_drops": self.drops(limit=10),
+            "windows": self._window_snapshot(limit=50),
+        }
+        # Bot-first arbitration state (duplicate-sends fix): which
+        # Telegram bot is proven down, and why — so /status and the
+        # owner can see which sender is authoritative. The "_"
+        # prefix keeps it out of _running_platforms / resolver sets.
+        try:
+            detector = getattr(self, "bot_down", None)
+            if detector is not None:
+                out["_bot_down"] = detector.status()
+        except Exception:  # noqa: BLE001 - status never raises
+            pass
         return out
+
+    def _window_snapshot(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Per-sender windows by pending count, most-full first."""
+        with self._locks_guard:
+            items = [(key, w.pending()) for key, w in self._windows.items()]
+        items.sort(key=lambda kv: kv[1], reverse=True)
+        return [{"window": key, "pending": n, "limit": self._max_per_hour}
+                for key, n in items[:max(0, limit)]]
+
+    def drops(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Recent rate-limit drops, newest first (in-memory ring)."""
+        with self._recent_drops_lock:
+            recent = list(self._recent_drops)
+        return recent[::-1][:max(0, limit)]
+
+    @staticmethod
+    def _rate_window_key(message: ChatMessage) -> str:
+        """Rate-limit window for one message: its chat AND its sender.
+
+        One sender's flood must never consume another sender's
+        budget in the same chat — the 2026-12-13 silence. An
+        anonymous message (no sender id) falls back to the bare
+        chat key, the conservative shared bucket.
+        """
+        sender = str(getattr(message, "sender_id", "") or "").strip()
+        key = str(getattr(message.chat, "key", "") or "")
+        return f"{key}\x00{sender}" if sender else key
+
+    def _register_drop(self, message: ChatMessage, reason: str) -> None:
+        """Record a rate-limit drop: in-memory ring + durable table.
+
+        Never raises: registration must never break intake. The
+        durable row is one per (chat, sender, hour) with a count,
+        so a 128-message burst is one row, not 128 rows.
+        """
+        now = self.clock()
+        record = {
+            "ts": now,
+            "chat_key": str(getattr(message.chat, "key", "") or ""),
+            "sender_id": str(getattr(message, "sender_id", "") or ""),
+            "sender": str(getattr(message, "sender", "") or ""),
+            "text": str(getattr(message, "text", "") or "")[:200],
+            "reason": reason,
+        }
+        with self._recent_drops_lock:
+            self._recent_drops.append(record)
+            del self._recent_drops[:-200]
+        if self.db is None:
+            return
+        try:
+            if not self._drops_table_ready:
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS gateway_drops ("
+                    "chat_key TEXT NOT NULL, sender_id TEXT NOT NULL, "
+                    "hour_bucket INTEGER NOT NULL, count INTEGER NOT NULL "
+                    "DEFAULT 0, first_ts REAL NOT NULL, last_ts REAL NOT NULL, "
+                    "sample_text TEXT NOT NULL DEFAULT '', "
+                    "reason TEXT NOT NULL DEFAULT '', "
+                    "PRIMARY KEY (chat_key, sender_id, hour_bucket))")
+                self._drops_table_ready = True
+            bucket = int(now // 3600)
+            self.db.execute(
+                "INSERT INTO gateway_drops (chat_key, sender_id, "
+                "hour_bucket, count, first_ts, last_ts, sample_text, "
+                "reason) VALUES (?, ?, ?, 1, ?, ?, ?, ?) "
+                "ON CONFLICT(chat_key, sender_id, hour_bucket) DO UPDATE "
+                "SET count = count + 1, last_ts = excluded.last_ts, "
+                "sample_text = excluded.sample_text",
+                (record["chat_key"], record["sender_id"], bucket, now,
+                 now, record["text"], reason))
+        except Exception as exc:  # noqa: BLE001 - registration is best-effort
+            _log.debug("gateway drop registration failed: %s", exc)
 
     def _pending_total(self) -> int:
         """Sum of in-window inbound events across all chats (diagnostics)."""
@@ -732,7 +953,17 @@ class ChatGateway:
             db_is_owner=bool(row.get("is_owner")),
         ) or (message.meta or {}).get("self_chat") is True \
             or (message.meta or {}).get("owner_command") is True \
-            or str(message.sender_id or "").strip() in self.owner_sender_ids
+            or str(message.sender_id or "").strip() in self.owner_sender_ids \
+            or str(message.sender_id or "").strip() \
+            in self._learned_owner_senders
+        # Owner learning: an owner-exempt message teaches the gateway
+        # its sender id, so the owner's commands in a group stay
+        # exempt even when owner_sender_ids was never configured.
+        if is_owner and str(message.sender_id or "").strip():
+            sid = str(message.sender_id or "").strip()
+            if sid not in self._learned_owner_senders:
+                self._learned_owner_senders.add(sid)
+                _log.info("gateway: learned owner sender %s", sid)
         # The self_chat verdict rides alongside the single owner test:
         # the WhatsApp adapter stamps it only for the paired account's
         # own "Message yourself" chat — a surface only the account
@@ -793,20 +1024,48 @@ class ChatGateway:
         is_service = bool((message.meta or {}).get("service"))
         if is_service:
             self._bump("inbound_service")
+        # Machine chatter (2026-12-13): engine warmup / progress
+        # lines are log-only — they never reach the brain and never
+        # consume a rate window. The owner is never filtered (an
+        # owner typing such a line is a human). This runs on service
+        # messages too: a bot's warmup line routed as a peer_post
+        # observation is still warmup text, not a turn and not an
+        # observation worth keeping. Real signal content from the
+        # same bot (an actual alert, not a warmup line) is not
+        # chatter and flows normally.
+        if not is_owner and is_machine_chatter(
+                message.text,
+                sender_is_bot=bool((message.meta or {}).get(
+                    "sender_is_bot")),
+                sender_id=str(message.sender_id or ""),
+                sender_username=str(message.sender_username or "")):
+            self._bump("machine_chatter_ignored")
+            _log.debug("gateway: ignoring machine chatter from %s in %s: %.80s",
+                       message.sender_id or message.sender,
+                       message.chat.key, message.text)
+            return
         if not is_owner and not is_service:
             prune_windows = False
+            wkey = self._rate_window_key(message)
             with self._locks_guard:
-                window = self._windows.get(message.chat.key)
+                window = self._windows.get(wkey)
                 if window is None:
                     window = _HourWindow(self._max_per_hour)
-                    self._windows[message.chat.key] = window
+                    self._windows[wkey] = window
                     prune_windows = len(self._windows) > 1000
             if prune_windows:
                 self._prune_windows(self.clock())
             if not window.allow(self.clock()):
                 self._bump("dropped_rate_limited")
-                _log.warning("rate limit: dropping inbound from %s (>%s/h in this chat)",
-                             message.chat.key, window.limit)
+                self._register_drop(
+                    message,
+                    f"over {window.limit}/h for this sender in this chat")
+                _log.warning("rate limit: dropping inbound from %s "
+                             "(sender %s, >%s/h for this sender in this "
+                             "chat)",
+                             message.chat.key,
+                             message.sender_id or message.sender,
+                             window.limit)
                 # Never silent: the sender hears WHY once per hour per
                 # chat (see _notify_rate_limited). The owner never
                 # reaches this branch — the sender test above exempts
@@ -1635,6 +1894,18 @@ class ChatGateway:
         """
         chat = chat if isinstance(chat, ChatRef) else ChatRef.parse(str(chat))
         text = text if text is not None else ""
+        # The lookup below uses ``chat.platform``, NOT the
+        # ``platform`` argument — the census found the argument
+        # dead and misleading. Say so loudly when they disagree,
+        # so a caller that THINKS it addressed the bot does not
+        # silently land on the userbot (or vice versa).
+        if platform and str(chat.platform or "") \
+                and str(chat.platform) != str(platform):
+            _log.warning(
+                "chat gateway: send() platform=%r disagrees with "
+                "chat.platform=%r for %s — the lookup uses "
+                "chat.platform; the platform argument is ignored",
+                platform, chat.platform, chat.key)
         # Outbound secret guard: agent text leaving the system must never
         # carry secret-shaped values (defense against exfiltration via a
         # compromised model response). Tool inputs and stored memory are

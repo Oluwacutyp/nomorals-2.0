@@ -662,8 +662,7 @@ class TestMusicPlacementsPort:
     def test_open_store_accepts_injected_port(self, rung, tmp_path):
         if rung.store is None:
             pytest.skip("native rung has no port to inject")
-        from nomorals.music_sources.placements import (
-            default_store_path, open_store)
+        from nomorals.music_sources.placements import default_store_path, open_store
 
         path = default_store_path(tmp_path)
         store = open_store(tmp_path,
@@ -4388,7 +4387,7 @@ class TestSocialLeadsPort:
         ev = CommentEvent(platform="instagram", post_id="post1",
                           commenter="Ada", commenter_contact="@ada",
                           text="PRICE please")
-        res = handle_comment(s, ev)
+        res = handle_comment(s, ev, dry_run=True)
         out["first"] = [(r["dmed"], r["reason"]) for r in res]
         out["public"] = res[0].get("public_reply")
         out["qualifier"] = res[0].get("qualifier")
@@ -4397,7 +4396,7 @@ class TestSocialLeadsPort:
         ev2 = CommentEvent(platform="instagram", post_id="post1",
                            commenter="Bola", commenter_contact="@bola",
                            text="PRICE!")
-        handle_comment(s, ev2)
+        handle_comment(s, ev2, dry_run=True)
         out["commenters"] = sorted(s.commenters("post1"),
                                     key=lambda d: d["commenter"])
         out["funnel"] = s.funnel_stats(trig.trigger_id)
@@ -4445,7 +4444,7 @@ class TestSocialLeadsPort:
         ev = CommentEvent(platform="instagram", post_id="post1",
                           commenter="Ada", commenter_contact="@ada",
                           text="PRICE please")
-        handle_comment(native, ev)
+        handle_comment(native, ev, dry_run=True)
         mark_lead_magnet(native, trig.trigger_id)
 
         seam = LeadStore(path, store=rung.store)
@@ -4472,7 +4471,7 @@ class TestSocialLeadsPort:
         ev2 = CommentEvent(platform="instagram", post_id="post1",
                            commenter="Bola", commenter_contact="@bola",
                            text="PRICE!")
-        handle_comment(seam, ev2)
+        handle_comment(seam, ev2, dry_run=True)
         assert rung.store.count("social-leads__lead_comments") == 3
         assert seam.funnel_stats(trig.trigger_id)["comments"] == 2
         again = LeadStore(path, store=rung.store)

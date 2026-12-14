@@ -279,6 +279,13 @@ LAYERS: dict[str, int] = {
     # cli/api; LOWER layers must NEVER import os — integration is via
     # callbacks/events, never upward imports).
     "os": 6,
+    # system_profile/ is the live host-profile assembly (detected kind
+    # from core.profile + GPU/AV + resource sampling + battery/thermal
+    # + the new OS/CPU/boot/disk/network detectors). L6 beside os: it
+    # composes os.resources (L6) and power (L5) and is consumed by the
+    # L7 CLI and the L4 tool surface (the tool import is a
+    # grandfathered upward pair — see KNOWN_VIOLATIONS).
+    "system_profile": 6,
     "api": 7,
     # builders/ is a package (templates, run/serve/smoke, install, export):
     # the whole subtree sits at L7 like the other entry-point organs.
@@ -891,6 +898,15 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     ("nomorals.tools.economy", "nomorals.games.gear"),
     ("nomorals.tools.economy", "nomorals.games.achievements"),
     ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"),
+    # system-profile lane (2026-12-13): the L4 tool surface reaches up
+    # into the L6 assembly organ (system_profile) and the L6 sampler
+    # (os.resources, for the real power sampler — the sampler-less
+    # fail-open monitor was the bug). Same pattern as the other tools
+    # reaching up into their organs (tools/power, tools/mesh, ...);
+    # the repair is the same as theirs (move the assembly down or
+    # inject the sampler). Recorded, not blessed.
+    ("nomorals.tools.system_profile", "nomorals.system_profile"),
+    ("nomorals.tools.power", "nomorals.os.resources"),
 })
 
 #: Repair-by date (ISO) + reason for every grandfathered pair (M-6).
@@ -920,6 +936,8 @@ KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
     ("nomorals.tools.economy", "nomorals.games.gear"): "2027-06-30",
     ("nomorals.tools.economy", "nomorals.games.achievements"): "2027-06-30",
     ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"): "2027-06-30",
+    ("nomorals.tools.system_profile", "nomorals.system_profile"): "2027-06-30",
+    ("nomorals.tools.power", "nomorals.os.resources"): "2027-06-30",
 }
 
 #: Imports of modules that do not exist in the tree (CR-15 follow-up).

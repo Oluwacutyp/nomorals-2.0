@@ -32,7 +32,11 @@ from nomorals.core import failure_store as fs
 from nomorals.social import failures as sf
 from nomorals.social import leads as leads_mod
 from nomorals.social.leads import (
-    CommentEvent, LeadStore, control_leads, dm_everyone, handle_comment,
+    CommentEvent,
+    LeadStore,
+    control_leads,
+    dm_everyone,
+    handle_comment,
     render_dm,
 )
 
@@ -40,6 +44,9 @@ from nomorals.social.leads import (
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    # Cap is opt-in now (unlimited default); these pins exercise the
+    # finite-cap shape at the historical 200.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     sf.clear_failures()
     yield
     sf.clear_failures()
@@ -172,7 +179,9 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
         t.join()
     assert errors == []
     entries, _ = fs.Store("social").load()
-    assert len(entries) == 50
+    # Saves merge under the cross-process lock (no sibling erased):
+    # 8 workers x 50 distinct entries, capped at 200.
+    assert len(entries) == 200
     assert len({e["site"] for e in entries}) == len(entries)
 
 
@@ -463,7 +472,7 @@ def test_converted_handle_comment_cost_gate_records_and_still_sends(monkeypatch)
     monkeypatch.setattr(wc, "worth_it", _boom)
     store = _store()
     _armed(store, "whatsapp", "p1", "VAULT")
-    res = handle_comment(store, _ev("whatsapp", "p1"))
+    res = handle_comment(store, _ev("whatsapp", "p1"), dry_run=True)
     assert len(res) == 1 and res[0]["dmed"] is True
     assert _sites() == ["leads.handle_comment.cost_gate"]
 
@@ -482,7 +491,7 @@ def test_converted_handle_comment_followup_records_and_still_dmed():
                              followup_template="later {name}")
     assert trig is not None and trig.followup_template == "later {name}"
     engine = SimpleNamespace(enqueue=_boom)
-    res = handle_comment(store, _ev(), followup_engine=engine)
+    res = handle_comment(store, _ev(), followup_engine=engine, dry_run=True)
     assert len(res) == 1 and res[0]["dmed"] is True
     assert _sites() == ["leads.handle_comment.followup"]
 
@@ -499,7 +508,7 @@ def test_converted_dm_everyone_cost_gate_records_and_still_dmed(monkeypatch):
     monkeypatch.setattr(wc, "worth_it", _boom)
     store = _store()
     store.log_comment(_ev("whatsapp", "p1"))
-    out = dm_everyone(store, "p1", platform="whatsapp")
+    out = dm_everyone(store, "p1", platform="whatsapp", dry_run=True)
     assert out["dmed"] == 1 and out["details"][0]["cost_ok"] is True
     assert _sites() == ["leads.dm_everyone.cost_gate"]
 
@@ -541,7 +550,7 @@ def test_converted_control_leads_outer_records_and_returns_hiccup():
 def test_excluded_handle_comment_llm_probe_records_nothing():
     store = _store()
     _armed(store, "instagram", "p1", "VAULT")
-    res = handle_comment(store, _ev(), llm_fn=_boom)
+    res = handle_comment(store, _ev(), llm_fn=_boom, dry_run=True)
     assert len(res) == 1 and res[0]["dmed"] is True
     assert sf.recent_failures() == []
 
@@ -549,6 +558,6 @@ def test_excluded_handle_comment_llm_probe_records_nothing():
 def test_excluded_dm_everyone_llm_probe_records_nothing():
     store = _store()
     store.log_comment(_ev())
-    out = dm_everyone(store, "p1", llm_fn=_boom)
+    out = dm_everyone(store, "p1", llm_fn=_boom, dry_run=True)
     assert out["dmed"] == 1
     assert sf.recent_failures() == []

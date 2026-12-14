@@ -27,7 +27,7 @@ def _cmd_exec(args: argparse.Namespace, context: Any) -> int:
               file=sys.stderr)
         return 2
     out = tools.call("run_code", code=code,
-                     language=getattr(args, "lang", "") or "",
+                     lang=getattr(args, "lang", "") or "",
                      timeout=float(getattr(args, "timeout", "30") or 30),
                      file=getattr(args, "file", "") or "")
     if not out.ok:

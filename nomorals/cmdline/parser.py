@@ -11,6 +11,7 @@ from ..version import __version__
 # renders this table. Aliases never collide with a canonical command name.
 CLI_ALIASES: dict[str, list[str]] = {
     "status": ["st"],
+    "sysprofile": [],
     "mcp": [],
     "session": ["sess"],
     "chat": ["ch"],
@@ -37,7 +38,10 @@ CLI_ALIASES: dict[str, list[str]] = {
     "help": ["h"],
     "monitor": ["mon"],
     "watch": ["w"],
-    "osint": ["os"],
+    "osint": [],
+    "host": [],
+    "os": [],
+    "computer": [],
     "sec": [],
     "security": [],
     "finance": ["fin"],
@@ -195,6 +199,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "show": [],
     "vtuber": ["vt"],
     "smarthome": ["smh"],
+    "installed": ["inst"],
     "camwall": ["cw"],
     "env": [],
     "robot": ["rb"],
@@ -285,6 +290,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="also run the live verifier (tokens, "
                              "binaries, bridges, network) — its failures "
                              "count toward the exit code")
+    doctor.add_argument("--json", action="store_true",
+                        help="emit JSON instead of prose")
 
     consent = sub.add_parser("consent",
                              help="record/inspect LLM provider-consent "
@@ -982,6 +989,27 @@ def _parser() -> argparse.ArgumentParser:
                      "cannot be read prints 'unavailable' instead of fake zeros."),
     )
     status_p.add_argument("--json", action="store_true", help="Output as JSON")
+
+    sysprofile_p = sub.add_parser(
+        "sysprofile",
+        aliases=CLI_ALIASES["sysprofile"],
+        help="live system profile — what Devon sees on this machine",
+        description=("nm sysprofile [--json|--line|--gaps|--refresh]\n"
+                     "One screen: detected kind vs config pin, OS/distro, "
+                     "CPU model, RAM, disks + SMART, host uptime, "
+                     "hostname + interfaces + public IP + resolvers, "
+                     "battery/thermal, GPU, antivirus.\n"
+                     "Gaps are named honestly, never faked."),
+    )
+    sysprofile_p.add_argument("--json", action="store_true",
+                              help="Output as JSON")
+    sysprofile_p.add_argument("--line", action="store_true",
+                              help="print only the one-line summary")
+    sysprofile_p.add_argument("--gaps", action="store_true",
+                              help="print only the honest gaps")
+    sysprofile_p.add_argument("--refresh", action="store_true",
+                              help="re-detect against the live watcher and "
+                                   "name what changed")
 
     session_p = sub.add_parser(
         "session",
@@ -4768,6 +4796,216 @@ def _parser() -> argparse.ArgumentParser:
     sm_bright.add_argument("--value", type=int, default=None,
                            help="brightness percent 0-100")
 
+    installed = sub.add_parser("installed", aliases=CLI_ALIASES["installed"],
+        help="Installed apps on this machine — list, search, launch, "
+             "running, focus, kill",
+        description=("nm installed list [--source desktop|path|registry|"
+                     "start_menu|winget|bundle] [--limit N] [--all] "
+                     "[--refresh]\n"
+                     "nm installed search <query...>\n"
+                     "nm installed launch <name...> [--args ...] "
+                     "[--session ID]\n"
+                     "nm installed running [name...]\n"
+                     "nm installed focus <name|pid|window> "
+                     "[--session ID]\n"
+                     "nm installed kill <name|pid|window> "
+                     "[--session ID]\n"
+                     "nm installed refresh\n"
+                     "nm installed status\n"
+                     "(--json goes before the action: "
+                     "`nm installed --json list`, or globally as "
+                     "`nm --json installed list`)\n"
+                     "The inventory is cached (TTL NM_APPS_CACHE_TTL_"
+                     "SECONDS, default 900); list/search say how stale "
+                     "it is, refresh re-scans now. Launch/focus/kill "
+                     "act through the computer organ."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    installed.add_argument("--json", action="store_true",
+                           default=argparse.SUPPRESS,
+                           help="Output as JSON (also honours the global "
+                                "--json before the subcommand)")
+    installed_sub = installed.add_subparsers(dest="installed_action",
+                                             required=True)
+    inst_list = installed_sub.add_parser(
+        "list", help="the cached inventory (staleness labelled)")
+    inst_list.add_argument("--source", default="",
+                           help="comma-separated sources to keep, e.g. "
+                                "desktop,path")
+    inst_list.add_argument("--limit", type=int, default=0,
+                           help="max rows (0 = all)")
+    inst_list.add_argument("--all", action="store_true",
+                           help="include hidden (NoDisplay) entries")
+    inst_list.add_argument("--refresh", action="store_true",
+                           help="re-scan before listing")
+    inst_search = installed_sub.add_parser(
+        "search", help="substring over name/publisher/executable")
+    inst_search.add_argument("query", nargs="+", help="search text")
+    inst_search.add_argument("--source", default="",
+                             help="comma-separated sources to keep")
+    inst_search.add_argument("--limit", type=int, default=0,
+                             help="max rows (0 = all)")
+    inst_launch = installed_sub.add_parser(
+        "launch", help="launch an installed app by name")
+    inst_launch.add_argument("name", nargs="+", help="app name")
+    inst_launch.add_argument("--args", nargs=argparse.REMAINDER,
+                             default=[],
+                             help="extra arguments to the app (everything "
+                                  "after --args, e.g. --args --fast)")
+    inst_launch.add_argument("--session", default="",
+                             help="desktop session id (default: open one)")
+    inst_running = installed_sub.add_parser(
+        "running", help="running instances of an app (or every app)")
+    inst_running.add_argument("name", nargs="*", default=[],
+                              help="app name (omit for every app)")
+    for _verb in ("focus", "kill"):
+        _sub = installed_sub.add_parser(
+            _verb, help=f"{_verb} a running app by name, pid or window")
+        _sub.add_argument("target", nargs="+",
+                          help="app name, pid, or window id")
+        _sub.add_argument("--session", default="",
+                          help="desktop session id")
+    installed_sub.add_parser("refresh",
+                             help="re-scan the machine now")
+    installed_sub.add_parser("status",
+                             help="cache provenance + TTL")
+    host = sub.add_parser("host", aliases=CLI_ALIASES["host"],
+        help="the host machine itself — processes, host services, "
+             "clipboard, notify, volume, brightness, display, "
+             "settings, camera, mic",
+        description=("nm host status | processes [--name X] "
+                     "[--limit N] [--sort cpu|mem|pid|name] | services "
+                     "[--name X] | service <start|stop|restart|status> "
+                     "--name X | clipboard <read|write> [text] | notify "
+                     "--title T [--body B] | volume <get|set|mute|unmute> "
+                     "[--level N] | brightness <get|set> [--level N] | "
+                     "display | settings [target] | camera [--out PATH] "
+                     "| mic [--out PATH] [--seconds N]"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    host.add_argument("--json", action="store_true",
+                      help="Output as JSON")
+    host_sub = host.add_subparsers(dest="host_action")
+    host_sub.add_parser("status", help="capability table for this host")
+    h_proc = host_sub.add_parser("processes", help="list host processes")
+    h_proc.add_argument("--name", default="",
+                        help="filter by process/command name")
+    h_proc.add_argument("--limit", type=int, default=0,
+                        help="max rows (0 = unlimited)")
+    h_proc.add_argument("--sort", default="cpu",
+                        choices=["cpu", "mem", "pid", "name"],
+                        help="sort order")
+    h_svc = host_sub.add_parser("services", help="list host OS services")
+    h_svc.add_argument("--name", default="",
+                       help="filter by service name")
+    h_svc1 = host_sub.add_parser(
+        "service", help="start/stop/restart/status one host service")
+    h_svc1.add_argument("service_verb", nargs="?", default="status",
+                        choices=["start", "stop", "restart", "status"],
+                        help="service action")
+    h_svc1.add_argument("--name", default="", help="service name")
+    h_clip = host_sub.add_parser("clipboard",
+                                 help="read/write the host clipboard")
+    h_clip.add_argument("clipboard_verb", nargs="?", default="read",
+                        choices=["read", "write"], help="clipboard action")
+    h_clip.add_argument("text", nargs="?", default="",
+                        help="text to write (write only)")
+    h_notify = host_sub.add_parser("notify",
+                                   help="show an OS notification")
+    h_notify.add_argument("--title", default="Devon",
+                          help="notification title")
+    h_notify.add_argument("--body", default="", help="notification body")
+    h_vol = host_sub.add_parser("volume",
+                                help="speaker volume: get/set/mute/unmute")
+    h_vol.add_argument("volume_verb", nargs="?", default="get",
+                       choices=["get", "set", "mute", "unmute"],
+                       help="volume action")
+    h_vol.add_argument("--level", type=int, default=50,
+                       help="volume 0-100 (set only)")
+    h_bri = host_sub.add_parser(
+        "brightness", help="display brightness: get/set")
+    h_bri.add_argument("brightness_verb", nargs="?", default="get",
+                       choices=["get", "set"], help="brightness action")
+    h_bri.add_argument("--level", type=int, default=50,
+                       help="brightness 0-100 (set only)")
+    host_sub.add_parser("display", help="connected displays + resolutions")
+    h_set = host_sub.add_parser(
+        "settings", help="open the OS settings app (optionally a panel)")
+    h_set.add_argument("target", nargs="?", default="",
+                       help="panel: wifi|bluetooth|sound|display|"
+                            "network|privacy|about")
+    h_cam = host_sub.add_parser("camera",
+                                help="grab one frame from the host camera")
+    h_cam.add_argument("--out", default="", help="output image path")
+    h_cam.add_argument("--device", type=int, default=0,
+                       help="camera index (default 0)")
+    h_mic = host_sub.add_parser("mic",
+                                help="record the host microphone")
+    h_mic.add_argument("--out", default="", help="output wav path")
+    h_mic.add_argument("--seconds", type=float, default=5.0,
+                       help="seconds to record (default 5)")
+
+    os_cmd = sub.add_parser("os", aliases=CLI_ALIASES["os"],
+        help="Devon's own OS control plane — kernel, services, "
+             "health, snapshots, resources",
+        description=("nm os status | services | health | snapshots | "
+                     "snapshot [label] | resources — the L6 kernel, the "
+                     "same state /devonos and the devon_os tool drive. "
+                     "Host OS services are `nm host services`."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    os_cmd.add_argument("--json", action="store_true",
+                        help="Output as JSON")
+    os_sub = os_cmd.add_subparsers(dest="os_action")
+    os_sub.add_parser("status", help="live kernel snapshot")
+    os_sub.add_parser("services", help="Devon's service registry")
+    os_sub.add_parser("health", help="health monitor summary + checks")
+    os_sub.add_parser("snapshots", help="snapshot list")
+    os_snap = os_sub.add_parser("snapshot", help="create a snapshot")
+    os_snap.add_argument("label", nargs="?", default="",
+                         help="snapshot label")
+    os_sub.add_parser("resources", help="resource budgets snapshot")
+
+    computer = sub.add_parser("computer", aliases=CLI_ALIASES["computer"],
+        help="Devon's own desktop — sessions, perceive, act, run, "
+             "takeover, stop",
+        description=("nm computer status | open | close | sessions | "
+                     "perceive | act --kind KIND [--args JSON] | run "
+                     "--goal GOAL | takeover | handback | stop | resume "
+                     "— the same desktop /computer and the computer tool "
+                     "drive."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    computer.add_argument("--json", action="store_true",
+                          help="Output as JSON")
+    computer_sub = computer.add_subparsers(dest="computer_action")
+    computer_sub.add_parser("status", help="availability + sessions + gate")
+    c_open = computer_sub.add_parser("open", help="open a desktop session")
+    c_open.add_argument("--mission", default="",
+                        help="owning mission label")
+    c_close = computer_sub.add_parser("close",
+                                      help="close a desktop session")
+    c_close.add_argument("--session", default="", help="session id")
+    computer_sub.add_parser("sessions", help="list desktop sessions")
+    c_perc = computer_sub.add_parser(
+        "perceive", help="screenshot + window list + pointer")
+    c_perc.add_argument("--session", default="", help="session id")
+    c_act = computer_sub.add_parser("act", help="one gated desktop action")
+    c_act.add_argument("--kind", default="",
+                       help="click|move|drag|scroll|key|type|launch|"
+                            "focus|close_window|kill")
+    c_act.add_argument("--args", default="",
+                       help="JSON object of action args")
+    c_act.add_argument("--session", default="", help="session id")
+    c_run = computer_sub.add_parser(
+        "run", help="drive the desktop toward a goal")
+    c_run.add_argument("--goal", default="", help="what to achieve")
+    c_run.add_argument("--max-steps", type=int, default=25,
+                       help="step budget (default 25)")
+    c_run.add_argument("--session", default="", help="session id")
+    for _name in ("takeover", "handback", "stop", "resume"):
+        _sub = computer_sub.add_parser(_name, help=f"{_name} the desktop")
+        _sub.add_argument("--session", default="", help="session id")
     game = sub.add_parser("game", aliases=CLI_ALIASES["game"],
         help="Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings",
         description=("nm game list\n"
@@ -7745,9 +7983,13 @@ def _parser() -> argparse.ArgumentParser:
     workspace_cmd.add_argument(
         "action", nargs="?", default="status",
         choices=["status", "scale", "up", "down", "pause", "resume",
-                 "add", "remove", "remote", "stores", "disk"],
+                 "add", "remove", "remote", "boxes", "spawn", "shed",
+                 "workers", "metrics", "stores", "disk"],
         help="status: the whole farm (default); scale <n>, up, down; "
-             "pause/resume <vcpu>; add <kind>; remove <vcpu>; remote …")
+             "pause/resume <vcpu>; add <kind>; remove <vcpu>; remote …; "
+             "boxes: registered boxes + worker pools; spawn <box> <n>; "
+             "shed <box>; workers: box pools + router metrics; metrics: "
+             "Prometheus vcpu_spawn_* export")
     workspace_cmd.add_argument("value", nargs="?", default="",
                                help="N for scale, vcpu for pause/resume/"
                                     "remove, kind for add, subcommand "

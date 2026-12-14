@@ -29,6 +29,23 @@ from collections import OrderedDict
 
 __all__ = ["OwnerReplyLedger", "WINDOW_S", "MAX_CHATS", "MAX_TARGETS"]
 
+
+def _family_key(key: str) -> str:
+    """Collapse the Telegram family to one ledger key.
+
+    The same room is ``telegram-bot:<id>`` on the bot and
+    ``telegram:<id>`` on the userbot — platform-scoped keys let
+    Devon's bot answer a message the owner already answered on
+    the userbot (duplicate-send path 3: Devon answering Devon).
+    The family key makes one owner reply suppress both copies.
+    Non-Telegram keys pass through unchanged.
+    """
+    plat, sep, cid = str(key or "").partition(":")
+    if sep and plat in ("telegram", "telegram-bot",
+                       "telegram-personal"):
+        return f"telegram:{cid}"
+    return str(key or "")
+
 #: The owner answering by hand and Devon answering the same thread
 #: minutes later is exactly the double-talk being suppressed; the
 #: window is generous on purpose — the owner's presence in the
@@ -62,23 +79,36 @@ class OwnerReplyLedger:
             return
         ts = time.time() if now is None else float(now)
         target = str(reply_to or "")
+        # Family-collapse (duplicate-sends fix): record under the
+        # exact key AND the Telegram-family key, so an owner reply
+        # seen on the userbot suppresses the bot's copy of the same
+        # room (and vice versa).
+        keys = [key]
+        fam = _family_key(key)
+        if fam != key:
+            keys.append(fam)
         with self._lock:
-            entry = self._chats.get(key)
-            if entry is None:
-                entry = (ts, OrderedDict())
-                self._chats[key] = entry
-                while len(self._chats) > MAX_CHATS:
-                    self._chats.popitem(last=False)
-            else:
-                entry = (ts, entry[1])
-                self._chats[key] = entry
-                self._chats.move_to_end(key)
-            if target:
-                targets = entry[1]
-                targets[target] = ts
-                targets.move_to_end(target)
-                while len(targets) > MAX_TARGETS:
-                    targets.popitem(last=False)
+            for k in keys:
+                self._record_one(k, target, ts)
+
+    def _record_one(self, key: str, target: str, ts: float) -> None:
+        """Record one owner reply under one ledger key (locked)."""
+        entry = self._chats.get(key)
+        if entry is None:
+            entry = (ts, OrderedDict())
+            self._chats[key] = entry
+            while len(self._chats) > MAX_CHATS:
+                self._chats.popitem(last=False)
+        else:
+            entry = (ts, entry[1])
+            self._chats[key] = entry
+            self._chats.move_to_end(key)
+        if target:
+            targets = entry[1]
+            targets[target] = ts
+            targets.move_to_end(target)
+            while len(targets) > MAX_TARGETS:
+                targets.popitem(last=False)
 
     def owner_answered(self, chat_key: str, message_id: str = "",
                        *, now: float | None = None) -> str:
@@ -94,14 +124,27 @@ class OwnerReplyLedger:
         if not key:
             return ""
         ts = time.time() if now is None else float(now)
+        # Family-collapse (duplicate-sends fix): check the exact
+        # key AND the Telegram-family key — an owner reply recorded
+        # on the userbot's copy of the room suppresses the bot's
+        # copy, and vice versa.
+        keys = [key]
+        fam = _family_key(key)
+        if fam != key:
+            keys.append(fam)
         with self._lock:
-            entry = self._chats.get(key)
-        if entry is None:
-            return ""
-        last_ts, targets = entry
+            entries = [self._chats.get(k) for k in keys]
         target = str(message_id or "")
-        if target and target in targets:
-            return "owner-replied-target"
-        if ts - last_ts <= self._window_s:
-            return "owner-replied-recent"
+        for entry in entries:
+            if entry is None:
+                continue
+            last_ts, targets = entry
+            if target and target in targets:
+                return "owner-replied-target"
+        for entry in entries:
+            if entry is None:
+                continue
+            last_ts, _targets = entry
+            if ts - last_ts <= self._window_s:
+                return "owner-replied-recent"
         return ""

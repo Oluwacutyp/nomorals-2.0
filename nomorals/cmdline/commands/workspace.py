@@ -81,6 +81,53 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
         _emit(args, {"removed": ok},
               f"{value} detached" if ok else f"could not remove {value!r}")
         return 0 if ok else 1
+    if action == "boxes":
+        boxes = ws.status().get("boxes")
+        if not boxes:
+            _emit(args, {"boxes": None}, "no boxes attached yet")
+        else:
+            _emit(args, boxes, ws.summary_line())
+        return 0
+    if action == "spawn":
+        parts = [value] + extra
+        if len(parts) < 2 or not parts[1].isdigit():
+            _emit(args, {"error": "spawn needs <box> <n>"},
+                  "usage: nm workspace spawn <box> <n>")
+            return 2
+        try:
+            n = ws.box_farm().spawn_workers(parts[0], int(parts[1]))
+        except (KeyError, RuntimeError) as exc:
+            _emit(args, {"error": str(exc)}, f"spawn failed: {exc}")
+            return 1
+        _emit(args, {"spawned": n, "box": parts[0]},
+              f"spawned {n} worker process(es) on {parts[0]}")
+        return 0
+    if action == "shed" and value:
+        try:
+            res = ws.shed_box(value)
+        except KeyError as exc:
+            _emit(args, {"error": str(exc)}, f"shed failed: {exc}")
+            return 1
+        _emit(args, res,
+              f"shed {value}: {len(res.get('requeued', []))} re-queued, "
+              f"{len(res.get('parked', []))} parked")
+        return 0
+    if action == "workers":
+        from ...workspace.spawn import spawn_metrics_summary
+
+        boxes = ws.status().get("boxes")
+        _emit(args, {"boxes": boxes,
+                     "metrics": spawn_metrics_summary()},
+              ws.summary_line())
+        return 0
+    if action == "metrics":
+        from ...workspace.spawn import (
+            spawn_metrics_summary, spawn_prometheus)
+
+        prom = spawn_prometheus()
+        _emit(args, spawn_metrics_summary(),
+              prom or "no vcpu_spawn metrics recorded yet")
+        return 0
     if action == "remote":
         parts = [p for p in ([value] if value else []) + extra if p]
         sub = parts[0].lower() if parts else "status"
@@ -113,5 +160,6 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
         return 2
     _emit(args, {"error": f"unknown action {action!r}"},
           "usage: nm workspace [status|scale <n>|up|down|pause|resume|"
-          "add|remove|remote …]")
+          "add|remove|remote …|boxes|spawn <box> <n>|shed <box>|workers|"
+          "metrics]")
     return 2

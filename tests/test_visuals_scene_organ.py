@@ -283,15 +283,16 @@ class RendererTests(unittest.TestCase):
             self.assertTrue(data.startswith(b"\x89PNG"))
             self.assertGreater(len(data), 1000)
 
-    def test_png_scene_refuses_honestly(self):
+    def test_png_scene_renders_headlessly_now(self):
         spec = validate_scene_spec({
             "kind": "scene",
             "objects": [{"type": "box", "position": [0, 0, 0], "size": 1}],
         })
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(SceneSpecError) as caught:
-                render_png(spec, Path(tmp) / "s.png")
-            self.assertIn("live", str(caught.exception).lower())
+            path = render_png(spec, Path(tmp) / "s.png")
+            data = Path(path).read_bytes()
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertGreater(len(data), 1000)
 
     def test_text_diagram_names_nodes_and_edges(self):
         text = render_text(_diagram())
@@ -326,10 +327,12 @@ class ProfilePickTests(unittest.TestCase):
             {"x": 0.5, "y": 0.5, "text": "x"}]}
         self.assertEqual(pick_target(spec), "chat")
 
-    def test_auto_scene_goes_live(self):
+    def test_auto_scene_goes_to_chat_png(self):
+        # The headless 3D rungs closed the gap: auto sends a 3D
+        # scene to PNG now, the live page is opt-in via surface.
         spec = {"kind": "scene", "objects": [
             {"type": "box", "position": [0, 0, 0], "size": 1}]}
-        self.assertEqual(pick_target(spec), "live")
+        self.assertEqual(pick_target(spec), "chat")
 
     def test_explicit_surface_wins(self):
         self.assertEqual(pick_target(_diagram(), surface="terminal"),

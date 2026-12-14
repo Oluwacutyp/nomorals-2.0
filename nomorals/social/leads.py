@@ -18,8 +18,10 @@ import logging
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
 from .failures import record_failure
 from .whatsapp_cost import RATE_MARKETING_KOBO, RATE_SERVICE_KOBO
 
@@ -424,6 +426,33 @@ class LeadStore:
             record_failure("leads.already_dmed", exc)
             return False
 
+    def dmed_today(self, trigger_id: str, *,
+                   now: float | None = None) -> int:
+        """DMs actually recorded today for one trigger (cap
+        accounting for :func:`handle_comment`'s ``dm_cap_per_day``).
+        ``None`` is never returned — an unreadable store counts 0
+        and the cap check fails open only when the cap itself is
+        ``None`` (unlimited)."""
+        try:
+            if (self._db is None and self._port is None) \
+                    or not trigger_id:
+                return 0
+            moment = now if now is not None else time.time()
+            day_start = moment - (moment % 86400)
+            if self._port is not None:
+                return sum(
+                    1 for r in self._port.tables["comment_seen"].all()
+                    if r["trigger_id"] == trigger_id
+                    and float(r.get("ts") or 0) >= day_start)
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM comment_seen"
+                " WHERE trigger_id = ? AND ts >= ?",
+                (trigger_id, day_start)).fetchone()
+            return int(row["n"]) if row else 0
+        except Exception as exc:  # noqa: BLE001
+            record_failure("leads.dmed_today", exc)
+            return 0
+
     def mark_dmed(self, platform: str, post_id: str, commenter: str, trigger_id: str) -> None:
         try:
             if self._db is None and self._port is None:
@@ -710,12 +739,22 @@ def _whatsapp_cost_kobo(is_marketing: bool) -> int:
 def handle_comment(store: LeadStore, ev: CommentEvent, *,
                    dm_sender: Callable[[str, str, str], bool] | None = None,
                    llm_fn: Callable[[str], str] | None = None,
-                   followup_engine=None) -> list[dict]:
+                   followup_engine=None,
+                   dm_cap_per_day: int | None = None,
+                   queue_dm: Callable[[dict[str, Any]], Any] | None = None,
+                   dry_run: bool = False) -> list[dict]:
     """A comment arrived → match triggers → DM flow → lead capture.
 
     Returns per-trigger results: {trigger_id, dmed, lead_id, reason}.
     WhatsApp legs are priced through #68 cost-awareness via ``worth_it``.
-    Never raises.
+    ``dm_cap_per_day`` caps real sends per trigger per day (``None`` =
+    unlimited). ``queue_dm`` (from :mod:`nomorals.social.lead_dm`)
+    takes a payload dict when the DM must go to owner review instead
+    of out — SAFE autonomy's path. Honesty rule (gap 9 fix): a DM is
+    only marked DM'd when a sender actually sent it. With no sender
+    and no queue, nothing is sent and the result says so — the old
+    behaviour (no sender = counted as sent) survives only behind
+    explicit ``dry_run=True`` for simulations. Never raises.
     """
     results: list[dict] = []
     try:
@@ -759,15 +798,67 @@ def handle_comment(store: LeadStore, ev: CommentEvent, *,
                 except Exception as exc:  # noqa: BLE001
                     record_failure("leads.handle_comment.cost_gate", exc)
                     pass
+            # The public reply rides back to the caller (the adapter posts
+            # it as a comment reply): "Sent — check your DMs" both fixes
+            # undelivered DMs and feeds the algorithm. Supports
+            # {name} and {keyword}.
+            public = ""
+            if trig.public_reply:
+                public = (trig.public_reply
+                          .replace("{name}", lead.name or "there")
+                          .replace("{keyword}", trig.keyword))
+            qualifier = ""
+            if trig.qualifier:
+                qualifier = trig.qualifier.replace(
+                    "{name}", lead.name or "there")
+            # Per-trigger daily cap — checked before any send or queue
+            # of the DM itself. A capped DM is queued for owner review
+            # (the owner may still approve it) rather than dropped.
+            cap_hit = False
+            if dm_cap_per_day is not None and ok:
+                try:
+                    sent_today = store.dmed_today(trig.trigger_id)
+                except Exception:  # noqa: BLE001 - cap unreadable = no cap
+                    sent_today = 0
+                cap_hit = sent_today >= int(dm_cap_per_day)
             sent = False
-            if ok and dm_sender is not None:
+            queued: dict[str, Any] = {}
+
+            def _queue(reason: str, *, trig: Any = trig,
+                       lead: Any = lead, body: str = body,
+                       public: str = public,
+                       qualifier: str = qualifier,
+                       ev: Any = ev,
+                       queued: dict[str, Any] = queued) -> None:
+                queued["reason"] = reason
+                try:
+                    out = queue_dm({
+                        "lead_id": lead.lead_id,
+                        "trigger_id": trig.trigger_id,
+                        "platform": ev.platform,
+                        "post_id": ev.post_id,
+                        "commenter": ev.commenter,
+                        "contact": lead.contact,
+                        "body": body,
+                        "public_reply": public,
+                        "qualifier": qualifier,
+                        "reason": reason})
+                    if isinstance(out, dict):
+                        queued.update(out)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure("leads.handle_comment.queue_dm", exc)
+
+            if ok and queue_dm is not None:
+                _queue("dm cap reached for today" if cap_hit
+                       else "owner review")
+            elif ok and dm_sender is not None:
                 try:
                     sent = bool(dm_sender(ev.platform, lead.contact, body))
                 except Exception as exc:  # noqa: BLE001
                     record_failure("leads.handle_comment.dm_sender", exc)
                     sent = False
-            elif ok and dm_sender is None:
-                sent = True  # dry-run: flow resolved, no sender configured
+            elif ok and dry_run:
+                sent = True  # explicit simulation only — see docstring
             if sent:
                 store.mark_dmed(ev.platform, ev.post_id, ev.commenter, trig.trigger_id)
                 store.set_lead_status(lead.lead_id, "dmed")
@@ -781,27 +872,35 @@ def handle_comment(store: LeadStore, ev: CommentEvent, *,
                     except Exception as exc:  # noqa: BLE001
                         record_failure("leads.handle_comment.followup", exc)
                         pass
-            # The public reply rides back to the caller (the adapter posts
-            # it as a comment reply): "Sent — check your DMs" both fixes
-            # undelivered DMs and feeds the algorithm. Supports
-            # {name} and {keyword}.
-            public = ""
-            if trig.public_reply:
-                public = (trig.public_reply
-                          .replace("{name}", lead.name or "there")
-                          .replace("{keyword}", trig.keyword))
+            if queued:
+                reason = str(queued.get("reason") or "queued for owner review")
+            elif sent:
+                reason = "sent"
+            elif cap_hit:
+                reason = ("dm cap reached for today"
+                          + (f" ({dm_cap_per_day}/day)"
+                             if dm_cap_per_day is not None else ""))
+            elif not ok:
+                reason = "blocked" + cost_note
+            else:
+                reason = ("no DM sender attached — nothing sent"
+                          if dm_sender is None and queue_dm is None
+                          else "blocked")
             result: dict[str, object] = {
                 "trigger_id": trig.trigger_id, "dmed": sent,
                 "lead_id": lead.lead_id,
-                "reason": ("sent" if sent else "blocked" + cost_note),
+                "reason": reason,
             }
+            if queued:
+                result["queued"] = True
+                if queued.get("queue_id"):
+                    result["queue_id"] = queued["queue_id"]
             if public:
                 result["public_reply"] = public
-            if sent and trig.qualifier:
+            if (sent or queued) and qualifier:
                 # Exactly one qualifying question after the delivery DM —
                 # the caller appends it; longer flows are surveys.
-                result["qualifier"] = trig.qualifier.replace(
-                    "{name}", lead.name or "there")
+                result["qualifier"] = qualifier
             results.append(result)
         return results
     except Exception as exc:  # noqa: BLE001
@@ -813,12 +912,16 @@ def dm_everyone(store: LeadStore, post_id: str, *,
                 dm_sender: Callable[[str, str, str], bool] | None = None,
                 llm_fn: Callable[[str], str] | None = None,
                 template: str = "",
-                platform: str = "") -> dict:
+                platform: str = "",
+                dry_run: bool = False) -> dict:
     """EXPLICIT-OVERRIDE: owner said "DM everyone who commented".
 
     Executes regardless of the #8 gradient — an explicit command is
     always executed.  WhatsApp legs still priced through #68.
-    Never raises.
+    Honesty rule (gap 9 fix): with no sender attached nothing is
+    sent and the commenters count as skipped, not DM'd — the old
+    counted-as-sent behaviour survives only behind explicit
+    ``dry_run=True`` for simulations. Never raises.
     """
     out = {"dmed": 0, "skipped": 0, "details": []}
     try:
@@ -853,7 +956,7 @@ def dm_everyone(store: LeadStore, post_id: str, *,
                 except Exception as exc:  # noqa: BLE001
                     record_failure("leads.dm_everyone.cost_gate", exc)
                     ok = True  # explicit command: cost gate warns, does not veto
-            sent = True
+            sent = bool(dry_run)
             if dm_sender is not None:
                 try:
                     sent = bool(dm_sender(ev.platform, lead.contact, body))
@@ -935,7 +1038,11 @@ def _usage() -> str:
         "  /leads triggers — list armed triggers\n"
         "  /leads stop <trigger_id> — disarm\n"
         "  /leads list [status] — CRM leads\n"
-        "  /leads dm <contact> — DM one lead now\n"
+        "  /leads dm <contact> — DM one lead now (sends when a sender\n"
+        "    is attached, otherwise queues for owner review)\n"
+        "  /leads dmqueue — DMs waiting for owner review\n"
+        "  /leads dmapprove <id> — approve + send a queued DM\n"
+        "  /leads dmreject <id> — drop a queued DM\n"
         "  /leads everyone <post_id> — EXPLICIT: DM every commenter\n"
         "  /leads comment <platform> <post_id> <commenter> <contact> <text> — simulate a comment\n"
         "WhatsApp legs are priced through #68 (₦14/₦84). Explicit commands always execute."
@@ -982,9 +1089,24 @@ def control_leads(tail: str, context=None, chat=None, **kwargs) -> str:
             post_id = rest[8:].strip().split()[0] if rest[8:].strip() else ""
             if not post_id:
                 return "usage: /leads everyone <post_id>"
-            out = dm_everyone(store, post_id)
+            out = dm_everyone(store, post_id,
+                              dm_sender=kwargs.get("dm_sender"))
+            if out["dmed"] == 0 and kwargs.get("dm_sender") is None:
+                return (f"📣 explicit broadcast → 0 DMed, "
+                        f"{out['skipped']} skipped — no DM sender "
+                        "attached, so nothing was sent. Attach a "
+                        "sender (or approve from /leads dmqueue) "
+                        "before broadcasting.")
             return (f"📣 explicit broadcast → {out['dmed']} DMed, {out['skipped']} skipped "
                     f"(cost gate still priced every WhatsApp leg).")
+
+        if low.startswith("dmqueue") or low.startswith("dmapprove") \
+                or low.startswith("dmreject"):
+            from .lead_dm import control_lead_dm
+
+            return control_lead_dm(
+                rest, store=store, sender=kwargs.get("dm_sender"),
+                queue=kwargs.get("dm_queue"), home=kwargs.get("home"))
 
         if low.startswith("comment"):
             parts = rest[7:].strip().split(None, 4)
@@ -992,12 +1114,37 @@ def control_leads(tail: str, context=None, chat=None, **kwargs) -> str:
                 return "usage: /leads comment <platform> <post_id> <commenter> <contact> <text>"
             ev = CommentEvent(platform=parts[0], post_id=parts[1], commenter=parts[2],
                               commenter_contact=parts[3], text=parts[4])
-            res = handle_comment(store, ev)
+            # The wired path: authority decides send-now vs owner
+            # review (SAFE default queues), caps apply, and a DM is
+            # only ever marked DM'd when a sender really sent it.
+            from ..commerce.shop_profile import get_profile
+            from .lead_dm import get_lead_dm_queue, process_comment
+
+            profile = kwargs.get("profile")
+            if profile is None:
+                try:
+                    profile = get_profile(home=kwargs.get("home"))
+                except Exception:  # noqa: BLE001 - no profile = defaults
+                    profile = None
+            queue = kwargs.get("dm_queue") or get_lead_dm_queue(
+                home=kwargs.get("home"))
+            res = process_comment(
+                store, ev, queue=queue,
+                sender=kwargs.get("dm_sender"), profile=profile,
+                account_id=kwargs.get("account_id", ""))
             if not res:
                 return "no trigger matched that comment."
             lines = []
             for r in res:
-                lines.append(f"  • {r['trigger_id']}: {'DMed' if r['dmed'] else 'not sent'} — {r['reason']}")
+                if r.get("dmed"):
+                    state = "DMed ✅"
+                elif r.get("queued"):
+                    state = (f"queued for owner review "
+                             f"({r.get('queue_id', '')}) — "
+                             "approve on /leads dmqueue")
+                else:
+                    state = "not sent"
+                lines.append(f"  • {r['trigger_id']}: {state} — {r['reason']}")
             return "comment handled:\n" + "\n".join(lines)
 
         if low.startswith("list"):
@@ -1018,8 +1165,32 @@ def control_leads(tail: str, context=None, chat=None, **kwargs) -> str:
                                       interest="manual DM", source_post="manual")
             if lead is None:
                 return "couldn't capture that lead."
-            return (f"lead {lead.lead_id} captured for {contact}. "
-                    "DM sender goes here when a platform adapter is attached (dry-run OK).")
+            sender = kwargs.get("dm_sender")
+            if sender is not None:
+                try:
+                    sent = bool(sender("manual", contact,
+                                       render_dm("", lead)))
+                except Exception as exc:  # noqa: BLE001
+                    return (f"lead {lead.lead_id} captured for {contact} "
+                            f"— DM send failed ({exc}), nothing sent.")
+                if sent:
+                    store.set_lead_status(lead.lead_id, "dmed")
+                    return (f"lead {lead.lead_id} captured for {contact} "
+                            "— DM sent ✅.")
+                return (f"lead {lead.lead_id} captured for {contact} — "
+                        "sender reported not sent.")
+            from .lead_dm import get_lead_dm_queue
+
+            queue = kwargs.get("dm_queue") or get_lead_dm_queue(
+                home=kwargs.get("home"))
+            row = queue.enqueue(
+                lead_id=lead.lead_id, platform="manual",
+                post_id="manual", commenter=contact, contact=contact,
+                body=render_dm("", lead),
+                reason="owner review (manual DM)")
+            return (f"lead {lead.lead_id} captured for {contact}. No DM "
+                    "sender attached, so the DM is queued for owner "
+                    f"review ({row['id']}) — approve on /leads dmqueue.")
 
         return _usage()
     except Exception as exc:  # noqa: BLE001

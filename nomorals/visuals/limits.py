@@ -19,7 +19,27 @@ from __future__ import annotations
 import os
 from typing import Any
 
-__all__ = ["env_float", "env_int", "visuals_limits", "LIMIT_SPECS"]
+__all__ = ["default_3d_engine", "env_float", "env_int",
+           "visuals_limits", "LIMIT_SPECS"]
+
+#: The headless 3D engines. ``software`` is the deterministic,
+#: offline rasterizer; ``chromium`` screenshots the live three.js
+#: page in headless Chromium for fidelity.
+ENGINES_3D = ("software", "chromium")
+
+
+def default_3d_engine() -> str:
+    """The default headless 3D engine (``NM_VISUALS_3D_ENGINE``).
+
+    Unknown values fall back to ``software`` — the deterministic
+    rung — and the fallback is reported by
+    :func:`visuals_limits` under ``invalid`` when the env value
+    is set but unknown.
+    """
+    value = (os.environ.get("NM_VISUALS_3D_ENGINE") or "").strip().lower()
+    if not value:
+        return "software"
+    return value if value in ENGINES_3D else "software"
 
 #: (env var, default, kind, meaning). kind: "cap" (0=unlimited),
 #: "value" (tuned default, overridable), "offable" (0 disables).
@@ -54,6 +74,14 @@ LIMIT_SPECS: tuple[tuple[str, float, str, str], ...] = (
      "rendered filename slug length (was hard 40)"),
     ("NM_VISUALS_LABEL_MAX_CHARS", 0, "cap",
      "dossier label truncation length (was hard 48)"),
+    ("NM_VISUALS_3D_MAX_PIXELS", 0, "cap",
+     "software 3D render pixel cap (0 = unlimited)"),
+    ("NM_VISUALS_3D_SEGMENTS", 24, "value",
+     "software 3D sphere tessellation segments"),
+    ("NM_VISUALS_3D_CHROMIUM_BUDGET_MS", 8000, "value",
+     "headless-Chromium 3D virtual-time budget ms"),
+    ("NM_VISUALS_3D_CHROMIUM_TIMEOUT_S", 120, "value",
+     "headless-Chromium 3D screenshot timeout seconds"),
 )
 
 
@@ -98,6 +126,20 @@ def visuals_limits() -> dict[str, Any]:
             "meaning": meaning,
             "source": "env" if value is not None else "default",
         }
+    engine = (os.environ.get("NM_VISUALS_3D_ENGINE") or "").strip().lower()
+    if engine and engine not in ENGINES_3D:
+        invalid.append("NM_VISUALS_3D_ENGINE")
+    knobs["NM_VISUALS_3D_ENGINE"] = {
+        "value": default_3d_engine(),
+        "default": "software",
+        "kind": "value",
+        "unlimited": False,
+        "meaning": "default headless 3D engine: software "
+                   "(deterministic, offline) or chromium (fidelity)",
+        "source": "env" if engine else "default",
+    }
     return {"knobs": knobs, "invalid": invalid,
             "capped": [n for n, k in knobs.items()
-                       if k["kind"] == "cap" and k["value"] > 0]}
+                       if k["kind"] == "cap"
+                       and isinstance(k["value"], (int, float))
+                       and k["value"] > 0]}

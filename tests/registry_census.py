@@ -40,17 +40,18 @@ General-agent lane 2026-12-12: tools 1057 → 1058 (+ general_agent, model-backe
 Currency-conversion lane 2026-12-12: tools 1058 → 1059 (+ currency_convert), control 761 → 762 (+ /fx), public 330 → 331, dispatch branches 534 → 535.
 Image-edit lane 2026-12-12: tools 1059 (unchanged — media_edit already covers meme via explicit ops), control 762 → 763 (+ /imgedit), public 331 → 332, dispatch branches 535 → 536.
 OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR, vision_analyze covers QR read; no new brain tool), control 763 → 764 (+ /ocr; /qr already existed), public 332 → 333, dispatch branches 536 (unchanged — /ocr joins the existing makers set literal).
+System-profile access lane (slice C) 2026-12-13: tools 1059 → 1064 (+ host_access, run_code — the latter revived by registering execbox; the pin was already 3 behind the live 1062 on main, unaccounted by earlier lanes), control 767 → 768 (+ /host), public 333 (unchanged — /host is owner-only), dispatch branches 539 → 540 (+ /host kind branch).
 
-* tools: ``ToolRegistry().register_builtins()`` — 910 names, 910
-  schemas, 0 failed modules, 0 aliases, 0 deprecated; 74 of them
+* tools: ``ToolRegistry().register_builtins()`` — 1063 names, 1063
+  schemas, 0 failed modules, 0 aliases, 0 deprecated; 80 of them
   derive needs-brain (``derived_needs_brain`` over every name).
   Pin history found in tree: 810 / 812 / 814 (2026-11-29 era),
   820 (2026-12-10 census, e6a9545), 821 (+ ``registry`` tool),
   833 (main 71bdbb6d8), 837 (+ 4 MCP brain tools), 884 (the most
   recent pin wave), 910 now.
-* commands: ``CONTROL_COMMANDS`` 721 kinds, ``PUBLIC_COMMANDS`` 319
-  (275 named + 44 ``PUBLIC_GAME_COMMANDS``); 718 kinds are listed in
-  ``LIST_GROUPS`` (unlisted: mylist, save, thanks).
+* commands: ``CONTROL_COMMANDS`` 768 kinds, ``PUBLIC_COMMANDS`` 333
+  (289 named + 44 ``PUBLIC_GAME_COMMANDS``); 768 kinds are listed in
+  ``LIST_GROUPS`` (unlisted: none).
 * storage: schema v96, 96 migrations, a fresh migration lands 128
   real tables (156 total incl. FTS shadow tables).
 """
@@ -58,18 +59,18 @@ OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR,
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-#: 1063 at profile-runtime merge (main tools + profile brain tool), recomputed.
-TOOL_CENSUS = 1063
+#: 1066 at six-branch merge 2026-12-13, recomputed.
+TOOL_CENSUS = 1071
 
 #: Tools whose derived needs-brain flag is set, same registry.
-NEEDS_BRAIN_CENSUS = 80
+NEEDS_BRAIN_CENSUS = 82
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
-#: 767 recomputed at profile-runtime merge (/profile in cmdline catalog).
-CONTROL_COMMAND_CENSUS = 767
+#: 770 recomputed at six-branch merge 2026-12-13.
+CONTROL_COMMAND_CENSUS = 774
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 333
+PUBLIC_COMMAND_CENSUS = 335
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 96

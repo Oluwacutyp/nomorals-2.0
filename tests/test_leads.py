@@ -1,16 +1,25 @@
 """Offline tests for build-map #100: comment → DM → lead loop."""
 import tempfile
 
-import pytest
-
 from nomorals.social.leads import (
-    CommentEvent, LeadStore, control_leads, dm_everyone, handle_comment,
-    is_lead_magnet, mark_lead_magnet, render_dm,
+    CommentEvent,
+    LeadStore,
+    control_leads,
+    dm_everyone,
+    handle_comment,
+    is_lead_magnet,
+    mark_lead_magnet,
+    render_dm,
 )
 
 
 def _store():
     return LeadStore(db_path=tempfile.mktemp(suffix=".db"))
+
+
+def _queue():
+    from nomorals.social.lead_dm import LeadDMQueue
+    return LeadDMQueue()
 
 
 # ── triggers ──
@@ -78,7 +87,7 @@ def test_handle_comment_full_flow():
 def test_handle_comment_dedup():
     s = _store()
     t = s.add_trigger("instagram", "post123", "PRICE")
-    assert handle_comment(s, _ev())[0]["dmed"]
+    assert handle_comment(s, _ev(), dry_run=True)[0]["dmed"]
     res2 = handle_comment(s, _ev())
     assert res2[0]["dmed"] is False and res2[0]["reason"] == "already DMed"
 
@@ -89,11 +98,23 @@ def test_handle_comment_no_match():
     assert handle_comment(s, _ev(text="nice post!")) == []
 
 
-def test_handle_comment_no_sender_dry_run():
+def test_handle_comment_no_sender_sends_nothing():
+    # Gap 9 honesty fix: with no sender attached nothing is sent and
+    # the lead is NOT marked DM'd. The old counted-as-sent behaviour
+    # survives only behind explicit dry_run=True (simulations).
     s = _store()
     s.add_trigger("instagram", "post123", "PRICE")
     res = handle_comment(s, _ev())
-    assert res[0]["dmed"]  # dry-run: flow resolves without a sender
+    assert res[0]["dmed"] is False
+    assert "no DM sender" in res[0]["reason"]
+    assert s.list_leads()[0].status == "new"
+
+
+def test_handle_comment_explicit_dry_run():
+    s = _store()
+    s.add_trigger("instagram", "post123", "PRICE")
+    res = handle_comment(s, _ev(), dry_run=True)
+    assert res[0]["dmed"]  # explicit dry-run: flow resolves, marked DM'd
 
 
 def test_handle_comment_llm_personalize():
@@ -225,10 +246,13 @@ def test_chat_stop():
 
 
 def test_chat_comment_flow():
+    # SAFE default: the trigger-matched DM is queued for owner review,
+    # not sent — and never fake-marked DM'd.
     s = _store()
     control_leads("trigger post123 PRICE instagram", store=s)
-    out = control_leads("comment instagram post123 Ada @ada PRICE please", store=s)
-    assert "DMed" in out
+    out = control_leads("comment instagram post123 Ada @ada PRICE please",
+                        store=s, dm_queue=_queue())
+    assert "queued for owner review" in out
 
 
 def test_chat_list_leads():
@@ -242,8 +266,17 @@ def test_chat_everyone():
     s = _store()
     s.log_comment(CommentEvent(platform="instagram", post_id="blast2",
                                commenter="Ada", commenter_contact="@ada", text="hi"))
-    out = control_leads("everyone blast2", store=s)
+    out = control_leads("everyone blast2", store=s,
+                        dm_sender=lambda p, c, b: True)
     assert "1 DMed" in out
+
+
+def test_chat_everyone_no_sender_sends_nothing():
+    s = _store()
+    s.log_comment(CommentEvent(platform="instagram", post_id="blast2",
+                               commenter="Ada", commenter_contact="@ada", text="hi"))
+    out = control_leads("everyone blast2", store=s)
+    assert "0 DMed" in out and "no DM sender" in out
 
 
 def test_chat_dm_manual():

@@ -12,6 +12,12 @@ Devon's home; in-memory when no path is given)::
      "shipments": [{"id", "carrier", "waybill", "order_ref", ...}, ...],
      "journal": [<JournalEntry.to_dict()>, ...],
      "unreconciled": [{"reference", "amount_minor", "reason", "ts"}, ...],
+     "sales": [<Sale.to_dict()>, ...],
+     "stock": [{"product_id", "qty", "threshold", "was_out", "restocked",
+                "updated_ts"}, ...],
+     "care_log": [{"id", "customer", "kind", "product_id", "ts"}, ...],
+     "listings": [{"id", "product_id", "marketplace", "status", "title",
+                   "price_minor", "url", "ts", "pack"}, ...],
      "dunning": [<dunning-attempt row>, ...]}
 
 The persistence shape mirrors
@@ -58,6 +64,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
 _SECTIONS: tuple[str, ...] = (
     "products", "payments", "invoices", "subscriptions", "disputes",
     "tickets", "shipments", "journal", "unreconciled", "dunning",
+    "sales", "stock", "care_log", "listings",
 )
 
 
@@ -71,6 +78,9 @@ def _is_row(section: str, row: dict[str, Any]) -> bool:
         "disputes": ("id", "payment_reference", "amount_minor"),
         "tickets": ("id", "message"),
         "shipments": ("id", "waybill"),
+        "sales": ("id", "product_id"),
+        "care_log": ("id", "customer", "kind"),
+        "listings": ("id", "product_id", "marketplace"),
     }
     keys = required.get(section, ("id",))
     return all(row.get(key) not in (None, "") for key in keys)
@@ -118,6 +128,11 @@ class CommerceStore:
                 # Journal/unreconciled rows key on reference, not id.
                 if section in ("journal", "unreconciled"):
                     if row.get("payment_reference") or row.get("reference"):
+                        kept.append(dict(row))
+                    continue
+                # Stock rows key on product_id, not id.
+                if section == "stock":
+                    if row.get("product_id"):
                         kept.append(dict(row))
                     continue
                 if _is_row(section, row):
@@ -290,3 +305,101 @@ class CommerceStore:
             self._data["unreconciled"] = [dict(u)
                                           for u in reconciler.unreconciled]
             self._save()
+
+    # ── sales (what-sold analytics) ──────────────────────────────────
+
+    def record_sale(self, sale: Any) -> dict[str, Any]:
+        """Append one product-level sale row (Sale or dict)."""
+        row = sale.to_dict() if hasattr(sale, "to_dict") else dict(sale)
+        if not str(row.get("id") or "").strip():
+            raise ValueError("sale needs an id")
+        if not str(row.get("product_id") or "").strip():
+            raise ValueError("sale needs a product_id")
+        with self._lock:
+            rows = [r for r in self._data["sales"]
+                    if str(r.get("id")) != str(row["id"])]
+            rows.append(row)
+            self._data["sales"] = rows
+            self._save()
+            return dict(row)
+
+    def list_sales(self) -> list[dict[str, Any]]:
+        rows = self._rows("sales")
+        rows.sort(key=lambda r: float(r.get("ts") or 0.0))
+        return rows
+
+    # ── counted stock ────────────────────────────────────────────────
+
+    def set_stock_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Upsert one counted-stock row (keyed by product_id)."""
+        entry = dict(row)
+        if not str(entry.get("product_id") or "").strip():
+            raise ValueError("stock row needs a product_id")
+        with self._lock:
+            rows = [r for r in self._data["stock"]
+                    if str(r.get("product_id"))
+                    != str(entry["product_id"])]
+            rows.append(entry)
+            self._data["stock"] = rows
+            self._save()
+            return dict(entry)
+
+    def list_stock_rows(self) -> list[dict[str, Any]]:
+        return self._rows("stock")
+
+    def get_stock_row(self, product_id: str) -> dict[str, Any] | None:
+        for row in self._data["stock"]:
+            if str(row.get("product_id")) == str(product_id):
+                return dict(row)
+        return None
+
+    # ── loyalty care log ─────────────────────────────────────────────
+
+    def record_care(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Append one sent care-message log row (cap enforcement reads it)."""
+        entry = dict(row)
+        if not str(entry.get("id") or "").strip():
+            raise ValueError("care row needs an id")
+        if not str(entry.get("customer") or "").strip():
+            raise ValueError("care row needs a customer")
+        with self._lock:
+            rows = [r for r in self._data["care_log"]
+                    if str(r.get("id")) != str(entry["id"])]
+            rows.append(entry)
+            self._data["care_log"] = rows
+            self._save()
+            return dict(entry)
+
+    def list_care(self, *, limit: int | None = None) -> list[dict[str, Any]]:
+        """Most recent care rows first.
+
+        ``limit=None`` resolves NM_COMMERCE_CARE_LOG_LIMIT (protective
+        default 100); ``limit=0`` (or env 0) = all rows.
+        """
+        rows = self._rows("care_log")
+        rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
+        effective = limits.care_log_limit() if limit is None \
+            else (int(limit) if int(limit) > 0 else None)
+        return rows if effective is None else rows[:effective]
+
+    # ── marketplace listings ─────────────────────────────────────────
+
+    def record_listing(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Upsert one marketplace listing row (keyed by id)."""
+        entry = dict(row)
+        if not str(entry.get("id") or "").strip():
+            raise ValueError("listing needs an id")
+        if not str(entry.get("product_id") or "").strip():
+            raise ValueError("listing needs a product_id")
+        with self._lock:
+            rows = [r for r in self._data["listings"]
+                    if str(r.get("id")) != str(entry["id"])]
+            rows.append(entry)
+            self._data["listings"] = rows
+            self._save()
+            return dict(entry)
+
+    def list_listings(self) -> list[dict[str, Any]]:
+        rows = self._rows("listings")
+        rows.sort(key=lambda r: float(r.get("ts") or 0.0))
+        return rows

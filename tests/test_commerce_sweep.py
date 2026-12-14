@@ -20,6 +20,44 @@ from nomorals.commerce.cart_recovery import (
 from nomorals.commerce.medusa import (
     READY, MedusaError, Store, StoreManager,
 )
+from datetime import datetime as _dt, timezone as _tz
+from types import SimpleNamespace as _SimpleNamespace
+
+from nomorals.commerce.analytics import (
+    bestsellers,
+    per_product_sell_through,
+    stock_turnover,
+    what_sold_report,
+    what_sold_summary,
+)
+from nomorals.commerce.commands import (
+    COMMERCE_VERBS as _VERBS,
+    handle_store_commerce as _handle,
+)
+from nomorals.commerce.loyalty import (
+    CareDraft,
+    LoyaltyCare,
+    buyer_history,
+    lapsed_buyers,
+    repeat_buyers,
+)
+from nomorals.commerce.marketplaces import (
+    listing_pack,
+    mark_listing_published,
+    prepare_listing,
+    publish_product,
+    publish_to_jumia,
+    publish_to_shopify,
+)
+from nomorals.commerce.ops import (
+    best_times_to_post,
+    order_status,
+    posts_that_sell,
+)
+from nomorals.commerce.sales import new_sale
+from nomorals.commerce.stock import CountedStock
+from nomorals.commerce.store import CommerceStore, default_commerce_path
+from nomorals.commerce.payments import Payment
 
 
 # ── shared fakes ──────────────────────────────────────────────────────────
@@ -444,3 +482,698 @@ def test_woo_provision_marks_failed_when_down():
     with pytest.raises(MedusaError):
         mgr.provision_woocommerce("MamaPut", site_url="https://x.ng")
     assert mgr.list()[0].status != READY
+
+
+# ── business-operator Devon, slice D ──────────────────────────────────
+# What-sold analytics, repeat-customer care, counted stock, marketplace
+# selling, ops extras. Every test drives the production wiring (the
+# durable CommerceStore + /store verbs) or the pure module underneath.
+
+
+
+_NOW = 1_767_000_000.0  # fixed clock for slice-D tests
+
+
+def _mk_sale(pid, name, qty, amount, *, customer="", channel="online",
+             post_id="", ts=None, order_ref=""):
+    return new_sale(pid, qty=qty, amount_minor=amount, product_name=name,
+                    customer=customer, channel=channel, post_id=post_id,
+                    order_ref=order_ref,
+                    ts=_NOW if ts is None else ts)
+
+
+def _catalog(rows):
+    from nomorals.commerce.catalog import Catalog
+
+    return Catalog([dict(r) for r in rows])
+
+
+def _run(tmp_path, tail, **kwargs):
+    settings = _SimpleNamespace(home_path=tmp_path)
+    return _handle(tail, home=tmp_path, settings=settings, **kwargs)
+
+
+class _EmptyLedger:
+    def transactions(self):
+        return []
+
+
+# ── 1. what-sold analytics ────────────────────────────────────────────
+
+def test_bestsellers_rank_by_units_then_revenue():
+    sales = [
+        _mk_sale("a", "Ankara Dress", 2, 5_000_000, channel="whatsapp"),
+        _mk_sale("b", "Aso Oke", 5, 1_000_000, channel="online"),
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, channel="whatsapp"),
+    ]
+    ranked = bestsellers(sales)
+    assert [r["product_id"] for r in ranked] == ["b", "a"]
+    assert ranked[0]["units"] == 5
+    assert ranked[1]["by_channel"] == {"whatsapp": 3}
+    assert bestsellers([]) == []
+
+
+def test_what_sold_report_names_products_and_why():
+    sales = [
+        _mk_sale("a", "Ankara Dress", 2, 5_000_000, channel="whatsapp",
+                 post_id="post_1"),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, channel="online"),
+    ]
+    report = what_sold_report(sales, label="last 7 days")
+    assert "Ankara Dress" in report
+    assert "whatsapp" in report
+    assert "post_1" in report
+    summary = what_sold_summary(sales)
+    assert summary["has_data"] is True
+    assert summary["total_units"] == 3
+    assert summary["unattributed_units"] == 1
+
+
+def test_what_sold_report_empty_is_honest():
+    report = what_sold_report([], label="last 7 days")
+    assert "No product-level sales recorded" in report
+    assert "Ankara" not in report
+    assert what_sold_summary([])["has_data"] is False
+
+
+def test_sell_through_and_turnover_math():
+    sales = [_mk_sale("a", "Ankara Dress", 2, 5_000_000)]
+    catalog = _catalog([{"id": "a", "name": "Ankara Dress",
+                         "price_minor": 2_500_000, "stock": 8},
+                        {"id": "b", "name": "Aso Oke",
+                         "price_minor": 1_000_000, "stock": 4}])
+    rows = per_product_sell_through(sales, catalog)
+    a = next(r for r in rows if r["product_id"] == "a")
+    assert a["stock_at_period_start"] == 10
+    assert a["sell_through_pct"] == 20.0
+    b = next(r for r in rows if r["product_id"] == "b")
+    assert b["sell_through_pct"] == 0.0
+    turnover = stock_turnover(sales, catalog)
+    assert turnover["has_data"] is True
+    assert turnover["total_units_sold"] == 2
+    assert turnover["overall_turnover"] == round(2 / 14, 2)
+    assert stock_turnover([], catalog)["has_data"] is False
+
+
+# ── 2. repeat-customer care ───────────────────────────────────────────
+
+def test_repeat_buyers_and_history():
+    sales = [
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Ada",
+                 ts=_NOW - 86400),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, customer="Ada",
+                 ts=_NOW),
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Bola",
+                 ts=_NOW),
+    ]
+    buyers = repeat_buyers(sales, [])
+    assert [b["customer"] for b in buyers] == ["Ada"]
+    history = buyer_history(sales, [], "ada")
+    assert history is not None
+    assert history["orders"] == 2
+    assert history["total_spent_minor"] == 3_500_000
+    assert history["products"] == {"Ankara Dress": 1, "Aso Oke": 1}
+    assert buyer_history(sales, [], "Nobody") is None
+
+
+def test_lapsed_buyers_need_a_quiet_repeat_buyer():
+    sales = [
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Ada",
+                 ts=_NOW - 90 * 86400),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, customer="Ada",
+                 ts=_NOW - 80 * 86400),
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Bola",
+                 ts=_NOW - 90 * 86400),
+    ]
+    lapsed = lapsed_buyers(sales, [], lapsed_days=60, now=_NOW)
+    assert [b["customer"] for b in lapsed] == ["Ada"]
+
+
+def test_loyalty_caps_default_safe_and_owner_can_raise(monkeypatch):
+    care = LoyaltyCare([])
+    assert care.config.max_messages_per_customer_30d == 2
+    draft = CareDraft(kind="thank_you", customer="Ada", text="hi")
+    care.record_sent(draft, now=_NOW)
+    care.record_sent(draft, now=_NOW + 60)
+    allowed, reason = care.can_send("Ada", "thank_you", now=_NOW + 120)
+    assert allowed is False
+    assert "cap reached" in reason
+    monkeypatch.setenv("NM_COMMERCE_LOYALTY_MAX_MSGS_30D", "0")
+    care2 = LoyaltyCare(care.care_log)
+    allowed, _ = care2.can_send("Ada", "thank_you", now=_NOW + 120)
+    assert allowed is True
+
+
+def test_loyalty_due_care_covers_all_three_kinds():
+    # Ada: bought twice, latest purchase fresh -> thank-you.
+    # Bola: bought twice, last 90d ago -> win-back.
+    # Chidi: bought twice, last 30d ago, product restocked -> restock.
+    sales = [
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Ada",
+                 ts=_NOW - 86400),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, customer="Ada", ts=_NOW),
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000, customer="Bola",
+                 ts=_NOW - 90 * 86400),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, customer="Bola",
+                 ts=_NOW - 80 * 86400),
+        _mk_sale("c", "Senator Wear", 1, 3_000_000, customer="Chidi",
+                 ts=_NOW - 40 * 86400),
+        _mk_sale("c", "Senator Wear", 1, 3_000_000, customer="Chidi",
+                 ts=_NOW - 30 * 86400),
+    ]
+    care = LoyaltyCare([])
+    due = care.due_care(sales, [], restocked={"c"}, now=_NOW)
+    kinds = {d.customer: d.kind for d in due}
+    assert kinds == {"Ada": "thank_you", "Bola": "win_back",
+                     "Chidi": "restock"}
+    assert "Ankara" in next(d.text for d in due if d.customer == "Ada")
+    # Restock only fires for a genuine 0 -> positive restock, never for
+    # a product that never went away.
+    due_no_restock = care.due_care(sales, [], restocked=set(), now=_NOW)
+    assert "Chidi" not in {d.customer for d in due_no_restock}
+
+
+def test_loyalty_winback_gap_enforced():
+    care = LoyaltyCare([])
+    draft = CareDraft(kind="win_back", customer="Bola", text="hi")
+    care.record_sent(draft, now=_NOW)
+    allowed, reason = care.can_send("Bola", "win_back",
+                                    now=_NOW + 10 * 86400)
+    assert allowed is False
+    assert "min gap" in reason
+
+
+# ── 3. counted stock ──────────────────────────────────────────────────
+
+def test_counted_stock_set_adjust_decrement_floor():
+    stock = CountedStock([])
+    stock.set_qty("a", 10)
+    assert stock.qty("a") == 10
+    stock.adjust("a", -3)
+    assert stock.qty("a") == 7
+    result = stock.decrement("a", 9)
+    assert result == {"ok": True, "sold": 7, "shortfall": 2, "remaining": 0}
+    assert stock.is_out("a") is True
+    with pytest.raises(ValueError):
+        stock.set_qty("a", -1)
+
+
+def test_counted_stock_restock_flag_and_low_alerts():
+    stock = CountedStock([])
+    stock.set_qty("a", 3)
+    stock.decrement("a", 3)
+    assert stock.is_out("a") is True
+    assert stock.restocked_ids() == set()
+    stock.set_qty("a", 5)
+    assert stock.restocked_ids() == {"a"}
+    assert stock.consume_restock("a") is True
+    assert stock.restocked_ids() == set()
+    stock.set_qty("b", 2, threshold=5)
+    stock.set_qty("c", 50)
+    low = stock.low_stock()
+    assert [r["product_id"] for r in low] == ["b", "a"]
+    assert low[0]["threshold"] == 5
+    # Catalog-only products (no ledger row) are covered too.
+    catalog = _catalog([{"id": "d", "name": "D", "price_minor": 100,
+                         "stock": 1}])
+    low = stock.low_stock(catalog)
+    assert "d" in [r["product_id"] for r in low]
+    # Sync copies counted quantities into the catalog display stock.
+    stock.set_qty("d", 9)
+    stock.sync_to_catalog(catalog)
+    assert catalog.get("d")["stock"] == 9
+
+
+def test_counted_stock_default_threshold_env(monkeypatch):
+    monkeypatch.setenv("NM_COMMERCE_LOW_STOCK_DEFAULT", "2")
+    stock = CountedStock([])
+    stock.set_qty("a", 2)
+    assert stock.is_low("a") is True
+    stock.set_qty("a", 3)
+    assert stock.is_low("a") is False
+
+
+# ── 4. store persistence (new sections survive a reload) ─────────────
+
+def test_store_persists_sales_stock_care_listings(tmp_path):
+    store = CommerceStore(default_commerce_path(tmp_path))
+    store.record_sale(_mk_sale("a", "Ankara Dress", 1, 2_500_000,
+                               customer="Ada"))
+    stock = CountedStock([])
+    stock.set_qty("a", 4)
+    for row in stock.to_rows():
+        store.set_stock_row(row)
+    care = LoyaltyCare([])
+    care.record_sent(CareDraft(kind="thank_you", customer="Ada",
+                               text="hi"), now=_NOW)
+    store.record_care(care.care_log[0])
+    row = prepare_listing(store, {"id": "a", "name": "Ankara Dress",
+                                 "price_minor": 2_500_000}, "jiji")
+    assert row["status"] == "draft_ready"
+    reloaded = CommerceStore(default_commerce_path(tmp_path))
+    assert len(reloaded.list_sales()) == 1
+    assert reloaded.get_stock_row("a")["qty"] == 4
+    assert len(reloaded.list_care()) == 1
+    assert len(reloaded.list_listings()) == 1
+    marked = mark_listing_published(
+        reloaded, row["id"], "https://jiji.ng/ad-123.html")
+    assert marked is not None and marked["status"] == "published"
+    assert mark_listing_published(reloaded, "nope", "https://x") is None
+    # Old files without the new sections still load (backward compat).
+    import json as _json
+    path = default_commerce_path(tmp_path)
+    data = _json.loads(path.read_text())
+    for section in ("sales", "stock", "care_log", "listings"):
+        del data[section]
+    path.write_text(_json.dumps(data))
+    assert CommerceStore(path).list_sales() == []
+
+
+# ── 5. marketplace selling ────────────────────────────────────────────
+
+def test_listing_pack_jiji_konga_are_paste_ready():
+    product = {"id": "a", "name": "Ankara Dress", "price_minor": 2_500_000,
+               "description": "Flowy gown", "category": "Fashion",
+               "tags": ["ankara"], "stock": 3}
+    for market in ("jiji", "konga"):
+        pack = listing_pack(product, market)
+        assert pack["title"] == "Ankara Dress"
+        assert pack["price_text"].startswith("NGN")
+        assert "Ankara Dress" in pack["paste_text"]
+        assert pack["publish_steps"]
+        assert "no seller api" in pack["note"].lower()
+    with pytest.raises(ValueError):
+        listing_pack(product, "nowhere")
+
+
+class _FakeJumia:
+    def __init__(self):
+        self.feeds = []
+
+    def submit_feed(self, kind, payload):
+        assert kind == "create"
+        self.feeds.append(payload)
+        return {"feed_id": "feed-1"}
+
+    def feed_status(self, feed_id):
+        return {"status": "success"}
+
+
+class _FakeShopify:
+    def __init__(self):
+        self.created = {}
+
+    def create_product(self, product):
+        remote = {**product, "id": "gid://shopify/Product/7"}
+        self.created["gid://shopify/Product/7"] = remote
+        return remote
+
+    def get_product(self, product_id):
+        return self.created[product_id]
+
+
+def test_publish_to_jumia_confirms_via_feed_status():
+    product = {"id": "a", "name": "Ankara Dress", "price_minor": 2_500_000,
+               "stock": 3}
+    result = publish_to_jumia(_FakeJumia(), [product])
+    assert result["status"] == "published"
+    assert result["confirmed"] is True
+    assert result["feed_id"] == "feed-1"
+    assert result["unverified_live"] is False
+
+
+def test_publish_to_jumia_without_connector_is_honest():
+    result = publish_to_jumia(None, [{"id": "a", "name": "X"}])
+    assert result["status"] == "needs_credentials"
+    assert result["ok"] is False
+
+
+def test_publish_to_shopify_confirms_on_remote():
+    product = {"id": "a", "name": "Ankara Dress", "price_minor": 2_500_000,
+               "stock": 3}
+    result = publish_to_shopify(_FakeShopify(), product)
+    assert result["status"] == "published"
+    assert result["confirmed_on_remote"] is True
+    assert result["unverified_live"] is False
+    result = publish_to_shopify(None, product)
+    assert result["status"] == "needs_credentials"
+
+
+def test_publish_product_jiji_konga_are_draft_ready(tmp_path):
+    store = CommerceStore(default_commerce_path(tmp_path))
+    product = {"id": "a", "name": "Ankara Dress", "price_minor": 2_500_000}
+    results = publish_product(product, ["jiji", "konga"], store=store)
+    assert [r["status"] for r in results] == ["draft_ready", "draft_ready"]
+    assert len(store.list_listings()) == 2
+    assert "publish it in your browser" in results[0]["message"]
+
+
+# ── 6. Shopify connector (fake HTTP, no live credentials) ────────────
+
+class _Resp:
+    def __init__(self, status, payload=None, text=""):
+        self.status = status
+        self._payload = payload or {}
+        self._text = text
+
+    @property
+    def ok(self):
+        return 200 <= self.status < 300
+
+    @property
+    def text(self):
+        return self._text
+
+    def json(self):
+        return self._payload
+
+
+class _ShopifyHttp:
+    def __init__(self, shop_payload=None):
+        self.calls = []
+        self.shop_payload = shop_payload or {
+            "shop": {"id": 1, "name": "Test Shop",
+                     "domain": "test.myshopify.com"}}
+
+    def get(self, url, headers=None, params=None):
+        self.calls.append(("GET", url))
+        if url.endswith("/shop.json"):
+            return _Resp(200, self.shop_payload)
+        if "/products/" in url and url.endswith(".json"):
+            return _Resp(200, {"product": {"id": 7, "title": "Ankara"}})
+        return _Resp(200, {"products": []})
+
+    def post_json(self, url, payload, headers=None):
+        self.calls.append(("POST", url, payload))
+        assert headers["X-Shopify-Access-Token"] == "shpat_test"
+        title = payload["product"]["title"]
+        return _Resp(201, {"product": {"id": 7, "title": title}})
+
+
+def _shopify_vault():
+    from nomorals.accounts.vault import CredentialVault
+    from nomorals.storage.db import Database
+
+    return CredentialVault(Database(":memory:"), master_passphrase="test")
+
+
+def test_shopify_connector_create_and_read_with_fake_http():
+    from nomorals.connectors.shopify import ShopifyConnector, ShopifyError
+
+    http = _ShopifyHttp()
+    conn = ShopifyConnector(_shopify_vault(), http=http)
+    result = conn.connect(shop_domain="test.myshopify.com",
+                          access_token="shpat_test")
+    assert result.ok is True
+    assert "Test Shop" in result.account
+    created = conn.create_product({"id": "a", "name": "Ankara Dress",
+                                   "price_minor": 2_500_000, "stock": 3,
+                                   "currency": "NGN"})
+    assert created["id"] == 7
+    assert conn.get_product("7")["title"] == "Ankara"
+    assert conn.list_products() == []
+    assert conn.status().connected is True
+    assert conn.test_connection() is True
+    payload = ShopifyConnector.product_payload(
+        {"id": "a", "name": "Ankara Dress", "price_minor": 2_500_000,
+         "stock": 3, "tags": ["ankara"]})
+    assert payload["product"]["variants"][0]["price"] == "25000.00"
+    assert payload["product"]["variants"][0]["sku"] == "a"
+    with pytest.raises(ShopifyError):
+        ShopifyConnector.product_payload({"id": "a", "name": ""})
+
+
+def test_shopify_connector_refuses_without_credentials():
+    from nomorals.connectors.shopify import ShopifyConnector, ShopifyError
+
+    conn = ShopifyConnector(_shopify_vault(), http=_ShopifyHttp())
+    assert conn.status().connected is False
+    assert conn.test_connection() is False
+    with pytest.raises(ShopifyError) as ei:
+        conn.create_product({"id": "a", "name": "X", "price_minor": 100})
+    assert "not connected" in str(ei.value)
+    with pytest.raises(ShopifyError):
+        conn.connect(shop_domain="test.myshopify.com",
+                     access_token="not-a-shopify-token")
+
+
+def test_shopify_connector_rejects_bad_token_live():
+    from nomorals.connectors.shopify import ShopifyConnector, ShopifyError
+
+    http = _ShopifyHttp()
+
+    def _bad_get(url, headers=None, params=None):
+        return _Resp(401, {"errors": "Unauthorized"}, text="Unauthorized")
+
+    http.get = _bad_get
+    conn = ShopifyConnector(_shopify_vault(), http=http)
+    with pytest.raises(ShopifyError) as ei:
+        conn.connect(shop_domain="test.myshopify.com",
+                     access_token="shpat_test")
+    assert "401" in str(ei.value) or "rejected" in str(ei.value)
+
+
+# ── 7. Medusa counted-stock grammar ───────────────────────────────────
+
+class _StockHttp:
+    """Medusa products API fake with a real variant quantity."""
+
+    def __init__(self, qty=7):
+        self.qty = qty
+        self.sets = []
+
+    def request(self, method, url, *, headers=None, json_body=None):
+        if method == "GET" and "/admin/products" in url:
+            return 200, {"products": [
+                {"id": "p1", "variants": [
+                    {"id": "v1", "inventory_quantity": self.qty}]}]}
+        if method == "POST" and "/variants/" in url:
+            self.sets.append(json_body)
+            self.qty = json_body["inventory_quantity"]
+            return 200, {"variant": {"id": "v1",
+                                     "inventory_quantity": self.qty}}
+        return 404, {"message": "not found"}
+
+
+def _ready_store():
+    return Store(id="s1", name="Test", status=READY, engine="medusa",
+                 api_url="http://test", admin_url="http://test/app")
+
+
+def test_medusa_set_stock_to_exact_quantity():
+    mgr = StoreManager(db_path=tempfile.mktemp(suffix=".db"),
+                       http=_StockHttp(qty=7))
+    result = mgr.manage(_ready_store(), "set stock of ankara to 25")
+    assert result["ok"] is True
+    assert result["quantity"] == 25
+    assert "set to 25" in result["message"]
+    assert mgr._http.sets[-1]["inventory_quantity"] == 25
+
+
+def test_medusa_add_and_remove_stock_relative():
+    http = _StockHttp(qty=7)
+    mgr = StoreManager(db_path=tempfile.mktemp(suffix=".db"), http=http)
+    result = mgr.manage(_ready_store(), "add 5 to stock of ankara")
+    assert result["ok"] is True and result["quantity"] == 12
+    result = mgr.manage(_ready_store(), "remove 4 from stock of ankara")
+    assert result["ok"] is True and result["quantity"] == 8
+    result = mgr.manage(_ready_store(), "remove 99 from stock of ankara")
+    assert result["ok"] is False
+    assert "only 8 in stock" in result["message"]
+
+
+def test_medusa_binary_stock_still_100_and_0():
+    http = _StockHttp(qty=7)
+    mgr = StoreManager(db_path=tempfile.mktemp(suffix=".db"), http=http)
+    result = mgr.manage(_ready_store(), "mark the ankara out of stock")
+    assert result["ok"] is True
+    assert http.sets[-1]["inventory_quantity"] == 0
+    result = mgr.manage(_ready_store(), "mark the ankara in stock")
+    assert result["ok"] is True
+    assert http.sets[-1]["inventory_quantity"] == 100
+    assert mgr.set_stock_quantity(_ready_store(), "ankara", -1)["ok"] is False
+
+
+# ── 8. ops extras ─────────────────────────────────────────────────────
+
+def test_best_times_no_data_is_honest():
+    result = best_times_to_post(db=None)
+    assert result["from_data"] is False
+    assert result["source"] == "none"
+    assert result["windows"] == []
+    assert "no engagement data yet" in result["note"]
+
+
+def test_best_times_from_competitor_posts_when_supplied():
+    from nomorals.marketing.competitor import Post
+
+    posts = [
+        Post(platform="instagram", account="rival", posted_at=1_767_000_000,
+             likes=100, comments=10, shares=5),
+        Post(platform="instagram", account="rival",
+             posted_at=1_767_000_000 + 3600, likes=90, comments=9,
+             shares=4),
+        Post(platform="instagram", account="rival",
+             posted_at=1_767_000_000 + 7200, likes=80, comments=8,
+             shares=3),
+        Post(platform="instagram", account="rival",
+             posted_at=1_767_000_000 + 3600 * 30, likes=1, comments=0,
+             shares=0),
+    ]
+    result = best_times_to_post(competitor_posts=posts)
+    assert result["from_data"] is True
+    assert result["source"] == "competitor"
+    assert result["by_hour"]
+    # Fewer than 3 posts: honestly no best time.
+    assert best_times_to_post(competitor_posts=posts[:2])["from_data"] \
+        is False
+
+
+def test_posts_that_sell_joins_only_linked_sales():
+    sales = [
+        _mk_sale("a", "Ankara Dress", 2, 5_000_000, post_id="post_1"),
+        _mk_sale("b", "Aso Oke", 1, 1_000_000, post_id="post_1"),
+        _mk_sale("a", "Ankara Dress", 1, 2_500_000),
+    ]
+    posts = [{"id": "post_1", "text": "New ankara drop!"},
+             {"id": "post_2", "text": "No sales here"}]
+    result = posts_that_sell(sales, posts)
+    assert result["has_data"] is True
+    assert result["total_units"] == 4
+    assert result["attributed_units"] == 3
+    assert result["unattributed_units"] == 1
+    assert len(result["posts"]) == 1
+    assert result["posts"][0]["post_id"] == "post_1"
+    assert result["posts"][0]["revenue_minor"] == 6_000_000
+
+
+def test_order_status_from_real_records(tmp_path):
+    store = CommerceStore(default_commerce_path(tmp_path))
+    gw = store.gateway()
+    gw.payments.append(Payment(
+        id="pay-1", provider="paystack", amount_minor=5_000_000,
+        currency="NGN", reference="REF123", status="succeeded",
+        customer="Ada", channel="whatsapp", created_at=_NOW))
+    store.save_gateway(gw)
+    store.record_shipment({"id": "sh-1", "carrier": "gig",
+                           "waybill": "GIG-99", "order_ref": "REF123",
+                           "recipient": "Ada"})
+    result = order_status(store, "REF123")
+    assert result["ok"] is True
+    assert "succeeded" in result["message"]
+    assert "GIG-99" in result["message"]
+    missing = order_status(store, "NOPE-999")
+    assert missing["ok"] is False
+    assert "No payment" in missing["message"]
+    assert order_status(store, "")["ok"] is False
+
+
+# ── 9. /store chat surface end-to-end ─────────────────────────────────
+
+def test_store_verbs_include_slice_d():
+    for verb in ("sale", "sales", "loyalty", "customers", "stock",
+                 "sell", "digest", "order", "besttimes"):
+        assert verb in _VERBS
+
+
+def test_store_sale_record_decrements_stock_and_whatsold(tmp_path):
+    assert "Ankara Dress" in _run(
+        tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    out = _run(tmp_path,
+               "sale record ank 2 5000000 | Ada | whatsapp | post_1")
+    assert "sale recorded" in out
+    assert "8 left" in out
+    out = _run(tmp_path, "sale record ank 1 2500000 | Ada | whatsapp")
+    assert "7 left" in out
+    assert "Ankara Dress" in _run(tmp_path, "sale whatsold 365")
+    assert "whatsapp" in _run(tmp_path, "sale whatsold 365")
+    assert "Ankara Dress" in _run(tmp_path, "sale list 365")
+    assert "no sales recorded" in _run(tmp_path, "sale list 0")
+
+
+def test_store_loyalty_flow(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    assert "no repeat buyers" in _run(tmp_path, "loyalty list")
+    _run(tmp_path, "sale record ank 1 2500000 | Ada | whatsapp")
+    _run(tmp_path, "sale record ank 1 2500000 | Ada | whatsapp")
+    out = _run(tmp_path, "loyalty list")
+    assert "Ada" in out and "2 order(s)" in out
+    out = _run(tmp_path, "loyalty show Ada")
+    assert "Ankara Dress" in out
+    out = _run(tmp_path, "loyalty due")
+    assert "thank_you" in out
+    assert "nothing sent yet" in out
+    out = _run(tmp_path, "loyalty draft win_back Ada")
+    assert "missed you" in out
+    assert "cap check" in out
+    out = _run(tmp_path, "loyalty sent Ada thank_you")
+    assert "logged" in out
+
+
+def test_store_stock_flow_and_alerts(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    assert "10" in _run(tmp_path, "stock list")
+    assert "no low-stock alerts" in _run(tmp_path, "stock alerts")
+    assert "stock ank: 4" in _run(tmp_path, "stock set ank 4")
+    assert "LOW" in _run(tmp_path, "stock list")
+    assert "4 left" in _run(tmp_path, "stock alerts")
+    assert "stock ank: 6" in _run(tmp_path, "stock add ank 2")
+    out = _run(tmp_path, "stock remove ank 1")
+    assert "removed 1 from ank" in out and "5 left" in out
+    assert "low-stock alert for ank at 2" in _run(
+        tmp_path, "stock threshold ank 2")
+    assert "usage" in _run(tmp_path, "stock set ank nope").lower() \
+        or "must be" in _run(tmp_path, "stock set ank nope")
+
+
+def test_store_sell_jiji_draft_ready_and_published(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    out = _run(tmp_path, "sell jiji ank")
+    assert "draft_ready" in out
+    assert "no seller API" in out
+    store = CommerceStore(default_commerce_path(tmp_path))
+    listing = store.list_listings()[0]
+    assert listing["marketplace"] == "jiji"
+    out = _run(tmp_path,
+               f"sell published {listing['id']} https://jiji.ng/ad-1.html")
+    assert "published" in out
+    assert "https://jiji.ng/ad-1.html" in _run(tmp_path, "sell list")
+    assert "no listing" in _run(tmp_path, "sell published nope https://x")
+
+
+def test_store_sell_shopify_with_injected_fake(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    out = _run(tmp_path, "sell shopify ank",
+               connectors={"shopify": _FakeShopify()})
+    assert "published" in out
+    assert "confirmed" in out.lower() or "created" in out.lower()
+    out = _run(tmp_path, "sell jumia ank",
+               connectors={"jumia": _FakeJumia()})
+    assert "published" in out
+
+
+def test_store_sell_without_credentials_is_honest(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    out = _run(tmp_path, "sell shopify ank", connectors={})
+    assert "needs_credentials" in out or "not connected" in out.lower() \
+        or "failed" in out.lower()
+    assert "draft_ready" not in out
+
+
+def test_store_order_digest_besttimes_and_report(tmp_path):
+    _run(tmp_path, "products add ank Ankara Dress 2500000 | NGN | dresses | 10")
+    _run(tmp_path, "sale record ank 2 5000000 | Ada | whatsapp")
+    _run(tmp_path, "pay record paystack 5000000 REF123 | Ada | whatsapp")
+    out = _run(tmp_path, "order REF123")
+    assert "succeeded" in out
+    assert "No payment" in _run(tmp_path, "order NOPE-1")
+    out = _run(tmp_path, "digest 365")
+    assert "Sold:" in out
+    assert "Ankara" in out or "bestseller" in out
+    out = _run(tmp_path, "besttimes")
+    assert "no engagement data yet" in out
+    _now = _dt.now(_tz.utc)
+    out = _run(tmp_path, f"report {_now.year}-{_now.month:02d}",
+               ledger=_EmptyLedger())
+    assert "What sold" in out
+    assert "Ankara Dress" in out

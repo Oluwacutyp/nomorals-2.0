@@ -3561,6 +3561,7 @@ class ToolRegistry:
             "map", "macros", "mcp_client", "media", "media_edit", "media_gen", "media_director", "media_pipeline", "animato", "shorts", "trendclip", "metadata",
             "board",  # whiteboard organ (Excalidraw/Tldraw)
             "bgremove",  # one-shot background removal (Remove.bg core)
+            "shop_design",  # product shots, flyers, promo calendar, photo library (business-operator Devon)
             "music", "studio", "songrecon", "audio_standalone", "media_edit_standalone",
             "visuals_standalone", "voice_standalone",
             "network", "osint", "osint_people", "parsers",
@@ -3573,10 +3574,12 @@ class ToolRegistry:
             "native_kernels",  # C++ kernels + fallback (tool name "native")
             "offline",  # offline queue / sync / capability matrix
             "devon_os",  # L6 kernel, services, health, snapshots (tool "devon_os")
+            "host_access",  # host OS: processes, host services, clipboard, notify, volume, brightness, display, settings, camera, mic (tool "host_access")
             "power",  # battery/thermal-aware scheduler (revived)
+            "installed_apps",  # installed-app inventory + access (system profile)
             "sandbox_code", "scriptgen",
             "trace_view",
-            "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "ssh_socks", "traindata", "trainruns", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
+            "sceneintel", "scene_spawn", "scene_project", "directed", "seer", "shell", "show", "vtuber", "side_chats", "smarthome", "system_profile", "ssh_socks", "traindata", "trainruns", "translate", "vision", "visuals", "voice_live", "voicestudio", "web", "weather",
             "federated_search",  # federated search + retrieval spine brain tools
             "webgames",  # autonomous web-game farming — Lagos Life runner (craft-webgames round)
             "security",
@@ -3721,6 +3724,22 @@ class ToolRegistry:
                          type(exc).__name__, exc)
             self._failed_modules.append({
                 "module": "books",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+        # The multi-language code runner (nomorals/execbox.py) is an
+        # out-of-package module like books: loaded by dotted name so
+        # the registry never statically imports it. Its register()
+        # attaches the single `run_code` tool — without this load the
+        # tool was dead (nothing ever called execbox.register), which
+        # broke `nm exec` and dev_answer's run_code call.
+        try:
+            _execbox = _importlib.import_module("nomorals.execbox")
+            _execbox.register(self)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("tool module 'execbox' failed to register: "
+                         "%s: %s", type(exc).__name__, exc)
+            self._failed_modules.append({
+                "module": "execbox",
                 "error": f"{type(exc).__name__}: {exc}",
             })
         # Triggers + saved-search organs (L5): Devon's automations

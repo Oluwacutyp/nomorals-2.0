@@ -32,6 +32,7 @@ _REGISTRY: dict[str, type[Connector]] = {}
 _CATEGORY_MAP: dict[str, str] = {
     "github": "dev",
     "jumia": "commerce", "konga": "commerce", "jiji": "commerce",
+    "shopify": "commerce",
     "mono": "banking", "plaid": "banking",
     "paystack": "payments", "stripe": "payments", "wise": "payments",
     "virtualcards": "payments",

@@ -26,6 +26,12 @@ edit raster images — that is ``nomorals/media/imggen`` behind the
 ``image_generate``/``image_variation``/``image_inpaint`` brain
 tools (``nomorals/tools/media_gen.py``) and the photo-editor /
 artist surfaces. Delegate there; do not duplicate here.
+
+The 3D PNG rung is headless by construction: the software
+rasterizer draws the scene inside the code (deterministic,
+offline), and the Chromium rung screenshots the live page in a
+headless shell. Neither needs a visible screen — that is the
+point: Devon renders a diagram to understand it, not to show it.
 """
 
 from __future__ import annotations
@@ -50,9 +56,9 @@ __all__ = [
 ]
 
 _MODULES = (
-    "annotations", "bridge", "codegraph", "flight", "idle",
-    "impossible", "interactive", "limits", "profile", "render",
-    "spec", "standalone", "tags",
+    "annotations", "bridge", "chromium3d", "codegraph", "flight",
+    "idle", "impossible", "interactive", "limits", "profile",
+    "raster3d", "render", "spec", "standalone", "tags", "understand",
 )
 
 _DEMO_SPEC: dict[str, Any] = {
@@ -88,6 +94,12 @@ def _renderer_states() -> dict[str, Any]:
     pil = importlib.util.find_spec("PIL") is not None
     frame = importlib.util.find_spec(
         "nomorals.media.motion_studio.explainers") is not None
+    try:
+        from .chromium3d import probe_chromium
+
+        chromium = probe_chromium()
+    except Exception as exc:  # noqa: BLE001 - status, not crash
+        chromium = {"available": False, "reason": str(exc)}
     return {
         "png_diagram": {
             "available": bool(pil and frame),
@@ -96,9 +108,19 @@ def _renderer_states() -> dict[str, Any]:
         },
         "png_overlay": {"available": pil, "via": "Pillow ImageDraw"},
         "png_scene_3d": {
-            "available": False,
-            "honest": "3D scenes have no PNG rung; render_scene "
-                      "refuses and names the live page",
+            "available": pil,
+            "via": "visuals.raster3d software rasterizer "
+                   "(deterministic, offline)",
+            "engine": "software (default)",
+        },
+        "png_scene_3d_chromium": {
+            "available": bool(chromium.get("available")),
+            "via": "visuals.chromium3d headless-Chromium "
+                   "screenshot of the live three.js page",
+            "binary": chromium.get("binary"),
+            "reason": chromium.get("reason", ""),
+            "honest": "not deterministic — spin/particles animate "
+                      "during the virtual-time budget",
         },
         "live_html_diagram_overlay": {
             "available": True,
@@ -128,7 +150,7 @@ def visuals_status(home: str | Path | None = None) -> dict[str, Any]:
             "brain_tools_existing": ["render_scene", "scene_interact"],
             "brain_tools_standalone": ["visuals_status",
                                        "visuals_action"],
-            "chat": "/scene point|tag|clear|status|page|idle",
+            "chat": "/scene point|tag|clear|status|page|idle|3d",
             "cli": "nm visuals (CLI-ready functions here; "
                    "parser/dispatch integration pending)",
             "idle_job": "visual idle tick (every 5m)",
@@ -227,9 +249,30 @@ def render_probe(out_dir: str | Path | None = None) -> dict[str, Any]:
         "signature_ok": odata.startswith(b"\x89PNG\r\n\x1a\n"),
         "dimensions": _png_dimensions(odata),
     }
+    # The headless 3D rung, probed for real: the demo scene through
+    # the software rasterizer, rendered twice — the bytes must be
+    # identical (determinism is the rung's contract).
+    from .raster3d import default_3d_spec
+
+    scene_spec = {"kind": "scene", "title": "visuals probe 3d",
+                  **{k: v for k, v in default_3d_spec().items()}}
+    started = time.perf_counter()
+    spath = render_png(scene_spec, target_dir / "probe-3d.png")
+    sdata = Path(spath).read_bytes()
+    spath2 = render_png(scene_spec, target_dir / "probe-3d-again.png")
+    sdata2 = Path(spath2).read_bytes()
+    result["png_3d"] = {
+        "path": str(spath), "bytes": len(sdata),
+        "signature_ok": sdata.startswith(b"\x89PNG\r\n\x1a\n"),
+        "dimensions": _png_dimensions(sdata),
+        "deterministic": sdata == sdata2,
+        "ms": round((time.perf_counter() - started) * 1000, 2),
+    }
     result["ok"] = bool(result["png"]["signature_ok"]
                         and result["png"]["bytes"] > 0
-                        and result["png_overlay"]["signature_ok"])
+                        and result["png_overlay"]["signature_ok"]
+                        and result["png_3d"]["signature_ok"]
+                        and result["png_3d"]["deterministic"])
     return result
 
 
@@ -250,9 +293,23 @@ def visuals_action(action: str = "status", *,
                    port: int | None = None,
                    surface: str | None = None,
                    profile_kind: str | None = None,
-                   render: bool = False) -> dict[str, Any]:
+                   render: bool = False,
+                   engine: str = "auto",
+                   t: float = 0.0,
+                   question: str = "",
+                   vision_describe: Any = None) -> dict[str, Any]:
     """One dispatch for the revived surfaces. Raises ValueError on
-    an unknown action/verb — honest refusal, never a guess."""
+    an unknown action/verb — honest refusal, never a guess.
+
+    ``engine``/``t`` steer the headless 3D rungs on ``render``
+    (``software`` = deterministic rasterizer, ``chromium`` =
+    fidelity screenshots, ``auto`` = the default engine) and on
+    ``understand`` — the render → perceive → understand loop,
+    which renders the spec headlessly, measures the PNG, and
+    reasons from the projected geometry (no vision model is
+    wired at this layer, so the vision rung reports itself
+    unavailable honestly).
+    """
     verb_name = (action or "status").strip().lower()
     if verb_name == "status":
         return visuals_status(home)
@@ -265,7 +322,17 @@ def visuals_action(action: str = "status", *,
             raise ValueError("visuals render needs a spec dict")
         out = out_dir or (str(Path(home) / "visuals") if home else None)
         return render_scene(spec, target=target, title=title,
-                            out_dir=out, profile_kind=profile_kind)
+                            out_dir=out, profile_kind=profile_kind,
+                            engine=engine, t=t)
+    if verb_name == "understand":
+        from .understand import understand_scene
+
+        if not isinstance(spec, dict):
+            raise ValueError("visuals understand needs a spec dict")
+        out = out_dir or (str(Path(home) / "visuals") if home else None)
+        return understand_scene(spec, out_dir=out, engine=engine,
+                                t=t, question=question,
+                                vision_describe=vision_describe)
     if verb_name == "codegraph":
         from .codegraph import callgraph_scene
 
@@ -321,7 +388,7 @@ def visuals_action(action: str = "status", *,
                 "kind": spec.get("kind", "")}
     raise ValueError(
         f"unknown visuals action {action!r} — status|probe|render|"
-        "codegraph|bridge|profile")
+        "understand|codegraph|bridge|profile")
 
 
 # ── CLI-ready command ────────────────────────────────────────────────
@@ -399,25 +466,57 @@ def run_visuals_command(argv: list[str] | None = None, *,
                     f"in {probe['png']['ms']} ms -> "
                     f"{probe['png']['path']}\n"
                     f"probe live html: {probe['live_html']['bytes']} "
-                    f"bytes; terminal: {probe['terminal']['chars']} chars")
+                    f"bytes; terminal: {probe['terminal']['chars']} chars\n"
+                    f"probe 3d png: {probe['png_3d']['bytes']} bytes "
+                    f"{probe['png_3d']['dimensions']} "
+                    f"deterministic={probe['png_3d']['deterministic']} "
+                    f"in {probe['png_3d']['ms']} ms -> "
+                    f"{probe['png_3d']['path']}")
             return done(probe, text, 0 if probe.get("ok") else 1)
+        if verb == "3d":
+            # The demo 3D scene, rendered headlessly (no screen).
+            from .raster3d import default_3d_spec
+            from .understand import understand_scene
+
+            engine = _opt(rest, "--engine") or "auto"
+            t_value = _opt(rest, "--t")
+            spec3d = {"kind": "scene",
+                      "title": "Devon 3D demo", **default_3d_spec()}
+            out = _opt(rest, "--out-dir") or (
+                str(Path(home) / "visuals") if home else None)
+            if "--understand" in rest:
+                result = understand_scene(
+                    spec3d, out_dir=out, engine=engine,
+                    t=float(t_value) if t_value is not None else 0.0)
+                return done(result, result["understanding"])
+            record = visuals_action(
+                "render", home=home, spec=spec3d, target="chat",
+                out_dir=out or "", engine=engine,
+                t=float(t_value) if t_value is not None else 0.0)
+            return done(record, record.get("note") or str(record))
         if verb == "render":
             target = _opt(rest, "--target") or "auto"
             out_dir = _opt(rest, "--out-dir") or ""
+            engine = _opt(rest, "--engine") or "auto"
+            t_value = _opt(rest, "--t")
             if "--demo" in rest:
                 spec: dict[str, Any] = dict(_DEMO_SPEC)
             else:
                 positional = [a for a in rest if not a.startswith("--")
-                              and a not in (target, out_dir)]
+                              and a not in (target, out_dir, engine)
+                              and a != t_value]
                 if not positional:
                     return done({"ok": False}, "usage: nm visuals render "
                                 "<spec.json>|--demo [--target auto|live|"
-                                "chat|terminal] [--out-dir DIR]", 2)
+                                "chat|terminal] [--engine software|"
+                                "chromium|auto] [--t SECONDS] "
+                                "[--out-dir DIR]", 2)
                 spec = json.loads(
                     Path(positional[0]).read_text(encoding="utf-8"))
             record = visuals_action(
                 "render", home=home, spec=spec, target=target,
-                out_dir=out_dir)
+                out_dir=out_dir, engine=engine,
+                t=float(t_value) if t_value is not None else 0.0)
             return done(record, record.get("note") or str(record))
         if verb == "codegraph":
             positional = [a for a in rest if not a.startswith("--")]
@@ -473,7 +572,7 @@ def run_visuals_command(argv: list[str] | None = None, *,
             return done(result, f"profile: kind={kind} -> "
                                 f"target={result['target']}")
         return done({"ok": False},
-                    "usage: nm visuals status|probe|render|codegraph|"
+                    "usage: nm visuals status|probe|3d|render|codegraph|"
                     "bridge|profile [--json]", 2)
     except Exception as exc:  # noqa: BLE001 - clean CLI failure
         return done({"ok": False, "error": str(exc)},

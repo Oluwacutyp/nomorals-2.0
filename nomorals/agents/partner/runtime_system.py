@@ -113,6 +113,8 @@ def workspace_hub_buttons(st: dict) -> list:
                          f"workspace pause {name}"))
     for kind in ("io", "cpu", "balanced"):
         flat.append((f"➕ Add {kind}", f"workspace add {kind}"))
+    flat.append(("📦 Boxes", "workspace boxes"))
+    flat.append(("📊 Metrics", "workspace metrics"))
     flat.append(("🔄 Refresh", "workspace"))
     flat.append(("🔍 Competitor", "competitor"))
     kept = []
@@ -283,8 +285,58 @@ class RuntimeSystemMixin:
                          f"tasks {d['stats']['tasks_run']}")
         if st["last_scale"]:
             lines.append(f"last scale: {st['last_scale']}")
+        # Boxes (vCPU-spawn round): registered machines, their
+        # presence, and their process pools — only when a box farm
+        # exists (None until first use, never created by a render).
+        boxes = st.get("boxes")
+        if boxes:
+            reg = boxes.get("registry", {}) or {}
+            lines.append(
+                f"boxes: {reg.get('boxes', 0)} registered "
+                f"({reg.get('ready', 0)} ready, "
+                f"{reg.get('suspect', 0)} suspect, "
+                f"{reg.get('gone', 0)} gone) · "
+                f"{reg.get('total_vcpus', 0)} vcpus · "
+                f"parked {boxes.get('parked', 0)}")
+            for b in (reg.get("details") or []):
+                lines.append(
+                    f"  📦 {b.get('name')} [{b.get('state')}/"
+                    f"{b.get('presence')}] {b.get('kind')} "
+                    f"vcpus {b.get('target_vcpus')} "
+                    f"host {b.get('host') or b.get('node_id') or ''}")
+            for bid, pool in (boxes.get("pools") or {}).items():
+                lines.append(
+                    f"  ⚙ {bid}: {pool.get('workers')} worker "
+                    f"process(es), queued {pool.get('queued')}, "
+                    f"in-flight {pool.get('inflight')}")
+        # Chat router + measured reply latency (vCPU-spawn round):
+        # the router is the per-chat serialiser over this farm, and
+        # turn latency is the first real reply-latency measurement.
+        router = getattr(self, "_router", None)
+        if router is not None:
+            rs = router.status()
+            lines.append(
+                f"router: {rs.get('active_chats')} active chat(s), "
+                f"{rs.get('queued_turns')} queued turn(s), "
+                f"{rs.get('stats', {}).get('completed', 0)} turns done")
+        try:
+            from ...workspace.spawn import spawn_metrics_summary
+
+            ms = spawn_metrics_summary()
+            turn = ms.get("turn_seconds", {}) or {}
+            wait = ms.get("turn_queue_wait_seconds", {}) or {}
+            if turn.get("count"):
+                lines.append(
+                    f"reply latency p50 {turn.get('p50', 0):.2f}s "
+                    f"p95 {turn.get('p95', 0):.2f}s "
+                    f"p99 {turn.get('p99', 0):.2f}s "
+                    f"(n={turn.get('count')}) · queue wait p95 "
+                    f"{wait.get('p95', 0):.2f}s")
+        except Exception:  # noqa: BLE001 - latency line is a bonus
+            pass
         lines.append("controls: /workspace scale <n> · up · down · "
-                     "pause|resume <vcpu> · add <io|cpu|balanced> · remove <vcpu>")
+                     "pause|resume <vcpu> · add <io|cpu|balanced> · remove <vcpu> · "
+                     "boxes · spawn <box> <n> · shed <box> · workers · metrics")
         if note:
             lines.insert(0, note)
         return "\n".join(lines), workspace_hub_buttons(st)
@@ -346,6 +398,52 @@ class RuntimeSystemMixin:
                 note = (f"{value} detached" if ok
                         else f"could not remove {value!r} (unknown, or below the "
                              f"farm minimum)")
+            elif verb == "boxes":
+                # Boxes + process pools, one line (the hub render
+                # below carries the full table).
+                boxes = ws.status().get("boxes")
+                if not boxes:
+                    note = ("no boxes attached yet — register one "
+                            "first (the box farm starts empty)")
+                else:
+                    reg = boxes.get("registry", {}) or {}
+                    note = (f"boxes: {reg.get('boxes', 0)} registered "
+                            f"({reg.get('ready', 0)} ready, "
+                            f"{reg.get('suspect', 0)} suspect, "
+                            f"{reg.get('gone', 0)} gone) · parked "
+                            f"{boxes.get('parked', 0)}")
+            elif verb == "spawn" and value and len(parts) >= 3 \
+                    and parts[2].isdigit():
+                n = ws.box_farm().spawn_workers(value, int(parts[2]))
+                note = (f"spawned {n} worker process(es) on box {value} "
+                        f"(remote boxes refuse: they run their own poller)")
+            elif verb == "shed" and value:
+                res = ws.shed_box(value)
+                note = (f"shed {value}: "
+                        f"{len(res.get('requeued', []))} re-queued, "
+                        f"{len(res.get('parked', []))} parked — nothing dropped")
+            elif verb == "workers":
+                router = getattr(self, "_router", None)
+                if router is None:
+                    note = ("chat router is off — pumps ride the thread "
+                            "pools (NM_VCPU_ROUTER=1 routes turns via the farm)")
+                else:
+                    rs = router.status()
+                    note = (f"router: {rs.get('active_chats')} active "
+                            f"chat(s), {rs.get('queued_turns')} queued "
+                            f"turn(s), {rs.get('stats', {}).get('completed', 0)} "
+                            f"turns done, {rs.get('stats', {}).get('failed', 0)} failed")
+            elif verb == "metrics":
+                from ...workspace.spawn import spawn_metrics_summary
+
+                ms = spawn_metrics_summary()
+                turn = ms.get("turn_seconds", {}) or {}
+                wait = ms.get("turn_queue_wait_seconds", {}) or {}
+                note = (f"vcpu_spawn metrics: {ms.get('turns_total', 0)} turns, "
+                        f"{ms.get('tasks_total', 0)} tasks · turn p50 "
+                        f"{turn.get('p50', 0):.2f}s p95 {turn.get('p95', 0):.2f}s "
+                        f"p99 {turn.get('p99', 0):.2f}s (n={turn.get('count', 0)}) · "
+                        f"queue wait p95 {wait.get('p95', 0):.2f}s")
             elif verb == "remote":
                 # Cross-machine farm: status | register | unregister.
                 # Registered workers run in their own local thread pool

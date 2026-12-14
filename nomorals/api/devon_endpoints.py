@@ -1,0 +1,1626 @@
+"""Devon's own standalone endpoints.
+
+One small stdlib-only HTTP service that offers, as HTTP endpoints, the
+capabilities other systems normally reach through WhatsApp bots — so a
+system that cannot run the full Devon body can still call Devon for
+them.  It wraps the libraries NoMorals already has instead of
+rebuilding them; where a capability needs something this box does not
+have (a model checkpoint, a binary, an API key), the endpoint answers
+``503 unavailable`` naming the missing piece instead of faking a
+result.
+
+What the WhatsApp bots use, and what Devon offers instead
+----------------------------------------------------------
+* **ChatGPT-style chat** — bots POST ``https://api.openai.com/v1/chat/completions``
+  with a key (model ``gpt-4o-mini`` is the usual pick). Devon offers the
+  same shape at ``POST /v1/chat/completions``, backed by her own LLM
+  router (Groq / OpenAI / DeepSeek / Gemini / OpenRouter / Venice /
+  Ollama / llama.cpp, from env keys — see :func:`_chat_router`). No
+  key configured means an honest 503, never a hallucinated reply.
+* **Sora-style video** — bots call OpenAI's Videos API
+  (``POST https://api.openai.com/v1/videos``, poll ``GET /v1/videos/{id}``,
+  fetch ``GET /v1/videos/{id}/content``; models ``sora-2`` / ``sora-2-pro``).
+  Devon offers the same shape at ``POST /v1/videos`` etc. With an
+  ``OPENAI_API_KEY`` the job is forwarded to OpenAI's Videos API;
+  without one it renders on Devon's own video pipeline
+  (``nomorals.media.videogen`` — neural LTX/Wan when a model is
+  present, motion/code render otherwise). NOTE: OpenAI shut the Sora 2
+  Videos API down on 2026-09-24, so the OpenAI rung is kept for
+  compatibility but the local pipeline is the rung that works today.
+* **Image generation** — bots call ``POST https://api.openai.com/v1/images/generations``
+  (keyed) or the keyless-ish ``GET https://gen.pollinations.ai/image/{prompt}``
+  (Pollinations now requires a key for generation). Devon offers
+  ``POST /v1/images/generations`` backed by ``nomorals.media_edit.generate``
+  (local native/diffusers/HF rungs, paid Leonardo/Stability/NanoBanana
+  only on explicit opt-in).
+* **Image editing** — bots call remove.bg / DeepAI / hosted editors
+  (all keyed) or edit locally with Pillow/Sharp. Devon offers
+  ``POST /v1/images/edits`` backed by her own op library
+  (``nomorals.media_edit`` — the same ops behind ``/imgedit``), plus
+  ``POST /v1/devon/removebg``, ``/v1/devon/sticker`` and
+  ``/v1/devon/meme``.
+* **The rest of the bot menu** — OCR, QR, currency, TTS/STT, lyrics,
+  downloads, translate, weather, Wikipedia, units, short URLs, bible
+  lookup — each as ``/v1/devon/*``, backed by the same providers the
+  chat commands already use (tesseract, open.er-api, lrclib, yt-dlp,
+  open-meteo/wttr.in, bible-api.com, is.gd/tinyurl …).
+
+Long jobs (image/video generation, downloads) are asynchronous:
+``POST`` returns ``202`` with a job id; poll ``GET /v1/jobs/{id}``;
+fetch the file at ``GET /v1/devon/media/{file}``.
+
+Configuration (all env, all optional; no hard caps — a limit of 0
+means unlimited, which is the default):
+  ``DEVON_ENDPOINTS_HOST`` (default ``127.0.0.1``),
+  ``DEVON_ENDPOINTS_PORT`` (default ``8765``),
+  ``DEVON_ENDPOINTS_HOME`` (default ``<NM_HOME or ~/.nomorals>/devon-endpoints``),
+  ``DEVON_ENDPOINTS_TOKEN`` (bearer token; when unset the service is
+  loopback-only — binding a public host without a token refuses to start),
+  ``DEVON_ENDPOINTS_ALLOW_MOCK=1`` (let the deterministic offline mock
+  provider answer chat — for tests and offline boxes; never on by default),
+  ``DEVON_ENDPOINTS_MAX_BODY_MB`` (default 0 = unlimited),
+  ``DEVON_ENDPOINTS_WORKERS`` (default 4 job workers),
+  ``DEVON_ENDPOINTS_JOB_TTL_HOURS`` (default 0 = keep jobs until deleted).
+
+Run it: ``python -m nomorals.api.devon_endpoints [--host H] [--port P]``.
+"""
+
+from __future__ import annotations
+
+import base64
+import cgi
+import contextlib
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import secrets
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+VERSION = "1.0.0"
+
+# ---------------------------------------------------------------------------
+# errors
+# ---------------------------------------------------------------------------
+
+
+class HttpError(Exception):
+    """An error that maps straight onto an HTTP response."""
+
+    def __init__(self, status: int, code: str, message: str,
+                 hint: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.hint = hint
+
+
+class Unavailable(HttpError):
+    """503: the capability exists, but this box cannot serve it yet."""
+
+    def __init__(self, code: str, message: str, hint: str = "") -> None:
+        super().__init__(503, code, message, hint)
+
+
+def _err_body(err: HttpError) -> dict[str, Any]:
+    body: dict[str, Any] = {"error": {
+        "code": err.code, "message": err.message, "status": err.status}}
+    if err.hint:
+        body["error"]["hint"] = err.hint
+    return body
+
+
+# ---------------------------------------------------------------------------
+# config
+# ---------------------------------------------------------------------------
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Config:
+    host: str = "127.0.0.1"
+    port: int = 8765
+    home: Path = field(default_factory=lambda: Path(
+        os.environ.get("DEVON_ENDPOINTS_HOME", "") or
+        os.path.join(os.environ.get("NM_HOME", "") or
+                     os.path.expanduser("~/.nomorals"),
+                     "devon-endpoints")))
+    token: str = ""
+    allow_mock: bool = False
+    max_body_mb: int = 0  # 0 = unlimited (the default: no hard caps)
+    workers: int = 4
+    job_ttl_hours: int = 0  # 0 = keep until deleted
+
+    @classmethod
+    def from_env(cls) -> Config:
+        return cls(
+            host=os.environ.get("DEVON_ENDPOINTS_HOST", "127.0.0.1"),
+            port=_env_int("DEVON_ENDPOINTS_PORT", 8765),
+            token=os.environ.get("DEVON_ENDPOINTS_TOKEN", ""),
+            allow_mock=os.environ.get(
+                "DEVON_ENDPOINTS_ALLOW_MOCK", "") == "1",
+            max_body_mb=_env_int("DEVON_ENDPOINTS_MAX_BODY_MB", 0),
+            workers=max(1, _env_int("DEVON_ENDPOINTS_WORKERS", 4)),
+            job_ttl_hours=_env_int("DEVON_ENDPOINTS_JOB_TTL_HOURS", 0),
+        )
+
+    def check_bind(self) -> None:
+        if self.host not in ("127.0.0.1", "localhost", "::1") and not self.token:
+            raise HttpError(
+                400, "token_required",
+                "refusing to bind a non-loopback host without "
+                "DEVON_ENDPOINTS_TOKEN — set a bearer token first")
+
+
+# ---------------------------------------------------------------------------
+# job store (async image / video / download jobs)
+# ---------------------------------------------------------------------------
+
+
+class JobStore:
+    """Jobs as one JSON file each under ``home/jobs``; outputs under ``home/media``."""
+
+    def __init__(self, home: Path) -> None:
+        self.jobs_dir = home / "jobs"
+        self.media_dir = home / "media"
+        self.uploads_dir = home / "uploads"
+        for d in (self.jobs_dir, self.media_dir, self.uploads_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def new(self, kind: str, params: dict[str, Any]) -> dict[str, Any]:
+        job = {
+            "id": f"{kind}_{secrets.token_hex(8)}",
+            "kind": kind,
+            "status": "queued",  # queued | running | completed | failed | cancelled
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "params": params,
+            "result": None,
+            "error": None,
+        }
+        self._write(job)
+        return job
+
+    def _write(self, job: dict[str, Any]) -> None:
+        job["updated_at"] = time.time()
+        path = self.jobs_dir / f"{job['id']}.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(job, indent=2, default=str),
+                       encoding="utf-8")
+        tmp.replace(path)
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        if not re.fullmatch(r"[A-Za-z0-9_\-]+", job_id or ""):
+            return None
+        path = self.jobs_dir / f"{job_id}.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+
+    def update(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        with self._lock:
+            job = self.get(job_id)
+            if job is None:
+                return None
+            job.update(fields)
+            self._write(job)
+            return job
+
+    def list(self, kind: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        out = []
+        for path in sorted(self.jobs_dir.glob("*.json"),
+                           key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                job = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if kind and job.get("kind") != kind:
+                continue
+            out.append(job)
+            if len(out) >= max(1, limit):
+                break
+        return out
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+MAX_INLINE_B64_BYTES = 0  # 0 = unlimited; uploads are streamed to disk
+
+
+def _b64_json(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _safe_media_name(name: str) -> str:
+    name = os.path.basename(name or "")
+    if not name or name in (".", ".."):
+        raise HttpError(400, "bad_file", "bad media file name")
+    return name
+
+
+def _http_get_json(url: str, *, timeout: float = 20.0,
+                   headers: dict[str, str] | None = None) -> Any:
+    req = urllib.request.Request(url, headers=headers or {
+        "User-Agent": "devon-endpoints/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _http_get_text(url: str, *, timeout: float = 20.0) -> str:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "devon-endpoints/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------------------
+# the service
+# ---------------------------------------------------------------------------
+
+#: (method, path-template) -> handler name. ``{name}`` matches one segment.
+ROUTES: list[tuple[str, str, str]] = [
+    ("GET", "/", "index"),
+    ("GET", "/health", "health"),
+    ("GET", "/ready", "health"),
+    ("GET", "/v1/models", "models"),
+    ("POST", "/v1/chat/completions", "chat_completions"),
+    ("POST", "/v1/embeddings", "embeddings"),
+    ("POST", "/v1/audio/speech", "audio_speech"),
+    ("POST", "/v1/audio/transcriptions", "audio_transcriptions"),
+    ("POST", "/v1/images/generations", "images_generations"),
+    ("POST", "/v1/images/edits", "images_edits"),
+    ("POST", "/v1/videos", "videos_create"),
+    ("GET", "/v1/videos/{video_id}", "videos_get"),
+    ("GET", "/v1/videos/{video_id}/content", "videos_content"),
+    ("DELETE", "/v1/videos/{video_id}", "videos_delete"),
+    ("GET", "/v1/jobs", "jobs_list"),
+    ("GET", "/v1/jobs/{job_id}", "jobs_get"),
+    ("DELETE", "/v1/jobs/{job_id}", "jobs_delete"),
+    ("GET", "/v1/devon/media/{name}", "media_get"),
+    ("POST", "/v1/devon/ocr", "devon_ocr"),
+    ("POST", "/v1/devon/qr", "devon_qr_make"),
+    ("POST", "/v1/devon/qr/decode", "devon_qr_decode"),
+    ("POST", "/v1/devon/removebg", "devon_removebg"),
+    ("POST", "/v1/devon/sticker", "devon_sticker"),
+    ("POST", "/v1/devon/meme", "devon_meme"),
+    ("POST", "/v1/devon/currency/convert", "devon_currency"),
+    ("GET", "/v1/devon/weather", "devon_weather"),
+    ("GET", "/v1/devon/wikipedia", "devon_wikipedia"),
+    ("GET", "/v1/devon/lyrics", "devon_lyrics"),
+    ("POST", "/v1/devon/download", "devon_download"),
+    ("POST", "/v1/devon/units/convert", "devon_units"),
+    ("POST", "/v1/devon/shorten", "devon_shorten"),
+    ("POST", "/v1/devon/unshorten", "devon_unshorten"),
+    ("GET", "/v1/devon/bible", "devon_bible"),
+    ("POST", "/v1/devon/translate", "devon_translate"),
+]
+
+#: Short upstream inventory, served at GET / so a caller can discover
+#: the surface without reading the docs.
+ROUTE_DOCS: dict[str, str] = {
+    "POST /v1/chat/completions": "ChatGPT-style chat (OpenAI shape) via Devon's LLM router",
+    "POST /v1/embeddings": "Embeddings via Devon's LLM router",
+    "POST /v1/audio/speech": "Text to speech (edge-tts when installed)",
+    "POST /v1/audio/transcriptions": "Speech to text (faster-whisper when installed, else OpenAI whisper-1)",
+    "POST /v1/images/generations": "Image generation, async job (local native/diffusers/HF rungs)",
+    "POST /v1/images/edits": "Image edit via Devon's op library (filter/crop/resize/text/… or free text)",
+    "POST /v1/videos": "Sora-style video job (OpenAI Videos API shape; local pipeline when no key)",
+    "GET /v1/videos/{id}": "Video job status (OpenAI shape)",
+    "GET /v1/videos/{id}/content": "Finished video bytes (MP4)",
+    "GET /v1/jobs": "List async jobs",
+    "POST /v1/devon/ocr": "Read text out of an image (tesseract, local)",
+    "POST /v1/devon/qr": "Make a QR PNG from text",
+    "POST /v1/devon/qr/decode": "Decode QR codes in an image",
+    "POST /v1/devon/removebg": "Remove an image background (rembg when installed)",
+    "POST /v1/devon/sticker": "Photo → 512×512 WebP sticker",
+    "POST /v1/devon/meme": "Make a meme from your photo (top | bottom text)",
+    "POST /v1/devon/currency/convert": "Convert an amount between currencies (open.er-api chain)",
+    "GET /v1/devon/weather": "Current weather + forecast (open-meteo → wttr.in → met.no)",
+    "GET /v1/devon/wikipedia": "Wikipedia search + summary",
+    "GET /v1/devon/lyrics": "Song lyrics (lrclib → lyrics.ovh → Genius when keyed)",
+    "POST /v1/devon/download": "Download media from a URL (yt-dlp when installed), async job",
+    "POST /v1/devon/units/convert": "Unit conversion (length/mass/temp/volume/area/speed/time/data)",
+    "POST /v1/devon/shorten": "Shorten a URL (is.gd → v.gd → tinyurl)",
+    "POST /v1/devon/unshorten": "Follow a short URL to its destination",
+    "GET /v1/devon/bible": "Bible passage lookup (bible-api.com → bolls.life)",
+    "POST /v1/devon/translate": "Translate text via Devon's chat router",
+}
+
+
+class Request:
+    """One parsed HTTP request."""
+
+    def __init__(self, handler: BaseHTTPRequestHandler) -> None:
+        self.handler = handler
+        parsed = urllib.parse.urlparse(handler.path)
+        self.path = parsed.path.rstrip("/") or "/"
+        self.query = dict(urllib.parse.parse_qsl(parsed.query))
+        self.headers = handler.headers
+        self._raw: bytes | None = None
+        self._json: Any = ...
+
+    @property
+    def raw(self) -> bytes:
+        if self._raw is None:
+            length = int(self.headers.get("Content-Length") or 0)
+            self._raw = self.handler.rfile.read(length) if length else b""
+        return self._raw
+
+    def json(self) -> dict[str, Any]:
+        if self._json is ...:
+            if not self.raw:
+                self._json = {}
+            else:
+                try:
+                    self._json = json.loads(self.raw.decode("utf-8"))
+                except Exception as exc:
+                    raise HttpError(400, "bad_json",
+                                    f"request body is not valid JSON: {exc}") from None
+            if not isinstance(self._json, dict):
+                raise HttpError(400, "bad_json",
+                                "request body must be a JSON object")
+        return self._json
+
+    def form(self) -> cgi.FieldStorage:
+        """Multipart / urlencoded form fields (OpenAI-style uploads)."""
+        return cgi.FieldStorage(
+            fp=self.handler.rfile, headers=self.headers,
+            environ={"REQUEST_METHOD": self.handler.command,
+                     "CONTENT_TYPE": self.headers.get("Content-Type", "")})
+
+    def upload_bytes(self, *field_names: str) -> tuple[bytes, str]:
+        """First uploaded file found under ``field_names`` (or a raw body).
+
+        Accepts multipart ``image``/``file``/``audio`` fields, a JSON
+        ``image_b64``/``file_b64``/``audio_b64`` field, or a raw image
+        body. Returns ``(bytes, filename-hint)``.
+        """
+        ctype = (self.headers.get("Content-Type") or "")
+        if ctype.startswith("multipart/") or ctype.startswith(
+                "application/x-www-form-urlencoded"):
+            form = self.form()
+            for name in field_names:
+                if name in form:
+                    item = form[name]
+                    if getattr(item, "file", None) is not None:
+                        return item.file.read(), item.filename or name
+                    value = item.value
+                    if isinstance(value, str) and value:
+                        return value.encode("utf-8"), name
+            raise HttpError(400, "missing_file",
+                            f"upload a file as multipart field "
+                            f"{'/'.join(field_names)}")
+        body = self.json() if self.raw[:1] in (b"{", b"[") else {}
+        for key in ("image_b64", "file_b64", "audio_b64", "data_b64"):
+            if isinstance(body, dict) and body.get(key):
+                try:
+                    return base64.b64decode(str(body[key])), body.get(
+                        "filename", "upload")
+                except Exception as exc:
+                    raise HttpError(400, "bad_base64",
+                                    f"{key} is not valid base64: {exc}") from None
+        if self.raw:
+            return self.raw, "upload"
+        raise HttpError(400, "missing_file",
+                        "send the file as multipart, JSON base64, or a raw body")
+
+
+class DevonEndpoints:
+    """The service: routing, auth, handlers, job workers."""
+
+    def __init__(self, config: Config | None = None) -> None:
+        self.config = config or Config.from_env()
+        self.config.check_bind()
+        self.jobs = JobStore(self.config.home)
+        self._router: Any = None
+        self._router_error: str = ""
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.config.workers,
+            thread_name_prefix="devon-endpoints-job")
+        self._started = time.time()
+
+    # -- plumbing ------------------------------------------------------
+
+    def dispatch(self, method: str, request: Request) -> tuple[int, str, bytes]:
+        """Route one request. Returns ``(status, content_type, body)``."""
+        if not self._authorized(request):
+            raise HttpError(401, "unauthorized",
+                            "this endpoint needs a bearer token "
+                            "(DEVON_ENDPOINTS_TOKEN)")
+        for m, template, name in ROUTES:
+            if m != method:
+                continue
+            params = self._match(template, request.path)
+            if params is None:
+                continue
+            handler = getattr(self, "h_" + name)
+            return handler(request, **params)
+        allowed = sorted({m for (m, t, _n) in ROUTES
+                          if self._match(t, request.path) is not None})
+        if allowed:
+            raise HttpError(405, "method_not_allowed",
+                            f"{method} not allowed here; use "
+                            f"{'/'.join(allowed)}")
+        raise HttpError(404, "not_found", f"no route {method} {request.path}")
+
+    @staticmethod
+    def _match(template: str, path: str) -> dict[str, str] | None:
+        t_parts = [p for p in template.split("/") if p]
+        p_parts = [p for p in path.split("/") if p]
+        if len(t_parts) != len(p_parts):
+            return None
+        params: dict[str, str] = {}
+        for t, p in zip(t_parts, p_parts, strict=True):
+            if t.startswith("{") and t.endswith("}"):
+                params[t[1:-1]] = urllib.parse.unquote(p)
+            elif t != p:
+                return None
+        return params
+
+    def _authorized(self, request: Request) -> bool:
+        if not self.config.token:
+            return True  # loopback-only binding (enforced at bind time)
+        auth = request.headers.get("Authorization") or ""
+        if auth == f"Bearer {self.config.token}":
+            return True
+        # Loopback callers never need the token on a token-protected box
+        # either — the box itself is the trust boundary.
+        host = (request.handler.client_address or [""])[0]
+        return host in ("127.0.0.1", "::1")
+
+    # -- generic -------------------------------------------------------
+
+    def h_index(self, request: Request) -> tuple[int, str, bytes]:
+        routes = [{"method": m, "path": t,
+                   "description": ROUTE_DOCS.get(f"{m} {t}", "")}
+                  for (m, t, _n) in ROUTES]
+        return 200, "application/json", _json_bytes({
+            "service": "devon-endpoints", "version": VERSION,
+            "description": "Devon's own standalone endpoints — chat, video, "
+                           "image generation/editing, and the bot utilities — "
+                           "for systems that cannot run the full Devon body.",
+            "docs": "docs/DEVON_ENDPOINTS.md in Oluwacutyp/nomorals-2.0",
+            "routes": routes})
+
+    def h_health(self, request: Request) -> tuple[int, str, bytes]:
+        return 200, "application/json", _json_bytes({
+            "ok": True, "service": "devon-endpoints", "version": VERSION,
+            "uptime_s": round(time.time() - self._started, 1),
+            "jobs_dir": str(self.jobs.jobs_dir),
+            "chat": self._chat_status()})
+
+    def _chat_status(self) -> dict[str, Any]:
+        try:
+            from nomorals.llm.defaults import specs_from_env
+            specs = specs_from_env()
+            names = [s.name for s in specs]
+        except Exception:
+            names = []
+        return {"providers_configured": names,
+                "mock_allowed": self.config.allow_mock,
+                "ready": bool(names) or self.config.allow_mock}
+
+    def h_models(self, request: Request) -> tuple[int, str, bytes]:
+        data: list[dict[str, Any]] = []
+        try:
+            from nomorals.llm.defaults import specs_from_env
+            for spec in specs_from_env():
+                model = (spec.kwargs or {}).get("model", "") or spec.name
+                data.append({"id": str(model), "object": "model",
+                             "owned_by": spec.name, "provider": spec.name})
+        except Exception:
+            pass
+        if self.config.allow_mock:
+            data.append({"id": "devon-mock-7b", "object": "model",
+                         "owned_by": "devon", "provider": "mock"})
+        data.append({"id": "devon", "object": "model",
+                     "owned_by": "devon",
+                     "provider": "router",
+                     "description": "alias: Devon's router picks the "
+                                    "configured provider"})
+        return 200, "application/json", _json_bytes({
+            "object": "list", "data": data})
+
+    # -- chat ----------------------------------------------------------
+
+    def _chat_router(self) -> Any:
+        if self._router is not None:
+            return self._router
+        try:
+            from nomorals.llm.defaults import build_chain, specs_from_env
+            from nomorals.llm.providers.mock import MockProvider
+            specs = specs_from_env()
+            if not specs and not self.config.allow_mock:
+                raise Unavailable(
+                    "no_chat_provider",
+                    "no chat provider is configured on this box",
+                    "set one of GROQ_API_KEY, OPENAI_API_KEY, "
+                    "DEEPSEEK_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, "
+                    "VENICE_API_KEY (or NM_* variants), point an Ollama / "
+                    "llama.cpp server at it, or start with "
+                    "DEVON_ENDPOINTS_ALLOW_MOCK=1 for the offline mock")
+            router = build_chain(specs if specs else None)
+            if self.config.allow_mock:
+                # Mock is the fallback of last resort, not the primary:
+                # real providers are tried first, and only when every
+                # configured provider fails does the deterministic offline
+                # mock answer (its replies are scripted — the response
+                # names provider "mock", so no caller mistakes it for a
+                # real model). Without any keyed provider at all, the
+                # local specs above are unreachable servers, so the mock
+                # is what actually answers.
+                router.add(MockProvider())
+            self._router = router
+            return router
+        except Unavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - router build must not 500 opaquely
+            self._router_error = str(exc)
+            raise Unavailable("chat_router_failed",
+                              f"could not build the chat router: {exc}") from None
+
+    def h_chat_completions(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.llm.base import Message, SamplingParams
+        body = request.json()
+        raw = body.get("messages") or []
+        if not isinstance(raw, list) or not raw:
+            prompt = str(body.get("prompt") or "").strip()
+            if not prompt:
+                raise HttpError(400, "bad_messages",
+                                "send messages: [{role, content}] (or a "
+                                "plain prompt)")
+            raw = [{"role": "user", "content": prompt}]
+        messages = []
+        for m in raw:
+            if not isinstance(m, dict) or not str(m.get("content") or ""):
+                continue
+            messages.append(Message(
+                role=str(m.get("role") or "user"),
+                content=str(m.get("content") or "")))
+        if not messages:
+            raise HttpError(400, "bad_messages",
+                            "messages must carry at least one non-empty turn")
+        params = SamplingParams(
+            temperature=float(body.get("temperature", 0.7)),
+            max_tokens=int(body.get("max_tokens", 1024) or 1024),
+        )
+        router = self._chat_router()
+        model = str(body.get("model") or "devon")
+        if body.get("stream"):
+            return self._chat_stream(router, messages, params, model)
+        response = router.chat(messages, params, task_kind="chat")
+        if getattr(response, "error", ""):
+            raise HttpError(502, "provider_error",
+                            f"chat provider failed: {response.error}")
+        usage = response.usage.as_dict if hasattr(
+            response.usage, "as_dict") else {}
+        payload: dict[str, Any] = {
+            "id": f"chatcmpl-{secrets.token_hex(12)}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": response.model or model,
+            "choices": [{"index": 0,
+                         "message": {"role": "assistant",
+                                     "content": response.text},
+                         "finish_reason": response.finish_reason or "stop"}],
+            "usage": {"prompt_tokens": usage.get("prompt_tokens", 0),
+                      "completion_tokens": usage.get("completion_tokens", 0),
+                      "total_tokens": usage.get("total_tokens", 0)},
+            "devon": {"provider": response.provider,
+                      "degraded": response.degraded,
+                      "fallback_note": response.fallback_note,
+                      "route_trace": response.route_trace,
+                      "cost_usd": response.cost_usd},
+        }
+        return 200, "application/json", _json_bytes(payload)
+
+    def _chat_stream(self, router: Any, messages: list,
+                     params: Any, model: str) -> tuple[int, str, bytes]:
+        chunks: list[bytes] = []
+        created = int(time.time())
+        cid = f"chatcmpl-{secrets.token_hex(12)}"
+        try:
+            stream = router.chat_stream(messages, params, task_kind="chat")
+            for chunk in stream:
+                text = getattr(chunk, "text", "") or ""
+                if not text:
+                    continue
+                data = {"id": cid, "object": "chat.completion.chunk",
+                        "created": created, "model": model,
+                        "choices": [{"index": 0,
+                                     "delta": {"content": text},
+                                     "finish_reason": None}]}
+                chunks.append(f"data: {json.dumps(data)}\n\n".encode())
+        except Exception as exc:  # noqa: BLE001 - stream must end, not hang
+            data = {"id": cid, "object": "chat.completion.chunk",
+                    "created": created, "model": model,
+                    "choices": [{"index": 0, "delta": {},
+                                 "finish_reason": "error"}],
+                    "error": str(exc)}
+            chunks.append(f"data: {json.dumps(data)}\n\n".encode())
+        chunks.append(b"data: [DONE]\n\n")
+        return 200, "text/event-stream", b"".join(chunks)
+
+    def h_embeddings(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        texts = body.get("input")
+        if isinstance(texts, str):
+            texts = [texts]
+        if not isinstance(texts, list) or not texts:
+            raise HttpError(400, "bad_input",
+                            "send input: a string or a list of strings")
+        router = self._chat_router()
+        try:
+            vectors = router.embed([str(t) for t in texts])
+        except Exception as exc:  # noqa: BLE001 - embed support varies by provider
+            raise Unavailable("embeddings_unavailable",
+                              f"no configured provider offers embeddings: {exc}",
+                              "the offline mock (DEVON_ENDPOINTS_ALLOW_MOCK=1) "
+                              "does offer hashing embeddings") from None
+        return 200, "application/json", _json_bytes({
+            "object": "list",
+            "data": [{"object": "embedding", "index": i,
+                      "embedding": list(map(float, vec))}
+                     for i, vec in enumerate(vectors)],
+            "model": str(body.get("model") or "devon"),
+            "usage": {"prompt_tokens": sum(len(t) // 4 for t in texts),
+                      "total_tokens": sum(len(t) // 4 for t in texts)}})
+
+    # -- audio ---------------------------------------------------------
+
+    def h_audio_speech(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        text = str(body.get("input") or body.get("text") or "").strip()
+        if not text:
+            raise HttpError(400, "bad_input", "send input: the text to speak")
+        voice = str(body.get("voice") or "en-US-AriaNeural")
+        try:
+            import edge_tts  # type: ignore[import-not-found]
+        except ImportError:
+            raise Unavailable(
+                "tts_unavailable",
+                "no text-to-speech engine is installed on this box",
+                "pip install edge-tts (free Microsoft Edge voices, "
+                "network) — the endpoint then speaks with any edge voice") from None
+        import asyncio
+        out_path = self.jobs.media_dir / f"tts_{secrets.token_hex(8)}.mp3"
+        communicate = edge_tts.Communicate(text, voice)
+        try:
+            asyncio.run(communicate.save(str(out_path)))
+        except Exception as exc:  # noqa: BLE001 - network/voice errors
+            raise HttpError(502, "tts_failed", f"speech synthesis failed: {exc}") from None
+        return 200, "audio/mpeg", out_path.read_bytes()
+
+    def h_audio_transcriptions(self, request: Request) -> tuple[int, str, bytes]:
+        data, _name = request.upload_bytes("file", "audio")
+        suffix = ".wav"
+        tmp = self.jobs.uploads_dir / f"stt_{secrets.token_hex(8)}{suffix}"
+        tmp.write_bytes(data)
+        import importlib.util
+        if importlib.util.find_spec("faster_whisper") is None:
+            key = os.environ.get("OPENAI_API_KEY", "")
+            if not key:
+                raise Unavailable(
+                    "transcription_unavailable",
+                    "no speech-to-text engine is installed on this box",
+                    "pip install faster-whisper (local, free — a "
+                    "large-v3-turbo model is already cached on some boxes) "
+                    "or set OPENAI_API_KEY for whisper-1")
+            return self._openai_transcribe(tmp, key)
+        from faster_whisper import WhisperModel
+        model_name = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+        try:
+            model = WhisperModel(model_name, device="cpu",
+                                 compute_type="int8")
+            segments, _info = model.transcribe(str(tmp))
+            text = " ".join(s.text.strip() for s in segments).strip()
+        except Exception as exc:  # noqa: BLE001 - model load/transcribe
+            raise HttpError(502, "transcription_failed",
+                            f"transcription failed: {exc}") from None
+        return 200, "application/json", _json_bytes({"text": text})
+
+    def _openai_transcribe(self, path: Path, key: str) -> tuple[int, str, bytes]:
+        import http.client
+        boundary = "----devon" + secrets.token_hex(8)
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; "
+                f"name=\"model\"\r\n\r\nwhisper-1\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; "
+                f"name=\"file\"; filename=\"audio.wav\"\r\n"
+                f"Content-Type: audio/wav\r\n\r\n").encode() + \
+            path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        conn = http.client.HTTPSConnection("api.openai.com", timeout=120)
+        conn.request("POST", "/v1/audio/transcriptions", body, {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": f"multipart/form-data; boundary={boundary}"})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode("utf-8", "replace"))
+        if resp.status != 200:
+            raise HttpError(502, "provider_error",
+                            f"OpenAI transcription failed: {payload}")
+        return 200, "application/json", _json_bytes(
+            {"text": payload.get("text", "")})
+
+
+    # -- images --------------------------------------------------------
+
+    def h_images_generations(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise HttpError(400, "bad_prompt", "send prompt: what to draw")
+        size = str(body.get("size") or "1024x1024")
+        width, height = self._parse_size(size)
+        params = {"prompt": prompt, "model": str(body.get("model") or "devon"),
+                  "n": int(body.get("n", 1) or 1), "size": size,
+                  "width": width, "height": height,
+                  "seed": body.get("seed")}
+        job = self.jobs.new("image", params)
+        self._executor.submit(self._run_image_job, job["id"])
+        return 202, "application/json", _json_bytes({
+            "id": job["id"], "object": "image.job", "status": "queued",
+            "poll": f"/v1/jobs/{job['id']}",
+            "note": "image generation is async: poll the job, then fetch "
+                    "files at /v1/devon/media/{file}"})
+
+    @staticmethod
+    def _parse_size(size: str) -> tuple[int, int]:
+        m = re.fullmatch(r"(\d+)x(\d+)", (size or "").strip())
+        if m:
+            return int(m.group(1)), int(m.group(2))
+        named = {"256x256": (256, 256), "512x512": (512, 512),
+                 "1024x1024": (1024, 1024), "1792x1024": (1792, 1024),
+                 "1024x1792": (1024, 1792)}
+        return named.get((size or "").strip(), (1024, 1024))
+
+    def _run_image_job(self, job_id: str) -> None:
+        job = self.jobs.get(job_id)
+        if job is None or job.get("status") == "cancelled":
+            return
+        self.jobs.update(job_id, status="running")
+        params = job["params"]
+        try:
+            from nomorals.media_edit.generate import generate_image
+            kwargs: dict[str, Any] = {"width": params["width"],
+                                      "height": params["height"],
+                                      "n": max(1, int(params.get("n", 1)))}
+            if params.get("seed") is not None:
+                kwargs["seed"] = int(params["seed"])
+            images, rung, notes = generate_image(params["prompt"], **kwargs)
+            files = []
+            for i, img in enumerate(images):
+                name = f"{job_id}_{i}.png"
+                dest = self.jobs.media_dir / name
+                if hasattr(img, "save"):
+                    img.save(dest)
+                else:
+                    dest.write_bytes(bytes(img))
+                files.append({"file": name, "url": f"/v1/devon/media/{name}",
+                              "bytes": dest.stat().st_size})
+            self.jobs.update(job_id, status="completed", result={
+                "created": int(time.time()), "data": files,
+                "backend": rung, "notes": notes})
+        except Exception as exc:  # noqa: BLE001 - rung failures are the result
+            self.jobs.update(job_id, status="failed", error={
+                "code": "generation_failed", "message": str(exc)[:800],
+                "hint": "the message names every rung tried and what each "
+                        "needs (torch/diffusers, huggingface_hub + "
+                        "HF_TOKEN, a ComfyUI server, or a paid backend key)"})
+
+    def h_images_edits(self, request: Request) -> tuple[int, str, bytes]:
+        """Multipart ``image`` + ``prompt``/``instruction``, or JSON base64.
+
+        ``prompt`` is the /imgedit tail: ``filter vintage``, ``crop
+        square``, ``meme top | bottom``, or free text (``make it black
+        and white and crop square``). ``ops`` (a JSON op chain) is
+        accepted instead of a prompt for programmatic callers.
+        """
+        ctype = (request.headers.get("Content-Type") or "")
+        if ctype.startswith("multipart/"):
+            form = request.form()
+            if "image" not in form:
+                raise HttpError(400, "missing_file",
+                                "multipart field 'image' is required")
+            image_field = form["image"]
+            if getattr(image_field, "file", None) is None:
+                raise HttpError(400, "missing_file",
+                                "multipart field 'image' is required")
+            data = image_field.file.read()
+            prompt = str(form.getvalue("prompt", "") or "")
+            if not prompt:
+                prompt = str(form.getvalue("instruction", "") or "")
+            ops = None
+            if "ops" in form:
+                try:
+                    ops = json.loads(str(form.getvalue("ops") or ""))
+                except Exception as exc:
+                    raise HttpError(400, "bad_ops", f"ops is not JSON: {exc}") from None
+        else:
+            body = request.json()
+            data, _name = request.upload_bytes("image")
+            prompt = str(body.get("prompt") or body.get("instruction") or "")
+            ops = body.get("ops")
+        if not data:
+            raise HttpError(400, "missing_file", "no image bytes received")
+        src = self.jobs.uploads_dir / f"edit_in_{secrets.token_hex(8)}.png"
+        src.write_bytes(data)
+        try:
+            if ops is not None:
+                if not isinstance(ops, list) or not ops:
+                    raise HttpError(400, "bad_ops",
+                                    "ops must be a non-empty list of op dicts")
+                from nomorals.media_edit.images import edit_image
+                result = edit_image(src, ops, out_dir=self.jobs.media_dir,
+                                    suffix="edit")
+                summary = f"{len(ops)} op(s): " + ", ".join(
+                    str(o.get("op")) for o in ops)
+            else:
+                if not prompt.strip():
+                    raise HttpError(400, "bad_prompt",
+                                    "send prompt (an /imgedit tail) or ops")
+                from nomorals.media_edit.chat import run_imgedit
+                result = run_imgedit(src, prompt, out_dir=self.jobs.media_dir)
+                summary = result.get("summary", "")
+        except HttpError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - op errors are the answer
+            raise HttpError(400, "edit_failed", str(exc)[:500]) from None
+        out_path = Path(result["output"])
+        out_bytes = out_path.read_bytes()
+        return 200, "application/json", _json_bytes({
+            "created": int(time.time()),
+            "data": [{"b64_json": _b64_json(out_bytes),
+                      "file": out_path.name,
+                      "url": f"/v1/devon/media/{out_path.name}",
+                      "bytes": len(out_bytes)}],
+            "summary": summary,
+            "ops": result.get("ops", [])})
+
+    # -- videos (Sora shape) -------------------------------------------
+
+    def h_videos_create(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise HttpError(400, "bad_prompt", "send prompt: what to film")
+        model = str(body.get("model") or "devon-motion")
+        seconds = int(body.get("seconds", 4) or 4)
+        size = str(body.get("size") or "1280x720")
+        input_reference = None
+        if body.get("input_reference"):
+            ref_b64 = str(body["input_reference"])
+            ref_bytes = base64.b64decode(ref_b64) \
+                if len(ref_b64) > 100 else b""
+            if ref_bytes:
+                ref_path = self.jobs.uploads_dir / \
+                    f"vid_ref_{secrets.token_hex(8)}.png"
+                ref_path.write_bytes(ref_bytes)
+                input_reference = str(ref_path)
+        params = {"prompt": prompt, "model": model, "seconds": seconds,
+                  "size": size, "input_reference": input_reference}
+        job = self.jobs.new("video", params)
+        self._executor.submit(self._run_video_job, job["id"])
+        return 202, "application/json", _json_bytes(
+            self._video_object(job))
+
+    def _video_object(self, job: dict[str, Any]) -> dict[str, Any]:
+        status_map = {"queued": "queued", "running": "in_progress",
+                      "completed": "completed", "failed": "failed",
+                      "cancelled": "failed"}
+        obj: dict[str, Any] = {
+            "id": job["id"], "object": "video",
+            "model": job["params"].get("model", "devon-motion"),
+            "status": status_map.get(job.get("status", ""), "queued"),
+            "created_at": int(job.get("created_at", time.time())),
+            "prompt": job["params"].get("prompt", ""),
+            "seconds": job["params"].get("seconds", 4),
+            "size": job["params"].get("size", "1280x720"),
+            "poll": f"/v1/videos/{job['id']}",
+        }
+        result = job.get("result") or {}
+        if result.get("file"):
+            obj["content_url"] = f"/v1/videos/{job['id']}/content"
+            obj["file"] = result["file"]
+        if job.get("error"):
+            obj["error"] = job["error"]
+        return obj
+
+    def _run_video_job(self, job_id: str) -> None:
+        job = self.jobs.get(job_id)
+        if job is None or job.get("status") == "cancelled":
+            return
+        self.jobs.update(job_id, status="running")
+        params = job["params"]
+        model = str(params.get("model", ""))
+        try:
+            if model.startswith("sora") and os.environ.get("OPENAI_API_KEY"):
+                out = self._openai_video_job(params, job_id)
+            else:
+                out = self._local_video_job(params, job_id)
+            self.jobs.update(job_id, status="completed", result=out)
+        except Exception as exc:  # noqa: BLE001 - backend failures are the result
+            self.jobs.update(job_id, status="failed", error={
+                "code": "video_failed", "message": str(exc)[:500]})
+
+    def _local_video_job(self, params: dict[str, Any],
+                         job_id: str) -> dict[str, Any]:
+        from nomorals.media.videogen import pipeline as videogen
+        backend = {"devon-motion": "motion", "devon-code": "code",
+                   "devon": "auto"}.get(str(params.get("model", "")),
+                                        "auto")
+        out_path = self.jobs.media_dir / f"{job_id}.mp4"
+        result = videogen.generate(
+            params["prompt"], backend=backend,
+            duration_s=float(params.get("seconds", 4) or 4),
+            image=params.get("input_reference"),
+            out=out_path)
+        src = Path(result.path)
+        if src.resolve() != out_path.resolve():
+            out_path.write_bytes(src.read_bytes())
+        return {"file": out_path.name,
+                "url": f"/v1/videos/{job_id}/content",
+                "engine": result.engine, "routed": result.routed,
+                "note": result.note}
+
+    def _openai_video_job(self, params: dict[str, Any],
+                          job_id: str) -> dict[str, Any]:
+        """Forward to OpenAI's Videos API (kept for compatibility;
+        OpenAI shut Sora 2 down 2026-09-24 — expect this rung to fail
+        and the local pipeline to be the one that works)."""
+        import http.client
+        key = os.environ["OPENAI_API_KEY"]
+        boundary = "----devon" + secrets.token_hex(8)
+        parts = [("model", str(params.get("model") or "sora-2")),
+                 ("prompt", params["prompt"]),
+                 ("seconds", str(params.get("seconds", 4))),
+                 ("size", str(params.get("size") or "1280x720"))]
+        body = b""
+        for name, value in parts:
+            body += (f"--{boundary}\r\nContent-Disposition: form-data; "
+                     f"name=\"{name}\"\r\n\r\n{value}\r\n").encode()
+        body += f"--{boundary}--\r\n".encode()
+        headers = {"Authorization": f"Bearer {key}",
+                   "Content-Type": f"multipart/form-data; boundary={boundary}"}
+        conn = http.client.HTTPSConnection("api.openai.com", timeout=60)
+        conn.request("POST", "/v1/videos", body, headers)
+        resp = conn.getresponse()
+        payload = json.loads(resp.read().decode("utf-8", "replace"))
+        if resp.status not in (200, 201):
+            raise RuntimeError(f"OpenAI videos API: {payload}")
+        remote_id = payload.get("id", "")
+        deadline = time.time() + 1800  # 30 min; no hard cap on the job itself
+        status = payload.get("status", "")
+        while status not in ("completed", "failed") and time.time() < deadline:
+            time.sleep(10)
+            conn = http.client.HTTPSConnection("api.openai.com", timeout=60)
+            conn.request("GET", f"/v1/videos/{remote_id}", headers={
+                "Authorization": f"Bearer {key}"})
+            resp = conn.getresponse()
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+            status = payload.get("status", "")
+        if status != "completed":
+            raise RuntimeError(
+                f"OpenAI video {remote_id} ended {status}: {payload}")
+        conn = http.client.HTTPSConnection("api.openai.com", timeout=300)
+        conn.request("GET", f"/v1/videos/{remote_id}/content", headers={
+            "Authorization": f"Bearer {key}"})
+        resp = conn.getresponse()
+        out_path = self.jobs.media_dir / f"{job_id}.mp4"
+        out_path.write_bytes(resp.read())
+        return {"file": out_path.name,
+                "url": f"/v1/videos/{job_id}/content",
+                "engine": "openai-sora", "routed": "openai",
+                "note": f"rendered by OpenAI Videos API job {remote_id}"}
+
+    def h_videos_get(self, request: Request,
+                     video_id: str) -> tuple[int, str, bytes]:
+        job = self.jobs.get(video_id)
+        if job is None or job.get("kind") != "video":
+            raise HttpError(404, "not_found", f"no video job {video_id}")
+        return 200, "application/json", _json_bytes(self._video_object(job))
+
+    def h_videos_content(self, request: Request,
+                         video_id: str) -> tuple[int, str, bytes]:
+        job = self.jobs.get(video_id)
+        if job is None or job.get("kind") != "video":
+            raise HttpError(404, "not_found", f"no video job {video_id}")
+        result = job.get("result") or {}
+        if job.get("status") != "completed" or not result.get("file"):
+            raise HttpError(409, "not_ready",
+                            f"video {video_id} is {job.get('status')} — "
+                            f"poll GET /v1/videos/{video_id} until completed")
+        path = self.jobs.media_dir / _safe_media_name(result["file"])
+        if not path.exists():
+            raise HttpError(404, "not_found", "video file is gone")
+        return 200, "video/mp4", path.read_bytes()
+
+    def h_videos_delete(self, request: Request,
+                        video_id: str) -> tuple[int, str, bytes]:
+        job = self.jobs.get(video_id)
+        if job is None or job.get("kind") != "video":
+            raise HttpError(404, "not_found", f"no video job {video_id}")
+        self.jobs.update(video_id, status="cancelled")
+        result = job.get("result") or {}
+        if result.get("file"):
+            with contextlib.suppress(Exception):
+                (self.jobs.media_dir / result["file"]).unlink(missing_ok=True)
+        return 200, "application/json", _json_bytes(
+            {"id": video_id, "object": "video", "deleted": True})
+
+    # -- jobs + media ----------------------------------------------------
+
+    def h_jobs_list(self, request: Request) -> tuple[int, str, bytes]:
+        kind = request.query.get("kind", "")
+        limit = int(request.query.get("limit", "50") or 50)
+        return 200, "application/json", _json_bytes({
+            "object": "list",
+            "data": self.jobs.list(kind=kind, limit=limit)})
+
+    def h_jobs_get(self, request: Request,
+                   job_id: str) -> tuple[int, str, bytes]:
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise HttpError(404, "not_found", f"no job {job_id}")
+        if job.get("kind") == "video":
+            return 200, "application/json", _json_bytes(
+                self._video_object(job))
+        return 200, "application/json", _json_bytes(job)
+
+    def h_jobs_delete(self, request: Request,
+                      job_id: str) -> tuple[int, str, bytes]:
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise HttpError(404, "not_found", f"no job {job_id}")
+        self.jobs.update(job_id, status="cancelled")
+        return 200, "application/json", _json_bytes(
+            {"id": job_id, "deleted": True})
+
+    def h_media_get(self, request: Request,
+                    name: str) -> tuple[int, str, bytes]:
+        path = self.jobs.media_dir / _safe_media_name(name)
+        if not path.exists():
+            raise HttpError(404, "not_found", f"no media file {name}")
+        ctype, _enc = mimetypes.guess_type(str(path))
+        return 200, ctype or "application/octet-stream", path.read_bytes()
+
+
+    # -- devon utilities ---------------------------------------------------
+
+    def _input_image(self, request: Request) -> tuple[bytes, Path]:
+        data, _name = request.upload_bytes("image", "file")
+        if not data:
+            raise HttpError(400, "missing_file", "no image bytes received")
+        src = self.jobs.uploads_dir / f"in_{secrets.token_hex(8)}.png"
+        src.write_bytes(data)
+        return data, src
+
+    @staticmethod
+    def _media_response(path: Path) -> tuple[int, str, bytes]:
+        ctype, _enc = mimetypes.guess_type(str(path))
+        return 200, ctype or "application/octet-stream", path.read_bytes()
+
+    def h_devon_ocr(self, request: Request) -> tuple[int, str, bytes]:
+        data, _src = self._input_image(request)
+        body = request.json() if request.raw[:1] in (b"{",) else {}
+        language = str(body.get("language") or body.get("lang") or "eng")
+        try:
+            from nomorals.social.chat.makers import ocr_image
+            result = ocr_image(data, language=language)
+        except Exception as exc:  # noqa: BLE001 - tesseract absence is the answer
+            raise Unavailable("ocr_unavailable", str(exc)[:400],
+                              "install the tesseract binary "
+                              "(apt install tesseract-ocr) — OCR is local, "
+                              "no key, no network") from None
+        return 200, "application/json", _json_bytes(result)
+
+    def h_devon_qr_make(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        text = str(body.get("text") or body.get("data") or "").strip()
+        if not text:
+            raise HttpError(400, "bad_input", "send text: what the QR should say")
+        try:
+            from nomorals.social.chat.makers import make_qr_png
+            png = make_qr_png(text)
+        except Exception as exc:  # noqa: BLE001 - missing qrcode lib is the answer
+            raise Unavailable("qr_unavailable", str(exc)[:400],
+                              "pip install 'qrcode[pil]'") from None
+        return 200, "image/png", png
+
+    def h_devon_qr_decode(self, request: Request) -> tuple[int, str, bytes]:
+        data, _src = self._input_image(request)
+        try:
+            from nomorals.social.chat.makers import read_qr_codes
+            codes = read_qr_codes(data)
+        except Exception as exc:  # noqa: BLE001 - pyzbar absence is the answer
+            raise Unavailable("qr_decode_unavailable", str(exc)[:400],
+                              "decoding needs pyzbar/zbar on this box") from None
+        return 200, "application/json", _json_bytes({"codes": codes})
+
+    def h_devon_removebg(self, request: Request) -> tuple[int, str, bytes]:
+        _data, src = self._input_image(request)
+        try:
+            from nomorals.media_edit.images import load_image
+            from nomorals.media_edit.segment import remove_background
+            img = load_image(src)
+            out = remove_background(img)
+            dest = self.jobs.media_dir / \
+                f"removebg_{secrets.token_hex(8)}.png"
+            out.save(dest)
+        except Exception as exc:  # noqa: BLE001 - rembg absence is the answer
+            raise Unavailable("removebg_unavailable", str(exc)[:400],
+                              "pip install rembg (first run downloads the "
+                              "u2net model, ~170 MB)") from None
+        return self._media_response(dest)
+
+    def h_devon_sticker(self, request: Request) -> tuple[int, str, bytes]:
+        _data, src = self._input_image(request)
+        try:
+            from nomorals.social.chat.media_convert import image_to_sticker
+            out = image_to_sticker(src, out_dir=self.jobs.media_dir)
+            dest = Path(str(out))
+        except Exception as exc:  # noqa: BLE001 - Pillow/ffmpeg absence
+            raise HttpError(400, "sticker_failed", str(exc)[:400]) from None
+        return self._media_response(dest)
+
+    def h_devon_meme(self, request: Request) -> tuple[int, str, bytes]:
+        _data, src = self._input_image(request)
+        body = request.json() if request.raw[:1] in (b"{",) else {}
+        top = str(body.get("top") or "")
+        bottom = str(body.get("bottom") or "")
+        tail = f"meme {top} | {bottom}".strip()
+        try:
+            from nomorals.media_edit.chat import run_imgedit
+            result = run_imgedit(src, tail, out_dir=self.jobs.media_dir)
+        except Exception as exc:  # noqa: BLE001 - op errors are the answer
+            raise HttpError(400, "meme_failed", str(exc)[:400]) from None
+        return self._media_response(Path(result["output"]))
+
+    def h_devon_currency(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        try:
+            amount = float(body.get("amount", 1))
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_amount", "amount must be a number") from None
+        base = str(body.get("from") or body.get("base") or "USD").upper()
+        quote = str(body.get("to") or body.get("quote") or "NGN").upper()
+        try:
+            from nomorals.integrations.naija_shopping import get_fx_rate_info
+            info = get_fx_rate_info(base, quote)
+            rate = float(info.get("rate") or 0)
+            source = str(info.get("source") or info.get("provider") or
+                         "open.er-api")
+            asof = str(info.get("date") or info.get("asof") or "")
+        except Exception:
+            from nomorals.integrations.naija_shopping import get_fx_rate
+            rate = float(get_fx_rate(base, quote))
+            source, asof = "open.er-api", ""
+        if not rate:
+            raise HttpError(502, "fx_failed",
+                            f"no rate for {base}/{quote} right now")
+        return 200, "application/json", _json_bytes({
+            "amount": amount, "from": base, "to": quote, "rate": rate,
+            "converted": amount * rate, "source": source, "asof": asof,
+            "note": "free daily reference data — show the source and date, "
+                    "not a live-market claim"})
+
+    def h_devon_weather(self, request: Request) -> tuple[int, str, bytes]:
+        place = (request.query.get("place") or request.query.get("q") or "").strip()
+        if not place:
+            raise HttpError(400, "bad_input",
+                            "send ?place=Lagos (or ?q=…) ")
+        try:
+            from nomorals.agents import weather as wx
+            loc = wx.geocode(place)
+            if loc is None:
+                raise HttpError(404, "place_not_found",
+                                f"could not find a place called {place!r}")
+            days = int(request.query.get("days", "3") or 3)
+            forecast = wx.fetch_forecast(loc.latitude, loc.longitude,
+                                         days=days)
+        except HttpError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - all three sources down
+            raise HttpError(502, "weather_failed", str(exc)[:400]) from None
+        import dataclasses
+        def _dump(obj: Any) -> Any:
+            if dataclasses.is_dataclass(obj):
+                return dataclasses.asdict(obj)
+            if isinstance(obj, (list, tuple)):
+                return [_dump(o) for o in obj]
+            if isinstance(obj, dict):
+                return {k: _dump(v) for k, v in obj.items()}
+            return obj
+        return 200, "application/json", _json_bytes({
+            "place": {"name": loc.name, "country": getattr(loc, "country", ""),
+                      "latitude": loc.latitude, "longitude": loc.longitude},
+            "forecast": _dump(forecast)})
+
+    def h_devon_wikipedia(self, request: Request) -> tuple[int, str, bytes]:
+        q = (request.query.get("q") or request.query.get("query") or "").strip()
+        if not q:
+            raise HttpError(400, "bad_input", "send ?q=… to search")
+        lang = (request.query.get("lang") or "en").strip() or "en"
+        try:
+            search = _http_get_json(
+                "https://" + lang + ".wikipedia.org/w/api.php?" +
+                urllib.parse.urlencode({
+                    "action": "query", "list": "search", "srsearch": q,
+                    "srlimit": 5, "format": "json"}))
+            hits = search.get("query", {}).get("search", [])
+            if not hits:
+                return 200, "application/json", _json_bytes(
+                    {"query": q, "results": []})
+            title = hits[0]["title"]
+            summary = _http_get_json(
+                "https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/"
+                + urllib.parse.quote(title))
+            return 200, "application/json", _json_bytes({
+                "query": q,
+                "results": [{"title": h["title"],
+                             "snippet": re.sub(r"<[^>]+>", "", h.get("snippet", ""))}
+                            for h in hits],
+                "summary": {"title": summary.get("title"),
+                            "extract": summary.get("extract"),
+                            "url": (summary.get("content_urls", {})
+                                    .get("desktop", {}).get("page"))}})
+        except Exception as exc:  # noqa: BLE001 - Wikipedia down
+            raise HttpError(502, "wikipedia_failed", str(exc)[:300]) from None
+
+    def h_devon_lyrics(self, request: Request) -> tuple[int, str, bytes]:
+        title = (request.query.get("title") or "").strip()
+        artist = (request.query.get("artist") or "").strip()
+        if not title:
+            raise HttpError(400, "bad_input",
+                            "send ?title=…&artist=… (artist optional)")
+        try:
+            from nomorals.media.lyrics import fetch_lyrics
+            result = fetch_lyrics(title, artist)
+        except Exception as exc:  # noqa: BLE001 - lyric sources down
+            raise HttpError(502, "lyrics_failed", str(exc)[:300]) from None
+        data = dict(vars(result)) if hasattr(result, "__dict__") else {
+            "text": str(result)}
+        return 200, "application/json", _json_bytes(
+            {"title": title, "artist": artist, **data})
+
+    def h_devon_download(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        url = str(body.get("url") or "").strip()
+        if not url or not url.startswith(("http://", "https://")):
+            raise HttpError(400, "bad_url", "send url: an http(s) link")
+        try:
+            import yt_dlp  # noqa: F401  (checked, not used directly)
+        except ImportError:
+            raise Unavailable("download_unavailable",
+                              "yt-dlp is not installed on this box",
+                              "pip install yt-dlp") from None
+        job = self.jobs.new("download", {"url": url})
+        self._executor.submit(self._run_download_job, job["id"])
+        return 202, "application/json", _json_bytes({
+            "id": job["id"], "object": "download.job", "status": "queued",
+            "poll": f"/v1/jobs/{job['id']}"})
+
+    def _run_download_job(self, job_id: str) -> None:
+        job = self.jobs.get(job_id)
+        if job is None or job.get("status") == "cancelled":
+            return
+        self.jobs.update(job_id, status="running")
+        try:
+            from nomorals.media.downloader import MediaDownloader
+            dl = MediaDownloader()
+            report = dl.download(job["params"]["url"],
+                                 dest_dir=self.jobs.media_dir)
+            info: dict[str, Any] = {"report": str(report)}
+            for attr in ("path", "filepath", "title", "size", "bytes",
+                         "ext", "url"):
+                if hasattr(report, attr):
+                    info[attr] = str(getattr(report, attr))
+            # The downloader reports failure as data (ok=False), not by
+            # raising — a job that "completed" with ok=False would lie.
+            if getattr(report, "ok", True) is False:
+                err = str(getattr(report, "error", "") or
+                          getattr(report, "last_error", "") or
+                          "download failed")[:500]
+                self.jobs.update(job_id, status="failed", error={
+                    "code": "download_failed", "message": err,
+                    "report": str(report)[:500]})
+                return
+            path = getattr(report, "path", None) or getattr(
+                report, "filepath", None)
+            if path:
+                p = Path(str(path))
+                if p.exists():
+                    info["file"] = p.name
+                    info["url"] = f"/v1/devon/media/{p.name}"
+            self.jobs.update(job_id, status="completed", result=info)
+        except Exception as exc:  # noqa: BLE001 - downloader errors are the result
+            self.jobs.update(job_id, status="failed", error={
+                "code": "download_failed", "message": str(exc)[:500]})
+
+    def h_devon_units(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        try:
+            value = float(body.get("value"))
+        except (TypeError, ValueError):
+            raise HttpError(400, "bad_value", "value must be a number") from None
+        from_unit = str(body.get("from") or "").strip().lower()
+        to_unit = str(body.get("to") or "").strip().lower()
+        if not from_unit or not to_unit:
+            raise HttpError(400, "bad_unit", "send from and to unit names")
+        try:
+            converted = convert_units(value, from_unit, to_unit)
+        except ValueError as exc:
+            raise HttpError(400, "unknown_unit", str(exc)) from None
+        return 200, "application/json", _json_bytes({
+            "value": value, "from": from_unit, "to": to_unit,
+            "converted": converted})
+
+    def h_devon_shorten(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        url = str(body.get("url") or "").strip()
+        if not url:
+            raise HttpError(400, "bad_url", "send url: the long link")
+        from nomorals.social.chat.makers import MakerService
+        out = MakerService().shorten(url)
+        if not out.get("ok"):
+            raise HttpError(502, "shorten_failed",
+                            str(out.get("reason") or "shortener failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_unshorten(self, request: Request) -> tuple[int, str, bytes]:
+        body = request.json()
+        url = str(body.get("url") or "").strip()
+        if not url:
+            raise HttpError(400, "bad_url", "send url: the short link")
+        from nomorals.social.chat.makers import MakerService
+        out = MakerService().unshorten(url)
+        if not out.get("ok"):
+            raise HttpError(502, "unshorten_failed",
+                            str(out.get("reason") or "unshorten failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_bible(self, request: Request) -> tuple[int, str, bytes]:
+        ref = (request.query.get("ref") or request.query.get("q") or "").strip()
+        if not ref:
+            raise HttpError(400, "bad_input",
+                            "send ?ref=John+3:16 (or ?q=… to search)")
+        from nomorals.social.chat.makers import MakerService
+        out = MakerService().bible(ref)
+        if not out.get("ok"):
+            raise HttpError(502, "bible_failed",
+                            str(out.get("reason") or "bible lookup failed"))
+        return 200, "application/json", _json_bytes(out)
+
+    def h_devon_translate(self, request: Request) -> tuple[int, str, bytes]:
+        from nomorals.llm.base import Message, SamplingParams
+        body = request.json()
+        text = str(body.get("text") or body.get("q") or "").strip()
+        target = str(body.get("target") or body.get("to") or "en").strip()
+        source = str(body.get("source") or body.get("from") or "auto").strip()
+        if not text:
+            raise HttpError(400, "bad_input", "send text: what to translate")
+        router = self._chat_router()
+        response = router.chat([
+            Message(role="system", content=(
+                f"You are a translator. Translate the user's text from "
+                f"{source} to {target}. Reply with ONLY the translation, "
+                f"no explanation, no quotes.")),
+            Message(role="user", content=text),
+        ], SamplingParams(temperature=0.0, max_tokens=2048), task_kind="chat")
+        if getattr(response, "error", ""):
+            raise HttpError(502, "provider_error",
+                            f"translation failed: {response.error}")
+        return 200, "application/json", _json_bytes({
+            "text": text, "translation": response.text,
+            "source": source, "target": target,
+            "model": response.model or "devon"})
+
+
+def _json_bytes(payload: Any) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# unit conversion (pure python — no network, no key)
+# ---------------------------------------------------------------------------
+
+#: unit -> (dimension, factor to the dimension's base unit)
+_UNITS: dict[str, tuple[str, float]] = {
+    # length (base: metre)
+    "mm": ("length", 0.001), "cm": ("length", 0.01), "m": ("length", 1.0),
+    "km": ("length", 1000.0), "in": ("length", 0.0254),
+    "inch": ("length", 0.0254), "inches": ("length", 0.0254),
+    "ft": ("length", 0.3048), "feet": ("length", 0.3048),
+    "yd": ("length", 0.9144), "mi": ("length", 1609.344),
+    "mile": ("length", 1609.344), "miles": ("length", 1609.344),
+    "nmi": ("length", 1852.0),
+    # mass (base: kilogram)
+    "mg": ("mass", 1e-6), "g": ("mass", 0.001), "kg": ("mass", 1.0),
+    "t": ("mass", 1000.0), "oz": ("mass", 0.028349523125),
+    "lb": ("mass", 0.45359237), "lbs": ("mass", 0.45359237),
+    "stone": ("mass", 6.35029318),
+    # volume (base: litre)
+    "ml": ("volume", 0.001), "l": ("volume", 1.0), "litre": ("volume", 1.0),
+    "liter": ("volume", 1.0), "cl": ("volume", 0.01),
+    "gal": ("volume", 3.785411784), "qt": ("volume", 0.946352946),
+    "pt": ("volume", 0.473176473), "cup": ("volume", 0.2365882365),
+    "tbsp": ("volume", 0.0147867648), "tsp": ("volume", 0.00492892159),
+    "floz": ("volume", 0.0295735295625),
+    # area (base: square metre)
+    "m2": ("area", 1.0), "sqm": ("area", 1.0), "cm2": ("area", 0.0001),
+    "km2": ("area", 1e6), "ha": ("area", 10000.0), "acre": ("area", 4046.8564224),
+    "ft2": ("area", 0.09290304), "sqft": ("area", 0.09290304),
+    "mi2": ("area", 2589988.110336),
+    # speed (base: m/s)
+    "m/s": ("speed", 1.0), "km/h": ("speed", 1 / 3.6),
+    "kph": ("speed", 1 / 3.6), "mph": ("speed", 0.44704),
+    "kn": ("speed", 0.514444444444), "knot": ("speed", 0.514444444444),
+    # time (base: second)
+    "ms": ("time", 0.001), "s": ("time", 1.0), "sec": ("time", 1.0),
+    "min": ("time", 60.0), "h": ("time", 3600.0), "hr": ("time", 3600.0),
+    "day": ("time", 86400.0), "week": ("time", 604800.0),
+    # data (base: byte)
+    "b": ("data", 1.0), "kb": ("data", 1000.0), "mb": ("data", 1e6),
+    "gb": ("data", 1e9), "tb": ("data", 1e12),
+    "kib": ("data", 1024.0), "mib": ("data", 1024.0 ** 2),
+    "gib": ("data", 1024.0 ** 3), "tib": ("data", 1024.0 ** 4),
+}
+
+_TEMP = {"c", "celsius", "f", "fahrenheit", "k", "kelvin"}
+
+
+def convert_units(value: float, from_unit: str, to_unit: str) -> float:
+    """Convert ``value`` from one unit to another in the same dimension."""
+    f, t = from_unit.lower(), to_unit.lower()
+    if f in _TEMP or t in _TEMP:
+        if f not in _TEMP or t not in _TEMP:
+            raise ValueError(
+                f"cannot convert temperature {from_unit!r} to {to_unit!r}")
+        c = {"c": value, "celsius": value,
+             "f": (value - 32) * 5 / 9, "fahrenheit": (value - 32) * 5 / 9,
+             "k": value - 273.15, "kelvin": value - 273.15}[f]
+        return {"c": c, "celsius": c,
+                "f": c * 9 / 5 + 32, "fahrenheit": c * 9 / 5 + 32,
+                "k": c + 273.15, "kelvin": c + 273.15}[t]
+    if f not in _UNITS:
+        raise ValueError(f"unknown unit {from_unit!r}")
+    if t not in _UNITS:
+        raise ValueError(f"unknown unit {to_unit!r}")
+    dim_f, fac_f = _UNITS[f]
+    dim_t, fac_t = _UNITS[t]
+    if dim_f != dim_t:
+        raise ValueError(
+            f"cannot convert {dim_f} ({from_unit}) to {dim_t} ({to_unit})")
+    return value * fac_f / fac_t
+
+
+# ---------------------------------------------------------------------------
+# HTTP plumbing + entry point
+# ---------------------------------------------------------------------------
+
+
+def _make_handler(service: DevonEndpoints) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args: Any) -> None:  # keep stdout clean
+            pass
+
+        def _handle(self, method: str) -> None:
+            try:
+                request = Request(self)
+                if (service.config.max_body_mb and
+                        int(self.headers.get("Content-Length") or 0) >
+                        service.config.max_body_mb * 1024 * 1024):
+                    raise HttpError(413, "body_too_large",
+                                    "request body over the configured cap")
+                status, ctype, body = service.dispatch(
+                    "GET" if method == "HEAD" else method, request)
+            except HttpError as err:
+                status, ctype, body = err.status, "application/json", \
+                    _json_bytes(_err_body(err))
+            except Exception as exc:  # noqa: BLE001 - never hang a caller
+                traceback.print_exc()
+                status, ctype, body = 500, "application/json", _json_bytes(
+                    _err_body(HttpError(500, "internal_error", str(exc)[:300])))
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            self._handle("GET")
+
+        def do_POST(self) -> None:
+            self._handle("POST")
+
+        def do_DELETE(self) -> None:
+            self._handle("DELETE")
+
+        def do_HEAD(self) -> None:
+            self._handle("HEAD")
+
+    return Handler
+
+
+def serve(config: Config | None = None) -> ThreadingHTTPServer:
+    """Start the service in a background thread; returns the server."""
+    service = DevonEndpoints(config)
+    server = ThreadingHTTPServer(
+        (service.config.host, service.config.port),
+        _make_handler(service))
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True,
+                              name="devon-endpoints")
+    thread.start()
+    return server
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="devon-endpoints",
+        description="Devon's own standalone endpoints (chat, video, "
+                    "images, bot utilities) — no full Devon body needed.")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--home", default=None)
+    args = parser.parse_args(argv)
+    config = Config.from_env()
+    if args.host:
+        config.host = args.host
+    if args.port:
+        config.port = args.port
+    if args.home:
+        config.home = Path(args.home)
+    try:
+        config.check_bind()
+    except HttpError as err:
+        print(f"refusing to start: {err.message}")
+        return 2
+    server = serve(config)
+    print(f"Devon endpoints listening on "
+          f"http://{config.host}:{config.port}/ "
+          f"(home {config.home})")
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

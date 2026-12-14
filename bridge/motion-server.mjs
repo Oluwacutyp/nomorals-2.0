@@ -81,6 +81,7 @@ function importmap() {
   return '<script type="importmap">' + JSON.stringify({ imports: {
     three: CDN.three, 'three/addons/': CDN.threeAddons,
     'quarks.core': CDN.quarksCore, 'three.quarks': CDN.threeQuarks,
+    tweakpane: CDN.tweakpane,
   } }) + '</script>';
 }
 function pageShell(title, head, body) {
@@ -212,6 +213,7 @@ import {
   ParticleSystem, BatchedParticleRenderer, ConstantValue, IntervalValue,
   ConstantColor, PointEmitter, ConeEmitter,
 } from 'three.quarks';
+import { Pane } from 'tweakpane';
 
 const SPEC = __SPEC_JSON__;
 const PARAMS = __PARAMS_JSON__;
@@ -235,9 +237,17 @@ function makeGeometry(o) {
   if (o.type === 'box') return new THREE.BoxGeometry(s[0], s[1], s[2]);
   if (o.type === 'sphere') return new THREE.SphereGeometry(s, 32, 24);
   if (o.type === 'plane') return new THREE.PlaneGeometry(s[0], s[1]);
-  if (o.type === 'cylinder') return new THREE.CylinderGeometry(s[0], s[1], s[2], 32);
+  // The validated spec sizes a cylinder [radius, height] — two
+  // numbers, not three (a 3-element read threw at runtime).
+  if (o.type === 'cylinder') return new THREE.CylinderGeometry(s[0], s[0], s[1], 32);
   if (o.type === 'torus') return new THREE.TorusGeometry(s[0], s[1], 16, 64);
-  if (o.type === 'cone') return new THREE.ConeGeometry(s[0], s[1], 32);
+  // A cone's validated size is a scalar (radius == height), not a
+  // list — subscripting it threw at runtime.
+  if (o.type === 'cone') {
+    const r = Array.isArray(s) ? s[0] : s;
+    const h = Array.isArray(s) ? s[1] : s;
+    return new THREE.ConeGeometry(r, h, 32);
+  }
   throw new Error('unknown object type ' + o.type);
 }
 for (const o of SPEC.objects) {
@@ -282,7 +292,7 @@ if (SPEC.particles) {
   scene.add(particleSystem.emitter);
 }
 
-const pane = new window.Tweakpane.Pane({ title: 'Scene' });
+const pane = new Pane({ title: 'Scene' });
 for (const [key, value] of Object.entries(PARAMS)) {
   let binding;
   if (typeof value === 'number') {
@@ -344,7 +354,7 @@ function threePage(spec) {
     '<style>body { margin: 0; background: #101018; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }'
     + '#scene { display: block; width: 100vw; height: 100vh; }'
     + '#hint { position: fixed; left: 16px; bottom: 14px; font-size: 13px; color: #999; } #hint b { color: #eee; }</style>\n'
-    + importmap() + '\n<script src="' + CDN.tweakpane + '"></script>',
+    + importmap() + '\n',
     '<canvas id="scene"></canvas>\n<div id="hint"><b>Devon 3D</b> — drag to orbit, scroll to zoom. Powered by peacethefirst</div>\n'
     + '<script type="module">\n' + builder + '\n</script>');
 }

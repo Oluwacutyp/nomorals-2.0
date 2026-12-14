@@ -1499,6 +1499,60 @@ class Notifier:
                 fams.add(src_plat.split("-")[0])
             return bool(fams & want)
 
+        # SINGLE-SENDER COLLAPSE (duplicate-sends fix): a bare
+        # owner id fans out to telegram-bot + telegram (+ discord)
+        # and the old code sent the push to ALL of them — the same
+        # alert twice in the same chat. Collapse each bare-source
+        # Telegram-family group to one sender (bot first; the
+        # userbot only when the detector says the bots are really
+        # down), and record the stood-down senders as skipped
+        # attempts so the collapse is visible in the outcome,
+        # never silent. Explicit "platform:id" targets are the
+        # owner's deliberate choice and pass through untouched.
+        try:
+            from ..social.chat.bot_down import pick_telegram_targets
+            from ..social.chat.gateway import _running_platforms
+
+            _detector = getattr(self.gateway, "bot_down", None)
+            _bot_first = bool(getattr(self.gateway, "bot_first", True))
+            _fallback = bool(getattr(
+                self.gateway, "userbot_fallback", True))
+            if _bot_first and targets:
+                _bots_down = bool(
+                    _fallback and _detector is not None
+                    and _detector.bots_down())
+                _collapsed = pick_telegram_targets(
+                    targets,
+                    running=_running_platforms(status),
+                    bots_down=_bots_down)
+                _dropped = [t for t in targets
+                            if t not in _collapsed and _wanted(t)]
+                for _drop in _dropped:
+                    _picked = next(
+                        (c for c in _collapsed
+                         if c.chat_id == _drop.chat_id
+                         and ":" not in str(c.source)),
+                        None)
+                    _via = (f"{_picked.platform} owns this chat"
+                            if _picked is not None else "no sender")
+                    outcome.attempts.append({
+                        "platform": _drop.platform,
+                        "chat_id": _drop.chat_id,
+                        "source": _drop.source, "note": _drop.note,
+                        "state": ATTEMPT_SKIPPED, "message_id": "",
+                        "error": (f"stood down — bot-first "
+                                  f"arbitration: {_via} "
+                                  f"(bots_down={_bots_down})"),
+                        "attempted_at": time.time(),
+                    })
+                    _log.info("notifier: %s:%s stood down — %s "
+                              "(bots_down=%s)",
+                              _drop.platform, _drop.chat_id, _via,
+                              _bots_down)
+                targets = _collapsed
+        except Exception as exc:  # noqa: BLE001 - collapse never breaks delivery
+            record_failure("notifier._deliver.collapse", exc)
+
         for target in targets:
             if not _wanted(target):
                 continue

@@ -287,8 +287,11 @@ def _tool_call(monkeypatch, tmp_path, **kwargs):
         lambda p: str(tmp_path) if p.startswith("~") else p)
     from nomorals.tools.registry import ToolRegistry
 
+    from nomorals.core.policy import CapabilitySet
+
     registry = ToolRegistry().register_builtins()
-    outcome = registry.call("commerce", **kwargs)
+    outcome = registry.call(
+        "commerce", capabilities=CapabilitySet.of("network"), **kwargs)
     assert outcome.ok, outcome.error
     return outcome.value
 
@@ -330,4 +333,7 @@ def test_store_commerce_verbs_registered_owner_only():
     assert {
         "products", "page", "pay", "invoice", "subscribe", "ship",
         "reconcile", "ticket", "report", "tax", "status", "cart",
+        # Business-operator Devon (slice D).
+        "sale", "sales", "loyalty", "customers", "stock", "sell",
+        "digest", "order", "besttimes",
     } == COMMERCE_VERBS

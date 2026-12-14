@@ -31,8 +31,8 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 106 packages, 108 `MODULE_PINS`,
-21 grandfathered pairs — see that file for the authoritative map;
+`tests/test_layering.py` (`LAYERS`: 107 packages, 108 `MODULE_PINS`,
+23 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 
 ```
@@ -257,10 +257,10 @@ No-morals-ai/
 │   ├── devon.py           DevonAgent: plan → run tools → persist each step →
 │   │                      digest → reply (brain optional; gateway optional)
 │   ├── partner/           the partner runtime — the chat brain's home:
-│   │   ├── runtime.py     the 539-branch slash-command dispatch chain
+│   │   ├── runtime.py     the 546-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 80 of 1063 tools need
+│   │   │                  command from the live code; 82 of 1071 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -303,7 +303,7 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 106 packages (measured 2026-12-12 at HEAD `95452d6`;
+`nomorals/` holds 107 packages (measured 2026-12-12 at HEAD `95452d6`;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
 re-asserts the count and that every package has a layer on every run;
 `music/` shipped unmapped and was layered L4 in the 2026-12-12
@@ -612,7 +612,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 539-branch chain, 80 of 1063 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 546-branch chain, 82 of 1071 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

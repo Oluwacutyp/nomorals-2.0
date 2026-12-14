@@ -22,11 +22,11 @@ from typing import Any
 
 from ..core.policy import Capability
 from ..media.facemcap.registry import register_take
-from ..media.facemesh import capture_image, capture_video, mediapipe_status
+from ..media.facemesh import capture_camera, capture_image, capture_video, mediapipe_status
 
 __all__ = ["register"]
 
-_ACTIONS = ("capture", "landmarks", "status")
+_ACTIONS = ("capture", "landmarks", "status", "camera")
 
 
 def register(registry: Any) -> None:
@@ -47,8 +47,12 @@ def register(registry: Any) -> None:
             "max_frames}>>; landmarks=<extract landmarks and "
             "blendshapes from an image or the first frames of a "
             "video, sources=[path], params=<{max_frames}>>; "
+            "camera=<grab one frame from the host camera (OpenCV, "
+            "else ffmpeg) and register it as a take — no sources "
+            "needed; where no camera backend exists it refuses "
+            "with the reason>; "
             "status=<mediapipe/model/ffmpeg availability, no "
-            "install>. action=<capture|landmarks|status>; "
+            "install>. action=<capture|landmarks|status|camera>; "
             "sources=<list of paths>; node=<take name>."
         ),
         capability=Capability.FS_WRITE,
@@ -70,6 +74,14 @@ def register(registry: Any) -> None:
         name = (node or "").strip() or "default"
         if action == "status":
             return mediapipe_status()
+        if action == "camera":
+            result = capture_camera(
+                name=name, device=int(args.get("device") or 0))
+            register_take(name, result.take)
+            return dict(result.take.to_dict(), ok=True,
+                        frames_read=result.frames_read,
+                        frames_with_face=result.frames_with_face,
+                        frames_skipped=result.frames_skipped)
         if not sources:
             raise ValueError(
                 f"{action} needs sources=[path.mp4|path.jpg]")

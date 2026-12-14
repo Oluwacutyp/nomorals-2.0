@@ -104,15 +104,22 @@ MOTION_CDN: dict[str, dict[str, str]] = {
         "url": "https://cdn.jsdelivr.net/npm/tweakpane@4.0.5/dist/tweakpane.min.js",
         "version": "4.0.5",
         "license": "MIT",
-        "license_note": "cocopon/tweakpane (UMD global ``Tweakpane``).",
+        "license_note": (
+            "cocopon/tweakpane. ES module — the page imports "
+            "``Pane`` from 'tweakpane', it is NOT a UMD global: "
+            "tweakpane 4's dist build is ESM-only, and loading it "
+            "as a classic script leaves ``window.Tweakpane`` "
+            "undefined, which threw before the first frame."
+        ),
     },
 }
 
 #: Classic-script (UMD/global) libs — a plain <script src> tag.
-_UMD_LIBS = ("lottie", "gsap", "tweakpane")
+_UMD_LIBS = ("lottie", "gsap")
 
 #: Libs that need the ES-module import map.
-_IMPORTMAP_LIBS = ("three", "three-addons", "three-quarks", "quarks-core")
+_IMPORTMAP_LIBS = ("three", "three-addons", "three-quarks",
+                   "quarks-core", "tweakpane")
 
 #: Content-Security-Policy for the motion pages, kept in lock-step with
 #: ``bridge/motion-server.mjs``'s CSP (that file is the served copy;
@@ -149,9 +156,10 @@ def motion_port() -> int:
 def motion_head(*libs: str) -> str:
     """HTML ``<head>`` fragment loading the named motion libs.
 
-    UMD libs become plain ``<script src>`` tags; any of the three.js
-    family pulls in the ES-module import map (``three``,
-    ``three/addons/``, ``quarks.core``, ``three.quarks``). Raises
+    UMD libs become plain ``<script src>`` tags; any of the
+    three.js family (three, addons, quarks, tweakpane) pulls in
+    the ES-module import map (``three``, ``three/addons/``,
+    ``quarks.core``, ``three.quarks``, ``tweakpane``). Raises
     :class:`ValueError` naming an unknown lib.
     """
     unknown = [lib for lib in libs if lib not in MOTION_CDN]
@@ -167,6 +175,7 @@ def motion_head(*libs: str) -> str:
             "three/addons/": MOTION_CDN["three-addons"]["url"],
             "quarks.core": MOTION_CDN["quarks-core"]["url"],
             "three.quarks": MOTION_CDN["three-quarks"]["url"],
+            "tweakpane": MOTION_CDN["tweakpane"]["url"],
         }
         lines.append(
             '<script type="importmap">'
@@ -611,6 +620,7 @@ import {
   ParticleSystem, BatchedParticleRenderer, ConstantValue, IntervalValue,
   ConstantColor, PointEmitter, ConeEmitter,
 } from 'three.quarks';
+import { Pane } from 'tweakpane';
 
 const SPEC = __SPEC_JSON__;
 const PARAMS = __PARAMS_JSON__;
@@ -634,9 +644,17 @@ function makeGeometry(o) {
   if (o.type === 'box') return new THREE.BoxGeometry(s[0], s[1], s[2]);
   if (o.type === 'sphere') return new THREE.SphereGeometry(s, 32, 24);
   if (o.type === 'plane') return new THREE.PlaneGeometry(s[0], s[1]);
-  if (o.type === 'cylinder') return new THREE.CylinderGeometry(s[0], s[1], s[2], 32);
+  // The validated spec sizes a cylinder [radius, height] — two
+  // numbers, not three (a 3-element read threw at runtime).
+  if (o.type === 'cylinder') return new THREE.CylinderGeometry(s[0], s[0], s[1], 32);
   if (o.type === 'torus') return new THREE.TorusGeometry(s[0], s[1], 16, 64);
-  if (o.type === 'cone') return new THREE.ConeGeometry(s[0], s[1], 32);
+  // A cone's validated size is a scalar (radius == height), not a
+  // list — subscripting it threw at runtime.
+  if (o.type === 'cone') {
+    const r = Array.isArray(s) ? s[0] : s;
+    const h = Array.isArray(s) ? s[1] : s;
+    return new THREE.ConeGeometry(r, h, 32);
+  }
   throw new Error('unknown object type ' + o.type);
 }
 for (const o of SPEC.objects) {
@@ -681,7 +699,7 @@ if (SPEC.particles) {
   scene.add(particleSystem.emitter);
 }
 
-const pane = new window.Tweakpane.Pane({ title: 'Scene' });
+const pane = new Pane({ title: 'Scene' });
 for (const [key, value] of Object.entries(PARAMS)) {
   let binding;
   if (typeof value === 'number') {
@@ -757,7 +775,7 @@ def three_scene_page(spec: dict[str, Any], *,
     """A scene spec → a standalone three.js HTML page.
 
     The page carries the import map (three + addons + quarks.core +
-    three.quarks), the Tweakpane UMD script, and the generic scene
+    three.quarks), the Tweakpane ES-module import, and the generic scene
     builder with the validated spec embedded. Raises
     :class:`ValueError` on a bad spec (see
     :func:`validate_scene_spec`).

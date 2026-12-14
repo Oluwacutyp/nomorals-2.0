@@ -120,7 +120,7 @@ class ObservedProgressTests(unittest.TestCase):
         sched = _sched()
         done: list[str] = []
 
-        def _work(payload, job_name="", routine=False):
+        def _work(payload, job_name="", routine=False, job_context=None):
             for i in range(1, 13):
                 observe("items", i)
                 time.sleep(0.25)
@@ -140,7 +140,7 @@ class ObservedProgressTests(unittest.TestCase):
     def test_frozen_observed_position_is_abandoned(self) -> None:
         """Pin (b): observed position frozen past the window is stuck."""
         sched = _sched()
-        sched._run_tool_report = lambda p, job_name="", routine=False: (
+        sched._run_tool_report = lambda p, job_name="", routine=False, job_context=None: (
             _stuck_in_sleep(5.0), ("late", None, None))[1]
         row = _tool_row("frozen", progress_unit="items", progress_total=12)
         t0 = time.perf_counter()
@@ -160,7 +160,7 @@ class ObservedProgressTests(unittest.TestCase):
         sched = _sched()
         beats: list[str] = []
 
-        def _work(payload, job_name="", routine=False):
+        def _work(payload, job_name="", routine=False, job_context=None):
             for _ in range(12):
                 note_worker_heartbeat()
                 note_progress("still working")
@@ -190,7 +190,7 @@ class ObservedProgressTests(unittest.TestCase):
         sched = _sched()
         seen: list[int] = []
 
-        def _work(payload, job_name="", routine=False):
+        def _work(payload, job_name="", routine=False, job_context=None):
             for i in counted(range(12), "items", total=12):
                 seen.append(i)
                 time.sleep(0.25)
@@ -212,7 +212,7 @@ class DetachedTests(unittest.TestCase):
         sched = _sched()
         finished: list[str] = []
 
-        def _work(payload, job_name="", routine=False):
+        def _work(payload, job_name="", routine=False, job_context=None):
             # A raw blocking library call: no organ, no reporter, no
             # checkpoints — silent by shape, not by neglect.
             time.sleep(2.0)
@@ -257,7 +257,7 @@ class HonestStatusTests(unittest.TestCase):
         """Pin (item 5): the job didn't fail — the system abandoned
         it.  The durable record says ABANDONED, never FAILED."""
         sched = _sched()
-        sched._run_tool_report = lambda p, job_name="", routine=False: (
+        sched._run_tool_report = lambda p, job_name="", routine=False, job_context=None: (
             _stuck_in_sleep(5.0), ("late", None, None))[1]
         job = sched.add("abandoned-job", "every 1h", "tool",
                         {"tool": "t", "args": {}}, run_timeout_s=1.0)
@@ -279,7 +279,7 @@ class HonestStatusTests(unittest.TestCase):
         """FAILED means the job's own logic failed."""
         sched = _sched()
 
-        def _boom(payload, job_name="", routine=False):
+        def _boom(payload, job_name="", routine=False, job_context=None):
             raise ValueError("the job's own bug")
 
         sched._run_tool_report = _boom
@@ -302,7 +302,7 @@ class DiagnoseAndHealTests(unittest.TestCase):
         by error intelligence and self-heal attempts recovery of the
         wedged subsystem — live, recorded, not decoration."""
         sched = _sched()
-        sched._run_tool_report = lambda p, job_name="", routine=False: (
+        sched._run_tool_report = lambda p, job_name="", routine=False, job_context=None: (
             _stuck_in_sleep(5.0), ("late", None, None))[1]
         job = sched.add("wedged-job", "every 1h", "tool",
                         {"tool": "t", "args": {}}, run_timeout_s=1.0)
@@ -328,7 +328,7 @@ class WatchdogDurabilityTests(unittest.TestCase):
         naming is durable — the run row carries the stuck-call
         samples, not just the 160-char ledger line."""
         sched = _sched()
-        sched._run_tool_report = lambda p, job_name="", routine=False: (
+        sched._run_tool_report = lambda p, job_name="", routine=False, job_context=None: (
             _stuck_in_sleep(5.0), ("late", None, None))[1]
         job = sched.add("stuck-job", "every 1h", "tool",
                         {"tool": "t", "args": {}}, run_timeout_s=1.0)
@@ -352,7 +352,7 @@ class CooperativeStopTests(unittest.TestCase):
         sched = _sched()
         processed: list[int] = []
 
-        def _work(payload, job_name="", routine=False):
+        def _work(payload, job_name="", routine=False, job_context=None):
             for i in range(100):
                 if current_worker_abandoned():
                     return f"partial: processed {len(processed)} items", None, None

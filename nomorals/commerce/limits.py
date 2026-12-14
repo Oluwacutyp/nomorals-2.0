@@ -33,6 +33,13 @@ ERROR_PAYLOAD_CHARS          200       provider error payload echo
 STOREFRONT_TAGS              4         tags named in a cover brief
 SLA_<PRIORITY>_S             table     support first-response SLA
 TAX_<CODE>_BPS               table     tax rate override (basis points)
+LOW_STOCK_DEFAULT           5         default low-stock threshold (units)
+LOYALTY_MAX_MSGS_30D        2         care msgs per customer per 30 days
+LOYALTY_WINBACK_GAP_DAYS    30        min days between win-backs (1 cust)
+LOYALTY_RESTOCK_GAP_DAYS    14        min days between restock alerts
+LOYALTY_LAPSED_DAYS         60        days quiet before a buyer is lapsed
+LOYALTY_THANKYOU_WINDOW_DAYS 7        days after a repeat buy a thanks is due
+CARE_LOG_LIMIT              100       default care-log page
 ===========================  ========  ================================
 """
 
@@ -60,6 +67,13 @@ __all__ = [
     "ticket_preview_chars",
     "error_payload_chars",
     "storefront_tags",
+    "low_stock_default",
+    "loyalty_max_messages_per_customer_30d",
+    "loyalty_win_back_min_gap_days",
+    "loyalty_restock_min_gap_days",
+    "loyalty_lapsed_days",
+    "loyalty_thank_you_window_days",
+    "care_log_limit",
 ]
 
 _UNLIMITED_WORDS = {"0", "unlimited", "none", "off", "inf", "infinity", "-1"}
@@ -197,6 +211,47 @@ def storefront_tags() -> int | None:
     return cap("NM_COMMERCE_STOREFRONT_TAGS", 4)
 
 
+# ── counted stock + loyalty care ─────────────────────────────────────
+# Customer messaging is the one place an "unlimited" default would be
+# harmful (spam burns the shop and gets numbers blocked), so the
+# loyalty defaults are deliberately small and safe — the owner raises
+# them with NM_COMMERCE_LOYALTY_* (0 = unlimited, an explicit opt-in).
+
+def low_stock_default() -> int:
+    """Default low-stock threshold in units (owner can set per product)."""
+    return max(0, env_int("NM_COMMERCE_LOW_STOCK_DEFAULT", 5))
+
+
+def loyalty_max_messages_per_customer_30d() -> int | None:
+    """Care messages per customer per 30 days (safe default 2)."""
+    return cap("NM_COMMERCE_LOYALTY_MAX_MSGS_30D", 2)
+
+
+def loyalty_win_back_min_gap_days() -> int:
+    """Minimum days between win-back messages to one customer."""
+    return max(0, env_int("NM_COMMERCE_LOYALTY_WINBACK_GAP_DAYS", 30))
+
+
+def loyalty_restock_min_gap_days() -> int:
+    """Minimum days between restock alerts to one customer."""
+    return max(0, env_int("NM_COMMERCE_LOYALTY_RESTOCK_GAP_DAYS", 14))
+
+
+def loyalty_lapsed_days() -> int:
+    """Days without a purchase before a repeat buyer counts as lapsed."""
+    return max(1, env_int("NM_COMMERCE_LOYALTY_LAPSED_DAYS", 60))
+
+
+def loyalty_thank_you_window_days() -> int:
+    """Days after a repeat purchase in which a thank-you is due."""
+    return max(0, env_int("NM_COMMERCE_LOYALTY_THANKYOU_WINDOW_DAYS", 7))
+
+
+def care_log_limit() -> int | None:
+    """Default care-log page size (protective default 100)."""
+    return cap("NM_COMMERCE_CARE_LOG_LIMIT", 100)
+
+
 def effective_caps() -> dict[str, Any]:
     """Every knob's effective value (``None`` = unlimited), for status."""
     return {
@@ -214,4 +269,15 @@ def effective_caps() -> dict[str, Any]:
         "NM_COMMERCE_TICKET_PREVIEW_CHARS": ticket_preview_chars(),
         "NM_COMMERCE_ERROR_PAYLOAD_CHARS": error_payload_chars(),
         "NM_COMMERCE_STOREFRONT_TAGS": storefront_tags(),
+        "NM_COMMERCE_LOW_STOCK_DEFAULT": low_stock_default(),
+        "NM_COMMERCE_LOYALTY_MAX_MSGS_30D":
+            loyalty_max_messages_per_customer_30d(),
+        "NM_COMMERCE_LOYALTY_WINBACK_GAP_DAYS":
+            loyalty_win_back_min_gap_days(),
+        "NM_COMMERCE_LOYALTY_RESTOCK_GAP_DAYS":
+            loyalty_restock_min_gap_days(),
+        "NM_COMMERCE_LOYALTY_LAPSED_DAYS": loyalty_lapsed_days(),
+        "NM_COMMERCE_LOYALTY_THANKYOU_WINDOW_DAYS":
+            loyalty_thank_you_window_days(),
+        "NM_COMMERCE_CARE_LOG_LIMIT": care_log_limit(),
     }

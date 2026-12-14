@@ -3021,6 +3021,26 @@ class TelegramAdapter(ChatAdapter):
                     sender_id,
                     kind,
                 )
+        # Any bot sender — not just Devon's own companion bots — is
+        # an observation, never a turn (2026-12-13: a third-party
+        # signal bot's 128 warmup lines fell through the
+        # companion-only early guard and filled the chat's rate
+        # window as ordinary inbound). The resolved sender entity's
+        # ``.bot`` flag is the authority: the early guard only sees
+        # ``event.sender``, which Telethon often leaves unresolved
+        # even when the entity resolves fine below. A bot post that
+        # reaches here is delivered as a peer_post observation (the
+        # runtime's deferral still resolves on it); the gateway's
+        # machine-chatter filter drops warmup text earlier still.
+        _sender_is_bot = bool(
+            (sender_entity is not None
+             and getattr(sender_entity, "bot", False))
+            or (getattr(event, "sender", None) is not None
+                and getattr(getattr(event, "sender", None),
+                            "bot", False)))
+        if _sender_is_bot:
+            self._deliver_peer_post(event, message, handler)
+            return
         # Forum-topic detection (best effort): in a forum supergroup, replies
         # inside a topic carry reply_to pointing at the topic's anchor.
         thread_id = ""
@@ -3136,6 +3156,12 @@ class TelegramAdapter(ChatAdapter):
             pass
         if media_unavailable:
             service_meta["media_unavailable"] = media_unavailable
+        # Bot-ness for the gateway's machine-chatter filter: False
+        # here by construction — a resolved bot sender returned
+        # above as a peer_post observation — but the stamp records
+        # that the check ran, and an unresolvable sender stays
+        # honestly unknown (False) rather than guessed.
+        service_meta["sender_is_bot"] = bool(_sender_is_bot)
         handler_msg = ChatMessage(
             chat=ChatRef(
                 platform=self.name,
@@ -7037,6 +7063,12 @@ class TelegramBotAdapter(ChatAdapter):
         #: thread-alive alone calls it healthy. None until the first
         #: successful poll.
         self._last_poll_ok_at: float | None = None
+        #: Last successful getMe probe (bot_down.py) and the last
+        #: probe failure text. getMe is the independent reachability
+        #: signal: polls can go stale for many reasons, but a getMe
+        #: round-trip proves the Bot API answers for this token.
+        self._last_getme_ok_at: float | None = None
+        self._last_getme_error: str = ""
         # Bot ID straight from the token ("<bot_id>:<secret>") — available
         # without a getMe round-trip, so the two-bot router and the
         # userbot loop guard can identify this bot before it ever polls.
@@ -11189,7 +11221,52 @@ class TelegramBotAdapter(ChatAdapter):
         info["last_poll_ok_age_s"] = (
             None if self._last_poll_ok_at is None
             else round(time.time() - self._last_poll_ok_at, 1))
+        info["last_getme_ok_age_s"] = (
+            None if self._last_getme_ok_at is None
+            else round(time.time() - self._last_getme_ok_at, 1))
+        if self._last_getme_error:
+            info["last_getme_error"] = self._last_getme_error
         return info
+
+    def probe_get_me(self) -> tuple[bool, str]:
+        """One getMe round-trip as a reachability probe.
+
+        The Bot API's own answer for this token — independent of
+        the poll loop, so a wedged loop and a dead token read
+        differently. Never raises: (False, reason) is the failure.
+        Reasons classify the failure so the down-detector can tell
+        a revoked token (``token_invalid`` — the bot cannot come
+        back without a config fix) from a stolen poll loop
+        (``conflict_409``) from the network being down
+        (``unreachable``).
+        """
+        try:
+            me = self._api("getMe")
+        except Exception as exc:  # noqa: BLE001 - probe never raises
+            text = str(exc)
+            lowered = text.lower()
+            if "unauthorized" in lowered or "401" in lowered:
+                reason = "token_invalid"
+            elif "conflict" in lowered or "409" in lowered:
+                reason = "conflict_409"
+            elif ("timed out" in lowered or "timeout" in lowered
+                  or "unreachable" in lowered
+                  or "connection" in lowered
+                  or "name or service not known" in lowered
+                  or "temporary failure" in lowered):
+                reason = "unreachable"
+            else:
+                reason = f"api_error: {text[:120]}"
+            self._last_getme_error = reason
+            return False, reason
+        username = ""
+        try:
+            username = str(me.get("username", "") or "")
+        except Exception:  # noqa: BLE001 - a weird payload is still a success
+            pass
+        self._last_getme_ok_at = time.time()
+        self._last_getme_error = ""
+        return True, f"getMe ok (@{username})" if username else "getMe ok"
 
     def _activity_ok(self) -> tuple[bool, str]:
         """Liveness: a successful getUpdates must land regularly.

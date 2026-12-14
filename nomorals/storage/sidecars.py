@@ -2088,6 +2088,18 @@ _register(_S(
         "the SQLite default byte-for-byte."),
 ))
 
+_register(_S(
+    name="lead-dm-queue", verdict="residue", kind="sqlite-file",
+    modules=("social/lead_dm.py",),
+    tables=("lead_dm_queue",),
+    reason=(
+        "classified at the twelve-branch merge: the lead-DM queue "
+        "(business-devon-social) is a durable SQLite file "
+        "(<home>/data/lead_dm_queue.db) with its own lifecycle; "
+        "not yet ported through the seam — residue, explicitly "
+        "not terminal-by-design."),
+))
+
 
 def sidecar_status() -> dict[str, Any]:
     """JSON-able federation summary for status surfaces.

@@ -2968,6 +2968,159 @@ class RuntimeExpressionMixin:
                 "unwatch · takeover · handback · stop · resume · "
                 "close — /computer on its own shows the state.")
 
+    def _control_installed(self, tail: str, message=None) -> str:  # type: ignore[no-untyped-def]
+        """Installed apps on this machine (owner-only): /installed
+        lists the inventory with its scan age (stale is labelled,
+        never hidden); search narrows it; launch runs an app by name
+        through the computer organ (a desktop session opens on
+        demand); running lists its windows plus its /proc processes
+        on Linux; focus/kill use the organ's verbs. The inventory
+        is the ``installed_apps`` brain tool's — this surface only
+        speaks it."""
+        from ...tools.installed_apps import installed_apps_sync
+
+        text = " ".join(str(tail or "").split()).strip()
+        parts = text.split()
+        verb = parts[0].lower() if parts else "list"
+        rest = parts[1:]
+        if verb == "list":
+            result = installed_apps_sync("list")
+            if not result.get("ok"):
+                return f"the inventory would not list: {result.get('error')}"
+            apps = result.get("apps") or []
+            cache = result.get("cache") or {}
+            gui = [a for a in apps if "path" not in (a.get("sources") or [])]
+            path_only = len(apps) - len(gui)
+            lines = []
+            age = cache.get("age_seconds")
+            age_text = f"{age:.0f}s ago" if isinstance(age, (int, float)) \
+                else "unknown age"
+            stale = " — STALE, /installed refresh re-scans" \
+                if cache.get("stale") else ""
+            lines.append(f"{len(apps)} installed app(s) "
+                         f"(scanned {age_text}{stale})")
+            shown = gui[:30]
+            for app in shown:
+                line = f"• {app.get('name')}"
+                if app.get("version"):
+                    line += f" {app['version']}"
+                if app.get("publisher"):
+                    line += f" by {app['publisher']}"
+                if not app.get("launchable"):
+                    line += " (not launchable)"
+                lines.append(line)
+            if len(gui) > len(shown):
+                lines.append(f"…and {len(gui) - len(shown)} more — "
+                             "/installed search <name> narrows it.")
+            if path_only:
+                lines.append(f"plus {path_only} command-line tool(s) on "
+                             "PATH — /installed search <name> finds them.")
+            return "\n".join(lines)
+        if verb == "search":
+            query = " ".join(rest).strip()
+            if not query:
+                return "usage: /installed search <query>"
+            result = installed_apps_sync("search", query=query)
+            if not result.get("ok"):
+                return f"search failed: {result.get('error')}"
+            apps = result.get("apps") or []
+            if not apps:
+                return f"nothing installed matches {query!r}."
+            lines = [f"{len(apps)} match(es) for {query!r}:"]
+            for app in apps[:30]:
+                line = f"• {app.get('name')}"
+                if app.get("version"):
+                    line += f" {app['version']}"
+                if app.get("executable_path"):
+                    line += f" — {app['executable_path']}"
+                lines.append(line)
+            if len(apps) > 30:
+                lines.append(f"…and {len(apps) - 30} more.")
+            return "\n".join(lines)
+        if verb == "refresh":
+            result = installed_apps_sync("refresh")
+            if not result.get("ok"):
+                return f"refresh failed: {result.get('error')}"
+            lines = [f"re-scanned {result.get('platform')}: "
+                     f"{result.get('count', 0)} app(s)"]
+            for source, row in (result.get("sources") or {}).items():
+                err = row.get("error")
+                lines.append(f"  {source}: {row.get('count', 0)}"
+                             + (f" — {err}" if err else ""))
+            return "\n".join(lines)
+        if verb == "status":
+            result = installed_apps_sync("status")
+            cache = result.get("cache") or {}
+            return ("installed-apps inventory: "
+                    f"{cache.get('count', 0)} app(s), scanned "
+                    f"{cache.get('scanned_at') or 'never'}"
+                    + (" (stale)" if cache.get("stale") else " (fresh)")
+                    + f", TTL {result.get('ttl_seconds')}s, platform "
+                    f"{result.get('platform')}.")
+        if verb == "launch":
+            name = " ".join(rest).strip()
+            if not name:
+                return "usage: /installed launch <name>"
+            result = installed_apps_sync("launch", name=name)
+            if not result.get("ok"):
+                return f"launch failed: {result.get('error')}"
+            app = result.get("app") or {}
+            return (f"launched {app.get('name') or name}"
+                    + (f" (pid {result['pid']})"
+                       if result.get("pid") else "")
+                    + f" on session {result.get('session')}.")
+        if verb == "running":
+            name = " ".join(rest).strip()
+            result = installed_apps_sync("running", name=name)
+            if not result.get("ok"):
+                return f"running failed: {result.get('error')}"
+            instances = result.get("instances") or []
+            if not instances:
+                return ("no running instances"
+                        + (f" of {name}" if name else ""))
+            lines = [f"{len(instances)} running instance(s)"
+                     + (f" of {name}" if name else "") + ":"]
+            for row in instances:
+                bits = []
+                if row.get("app"):
+                    bits.append(str(row["app"]))
+                if row.get("pid"):
+                    bits.append(f"pid {row['pid']}")
+                if row.get("window_id") is not None:
+                    bits.append(f"window {row['window_id']}")
+                if row.get("title"):
+                    bits.append(f"“{row['title']}”")
+                lines.append(" • " + " · ".join(bits))
+            if result.get("note"):
+                lines.append(str(result["note"]))
+            return "\n".join(lines)
+        if verb in ("focus", "kill"):
+            target = " ".join(rest).strip()
+            if not target:
+                return f"usage: /installed {verb} <name|pid|window>"
+            result = installed_apps_sync(verb, target=target)
+            if not result.get("ok"):
+                return f"{verb} failed: {result.get('error')}"
+            if verb == "focus":
+                inst = result.get("instance") or {}
+                return (f"focused {inst.get('app') or target}"
+                        + (f" (window {inst.get('window_id')})"
+                           if inst.get("window_id") is not None else ""))
+            failed = [o for o in result.get("outcomes") or []
+                      if not o.get("ok")]
+            text = (f"{verb}: {result.get('killed', 0)} of "
+                    f"{result.get('count', 0)} instance(s) ended")
+            for outcome in failed:
+                inst = outcome.get("instance") or {}
+                text += (f"\n  failed "
+                         f"{inst.get('app') or inst.get('pid')}: "
+                         f"{outcome.get('error')}")
+            return text
+        return ("installed verbs: list · search <q> · launch <name> · "
+                "running [name] · focus <name|pid|window> · kill "
+                "<name|pid|window> · refresh · status — /installed on "
+                "its own lists the inventory.")
+
     def _computer_send_frame(self, message, frame_path: str) -> None:  # type: ignore[no-untyped-def]
         """Send a desktop frame to the owner's chat as a photo."""
         if message is None:

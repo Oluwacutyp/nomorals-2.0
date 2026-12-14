@@ -52,7 +52,16 @@ def power(action: str = "status", **kwargs: Any) -> dict[str, Any]:
                          f"use one of {', '.join(_ACTIONS)}")
     args = _params(kwargs.get("params"))
     if action == "status":
-        monitor = PowerMonitor()
+        # The monitor must measure, not fail open: wire the real
+        # on-machine sampler (ResourceManager, the same sampler the
+        # `nm power battery` CLI uses). A bare PowerMonitor() always
+        # answers "ok" with no battery/thermal — that was the bug.
+        try:
+            from ..os.resources import ResourceManager
+
+            monitor = PowerMonitor(sampler=ResourceManager)
+        except Exception:  # noqa: BLE001 - fall back, labelled honestly
+            monitor = PowerMonitor()
         st = monitor.status()
         out = st.to_dict()
         out["ok"] = True

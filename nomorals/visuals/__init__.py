@@ -25,7 +25,15 @@ from .bridge import (
     token_path,
 )
 from .codegraph import callgraph_scene
-from .limits import visuals_limits
+from .chromium3d import (
+    Chromium3DError,
+    ensure_motion_vendor,
+    find_chromium_binary,
+    probe_chromium,
+    render_scene_chromium,
+    vendor_dir,
+)
+from .limits import default_3d_engine, visuals_limits
 from .flight import flight_duration, flight_frames
 from .idle import (
     DEFAULT_IDLE_SECONDS,
@@ -41,10 +49,17 @@ from .interactive import (
     write_interactive_page,
 )
 from .profile import pick_target
+from .raster3d import (
+    Raster3DError,
+    default_3d_spec,
+    render_scene_image,
+    render_scene_png,
+)
 from .render import (
     default_output_dir,
     render_live_html,
     render_png,
+    render_png_detailed,
     render_scene,
     render_text,
     write_live_page,
@@ -62,6 +77,7 @@ from .spec import (
     diagram_from_parts,
     validate_scene_spec,
 )
+from .understand import analyse_png, spatial_notes, understand_scene
 from .tags import ParsedTags, Tag, parse_tags, strip_tags, tags_to_annotations
 
 __all__ = [
@@ -69,14 +85,21 @@ __all__ = [
     "DEFAULT_IDLE_SECONDS",
     "Annotation",
     "AnnotationBoard",
+    "Chromium3DError",
+    "Raster3DError",
+    "analyse_png",
     "auto_layout",
     "bridge_fingerprint",
     "bridge_status",
     "callgraph_scene",
+    "default_3d_engine",
+    "default_3d_spec",
     "default_output_dir",
     "diagram_from_parts",
     "dossier_scene",
+    "ensure_motion_vendor",
     "ensure_visual_idle_job",
+    "find_chromium_binary",
     "flight_duration",
     "flight_frames",
     "format_status_text",
@@ -88,24 +111,32 @@ __all__ = [
     "parse_tags",
     "ParsedTags",
     "pick_target",
+    "probe_chromium",
     "render_dossier_png",
     "render_interactive_page",
     "render_live_html",
     "render_png",
+    "render_png_detailed",
     "render_probe",
     "render_scene",
+    "render_scene_chromium",
+    "render_scene_image",
+    "render_scene_png",
     "render_text",
     "run_visual_idle_tick_once",
     "run_visuals_command",
     "SceneBridgeServer",
     "SceneSpecError",
+    "spatial_notes",
     "start_bridge",
     "stop_bridge",
     "strip_tags",
     "Tag",
     "tags_to_annotations",
     "token_path",
+    "understand_scene",
     "validate_scene_spec",
+    "vendor_dir",
     "visuals_action",
     "visuals_limits",
     "visuals_status",

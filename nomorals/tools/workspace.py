@@ -45,6 +45,25 @@ def register(registry: Any) -> None:
                 for d in st["details"]]
             st = {k: v for k, v in st.items() if k != "details"}
         st["summary"] = ws.summary_line()
+        # Chat router (lives on the runtime, when one exists) +
+        # gateway rate limits (drops are inspectable here too).
+        try:
+            runtime = (getattr(context, "extras", None) or {}).get(
+                "partner_runtime")
+            if runtime is not None:
+                router = getattr(runtime, "_router", None)
+                st["router"] = (router.status()
+                                if router is not None else None)
+                gw = getattr(runtime, "gateway", None)
+                if gw is not None:
+                    st["rate_limits"] = (
+                        gw.status().get("_rate_limits", {}) or {})
+        except Exception:  # noqa: BLE001 - extras are a bonus
+            pass
+        if do:
+            from ..workspace.spawn import spawn_prometheus
+
+            st["prometheus"] = spawn_prometheus()
         return st
 
     @registry.register(
@@ -55,17 +74,24 @@ def register(registry: Any) -> None:
             "add or retire one core (retire drains its queue first); "
             "pause/resume <vcpu> freezes or unfreezes one core (queued "
             "work waits while paused); add <kind> attaches a dedicated "
-            "io/cpu core; remove <vcpu> detaches one. remote <sub> "
-            "manages the cross-machine farm: remote status | remote "
-            "register <name> <host> [caps,comma] [gpu] | remote "
-            "unregister <name>. status shows the farm."
+            "io/cpu core; remove <vcpu> detaches one. boxes shows the "
+            "registered boxes + worker pools; spawn <box> <n> spawns n "
+            "worker processes on a local box (remote boxes refuse — "
+            "they run their own poller); shed <box> re-queues the "
+            "box's work elsewhere, never dropping it; metrics returns "
+            "the vcpu_spawn latency/queue summary + Prometheus text. "
+            "remote <sub> manages the cross-machine farm: remote "
+            "status | remote register <name> <host> [caps,comma] [gpu] "
+            "| remote unregister <name>. status shows the farm."
         ),
         capability=Capability.FS_READ,
         parameters={
             "action": "str — status | scale_to | scale_up | scale_down | "
-                      "pause | resume | add | remove",
+                      "pause | resume | add | remove | boxes | spawn | "
+                      "shed | metrics",
             "value": "str — N for scale_to; vcpu name for pause/resume/"
-                     "remove; core kind (io|cpu|balanced) for add",
+                     "remove; '<box> <n>' for spawn; box id for shed; "
+                     "core kind (io|cpu|balanced) for add",
         },
     )
     def workspace_control(*, action: str = "status",
@@ -106,6 +132,29 @@ def register(registry: Any) -> None:
         if action == "remove" and value:
             ok = ws.remove_vcpu(value)
             return {"removed": ok, "summary": ws.summary_line()}
+        if action == "boxes":
+            return ws.box_status()
+        if action == "spawn" and value:
+            parts = value.split()
+            if len(parts) < 2 or not parts[1].isdigit():
+                return {"error": "spawn needs '<box> <n>', e.g. 'local 2'"}
+            try:
+                n = ws.box_farm().spawn_workers(parts[0], int(parts[1]))
+            except (KeyError, RuntimeError) as exc:
+                return {"error": str(exc)}
+            return {"spawned": n, "box": parts[0],
+                    "summary": ws.summary_line()}
+        if action == "shed" and value:
+            try:
+                return ws.shed_box(value)
+            except KeyError as exc:
+                return {"error": str(exc)}
+        if action == "metrics":
+            from ..workspace.spawn import (
+                spawn_metrics_summary, spawn_prometheus)
+
+            return {"metrics": spawn_metrics_summary(),
+                    "prometheus": spawn_prometheus()}
         if action == "remote":
             # value: status | register <name> <host> [caps,comma] [gpu]
             #      | unregister <name>

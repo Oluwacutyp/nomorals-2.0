@@ -1,0 +1,52 @@
+{
+  "photos": [
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-master.jpg",
+      "platform": "",
+      "role": "master",
+      "sku": "ANK-01"
+    },
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_square.jpg",
+      "platform": "instagram_square",
+      "role": "instagram_square",
+      "sku": "ANK-01"
+    },
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_portrait.jpg",
+      "platform": "instagram_portrait",
+      "role": "instagram_portrait",
+      "sku": "ANK-01"
+    },
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_story.jpg",
+      "platform": "instagram_story",
+      "role": "instagram_story",
+      "sku": "ANK-01"
+    },
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-facebook_feed.jpg",
+      "platform": "facebook_feed",
+      "role": "facebook_feed",
+      "sku": "ANK-01"
+    },
+    {
+      "created": "2026-12-14T00:27:58Z",
+      "note": "",
+      "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-whatsapp_status.jpg",
+      "platform": "whatsapp_status",
+      "role": "whatsapp_status",
+      "sku": "ANK-01"
+    }
+  ]
+}

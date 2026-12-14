@@ -190,13 +190,19 @@ def _base_image(size: int, artwork: str, title: str, artist: str):
 def render_cover_video(audio_path: str, out_path: str, *,
                        title: str = "", artist: str = "",
                        artwork_path: str = "",
+                       scene_spec: dict | None = None,
                        seconds: float = 12.0, size: int = 720,
                        fps: int = 12) -> CoverVideoReport:
     """Render the animated cover for *audio_path* to *out_path*.
 
     Honest by construction: no ffmpeg/Pillow → failure report;
     undecodable audio → failure report (no fabricated envelope);
-    an output that does not probe as video → failure report."""
+    an output that does not probe as video → failure report.
+    ``scene_spec`` is a 3D scene spec rendered headlessly as the
+    backdrop when no artwork is supplied or embedded — a 3D
+    explanatory diagram as cover art, via the software
+    rasterizer (deterministic, offline).
+    """
     report = CoverVideoReport(path=str(out_path))
     try:
         ffmpeg = _ffmpeg()
@@ -237,6 +243,21 @@ def render_cover_video(audio_path: str, out_path: str, *,
                                    ffmpeg):
                 art = str(workdir / "art.png")
                 report.artwork = "embedded"
+            elif scene_spec is not None:
+                # A headless 3D diagram as the backdrop — rendered
+                # inside the code, then cover-fit + darkened exactly
+                # like supplied artwork.
+                from .motion_studio.diagram3d import render_3d_still
+
+                try:
+                    still = render_3d_still(
+                        scene_spec, workdir / "scene3d.png",
+                        size=(size, size))
+                    art = still["path"]
+                    report.artwork = "diagram3d"
+                except Exception as exc:  # noqa: BLE001 - fall back
+                    record_failure("cover_video.scene3d", exc)
+                    report.artwork = "procedural"
             else:
                 report.artwork = "procedural"
             base = _base_image(size, art, title, artist)

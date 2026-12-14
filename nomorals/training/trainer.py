@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 from ..core.errors import ValidationError
 from ..core.logging_setup import get_logger
+from ..core.progress import current_worker_abandoned, observe
 from .dataset import Example
 from .tokenize import BPETokenizer
 
@@ -36,6 +37,42 @@ __all__ = [
 ]
 
 _log = get_logger(__name__)
+
+
+#: Lazily imported numpy (2026-12-13 distill stall): the vectorized
+#: batch path needs it, but importing numpy at module import time
+#: would tax every boot and every CLI call for a module most runs
+#: never touch.  ``None`` after a failed import means "no numpy".
+_NP: Any = None
+_NP_TRIED = False
+
+
+def _numpy() -> Any | None:
+    """The numpy module, or None when it cannot be imported."""
+    global _NP, _NP_TRIED
+    if not _NP_TRIED:
+        _NP_TRIED = True
+        try:
+            import numpy as _np_mod  # noqa: PLC0415 - lazy by design
+            _NP = _np_mod
+        except Exception:  # noqa: BLE001 - numpy is optional here
+            _NP = None
+    return _NP
+
+
+def _vectorize_enabled(config: TrainConfig) -> bool:
+    """Whether the numpy batch path may run for this config.
+
+    ``vectorize=False`` or ``NM_TRAIN_VECTORIZE=0`` forces the pure
+    Python path (the reference implementation); anything else uses
+    numpy when it imports.  The pure path stays correct on its own —
+    it is the fallback, not a dead branch.
+    """
+    if not config.vectorize:
+        return False
+    if os.environ.get("NM_TRAIN_VECTORIZE", "1").strip() == "0":
+        return False
+    return _numpy() is not None
 
 
 @dataclass
@@ -67,6 +104,8 @@ class TrainConfig:
     beta1: float = 0.9
     beta2: float = 0.999
     adam_eps: float = 1e-8
+    # ── vectorized batch math (2026-12-13 distill stall) ──
+    vectorize: bool = True  # numpy batch path when available; else pure Python
 
     def validate(self) -> None:
         if self.hidden_size < 1:
@@ -382,10 +421,30 @@ class NativeTrainer:
         self.on_step = on_step
         self._rng = random.Random(config.seed)
         self._cancelled = False
+        #: Monotonic observed-example count for this fit (reset in
+        #: :meth:`fit`); reported to the progress ledger so the
+        #: scheduler's silence window extends while work advances.
+        self._observed_examples = 0
 
     def cancel(self) -> None:
         """Cooperative stop, checked between batches."""
         self._cancelled = True
+
+    def _stopped(self) -> bool:
+        """True when this run must unwind promptly.
+
+        Either the owner cancelled it, or the scheduler abandoned
+        the worker thread (2026-12-13 distill stall: the old fit
+        checked neither inside the batch loop, so an abandoned
+        thread ground on for the whole fit and held its cap slot
+        for hours).  Checked between batches and between examples.
+
+        ``getattr`` because :meth:`TrainedModel.generate` and the
+        evaluate path build probes via ``__new__`` (no ``__init__``),
+        so ``_cancelled`` may not exist on them.
+        """
+        return bool(getattr(self, "_cancelled", False)
+                    or current_worker_abandoned())
 
     def _cpp_kernel(self) -> bool:
         """Whether the C++ mlptrain kernel carries this run's batch math.
@@ -469,8 +528,17 @@ class NativeTrainer:
         optimizer = _AdamW(config.beta1, config.beta2, config.adam_eps) \
             if config.optimizer == "adamw" else None
 
+        # Backend pick (2026-12-13 distill stall): the C++ kernel
+        # carries SGD runs; otherwise numpy carries the batch math
+        # when it is available and enabled; pure Python is the
+        # fallback.  The pure path is also the reference the numpy
+        # path is parity-tested against.
+        use_numpy = buffers is None and _vectorize_enabled(config)
+        backend = ("native-cpp" if buffers is not None
+                   else ("numpy" if use_numpy else "native"))
+
         metrics = TrainMetrics(examples=len(samples),
-                               backend="native-cpp" if buffers is not None else "native",
+                               backend=backend,
                                optimizer=config.optimizer)
         started = time.perf_counter()
         batches = max(1, len(samples) // max(1, config.batch_size))
@@ -484,14 +552,19 @@ class NativeTrainer:
         bad_epochs = 0
         lr = config.learning_rate
 
+        # Observed positions are monotonic across the whole fit, so
+        # the scheduler's silence window extends while real work
+        # advances (2026-12-13 distill stall: the old fit reported
+        # nothing for hundreds of seconds and was abandoned mid-run).
+        self._observed_examples = 0
         for epoch in range(config.epochs):
-            if self._cancelled:
+            if self._stopped():
                 break
             self._rng.shuffle(samples)
             running = 0.0
             tokens = 0
             for batch_start in range(0, len(samples), config.batch_size):
-                if self._cancelled:
+                if self._stopped():
                     break
                 batch = samples[batch_start : batch_start + config.batch_size]
                 lr = config.learning_rate * lr_factor(step, total_steps, warmup,
@@ -500,8 +573,10 @@ class NativeTrainer:
                     loss, count, _ = self._cpp_batch(
                         batch, buffers, context=context, lr=lr, l2=config.l2 * lr)
                 else:
+                    grad_fn = (self._numpy_batch_gradients if use_numpy
+                               else self._batch_gradients)
                     (loss, grad_embed, grad_hidden_w, grad_hidden_b,
-                     grad_out_w, grad_out_b, count) = self._batch_gradients(
+                     grad_out_w, grad_out_b, count) = grad_fn(
                         batch, embedding, hidden_weights, hidden_bias,
                         output_weights, output_bias)
                     grads = {
@@ -518,6 +593,9 @@ class NativeTrainer:
                 running += loss
                 tokens += count
                 step += 1
+                # Observed progress: the silence window extends only
+                # while this advances — a batch is the natural unit.
+                observe("train_batches", step, total=total_steps)
                 if self.on_step and step % config.log_every == 0:
                     self.on_step(step, loss)
 
@@ -659,6 +737,14 @@ class NativeTrainer:
         count = 0
 
         for sequence in batch:
+            # Observed progress + cooperative stop, per example: a
+            # batch is minutes of pure-Python work at distill sizes,
+            # and the old loop reported nothing and checked nothing —
+            # that silence is what got the distill tick abandoned.
+            self._observed_examples += 1
+            observe("train_examples", self._observed_examples)
+            if self._stopped():
+                break
             for position in range(self.config.context_window, len(sequence)):
                 history = sequence[:position]
                 target = sequence[position]
@@ -683,11 +769,10 @@ class NativeTrainer:
                 grad_out_b[target] -= 1.0
 
                 # Backprop through ReLU into the hidden layer and the embedding.
+                # (A dead loop over the vocab used to sit here assigning
+                # a local that nothing read — removed 2026-12-13; it
+                # cost a full vocab scan per position for nothing.)
                 grad_hidden = [0.0] * hidden
-                for i in range(vocab):
-                    if probs[i] == 0.0:
-                        continue
-                    row = output_weights[i] if i < len(output_weights) else None
                 for j in range(hidden):
                     if pre[j] <= 0:
                         continue
@@ -717,6 +802,116 @@ class NativeTrainer:
             count,
         )
 
+    def _gather_positions(self, batch: Sequence[Sequence[int]],
+                          vocab: int) -> tuple[list[list[int]], list[int]]:
+        """(windows, targets) for every training position in a batch.
+
+        One entry per (sequence, position): the window is the last
+        ``context_window`` tokens before the position, the target is
+        the token at the position.  Window ids are reduced mod vocab
+        exactly as the pure path does.  Reports observed progress per
+        example and stops gathering promptly when the run is
+        cancelled or the worker is abandoned.
+        """
+        context = self.config.context_window
+        windows: list[list[int]] = []
+        targets: list[int] = []
+        for sequence in batch:
+            self._observed_examples += 1
+            observe("train_examples", self._observed_examples)
+            if self._stopped():
+                break
+            for position in range(context, len(sequence)):
+                windows.append([t % vocab
+                                for t in sequence[position - context:position]])
+                targets.append(sequence[position])
+        return windows, targets
+
+    def _numpy_batch_gradients(
+        self,
+        batch: Sequence[Sequence[int]],
+        embedding: list[list[float]],
+        hidden_weights: list[list[float]],
+        hidden_bias: Sequence[float],
+        output_weights: list[list[float]],
+        output_bias: Sequence[float],
+    ) -> tuple[float, list, list, list, list, list, int]:
+        """Vectorized :meth:`_batch_gradients` — same math, numpy matmuls.
+
+        The pure-Python path does ~10 ms per training position
+        (measured 2026-12-13: a 4-example distill batch took 20 s),
+        so a real distill tick runs hundreds of seconds silent and
+        is abandoned at the 300 s window.  This path batches all
+        positions of a batch into three matmuls and runs them in
+        milliseconds; the pure path stays as the reference and the
+        fallback, and parity between the two is pinned by test.
+        Returns the same tuple shape as :meth:`_batch_gradients`
+        (list grads, so the optimizer step is unchanged).
+        """
+        np = _numpy()
+        if np is None:
+            return self._batch_gradients(
+                batch, embedding, hidden_weights, hidden_bias,
+                output_weights, output_bias)
+        vocab = len(output_bias)
+        hidden = len(hidden_bias)
+        context = self.config.context_window
+        windows, targets = self._gather_positions(batch, vocab)
+        if not targets:
+            return (0.0,
+                    [[0.0] * hidden for _ in range(vocab)],
+                    [[0.0] * hidden for _ in range(hidden)],
+                    [0.0] * hidden,
+                    [[0.0] * vocab for _ in range(hidden)],
+                    [0.0] * vocab, 0)
+        win = np.asarray(windows, dtype=np.int64)
+        tgt = np.asarray(targets, dtype=np.int64)
+        count = len(targets)
+        emb = np.asarray(embedding, dtype=np.float64)
+        # Context vectors: mean of the window embeddings (the pure
+        # _context_vector, batched).  Windows are always exactly
+        # ``context`` long here — positions start at ``context``.
+        ctx = emb[win].mean(axis=1)
+        wh = np.asarray(hidden_weights, dtype=np.float64)
+        bh = np.asarray(hidden_bias, dtype=np.float64)
+        wo = np.asarray(output_weights, dtype=np.float64)
+        bo = np.asarray(output_bias, dtype=np.float64)
+        pre = ctx @ wh.T + bh
+        post = np.maximum(pre, 0.0)
+        # logits[i] = bo[i] + sum_j post[j] * wo[j][i] (wo is hidden×vocab).
+        logits = post @ wo + bo
+        # Log-softmax with the pure path's clamp: exp(min(50, v-max)).
+        top = logits.max(axis=1, keepdims=True)
+        shifted = np.minimum(50.0, logits - top)
+        exps = np.exp(shifted)
+        log_probs = shifted - np.log(exps.sum(axis=1, keepdims=True))
+        rows = np.arange(count)
+        loss = float(-log_probs[rows, tgt].mean())
+        probs = np.exp(log_probs)
+        dlogits = probs.copy()
+        dlogits[rows, tgt] -= 1.0
+        grad_out_w = post.T @ dlogits
+        grad_out_b = dlogits.sum(axis=0)
+        dhidden = (dlogits @ wo.T) * (pre > 0.0)
+        grad_hidden_w = dhidden.T @ ctx
+        grad_hidden_b = dhidden.sum(axis=0)
+        grad_embed = np.zeros_like(emb)
+        # Each window token gets dhidden * (1/len(window)); np.add.at
+        # accumulates repeats correctly, as the pure loop does.
+        contrib = dhidden * (1.0 / context)
+        np.add.at(grad_embed, win.reshape(-1),
+                  np.repeat(contrib, context, axis=0))
+        divisor = max(1, count)
+        return (
+            loss,
+            (grad_embed / divisor).tolist(),
+            (grad_hidden_w / divisor).tolist(),
+            (grad_hidden_b / divisor).tolist(),
+            (grad_out_w / divisor).tolist(),
+            (grad_out_b / divisor).tolist(),
+            count,
+        )
+
     def evaluate(
         self,
         samples: Sequence[Sequence[int]],
@@ -730,6 +925,12 @@ class NativeTrainer:
         total = 0.0
         count = 0
         for sequence in samples:
+            # Cooperative stop, per sequence: a held-out set is
+            # evaluated with the same silent pure-Python forward, so
+            # without this an abandoned worker would grind through
+            # it the same way the distill tick did.
+            if self._stopped():
+                break
             for position in range(self.config.context_window, len(sequence)):
                 context = self._context_vector(sequence[:position], embedding, len(hidden_bias))
                 _, _, log_probs = self._forward(

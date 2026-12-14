@@ -1,12 +1,13 @@
 """Profile-aware target pick for the renderer ladder.
 
 The surface chooses, not the device: an explicit surface always
-wins; otherwise a 3D scene goes live (it has no PNG rung) and
-everything else goes to chat as a PNG. The profile kind is
-accepted and recorded in the render record, but it never clamps a
-renderer away — SOUL §7, no artificial limitations: all three
-renderers are built everywhere, the profile runtime only picks
-which one a surface gets.
+wins; otherwise every kind goes to chat as a PNG — 3D scenes
+included, now that the headless 3D rungs exist (the software
+rasterizer by default, headless Chromium for fidelity). The
+profile kind is accepted and recorded in the render record, but
+it never clamps a renderer away — SOUL §7, no artificial
+limitations: all three renderers are built everywhere, the
+profile runtime only picks which one a surface gets.
 """
 
 from __future__ import annotations
@@ -25,9 +26,11 @@ def pick_target(spec: dict[str, Any], *,
                 profile_kind: str | None = None) -> str:
     """Pick the render target for a spec: ``live`` | ``chat`` | ``terminal``.
 
-    ``surface`` overrides everything. Without it, a scene goes live
-    and a diagram/overlay goes to chat (PNG). ``profile_kind`` is
-    recorded by the caller; it never changes the pick.
+    ``surface`` overrides everything. Without it, every kind goes
+    to chat (PNG) — diagrams, overlays, and 3D scenes alike; the
+    live page is still there for a scene when the caller asks for
+    it explicitly. ``profile_kind`` is recorded by the caller; it
+    never changes the pick.
     """
     if surface is not None:
         if surface not in TARGETS:
@@ -39,6 +42,4 @@ def pick_target(spec: dict[str, Any], *,
     if kind not in KINDS:
         raise SceneSpecError(
             f"scene spec: 'kind' must be one of {KINDS}, got {kind!r}")
-    if kind == "scene":
-        return "live"
     return "chat"

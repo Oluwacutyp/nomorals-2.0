@@ -828,6 +828,18 @@ class StoreManager:
         r"mark\s+(?:the\s+)?(.+?)\s+out of stock", re.IGNORECASE)
     _IN_STOCK_RE = re.compile(
         r"(?:mark\s+)?(?:the\s+)?(.+?)\s+(?:back\s+)?in stock", re.IGNORECASE)
+    # Counted stock (business-ops): exact quantities, not binary in/out.
+    _SET_STOCK_RE = re.compile(
+        r"set\s+(?:the\s+)?stock\s+(?:of|for)\s+(.+?)\s+to\s+(\d+)",
+        re.IGNORECASE)
+    _SET_STOCK_RE2 = re.compile(
+        r"set\s+(?:the\s+)?(.+?)\s+stock\s+to\s+(\d+)", re.IGNORECASE)
+    _ADD_STOCK_RE = re.compile(
+        r"add\s+(\d+)\s+(?:to\s+(?:the\s+)?stock\s+(?:of|for)\s+)?(.+?)\s*$",
+        re.IGNORECASE)
+    _REMOVE_STOCK_RE = re.compile(
+        r"(?:remove|take)\s+(\d+)\s+(?:from\s+(?:the\s+)?stock\s+"
+        r"(?:of|for)\s+)?(.+?)\s*$", re.IGNORECASE)
 
     def manage(self, store: Store, instruction: str, *,
                token: str = "") -> dict[str, Any]:
@@ -859,6 +871,22 @@ class StoreManager:
                     "message": f"✅ {pct}% discount created{duration} "
                                f"(code {code})."}
 
+        # Counted stock first: 'set stock of X to N' / 'add N to stock
+        # of X' / 'remove N from stock of X'. An exact quantity beats
+        # the binary in/out reading of the same words.
+        m = self._SET_STOCK_RE.search(text) or self._SET_STOCK_RE2.search(text)
+        if m:
+            return self.set_stock_quantity(
+                store, m.group(1).strip(), int(m.group(2)), token=token)
+        m = self._ADD_STOCK_RE.search(text)
+        if m:
+            return self._adjust_stock(
+                store, m.group(2).strip(), int(m.group(1)), token=token)
+        m = self._REMOVE_STOCK_RE.search(text)
+        if m:
+            return self._adjust_stock(
+                store, m.group(2).strip(), -int(m.group(1)), token=token)
+
         m = self._OUT_OF_STOCK_RE.search(text)
         if m:
             return self._set_stock(store, m.group(1).strip(), False,
@@ -870,16 +898,91 @@ class StoreManager:
         return {"ok": False,
                 "message": ("I can do: 'add N% discount ...', "
                             "'mark <product> out of stock', "
-                            "'mark <product> in stock'. "
+                            "'mark <product> in stock', "
+                            "'set stock of <product> to N', "
+                            "'add N to stock of <product>', "
+                            "'remove N from stock of <product>'. "
                             "Didn't understand: '"
                             + limits.truncate(
                                 text, limits.ticket_preview_chars(),
                                 label="instruction") + "'")}
 
-    def _set_stock(self, store: Store, product_name: str, in_stock: bool, *,
-                   token: str = "") -> dict[str, Any]:
+    def set_stock_quantity(self, store: Store, product_name: str,
+                           quantity: int, *, token: str = "") -> dict[str, Any]:
+        """Set an exact counted stock quantity on the remote store.
+
+        Medusa: ``inventory_quantity`` on the first variant; WooCommerce:
+        ``stock_quantity``. Negative quantities are refused, never
+        clamped silently.
+        """
+        if int(quantity) < 0:
+            return {"ok": False,
+                    "message": "stock quantity must be non-negative"}
+        return self._set_stock(store, product_name, int(quantity) > 0,
+                               token=token, quantity=int(quantity))
+
+    def _adjust_stock(self, store: Store, product_name: str, delta: int, *,
+                      token: str = "") -> dict[str, Any]:
+        """Add/remove units relative to the remote store's current level.
+
+        Reads the current quantity first (Medusa variant
+        ``inventory_quantity`` / Woo ``stock_quantity``); without a
+        readable current level it refuses rather than guessing.
+        """
         if not product_name:
             return {"ok": False, "message": "which product?"}
+        try:
+            current = self._read_stock(store, product_name, token=token)
+        except MedusaError as exc:
+            return {"ok": False, "message": str(exc)}
+        if current is None:
+            return {"ok": False,
+                    "message": (f"couldn't read the current stock of "
+                                f"'{product_name}' — set it exactly "
+                                f"instead ('set stock of {product_name} "
+                                f"to N')")}
+        new_qty = current + int(delta)
+        if new_qty < 0:
+            return {"ok": False,
+                    "message": (f"can't remove {abs(int(delta))} from "
+                                f"'{product_name}' — only {current} "
+                                f"in stock")}
+        return self._set_stock(store, product_name, new_qty > 0,
+                               token=token, quantity=new_qty)
+
+    def _read_stock(self, store: Store, product_name: str, *,
+                    token: str = "") -> int | None:
+        """Current remote stock quantity, or None when unreadable."""
+        if store.engine == "medusa":
+            found = self._api(
+                "GET", store, _PRODUCTS_PATH, token=token,
+                params={"q": product_name, "limit": "1",
+                        "fields": "*variants"})
+            prods = (found or {}).get("products", [])
+            if not prods:
+                raise MedusaError(f"no product matching '{product_name}'")
+            variants = prods[0].get("variants") or []
+            if not variants:
+                raise MedusaError(f"'{product_name}' has no variants "
+                                  "to stock-manage")
+            qty = variants[0].get("inventory_quantity")
+            return int(qty) if qty is not None else None
+        found = self._api("GET", store, "/products",
+                          params={"search": product_name, "per_page": "1"})
+        prods = found if isinstance(found, list) else []
+        if not prods:
+            raise MedusaError(f"no product matching '{product_name}'")
+        qty = prods[0].get("stock_quantity")
+        return int(qty) if qty is not None else None
+
+    def _set_stock(self, store: Store, product_name: str, in_stock: bool, *,
+                   token: str = "", quantity: int | None = None) -> dict[str, Any]:
+        if not product_name:
+            return {"ok": False, "message": "which product?"}
+        # Counted quantity when given; the old binary behaviour (100 in
+        # stock / 0 out of stock) is preserved when it is not.
+        qty = int(quantity) if quantity is not None \
+            else (100 if in_stock else 0)
         try:
             if store.engine == "medusa":
                 found = self._api(
@@ -901,7 +1004,7 @@ class StoreManager:
                     "POST", store, f"{_PRODUCTS_PATH}/{pid}/variants/{vid}",
                     token=token,
                     body={"manage_inventory": True,
-                          "inventory_quantity": 100 if in_stock else 0})
+                          "inventory_quantity": qty})
             else:
                 found = self._api(
                     "GET", store, "/products",
@@ -912,11 +1015,15 @@ class StoreManager:
                             "message": f"no product matching '{product_name}'"}
                 pid = prods[0].get("id")
                 resp = self._api("PUT", store, f"/products/{pid}", body={
-                    "stock_status": "instock" if in_stock else "outofstock",
+                    "stock_status": "instock" if qty > 0 else "outofstock",
                     "manage_stock": True,
-                    "stock_quantity": 100 if in_stock else 0})
+                    "stock_quantity": qty})
         except MedusaError as exc:
             return {"ok": False, "message": str(exc)}
+        if quantity is not None:
+            return {"ok": True, "action": "stock", "quantity": qty,
+                    "message": f"✅ stock of '{product_name}' set to {qty}.",
+                    "remote": resp}
         state = "in stock ✅" if in_stock else "out of stock ⏸️"
         return {"ok": True, "action": "stock",
                 "message": f"✅ '{product_name}' marked {state}.",

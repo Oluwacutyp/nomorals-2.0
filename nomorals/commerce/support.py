@@ -16,11 +16,12 @@ for the agent; it is a draft, not a sent message.
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
-import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 __all__ = [
     "Ticket",
@@ -72,6 +73,11 @@ class Ticket:
     closed_at: float = 0.0
     resolution: str = ""
     replies: list[dict[str, Any]] = field(default_factory=list)
+    #: Inquiry → order join (business-operator slice): the order
+    #: this ticket is about, and its last known real status. Empty
+    #: means "not linked yet" — never a guessed status.
+    order_ref: str = ""
+    order_status: str = ""
 
     def sla_deadline(self) -> float:
         # NM_COMMERCE_SLA_<PRIORITY>_S overrides the table per priority.
@@ -101,6 +107,8 @@ class Ticket:
             "first_response_at": self.first_response_at,
             "closed_at": self.closed_at, "resolution": self.resolution,
             "replies": list(self.replies),
+            "order_ref": self.order_ref,
+            "order_status": self.order_status,
         }
 
 
@@ -145,13 +153,35 @@ class SupportInbox:
         ticket.status = "assigned"
         return ticket
 
+    def link_order(self, ticket: Ticket, order_ref: str,
+                   order_status: str = "") -> Ticket:
+        """Attach a ticket to its order (inquiry → order join).
+
+        The status must come from a real order lookup (see
+        :mod:`nomorals.commerce.inquiry`) — an empty status means
+        "linked, status unknown", never an invented one.
+        """
+        ticket.order_ref = (order_ref or "").strip()
+        ticket.order_status = (order_status or "").strip()
+        return ticket
+
     def reply_draft(self, ticket: Ticket, template: str = "greeting", *,
                     store: str = "", reference: str = "",
-                    detail: str = "", status_text: str = "") -> dict[str, Any]:
+                    detail: str = "", status_text: str = "",
+                    profile: Any = None,
+                    refund_minor: int | None = None) -> dict[str, Any]:
         """Build a reply DRAFT. Never sends. Records first-response time.
 
         The first draft counts as the first response for SLA purposes —
         the draft is what the agent sends, so its timestamp is honest.
+
+        ``profile`` (a :class:`ShopProfile`) turns the generic
+        templates into shop replies: ``order_status`` uses the
+        ticket's linked order when one is attached, and ``refund``
+        is checked against the shop's authority policy — a refund
+        above Devon's standing limit drafts an escalation holding
+        reply (``needs_owner: True``) instead of promising money
+        Devon cannot approve.
         """
         if template not in _REPLY_TEMPLATES:
             raise ValueError(
@@ -160,6 +190,33 @@ class SupportInbox:
             raise ValueError("cannot reply to a closed ticket")
         name = ticket.customer.strip() or "there"
         sla_hours = SLA_TARGETS_S.get(ticket.priority, 86400) // 3600
+        needs_owner = False
+        effective_template = template
+        if template == "refund" and profile is not None:
+            decision = profile.authority.decide(
+                "refund", amount_minor=refund_minor)
+            if decision.needs_owner:
+                text = decision.holding_line or (
+                    f"Hi {name}, sorry about this. I've logged your "
+                    "refund request — the owner confirms refunds, so "
+                    "they'll come back to you directly.")
+                effective_template = "refund_escalation"
+                needs_owner = True
+                if not ticket.first_response_at:
+                    ticket.first_response_at = self._now()
+                draft = {"ticket_id": ticket.id,
+                         "template": effective_template,
+                         "text": text, "draft": True, "sent": False,
+                         "needs_owner": True,
+                         "created_at": self._now()}
+                ticket.replies.append(draft)
+                if ticket.status == "open":
+                    ticket.status = "assigned" if ticket.assignee else "open"
+                return draft
+        if template == "order_status" and ticket.order_ref:
+            reference = reference or ticket.order_ref
+            status_text = status_text or ticket.order_status \
+                or "being processed"
         text = _REPLY_TEMPLATES[template].format(
             name=name, store=store or ticket.store or "our store",
             reference=reference or ticket.id,
@@ -169,6 +226,7 @@ class SupportInbox:
             ticket.first_response_at = self._now()
         draft = {"ticket_id": ticket.id, "template": template,
                  "text": text, "draft": True, "sent": False,
+                 "needs_owner": needs_owner,
                  "created_at": self._now()}
         ticket.replies.append(draft)
         if ticket.status == "open":

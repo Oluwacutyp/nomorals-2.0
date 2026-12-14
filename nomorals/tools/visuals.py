@@ -56,16 +56,24 @@ def register(registry: Any) -> None:
             "or terminal text. Devon composes the spec herself whenever "
             "an answer is spatial — a diagram, a layout, a composition — "
             "and uses the rendered output in her own images and videos. "
-            "target= auto|live|chat|terminal; auto sends diagrams and "
-            "overlays to PNG and 3D scenes to the live page. Returns the "
-            "file path and the validated spec for the next stage."
+            "3D scenes render headlessly to PNG with no visible window: "
+            "engine=auto (the NM_VISUALS_3D_ENGINE default, software), "
+            "software (the deterministic rasterizer — same spec always "
+            "gives the same pixels), or chromium (the live three.js "
+            "page screenshotted in headless Chromium, for fidelity, "
+            "not deterministic). t is the fixed spin time for the "
+            "software rung. target= auto|live|chat|terminal; auto sends "
+            "every kind to PNG. Returns the file path and the validated "
+            "spec for the next stage."
         ),
         capability=Capability.MEDIA,
     )
     def render_scene_tool(spec: dict | None = None,
                           target: str = "auto",
                           title: str = "",
-                          out_dir: str = "") -> dict[str, Any]:
+                          out_dir: str = "",
+                          engine: str = "auto",
+                          t: float = 0.0) -> dict[str, Any]:
         if not isinstance(spec, dict):
             raise ValueError("render_scene needs a spec dict")
         out: str | None = None
@@ -76,7 +84,7 @@ def register(registry: Any) -> None:
             if home:
                 out = str(Path(home) / "visuals")
         return _render_scene(spec, target=target, title=title,
-                             out_dir=out)
+                             out_dir=out, engine=engine, t=float(t))
 
     @registry.register(
         "scene_interact",

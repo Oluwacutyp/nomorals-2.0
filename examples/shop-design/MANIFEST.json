@@ -1,0 +1,77 @@
+{
+  "flyer": {
+    "design_path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/flyers/flyer-ankara-dress-sale.figcraft",
+    "dimensions": [
+      1080,
+      1350
+    ],
+    "offer": "20% off",
+    "path": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/flyers/flyer-ankara-dress-sale.png",
+    "photo_used": true,
+    "price_shown": true,
+    "price_text": "\u20a612,500",
+    "product_id": "ANK-01",
+    "size": "instagram_portrait",
+    "stock_shown": true,
+    "stock_text": "Only 3 left in stock",
+    "template": "sale",
+    "unrendered": []
+  },
+  "photo_library": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/demo-home/shop/photo_library.json",
+  "product": {
+    "category": "dresses",
+    "currency": "NGN",
+    "description": "A-line ankara dress",
+    "id": "ANK-01",
+    "name": "Ankara Dress",
+    "price_minor": 1250000,
+    "stock": 3,
+    "tags": [
+      "ankara"
+    ]
+  },
+  "product_shot": {
+    "background_removed": true,
+    "bg_detail": "numpy region-grow from point (solid-ish objects; may leak on busy texture)",
+    "bg_rung": "flood",
+    "master": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-master.jpg",
+    "outputs": {
+      "facebook_feed": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-facebook_feed.jpg",
+      "instagram_portrait": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_portrait.jpg",
+      "instagram_square": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_square.jpg",
+      "instagram_story": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-instagram_story.jpg",
+      "whatsapp_status": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/shots/sample-product-photo-whatsapp_status.jpg"
+    },
+    "platforms": [
+      "instagram_square",
+      "instagram_portrait",
+      "instagram_story",
+      "facebook_feed",
+      "whatsapp_status"
+    ],
+    "sizes": {
+      "facebook_feed": [
+        1200,
+        630
+      ],
+      "instagram_portrait": [
+        1080,
+        1350
+      ],
+      "instagram_square": [
+        1080,
+        1080
+      ],
+      "instagram_story": [
+        1080,
+        1920
+      ],
+      "whatsapp_status": [
+        1080,
+        1920
+      ]
+    },
+    "source": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/sample-product-photo.jpg"
+  },
+  "sample_photo": "/home/hatch/workspace/nomorals-2.0-business-design/examples/shop-design/sample-product-photo.jpg"
+}

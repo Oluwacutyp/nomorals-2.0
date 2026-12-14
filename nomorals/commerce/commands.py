@@ -55,6 +55,10 @@ COMMERCE_VERBS: set[str] = {
     # Standalone census #14: honest status + cart-recovery surface
     # (previously tool-only / dead: funnel_report, expire_dead_carts).
     "status", "cart",
+    # Business-operator Devon (slice D): what-sold analytics, repeat
+    # customer care, counted stock, marketplace selling, ops extras.
+    "sale", "sales", "loyalty", "customers", "stock", "sell",
+    "digest", "order", "besttimes",
 }
 
 _USAGE = (
@@ -74,11 +78,21 @@ _USAGE = (
     "[| distance_km | same-city] | send <carrier> <waybill> [| order_ref | "
     "recipient] | track <carrier> <waybill> | list · /store reconcile run | "
     "status | unreconciled · /store ticket open <customer> <message> "
-    "[| priority | channel | phone] | list [open|all] | show <id> | assign "
+    "[| priority | channel | phone] | list [open|all] | show <id> | link "
+    "<id> [order_ref] | assign "
     "<id> <assignee> | reply <id> [template] | close <id> [resolution] | "
     "stats · /store report [YYYY-MM] · /store tax <amount_kobo> "
     "[jurisdiction] | list · /store status · /store cart "
-    "stats|funnel [days]|expire [grace_days]|weekly"
+    "stats|funnel [days]|expire [grace_days]|weekly · /store sale record "
+    "<product_id> <qty> <amount_kobo> [| customer | channel | post_id | "
+    "order_ref] | list [days] | whatsold [days] · /store loyalty list | "
+    "show <customer> | due | draft <thank_you|restock|win_back> <customer> "
+    "[product] | sent <customer> <kind> · /store stock list | set "
+    "<product_id> <qty> | add <product_id> <qty> | remove <product_id> "
+    "<qty> | threshold <product_id> <qty> | sync <store_id> <product_id> "
+    "| alerts · /store sell <jumia|jiji|konga|shopify|all> <product_id> | "
+    "list | published <listing_id> <url> · /store digest [days] · /store "
+    "order <reference|customer> · /store besttimes"
 )
 
 
@@ -139,7 +153,8 @@ def _ledger_for(settings: Any) -> Any:
 def handle_store_commerce(tail: str, *, home: Path | str,
                           settings: Any = None,
                           ledger: Any = None,
-                          http: Any = None) -> str:
+                          http: Any = None,
+                          connectors: dict[str, Any] | None = None) -> str:
     """Dispatch one commerce first-word. Owner-only (callers gate first).
 
     ``home`` is Devon's home dir; the store lives at
@@ -181,6 +196,20 @@ def handle_store_commerce(tail: str, *, home: Path | str,
             return format_status(home=home)
         if verb == "cart":
             return _cart(home, rest)
+        if verb in ("sale", "sales"):
+            return _sale(store, rest)
+        if verb in ("loyalty", "customers"):
+            return _loyalty(store, rest)
+        if verb == "stock":
+            return _stock(store, rest)
+        if verb == "sell":
+            return _sell(store, rest, connectors=connectors)
+        if verb == "digest":
+            return _digest(store, rest, home=home, settings=settings)
+        if verb == "order":
+            return _order(store, rest)
+        if verb == "besttimes":
+            return _besttimes(home=home, settings=settings)
     except (ValueError, PaymentError) as exc:
         return str(exc)
     return _USAGE
@@ -846,6 +875,12 @@ def _ticket(store: CommerceStore, rest: str) -> str:
                  f"customer: {ticket.customer or ticket.customer_phone}",
                  f"channel: {ticket.channel}",
                  f"message: {ticket.message}"]
+        if getattr(ticket, "order_ref", ""):
+            lines.append(
+                f"order: {ticket.order_ref}"
+                + (f" — {ticket.order_status}"
+                   if getattr(ticket, "order_status", "") else
+                   " — status unknown (owner to check)"))
         if ticket.assignee:
             lines.append(f"assignee: {ticket.assignee}")
         if ticket.resolution:
@@ -854,6 +889,30 @@ def _ticket(store: CommerceStore, rest: str) -> str:
             lines.append(f"reply ({reply.get('template', '')}): "
                          f"{reply.get('text', '')}")
         return "\n".join(lines)
+    if sub == "link":
+        # /store ticket link <id> [order_ref] — inquiry → order join.
+        # The reference defaults to whatever the ticket's own message
+        # carries; the status comes from the real store records
+        # (shipments, then invoices) — never invented.
+        tokens = arg.split(None, 1)
+        if not tokens:
+            return ("usage: /store ticket link <id> [order_ref] — "
+                    "links the inquiry to its order")
+        ticket = _find_ticket(inbox, tokens[0])
+        if ticket is None:
+            return f"no ticket {tokens[0]!r}. Use /store ticket list."
+        from .inquiry import commerce_store_order_lookup, link_inquiry_to_order
+
+        result = link_inquiry_to_order(
+            inbox, ticket,
+            order_lookup=commerce_store_order_lookup(store),
+            order_ref=tokens[1].strip() if len(tokens) > 1 else "")
+        store.save_inbox(inbox)
+        if result["linked"]:
+            return (f"ticket {ticket.id} linked to order "
+                    f"{result['order_ref']} — "
+                    f"{result.get('status_text', '')}")
+        return (f"ticket {ticket.id}: {result['reason']}")
     if sub == "assign":
         tokens = arg.split(None, 1)
         if len(tokens) < 2:
@@ -872,9 +931,31 @@ def _ticket(store: CommerceStore, rest: str) -> str:
         if ticket is None:
             return f"no ticket {tokens[0]!r}. Use /store ticket list."
         template = tokens[1].strip() if len(tokens) > 1 else "greeting"
-        draft = inbox.reply_draft(ticket, template)
+        status_text = getattr(ticket, "order_status", "") or ""
+        if template == "order_status" and getattr(
+                ticket, "order_ref", ""):
+            # The linked order's real delivery facts ride in the
+            # draft (carrier + waybill), not just the bare status.
+            from .inquiry import commerce_store_order_lookup
+
+            order = commerce_store_order_lookup(store)(
+                str(ticket.order_ref))
+            if order:
+                status_text = str(order.get("status") or status_text
+                                  or "recorded")
+                if order.get("carrier") and order.get("waybill"):
+                    status_text += (f" with {order['carrier']} "
+                                    f"(waybill {order['waybill']})")
+                elif order.get("waybill"):
+                    status_text += f" (waybill {order['waybill']})"
+        draft = inbox.reply_draft(
+            ticket, template,
+            reference=getattr(ticket, "order_ref", "") or "",
+            status_text=status_text)
         store.save_inbox(inbox)
-        return (f"reply draft for {ticket.id} (draft — not sent):\n"
+        suffix = (" — ⚠️ needs the owner (refund above Devon's "
+                  "standing limit)" if draft.get("needs_owner") else "")
+        return (f"reply draft for {ticket.id} (draft — not sent){suffix}:\n"
                 f"{draft['text']}")
     if sub == "close":
         head, fields = _split_pipes(arg)
@@ -933,8 +1014,24 @@ def _report(store: CommerceStore, rest: str, *, settings: Any = None,
     if ledger is None:
         ledger = _ledger_for(settings)
     gw = store.gateway()
-    return monthly_client_report(ledger, year, month,
-                                 payments=gw.payments)
+    report = monthly_client_report(ledger, year, month,
+                                   payments=gw.payments)
+    # What-sold, when there are product-level sales on the books.
+    try:
+        from .analytics import _month_bounds, what_sold_summary
+
+        start, end = _month_bounds(year, month)
+        summary = what_sold_summary(store.list_sales(), since=start,
+                                    until=end, catalog=store.catalog())
+    except Exception:  # noqa: BLE001 — report works without sales data
+        return report
+    if not summary["has_data"]:
+        return report
+    lines = [report, "", "## What sold", ""]
+    for i, b in enumerate(summary["bestsellers"][:5], 1):
+        lines.append(f"{i}. **{b['product_name']}** — {b['units']} "
+                     f"unit(s), {_fmt(b['revenue_minor'])}")
+    return "\n".join(lines)
 
 
 def _tax(rest: str) -> str:
@@ -960,3 +1057,445 @@ def _tax(rest: str) -> str:
         f"{result['rate_pct']}% on {_fmt(result['net_minor'])}: "
         f"tax {_fmt(result['tax_minor'])} · "
         f"total {_fmt(result['total_minor'])}")
+
+
+# ── business-operator Devon (slice D) ───────────────────────────────
+# What-sold analytics, repeat-customer care, counted stock,
+# marketplace selling, ops extras. All read/write the same durable
+# CommerceStore; nothing here invents data.
+
+
+def _days_window(rest: str, default: float = 7.0) -> float:
+    try:
+        return float((rest or "").strip().split()[0]) \
+            if (rest or "").strip() else default
+    except ValueError:
+        return default
+
+
+def _sale(store: CommerceStore, rest: str) -> str:
+    """Record/list product-level sales; answer 'what sold and why'."""
+    from .analytics import what_sold_report
+    from .sales import new_sale
+    from .stock import CountedStock
+
+    parts = (rest or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    arg = parts[1] if len(parts) > 1 else ""
+    if sub == "record":
+        head, fields = _split_pipes(arg)
+        tokens = head.split()
+        if len(tokens) < 3:
+            return ("usage: /store sale record <product_id> <qty> "
+                    "<amount_kobo> [| customer | channel | post_id | "
+                    "order_ref]")
+        qty = _amount(tokens[1])
+        amount = _amount(tokens[2])
+        if qty is None or qty <= 0:
+            return f"qty must be a positive integer, got {tokens[1]!r}"
+        if amount is None:
+            return f"amount must be integer kobo, got {tokens[2]!r}"
+        product = store.catalog().get(tokens[0])
+        try:
+            sale = new_sale(
+                tokens[0], qty=qty, amount_minor=amount,
+                product_name=str((product or {}).get("name") or ""),
+                currency=str((product or {}).get("currency") or "NGN"),
+                customer=fields[0] if len(fields) > 0 else "",
+                channel=fields[1] if len(fields) > 1 else "online",
+                post_id=fields[2] if len(fields) > 2 else "",
+                order_ref=fields[3] if len(fields) > 3 else "")
+        except ValueError as exc:
+            return str(exc)
+        store.record_sale(sale)
+        lines = [f"✅ sale recorded: {sale.qty}× "
+                 f"{sale.product_name or sale.product_id} — "
+                 f"{_fmt(sale.amount_minor, sale.currency)} "
+                 f"({sale.channel})"]
+        # Counted stock: a recorded sale decrements the ledger.
+        stock = CountedStock(store.list_stock_rows())
+        tracked = store.get_stock_row(sale.product_id) is not None
+        if tracked or (product is not None
+                       and product.get("stock") is not None):
+            if not tracked:
+                stock.set_qty(sale.product_id,
+                              int(product.get("stock") or 0))
+            result = stock.decrement(sale.product_id, sale.qty)
+            for level in stock.to_rows():
+                store.set_stock_row(level)
+            lines.append(f"stock: {result['remaining']} left"
+                         + (f" — OVERSOLD by {result['shortfall']} "
+                            f"(sold more than on the books)"
+                            if result["shortfall"] else ""))
+            catalog = store.catalog()
+            stock.sync_to_catalog(catalog)
+            store.save_catalog(catalog)
+        return "\n".join(lines)
+    if sub == "list":
+        days = _days_window(arg)
+        since = time.time() - days * 86400
+        sales = [s for s in store.list_sales()
+                 if float(s.get("ts") or 0) >= since]
+        if not sales:
+            return f"no sales recorded in the last {days:g} day(s)."
+        lines = [f"🛍️ sales (last {days:g}d, {len(sales)}):"]
+        for s in sales[-20:]:
+            lines.append(
+                f"• {s.get('product_name') or s.get('product_id')} ×"
+                f"{s.get('qty')} — "
+                f"{_fmt(int(s.get('amount_minor') or 0), s.get('currency', 'NGN'))} "
+                f"({s.get('channel')}"
+                + (f", {s.get('customer')}" if s.get("customer") else "")
+                + (f", post {s.get('post_id')}" if s.get("post_id") else "")
+                + ")")
+        return "\n".join(lines)
+    if sub == "whatsold":
+        days = _days_window(arg)
+        since = time.time() - days * 86400
+        gw = store.gateway()
+        return what_sold_report(
+            store.list_sales(), since=since, until=time.time(),
+            payments=gw.payments, catalog=store.catalog(),
+            label=f"last {days:g} day(s)")
+    return _USAGE
+
+
+def _loyalty(store: CommerceStore, rest: str) -> str:
+    """Repeat-buyer care: list/show/due/draft/sent. Drafts only — never sends."""
+    from .loyalty import (
+        LoyaltyCare,
+        buyer_history,
+        lapsed_buyers,
+        repeat_buyers,
+        restock_alert_draft,
+        thank_you_draft,
+        win_back_draft,
+    )
+    from .stock import CountedStock
+
+    parts = (rest or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    arg = parts[1] if len(parts) > 1 else ""
+    gw = store.gateway()
+    sales = store.list_sales()
+    if sub == "list":
+        buyers = repeat_buyers(sales, gw.payments)
+        if not buyers:
+            return ("no repeat buyers on record yet — a customer counts "
+                    "once they have bought 2+ times (sales or payments).")
+        lines = [f"💛 repeat buyers ({len(buyers)}):"]
+        for h in buyers[:20]:
+            lines.append(
+                f"• {h['customer']}: {h['orders']} order(s), "
+                f"{_fmt(h['total_spent_minor'])} total")
+        return "\n".join(lines)
+    if sub == "show":
+        name = arg.strip()
+        if not name:
+            return "usage: /store loyalty show <customer>"
+        history = buyer_history(sales, gw.payments, name)
+        if history is None:
+            return f"no purchases on record for {name!r}."
+        lines = [f"💛 {history['customer']}: {history['orders']} "
+                 f"order(s), {_fmt(history['total_spent_minor'])} total"]
+        for pname, qty in history["products"].items():
+            lines.append(f"• {pname} ×{qty}")
+        return "\n".join(lines)
+    if sub == "due":
+        care = LoyaltyCare(store.list_care())
+        stock = CountedStock(store.list_stock_rows())
+        due = care.due_care(sales, gw.payments,
+                            restocked=stock.restocked_ids())
+        if not due:
+            return ("no customer care due right now. (Care is capped at "
+                    f"{limits.loyalty_max_messages_per_customer_30d() or 'unlimited'} "
+                    "message(s) per customer per 30 days; raise with "
+                    "NM_COMMERCE_LOYALTY_MAX_MSGS_30D.)")
+        lines = ["💛 customer care due — DRAFTS, nothing sent yet:"]
+        for d in due:
+            lines.append(f"\n[{d.kind}] {d.customer} — {d.reason}\n{d.text}")
+        lines.append("\nTo log a sent message after you approve + send it: "
+                     "/store loyalty sent <customer> <kind>")
+        return "\n".join(lines)
+    if sub == "draft":
+        tokens = arg.split(None, 2)
+        if len(tokens) < 2 or tokens[0].lower() not in (
+                "thank_you", "restock", "win_back"):
+            return ("usage: /store loyalty draft "
+                    "<thank_you|restock|win_back> <customer> [product]")
+        kind, customer = tokens[0].lower(), tokens[1]
+        product = tokens[2] if len(tokens) > 2 else ""
+        if kind == "thank_you":
+            draft = thank_you_draft(customer, product)
+        elif kind == "restock":
+            if not product:
+                return ("usage: /store loyalty draft restock <customer> "
+                        "<product>")
+            draft = restock_alert_draft(customer, product)
+        else:
+            history = buyer_history(sales, gw.payments, customer)
+            days = 0
+            if history is not None:
+                days = int((time.time()
+                            - history["last_purchase_ts"]) / 86400)
+            draft = win_back_draft(customer, product, days_lapsed=days)
+        care = LoyaltyCare(store.list_care())
+        allowed, reason = care.can_send(customer, kind)
+        lines = [f"[{draft.kind}] {draft.customer}", draft.text, "",
+                 f"cap check: {'✅ ' if allowed else '⛔ '}{reason}"]
+        return "\n".join(lines)
+    if sub == "sent":
+        tokens = arg.split()
+        if len(tokens) < 2:
+            return "usage: /store loyalty sent <customer> <kind>"
+        customer, kind = tokens[0], tokens[1].lower()
+        if kind not in ("thank_you", "restock", "win_back"):
+            return f"unknown care kind {kind!r}"
+        care = LoyaltyCare(store.list_care())
+        from .loyalty import CareDraft
+
+        row = care.record_sent(CareDraft(kind=kind, customer=customer,
+                                         text=""))
+        store.record_care(row)
+        return (f"logged: {kind} sent to {customer} "
+                f"(cap: {len(care._sent_to(customer, since=time.time() - 30 * 86400))} "
+                f"in the last 30 days).")
+    if sub == "lapsed":
+        lapsed = lapsed_buyers(sales, gw.payments)
+        if not lapsed:
+            return "no lapsed repeat buyers."
+        lines = [f"💤 lapsed repeat buyers ({len(lapsed)}):"]
+        for h in lapsed[:20]:
+            days = int((time.time() - h["last_purchase_ts"]) / 86400)
+            lines.append(f"• {h['customer']}: {h['orders']} order(s), "
+                         f"last bought {days}d ago")
+        return "\n".join(lines)
+    return _USAGE
+
+
+def _stock(store: CommerceStore, rest: str) -> str:
+    """Counted stock: list/set/add/remove/threshold/sync/alerts."""
+    from .stock import CountedStock, low_stock_alerts
+
+    parts = (rest or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    arg = parts[1] if len(parts) > 1 else ""
+    catalog = store.catalog()
+    stock = CountedStock(store.list_stock_rows())
+    names = {str(p.get("id")): str(p.get("name")) for p in catalog.list()}
+
+    def _persist() -> None:
+        for level in stock.to_rows():
+            store.set_stock_row(level)
+        stock.sync_to_catalog(catalog)
+        store.save_catalog(catalog)
+
+    if sub == "list":
+        levels = stock.list_levels()
+        if not levels and not catalog.list():
+            return "no products and no counted stock yet."
+        lines = ["📦 counted stock:"]
+        for p in catalog.list():
+            pid = str(p.get("id"))
+            qty = stock.qty(pid) if store.get_stock_row(pid) is not None \
+                else int(p.get("stock") or 0)
+            flag = " ⚠️ LOW" if qty <= stock.threshold_for(pid) else ""
+            lines.append(f"• {p.get('name')} ({pid}): {qty}{flag}")
+        for level in levels:
+            if level.product_id not in names:
+                lines.append(f"• {level.product_id}: {level.qty} "
+                             f"(not in catalog)")
+        return "\n".join(lines)
+    if sub in ("set", "add", "remove"):
+        tokens = arg.split()
+        if len(tokens) < 2:
+            return (f"usage: /store stock {sub} <product_id> <qty>")
+        pid, qty = tokens[0], _amount(tokens[1])
+        if qty is None:
+            return f"qty must be a non-negative integer, got {tokens[1]!r}"
+        if sub == "set":
+            stock.set_qty(pid, qty)
+        elif sub == "add":
+            stock.adjust(pid, qty)
+        else:
+            result = stock.decrement(pid, qty)
+            _persist()
+            if result["shortfall"]:
+                return (f"⚠️ only {result['sold']} removed from {pid} "
+                        f"— {result['shortfall']} short of {qty} "
+                        f"(0 left).")
+            return f"✅ removed {qty} from {pid} — {result['remaining']} left."
+        _persist()
+        return f"✅ stock {pid}: {stock.qty(pid)} (threshold " \
+               f"{stock.threshold_for(pid)})."
+    if sub == "threshold":
+        tokens = arg.split()
+        if len(tokens) < 2:
+            return "usage: /store stock threshold <product_id> <qty>"
+        qty = _amount(tokens[1])
+        if qty is None:
+            return f"qty must be a non-negative integer, got {tokens[1]!r}"
+        stock.set_threshold(tokens[0], qty)
+        _persist()
+        return (f"✅ low-stock alert for {tokens[0]} at {qty} unit(s).")
+    if sub == "alerts":
+        alerts = low_stock_alerts(stock, catalog, product_names=names)
+        return alerts or "✅ no low-stock alerts."
+    if sub == "sync":
+        tokens = arg.split()
+        if len(tokens) < 2:
+            return "usage: /store stock sync <store_id> <product_id>"
+        from .medusa import StoreManager
+
+        manager = StoreManager()
+        remote = manager.get(tokens[0])
+        if remote is None:
+            return f"no provisioned store {tokens[0]!r}."
+        pid = tokens[1]
+        qty = stock.qty(pid) if store.get_stock_row(pid) is not None \
+            else int((catalog.get(pid) or {}).get("stock") or 0)
+        result = manager.set_stock_quantity(remote, pid, qty)
+        return result.get("message", str(result))
+    return _USAGE
+
+
+def _sell(store: CommerceStore, rest: str, *,
+          connectors: dict[str, Any] | None = None) -> str:
+    """Marketplace selling: Jumia feed, Jiji/Konga packs, Shopify.
+
+    ``connectors`` (optional) injects live connectors, e.g.
+    ``{"jumia": JumiaConnector(...)}`` — the brain-tool/runtime path.
+    The chat path builds them from the vault when it can; when it
+    cannot, the result honestly says ``needs_credentials``.
+    """
+    from .marketplaces import (
+        MARKETPLACES,
+        mark_listing_published,
+        publish_product,
+    )
+
+    parts = (rest or "").strip().split(None, 1)
+    sub = parts[0].lower() if parts else "list"
+    arg = parts[1] if len(parts) > 1 else ""
+    if sub == "list":
+        listings = store.list_listings()
+        if not listings:
+            return ("no marketplace listings yet — /store sell "
+                    "<jumia|jiji|konga|shopify|all> <product_id>.")
+        lines = ["🛒 marketplace listings:"]
+        for row in listings:
+            lines.append(f"• {row['id']}: {row.get('title')} "
+                         f"({row['marketplace']}) — {row['status']}"
+                         + (f" {row['url']}" if row.get("url") else ""))
+        return "\n".join(lines)
+    if sub == "published":
+        tokens = arg.split(None, 1)
+        if len(tokens) < 2:
+            return "usage: /store sell published <listing_id> <url>"
+        row = mark_listing_published(store, tokens[0], tokens[1])
+        if row is None:
+            return f"no listing {tokens[0]!r}."
+        return (f"✅ {row['marketplace']} listing published: "
+                f"{row['title']} — {row['url']}")
+    target = sub
+    tokens = arg.split()
+    if target not in MARKETPLACES and target != "all":
+        return ("usage: /store sell <jumia|jiji|konga|shopify|all> "
+                "<product_id> | list | published <listing_id> <url>")
+    if not tokens:
+        return ("usage: /store sell "
+                f"{target} <product_id>")
+    product = store.catalog().get(tokens[0])
+    if product is None:
+        return f"no product '{tokens[0]}'. Use /store products list."
+    targets = list(MARKETPLACES) if target == "all" else [target]
+    injected = connectors or {}
+    jumia = injected.get("jumia")
+    shopify = injected.get("shopify")
+    if (jumia is None or shopify is None) and any(
+            t in targets for t in ("jumia", "shopify")):
+        try:
+            from ..accounts.vault import open_vault
+            from ..connectors.registry import create_connector
+
+            vault = open_vault(None, actor="commerce-sell")
+            if jumia is None and "jumia" in targets:
+                jumia = create_connector("jumia", vault)
+            if shopify is None and "shopify" in targets:
+                shopify = create_connector("shopify", vault)
+        except Exception:  # noqa: BLE001 — vault locked/absent → honest refusal
+            jumia = jumia if "jumia" in injected else None
+            shopify = shopify if "shopify" in injected else None
+    try:
+        results = publish_product(product, targets, jumia=jumia,
+                                  shopify=shopify, store=store)
+    except Exception as exc:  # noqa: BLE001 — connector errors are answers
+        return (f"• {target}: failed — {exc} "
+                "(no listing was faked; connect the marketplace first)")
+    lines = []
+    for r in results:
+        lines.append(f"• {r['marketplace']}: {r['status']} — "
+                     f"{r.get('message', '')}")
+        if r.get("unverified_live"):
+            lines.append("  (unverified live — no real shop/feed has "
+                         "confirmed this yet)")
+    return "\n".join(lines)
+
+
+def _digest(store: CommerceStore, rest: str, *,
+            home: Path | str, settings: Any = None) -> str:
+    """Morning business digest from the store's own records."""
+    from .ops import business_digest
+
+    days = _days_window(rest, default=1.0)
+    db = None
+    try:
+        db_path = getattr(settings, "db_path", None) if settings else None
+        if db_path is not None and Path(db_path).exists():
+            from ..storage.db import Database
+
+            db = Database(str(db_path))
+    except Exception:  # noqa: BLE001 — digest works without social data
+        db = None
+    return business_digest(store, days=days, db=db)
+
+
+def _order(store: CommerceStore, rest: str) -> str:
+    """Order/inquiry status from real records."""
+    from .ops import order_status
+
+    query = (rest or "").strip()
+    if not query:
+        return "usage: /store order <reference|customer>"
+    return order_status(store, query)["message"]
+
+
+def _besttimes(home: Path | str, settings: Any = None) -> str:
+    """Best times to post, grounded in the shop's own metrics."""
+    from .ops import best_times_to_post
+
+    db = None
+    try:
+        db_path = getattr(settings, "db_path", None) if settings else None
+        if db_path is not None and Path(db_path).exists():
+            from ..storage.db import Database
+
+            db = Database(str(db_path))
+    except Exception:  # noqa: BLE001 — best-times works without social data
+        db = None
+    result = best_times_to_post(db=db)
+    lines = ["🕐 best times to post:"]
+    if result["from_data"]:
+        lines.append(f"source: {result['source']} — {result['note']}")
+        for w in result["windows"][:5]:
+            lines.append(f"• {w}")
+        for row in result["by_hour"]:
+            lines.append(f"• hour {row['hour']:02d}:00 — "
+                         f"avg engagement {row['avg_eng']} "
+                         f"({row['posts']} post(s))")
+        for row in result["by_weekday"]:
+            lines.append(f"• {row['weekday']} — avg engagement "
+                         f"{row['avg_eng']} ({row['posts']} post(s))")
+    else:
+        lines.append(result["note"])
+    return "\n".join(lines)

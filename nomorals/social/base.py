@@ -223,6 +223,14 @@ class PlatformAdapter(ABC):
     #: without it gets reply drafts that post standalone and SAY so,
     #: never a pretend thread.
     supports_reply: bool = False
+    #: Which id a reply threads onto: ``"post"`` (``reply_to`` is the
+    #: post's own id — X, Mastodon, Threads) or ``"comment"``
+    #: (``reply_to`` is the COMMENT's id — Instagram and Facebook,
+    #: where a reply is a child of the comment, not of the post, and
+    #: the API has no reply-to-post call at all). The engagement
+    #: loop hands the adapter the right id from this flag, so a
+    #: reply draft never carries an id its platform cannot use.
+    reply_target: str = "post"
 
     @abstractmethod
     def post(self, account: Account, content: str, **kwargs: Any) -> PostResult:
@@ -256,6 +264,41 @@ class PlatformAdapter(ABC):
         tier failure must never masquerade as an empty thread.
         """
         return []
+
+    def read_direct_messages(
+        self, account: Account,
+    ) -> list[dict[str, Any]]:
+        """Inbound direct messages, newest across conversations.
+
+        Optional capability, detected structurally exactly like
+        :meth:`read_engagement` — an adapter that does not override
+        this has no DM route, and the poll names its platform
+        honestly rather than treating silence as an empty inbox.
+
+        Each item is a plain dict in the engagement shape
+        (``item_id``, ``author``, ``text``, ``created_at``) with
+        ``kind`` set to ``"dm"`` and ``dm_conversation_id`` (the
+        platform's conversation id — the poll stores it as the
+        item's ``post_external_id`` so a reply draft knows where
+        to send). Contract: RAISE on a failed read, same as
+        :meth:`read_engagement`.
+        """
+        return []
+
+    def send_direct_message(
+        self, account: Account, conversation_id: str, text: str,
+    ) -> PostResult:
+        """Send one DM into a conversation (an owner-approved reply).
+
+        Only called for a draft the owner approved through the
+        draft queue — never by the poll, never unprompted. The
+        default refuses honestly; an adapter that overrides it
+        re-derives the recipient from the conversation at send
+        time (the other side, never the account itself).
+        """
+        return PostResult(
+            platform=self.name, ok=False,
+            error=f"direct messages are not supported on {self.name}")
 
     def validate(self, content: str) -> str:
         """Reject content this platform cannot accept, before spending a request."""

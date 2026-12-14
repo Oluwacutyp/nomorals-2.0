@@ -247,6 +247,34 @@ class ComputerService:
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "session": closed.describe()}
 
+    def windows(self, session_id: str = "") -> dict[str, Any]:
+        """The window list of a session — watching, never acting.
+
+        Ungated like ``perceive`` (eyes, not hands), but without the
+        screenshot: the installed-apps access layer lists running
+        apps from this, and a screenshot per poll would be waste.
+        """
+        try:
+            rec = self._resolve(session_id)
+            listed = self.manager.call(rec, "windows")
+        except SessionError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "session": rec.id,
+                "windows": listed.get("windows") or [],
+                "focused_id": listed.get("focused_id") or 0}
+
+    def ensure_session(self, mission: str = "") -> dict[str, Any]:
+        """An open session id, opening one when none exists yet.
+
+        App launches (and anything else that acts on the desktop
+        without the owner having opened a session first) use this
+        instead of failing with "open one first".
+        """
+        for rec in self.manager.sessions():
+            if rec.state == "open":
+                return {"ok": True, "session": rec.describe()}
+        return self.open(mission=mission)
+
     def perceive(self, session_id: str = "") -> dict[str, Any]:
         """Watch: one perception (always allowed on an open session)."""
         try:

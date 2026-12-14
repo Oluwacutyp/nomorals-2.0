@@ -304,6 +304,9 @@ __all__ = [
     # the native 3D engine rungs (§1.5e engines 1 + 2 of 2)
     "RustSceneRenderer", "register_rust_renderer",
     "BlenderRenderer", "register_blender_renderer",
+    # the headless software rung (no GPU, no Blender, no network)
+    "SoftwareSceneRenderer", "register_software_renderer",
+    "scene3d_to_motion_spec",
     "RENDERER_BOOTSTRAP_ISSUES",
     # private-but-stable (tests + compat shims)
     "_effect_filter",
@@ -327,3 +330,13 @@ try:
     register_blender_renderer()
 except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
     RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_blender: {_rung_exc}")
+try:
+    from .render3d_software import (
+        SoftwareSceneRenderer,
+        register_software_renderer,
+        scene3d_to_motion_spec,
+    )
+
+    register_software_renderer()
+except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
+    RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_software: {_rung_exc}")

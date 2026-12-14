@@ -90,6 +90,29 @@ def broadcast_targets(surface: Any) -> dict[str, list[dict[str, Any]]]:
                "kind": "channel" if channel else "group",
                "title": _title_of(surface, key, channel=channel)}
         (channels if channel else groups).append(row)
+    # Duplicate-sends fix: the same room claimed under two
+    # Telegram platform keys (telegram-bot:-100x and
+    # telegram:-100x) is ONE room — broadcast it once, via the
+    # bot first. Collapse by (family, chat id, kind), keeping
+    # the highest-preference platform. Other families keep their
+    # own namespace (a WhatsApp id is not a Telegram id).
+    _pref = {"telegram-bot": 0, "telegram-personal": 1, "telegram": 2}
+    _telegram_family = {"telegram", "telegram-bot",
+                        "telegram-personal"}
+    best: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in groups + channels:
+        raw_key = str(row["key"])
+        cid = (raw_key.split(":", 1)[1] if ":" in raw_key
+               else raw_key)
+        fam = ("telegram" if row["platform"] in _telegram_family
+               else str(row["platform"]))
+        bkey = (fam, cid, row["kind"])
+        rank = _pref.get(row["platform"], 3)
+        cur = best.get(bkey)
+        if cur is None or rank < _pref.get(cur["platform"], 3):
+            best[bkey] = row
+    groups = [r for r in best.values() if r["kind"] == "group"]
+    channels = [r for r in best.values() if r["kind"] == "channel"]
     return {"groups": groups, "channels": channels}
 
 

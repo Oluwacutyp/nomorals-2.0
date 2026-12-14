@@ -616,8 +616,15 @@ class RuntimeGroupMixin:
                     _state = {}
                 _verified = (_state.get("bot_present") is True
                              or _state.get("bot_admin") is True)
-                if _verified and self._operates_public_bot(
-                        _plat) is False:
+                # duplicate-sends fix: the stand-down holds only
+                # while the bot is alive. A bot PROVEN really down
+                # (sustained down-detector verdict) cannot send —
+                # fall through to the bot-first wait below, whose
+                # tick-marker check and claim poll already let the
+                # owner surface cover a dead bot.
+                if (_verified and self._operates_public_bot(
+                        _plat) is False
+                        and not self._bot_proven_down()):
                     return False
         except Exception:  # noqa: BLE001 - never eats a send
             pass

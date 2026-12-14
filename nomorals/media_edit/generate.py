@@ -1197,6 +1197,14 @@ class NativeBackend(GenerativeBackend):
         #: (None when none ran) — the caller reports it.
         self.last_provision = None
         ok, reason = self.readiness()
+        if (not ok and "checkpoint yet" in reason
+                and os.environ.get("NM_IMGGEN_NO_PROVISION") == "1"):
+            # Owner/test opt-out: never fetch multi-GB weights
+            # implicitly; the missing checkpoint is the honest error.
+            raise GenerativeEditError(
+                f"native backend not ready: {reason}; stock "
+                "checkpoint provision disabled "
+                "(NM_IMGGEN_NO_PROVISION=1)", kind="unavailable")
         if not ok and "checkpoint yet" in reason:
             # No loadable checkpoint: fetch the stock one for her
             # (the shared provision seam) and re-check, instead of

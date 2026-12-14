@@ -870,6 +870,51 @@ def media_notes(outcome: Any) -> str:
 
 # ── the override: execute without reconfirming ────────────────────────────────
 
+def _execute_dm_reply(
+    manager: Any, draft: Any, content: str, conversation_id: str,
+) -> Any:
+    """Send an approved DM reply draft into its conversation.
+
+    Returns a PublishOutcome carrying the adapter's single
+    PostResult, so the tail of :func:`execute_post` (mark posted,
+    close the engagement item, receipts) runs unchanged. A
+    platform with no DM send is a failed outcome naming that —
+    never a feed post, never a silent pass.
+    """
+    from .base import PostResult
+    from .manager import PublishOutcome
+
+    platform = str((draft.metadata or {}).get("platform") or "")
+    outcome = PublishOutcome(content=content)
+    adapter = getattr(manager, "adapters", {}).get(platform)
+    if adapter is None:
+        outcome.results.append(PostResult(
+            platform=platform, ok=False,
+            error=f"no adapter registered for {platform}"))
+        return outcome
+    try:
+        accounts = manager.list_accounts(
+            platform=platform, active_only=True)
+    except Exception as exc:  # noqa: BLE001 - a lookup failure is a result
+        outcome.results.append(PostResult(
+            platform=platform, ok=False, error=str(exc)))
+        return outcome
+    if not accounts:
+        outcome.results.append(PostResult(
+            platform=platform, ok=False,
+            error=f"no connected account for {platform} to send from"))
+        return outcome
+    try:
+        result = adapter.send_direct_message(
+            accounts[0], conversation_id, content)
+    except Exception as exc:  # noqa: BLE001 - a send failure is a result
+        result = PostResult(
+            platform=platform, ok=False,
+            error=f"{type(exc).__name__}: {exc}")
+    outcome.results.append(result)
+    return outcome
+
+
 def execute_post(
     manager: Any,
     content: str,
@@ -898,6 +943,9 @@ def execute_post(
     which hands the files to each adapter in the shape it accepts.
     An entry that no longer resolves fails the execution BEFORE
     posting — a failed outcome naming the media, draft unmarked.
+    A DM reply draft (``metadata["dm_conversation_id"]``) sends as a
+    direct message through the adapter instead of posting to the
+    feed — same approval, same tail, different destination.
     Returns the PublishOutcome.
     """
     from ..core.policy import Capability
@@ -968,13 +1016,27 @@ def execute_post(
                 prefix="draft-media-")
             extra["media_paths"] = _materialize_media(
                 resolved, Path(media_dir.name))
-    try:
-        outcome = manager.publish(content, platforms=platforms or None,
-                                  actor=actor, confirmation=confirmation,
-                                  identity=identity, **extra)
-    finally:
-        if media_dir is not None:
-            media_dir.cleanup()
+    # A DM reply draft (engagement kind "dm") carries its
+    # conversation in metadata: it SENDS as a direct message,
+    # never as a feed post. The send still goes through this same
+    # owner-approved path — the confirmation minted above covers
+    # it, and the tail below marks the draft posted and closes
+    # the engagement item exactly like a posted reply.
+    dm_conversation = ""
+    if draft is not None:
+        dm_conversation = str(
+            (draft.metadata or {}).get("dm_conversation_id") or "")
+    if dm_conversation:
+        outcome = _execute_dm_reply(
+            manager, draft, content, dm_conversation)
+    else:
+        try:
+            outcome = manager.publish(content, platforms=platforms or None,
+                                      actor=actor, confirmation=confirmation,
+                                      identity=identity, **extra)
+        finally:
+            if media_dir is not None:
+                media_dir.cleanup()
     if draft_id and queue is not None:
         try:
             queue.mark_posted(draft_id)

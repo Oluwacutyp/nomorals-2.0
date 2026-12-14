@@ -531,6 +531,213 @@ class RuntimeHardwareMeshMixin:
             "/devonos status | services | health\n"
             "/devonos snapshots | snapshot [label] | resources")
 
+    # ── host: /host ───────────────────────────────────────────────
+    def _control_host(self, tail: str, chat_key: str,
+                      message: Any = None) -> str:
+        """The host machine itself — processes, host services, clipboard,
+        notifications, volume, brightness, display, settings, camera, mic.
+
+        /host                          capability table for this host
+        /host processes [name]         running processes (pid, cpu, mem)
+        /host services [name]          host OS services (systemd/SCM/launchd)
+        /host service <verb> <name>    start|stop|restart|status one service
+        /host clipboard [read|write T] host clipboard
+        /host notify <title> [body]    OS notification on the desktop
+        /host volume [get|set N|mute|unmute]
+        /host brightness [get|set N]
+        /host display                  connected displays + resolutions
+        /host settings [panel]         open the OS settings app
+        /host camera                   one frame from the host camera
+        /host mic [seconds]            record the host microphone
+        """
+        from ...tools.host_access import host_access_sync
+
+        parts = (tail or "").split()
+        verb = parts[0].lower() if parts else "status"
+        try:
+            if verb == "status":
+                result = host_access_sync(action="status")
+                lines = [f"host: {result.get('platform')}"]
+                for name, cap in (result.get("capabilities") or {}).items():
+                    if cap.get("available"):
+                        lines.append(f"  {name}: available "
+                                     f"({cap.get('backend')})")
+                    else:
+                        lines.append(f"  {name}: unavailable — "
+                                     f"{cap.get('reason')}")
+                return "\n".join(lines)
+            if verb == "processes":
+                result = host_access_sync(
+                    action="processes",
+                    name=parts[1] if len(parts) > 1 else None)
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('reason') or result.get('error')}")
+                rows = result.get("processes") or []
+                lines = [f"host processes "
+                         f"({result.get('count')} shown of "
+                         f"{result.get('total')}, "
+                         f"{result.get('backend')}):"]
+                for row in rows[:25]:
+                    cpu = row.get("cpu_percent")
+                    mem = row.get("mem_percent")
+                    lines.append(
+                        f"  {row.get('pid'):>7}  "
+                        f"{(row.get('name') or '')[:28]:<28}  "
+                        f"cpu {cpu if cpu is not None else '?'}%  "
+                        f"mem {mem if mem is not None else '?'}%  "
+                        f"{row.get('user') or ''}")
+                if result.get("total", 0) > 25:
+                    lines.append(f"  … and {result['total'] - 25} more "
+                                 "(use `nm host processes` for the full "
+                                 "list)")
+                return "\n".join(lines)
+            if verb == "services":
+                result = host_access_sync(
+                    action="services",
+                    name=parts[1] if len(parts) > 1 else None)
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('reason') or result.get('error')}")
+                rows = result.get("services") or []
+                lines = [f"host services ({result.get('count')}, "
+                         f"{result.get('backend')}):"]
+                for row in rows[:25]:
+                    lines.append(
+                        f"  {(row.get('name') or '')[:40]:<40}  "
+                        f"{row.get('state') or row.get('active') or ''}")
+                if result.get("count", 0) > 25:
+                    lines.append(f"  … and {result['count'] - 25} more")
+                return "\n".join(lines)
+            if verb == "service":
+                if len(parts) < 3:
+                    return ("host: usage — /host service "
+                            "<start|stop|restart|status> <name>")
+                result = host_access_sync(action="service",
+                                          name=parts[2], verb=parts[1])
+                if not result.get("ok"):
+                    return f"host: {result.get('error')}"
+                if parts[1] == "status":
+                    svc = result.get("service") or {}
+                    return (f"host service {result.get('name')}: "
+                            f"{svc.get('state', '?')}")
+                return (f"host service {result.get('name')}: "
+                        f"{parts[1]} OK")
+            if verb == "clipboard":
+                if len(parts) > 1 and parts[1].lower() == "write":
+                    result = host_access_sync(
+                        action="clipboard", verb="write",
+                        text=" ".join(parts[2:]))
+                    if not result.get("ok"):
+                        return ("host: "
+                                f"{result.get('error') or result.get('reason')}")
+                    return (f"host clipboard: wrote "
+                            f"{result.get('chars')} chars "
+                            f"({result.get('backend')})")
+                result = host_access_sync(action="clipboard", verb="read")
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return f"host clipboard ({result.get('backend')}):\n" + \
+                    (result.get("text") or "(empty)")
+            if verb == "notify":
+                if len(parts) < 2:
+                    return "host: usage — /host notify <title> [body]"
+                result = host_access_sync(
+                    action="notify", title=parts[1],
+                    body=" ".join(parts[2:]))
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return f"host: notified via {result.get('backend')}"
+            if verb == "volume":
+                sub = parts[1].lower() if len(parts) > 1 else "get"
+                if sub == "set":
+                    if len(parts) < 3:
+                        return "host: usage — /host volume set <0-100>"
+                    result = host_access_sync(
+                        action="volume", verb="set",
+                        level=int(parts[2]))
+                elif sub in ("mute", "unmute"):
+                    result = host_access_sync(action="volume", verb=sub)
+                elif sub == "get":
+                    result = host_access_sync(action="volume", verb="get")
+                else:
+                    return self._control_host_help()
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return (f"host volume: {result.get('level')}%"
+                        + (" (muted)" if result.get("muted") else ""))
+            if verb == "brightness":
+                sub = parts[1].lower() if len(parts) > 1 else "get"
+                if sub == "set":
+                    if len(parts) < 3:
+                        return "host: usage — /host brightness set <0-100>"
+                    result = host_access_sync(
+                        action="brightness", verb="set",
+                        level=int(parts[2]))
+                elif sub == "get":
+                    result = host_access_sync(action="brightness",
+                                              verb="get")
+                else:
+                    return self._control_host_help()
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return f"host brightness: {result.get('level')}%"
+            if verb == "display":
+                result = host_access_sync(action="display")
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                lines = ["host displays:"]
+                for disp in result.get("displays") or []:
+                    lines.append(f"  {disp.get('name')}: "
+                                 f"{disp.get('resolution')}")
+                if not result.get("displays"):
+                    lines.append("  (none reported)")
+                return "\n".join(lines)
+            if verb == "settings":
+                result = host_access_sync(
+                    action="settings",
+                    target=parts[1] if len(parts) > 1 else "")
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return (f"host: opened settings "
+                        f"({result.get('backend')})")
+            if verb == "camera":
+                result = host_access_sync(action="camera")
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return (f"host camera: frame saved to "
+                        f"{result.get('path')} ({result.get('backend')})")
+            if verb == "mic":
+                seconds = float(parts[1]) if len(parts) > 1 else 5.0
+                result = host_access_sync(action="mic", seconds=seconds)
+                if not result.get("ok"):
+                    return ("host: "
+                            f"{result.get('error') or result.get('reason')}")
+                return (f"host mic: recorded {result.get('seconds')}s to "
+                        f"{result.get('path')} ({result.get('backend')})")
+            return self._control_host_help()
+        except Exception as exc:  # noqa: BLE001 - chat replies, never traces
+            record_failure(self, exc, context="host")
+            _log.exception("host command failed: %s", exc)
+            return f"host: failed ({exc})"
+
+    def _control_host_help(self) -> str:
+        return (
+            "host — the host machine itself:\n"
+            "/host | processes [name] | services [name] |\n"
+            "service <start|stop|restart|status> <name> |\n"
+            "clipboard [read|write <text>] | notify <title> [body] |\n"
+            "volume [get|set <0-100>|mute|unmute] |\n"
+            "brightness [get|set <0-100>] | display | settings [panel] |\n"
+            "camera | mic [seconds]")
+
     # ── power plan: /powerplan ─────────────────────────────────────
     def _control_powerplan(self, tail: str, chat_key: str,
                            message: Any = None) -> str:
@@ -647,3 +854,80 @@ class RuntimeHardwareMeshMixin:
             "/powerplan status | scheduler | deferred [class]\n"
             "/powerplan enqueue <type> [class] [tier]\n"
             "/powerplan ledger | tick")
+
+    # ── system profile: /sysprofile ──────────────────────────────────
+    def _control_sysprofile(self, tail: str, chat_key: str,
+                            message: Any = None) -> str:
+        """Live system profile — what Devon sees on this machine.
+
+        /sysprofile              full one-screen profile
+        /sysprofile line         the one-line summary
+        /sysprofile refresh      fresh detect + what changed
+        /sysprofile gaps         only the honest gaps
+        /sysprofile live         background-watched snapshot + history
+
+        The profile is assembled by nomorals.system_profile from the
+        single detection source of truth (core.profile) plus the
+        existing sensors — never a second detector, never faked gaps.
+        """
+        from ...tools.system_profile import system_profile_sync
+
+        parts = (tail or "").split()
+        verb = parts[0].lower() if parts else "show"
+        try:
+            if verb in ("show", ""):
+                result = system_profile_sync(action="show")
+                if not result.get("ok"):
+                    return f"sysprofile: {result.get('error')}"
+                return str(result.get("text", ""))
+            if verb == "line":
+                result = system_profile_sync(action="line")
+                if not result.get("ok"):
+                    return f"sysprofile: {result.get('error')}"
+                return str(result.get("line", ""))
+            if verb == "refresh":
+                result = system_profile_sync(action="refresh")
+                if not result.get("ok"):
+                    return f"sysprofile: {result.get('error')}"
+                text = str(result.get("text", ""))
+                changed = result.get("changed_keys") or []
+                if changed:
+                    text += "\n  changed since last snapshot:\n" + "\n".join(
+                        f"    - {k}: "
+                        f"{result['changed'][k]['was']!r} -> "
+                        f"{result['changed'][k]['now']!r}"
+                        for k in changed)
+                else:
+                    text += "\n  unchanged since last snapshot"
+                return text
+            if verb == "gaps":
+                result = system_profile_sync(action="gaps")
+                if not result.get("ok"):
+                    return f"sysprofile: {result.get('error')}"
+                gaps = result.get("gaps") or []
+                if not gaps:
+                    return "sysprofile: no gaps — everything readable"
+                return "sysprofile gaps:\n" + "\n".join(
+                    f"  - {g}" for g in gaps)
+            if verb == "live":
+                result = system_profile_sync(action="live")
+                if not result.get("ok"):
+                    return f"sysprofile: {result.get('error')}"
+                text = str(result.get("text", ""))
+                changes = result.get("changes") or []
+                if changes:
+                    last = changes[-1]
+                    text += (f"\n  live: {len(changes)} change(s) "
+                             f"recorded, last "
+                             f"{', '.join(sorted(last.get('changed') or {}))}")
+                return text
+            return self._control_sysprofile_help()
+        except Exception as exc:  # noqa: BLE001 - chat replies, never traces
+            record_failure(self, exc, context="sysprofile")
+            _log.exception("sysprofile command failed: %s", exc)
+            return f"sysprofile: failed ({exc})"
+
+    def _control_sysprofile_help(self) -> str:
+        return (
+            "sysprofile — live system profile:\n"
+            "/sysprofile [show] | line | refresh | gaps | live")

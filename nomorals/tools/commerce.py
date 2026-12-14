@@ -211,6 +211,68 @@ def _commerce_tail(action: str, kwargs: dict[str, Any]) -> str:
     if action == "tax":
         return (f"tax {kwargs.get('amount_minor')} "
                 f"{kwargs.get('jurisdiction') or ''}").rstrip()
+    if action == "what_sold":
+        return f"sale whatsold {kwargs.get('days') or 7}".rstrip()
+    if action == "sale":
+        if sub == "record":
+            tail = (f"sale record {kwargs.get('product_id')} "
+                    f"{kwargs.get('qty')} {kwargs.get('amount_minor')}")
+            pipes = [str(kwargs.get("customer") or ""),
+                     str(kwargs.get("channel") or ""),
+                     str(kwargs.get("post_id") or ""),
+                     str(kwargs.get("order_ref") or "")]
+            while pipes and not pipes[-1]:
+                pipes.pop()
+            if pipes:
+                tail += " | " + " | ".join(pipes)
+            return tail
+        if sub == "whatsold":
+            return f"sale whatsold {kwargs.get('days') or 7}".rstrip()
+        return f"sale list {kwargs.get('days') or 7}".rstrip()
+    if action == "loyalty":
+        if sub == "show":
+            return f"loyalty show {kwargs.get('customer') or ''}".rstrip()
+        if sub == "due":
+            return "loyalty due"
+        if sub == "lapsed":
+            return "loyalty lapsed"
+        if sub == "draft":
+            tail = (f"loyalty draft {kwargs.get('kind')} "
+                    f"{kwargs.get('customer') or ''}")
+            if kwargs.get("product"):
+                tail += f" {kwargs.get('product')}"
+            return tail.rstrip()
+        if sub == "sent":
+            return (f"loyalty sent {kwargs.get('customer') or ''} "
+                    f"{kwargs.get('kind') or ''}").rstrip()
+        return "loyalty list"
+    if action == "stock":
+        if sub in ("set", "add", "remove"):
+            return (f"stock {sub} {kwargs.get('product_id')} "
+                    f"{kwargs.get('qty')}")
+        if sub == "threshold":
+            return (f"stock threshold {kwargs.get('product_id')} "
+                    f"{kwargs.get('qty')}")
+        if sub == "sync":
+            return (f"stock sync {kwargs.get('store_id')} "
+                    f"{kwargs.get('product_id')}")
+        if sub == "alerts":
+            return "stock alerts"
+        return "stock list"
+    if action == "sell":
+        if sub == "list":
+            return "sell list"
+        if sub == "published":
+            return (f"sell published {kwargs.get('listing_id')} "
+                    f"{kwargs.get('url') or ''}").rstrip()
+        return (f"sell {kwargs.get('marketplace') or 'all'} "
+                f"{kwargs.get('product_id') or ''}").rstrip()
+    if action == "digest":
+        return f"digest {kwargs.get('days') or 1}".rstrip()
+    if action == "order_status":
+        return f"order {kwargs.get('query') or ''}".rstrip()
+    if action == "besttimes":
+        return "besttimes"
     return ""
 
 
@@ -250,6 +312,21 @@ def register(registry: Any) -> None:
             "template, resolution, filter); report (month YYYY-MM); tax "
             "(amount_minor, jurisdiction). Money is integer minor units "
             "(kobo). "
+            "Business-operator extras (same verbs as /store): what_sold "
+            "(days — 'what sold and why' from recorded sales); sale "
+            "(sub=record|list|whatsold; product_id, qty, amount_minor, "
+            "customer, channel, post_id, order_ref); loyalty "
+            "(sub=list|show|due|lapsed|draft|sent; customer, kind="
+            "thank_you|restock|win_back, product — drafts only, never "
+            "sends; care is capped, safe by default); stock "
+            "(sub=list|set|add|remove|threshold|sync|alerts; product_id, "
+            "qty, store_id — counted quantities); sell "
+            "(sub=list|published or marketplace=jumia|jiji|konga|shopify|"
+            "all; product_id, listing_id, url — Jiji/Konga prepare a "
+            "listing for the owner to publish, never fake a live ad); "
+            "digest (days); order_status (query — reference or customer); "
+            "besttimes (best posting times from the shop's own metrics, "
+            "honest when there is no data yet). "
             "action=..."),
         capability="network",
         parameters={
@@ -257,7 +334,8 @@ def register(registry: Any) -> None:
                       "recovery_report|cart_webhook|run_due_steps|status|"
                       "cart_stats|cart_funnel|cart_expire|dunning_tick|"
                       "products|page|pay|invoice|subscribe|ship|"
-                      "reconcile|ticket|report|tax",
+                      "reconcile|ticket|report|tax|what_sold|sale|loyalty|"
+                      "stock|sell|digest|order_status|besttimes",
             "store_id": "str — for store",
             "engine": "str — medusa|woocommerce (provision)",
             "business": "str — business name (provision)",
@@ -279,6 +357,17 @@ def register(registry: Any) -> None:
             "carrier": "str — gig|kwik|sendbox",
             "month": "str — report YYYY-MM",
             "jurisdiction": "str — tax, e.g. NG",
+            "days": "int — what_sold/sale list/digest window in days",
+            "qty": "int — sale qty / stock qty",
+            "post_id": "str — sale attribution to a social post",
+            "order_ref": "str — sale link to a payment/invoice",
+            "kind": "str — loyalty draft/sent kind: thank_you|restock|"
+                    "win_back",
+            "product": "str — loyalty draft product name",
+            "marketplace": "str — sell target: jumia|jiji|konga|shopify|all",
+            "listing_id": "str — sell published",
+            "url": "str — live listing URL for sell published",
+            "query": "str — order_status reference or customer name",
         },
     )
     def commerce(action: str = "stores", **kwargs: Any) -> dict[str, Any]:
@@ -288,7 +377,9 @@ def register(registry: Any) -> None:
         try:
             if action in ("products", "page", "pay", "invoice",
                           "subscribe", "ship", "reconcile", "ticket",
-                          "report", "tax"):
+                          "report", "tax", "what_sold", "sale", "loyalty",
+                          "stock", "sell", "digest", "order_status",
+                          "besttimes"):
                 from ..commerce.commands import handle_store_commerce
 
                 home = os.path.expanduser("~/.nomorals")

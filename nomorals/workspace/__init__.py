@@ -30,3 +30,35 @@ __all__ = [
 from .remote_vcpu import RemoteFarm, RemoteResult, RemoteWorker
 
 __all__ += ["RemoteFarm", "RemoteResult", "RemoteWorker"]
+
+# vCPU spawning round, phase 1: boxes, process workers, hub transport,
+# conversation routing — the core engine (see spawn.py).
+from .spawn import (
+    Box,
+    BoxFarm,
+    BoxRegistry,
+    ConversationRouter,
+    HubEnvelopeRunner,
+    LocalProcessPool,
+    TaskEnvelope,
+    capacity_from_profile,
+    execute_envelope,
+    make_remote_farm_runner,
+    poll_and_execute,
+    register_envelope_handler,
+)
+
+__all__ += [
+    "Box",
+    "BoxFarm",
+    "BoxRegistry",
+    "ConversationRouter",
+    "HubEnvelopeRunner",
+    "LocalProcessPool",
+    "TaskEnvelope",
+    "capacity_from_profile",
+    "execute_envelope",
+    "make_remote_farm_runner",
+    "poll_and_execute",
+    "register_envelope_handler",
+]

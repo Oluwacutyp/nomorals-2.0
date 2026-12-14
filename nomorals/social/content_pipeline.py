@@ -53,7 +53,7 @@ FALLBACK_WINDOWS: list[tuple[int, int]] = [
 _ENGAGEMENT_KEYS = (
     "likes", "favorites", "favourites", "reposts", "reblogs",
     "replies", "comments", "shares", "quotes", "bookmarks",
-    "impressions", "views", "engagement",
+    "impressions", "views", "engagement", "reach", "saves",
 )
 
 #: Default research budget for one weekly run (USD). Bounded, always.
@@ -67,7 +67,8 @@ DEFAULT_RESEARCH_BUDGET_USD = 1.0
 #: draft per platform per text, each carrying that platform's own
 #: adapt_tone-shaped text (see the queue loop in weekly_content).
 DEFAULT_PLATFORMS: tuple[str, ...] = (
-    "linkedin", "x", "telegram", "whatsapp-status")
+    "linkedin", "x", "telegram", "whatsapp-status",
+    "instagram", "facebook", "threads")
 
 #: The delivery-cell factory (WS3 P6). The composition root
 #: (``agents/context.py``) installs a factory that builds a content
@@ -176,6 +177,7 @@ def optimal_windows(
     days: int = 90,
     n: int = 5,
     now: datetime | None = None,
+    platform: str = "",
 ) -> tuple[list[datetime], bool]:
     """Compute the audience's optimal posting windows from REAL data.
 
@@ -183,17 +185,28 @@ def optimal_windows(
     engagement, and returns the next ``n`` upcoming datetimes at the top
     windows. Returns ``(windows, from_data)`` — ``from_data`` is False
     when falling back to :data:`FALLBACK_WINDOWS` (no engagement data).
+
+    ``platform`` scopes the read to ONE platform's own posts: a
+    shop's Instagram windows must come from Instagram engagement,
+    never from X's — mixing platforms would rank windows on an
+    audience that never sees the post. With no data for that
+    platform, the answer is the documented fallback with
+    ``from_data`` False, never another platform's numbers dressed
+    up as this one's.
     """
     now = now or datetime.now()
     cutoff = time.time() - days * 86400
     buckets: dict[tuple[int, int], list[float]] = {}
     from_data = False
     try:
-        rows = db.query(
-            "SELECT posted_at, metrics FROM social_posts "
-            "WHERE posted_at IS NOT NULL AND posted_at > ? "
-            "AND status = 'posted'",
-            (cutoff,))
+        sql = ("SELECT posted_at, metrics FROM social_posts "
+               "WHERE posted_at IS NOT NULL AND posted_at > ? "
+               "AND status = 'posted'")
+        params: list[Any] = [cutoff]
+        if platform:
+            sql += " AND platform = ?"
+            params.append(platform)
+        rows = db.query(sql, tuple(params))
         for row in rows:
             try:
                 posted = row["posted_at"]

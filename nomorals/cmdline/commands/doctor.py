@@ -51,9 +51,22 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
     from ...storage.health import _migration_status
 
     _mig = _migration_status(db)
+    # The profile doctor reports is the DETECTED environment kind
+    # (core.profile — the single source of truth), not the config
+    # pin: on a small cloud box detection says "vps" while the
+    # config default says "workstation", and the config value was
+    # what doctor used to print. The pin is kept alongside as
+    # profile_configured so the two can never be confused again.
+    try:
+        from ...core.profile import detect_profile
+
+        _detected_kind = detect_profile().kind
+    except Exception:  # noqa: BLE001 - doctor must always report
+        _detected_kind = settings.profile
     health = {
         "version": __version__,
-        "profile": settings.profile,
+        "profile": _detected_kind,
+        "profile_configured": settings.profile,
         "database": {
             "path": str(settings.db_path),
             "schema_version": _mig["current_version"],
@@ -180,7 +193,9 @@ def _cmd_doctor(args: argparse.Namespace, settings: Any) -> int:
     if args.json:
         print(json.dumps(payload, indent=2, default=str))
         return 1 if _hard_fail else 0
-    print(f"NoMorals Core {__version__}  profile={settings.profile}")
+    print(f"NoMorals Core {__version__}  profile={health['profile']}"
+          + (f" (config pinned: {health['profile_configured']})"
+             if health["profile_configured"] != health["profile"] else ""))
     print(f"database: {health['database']['path']}")
     print(f"  schema v{health['database']['schema_version']} "
           f"(latest v{health['database']['latest_schema_version']}, "

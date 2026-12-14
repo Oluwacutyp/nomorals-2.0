@@ -52,6 +52,22 @@ Per the P8 survey of the shipped adapters:
 * bluesky / postiz — no engagement read ships; bluesky's reply
   wants a full strong-ref dict, not the id the publish path
   threads, so it is not reply-capable through this seam.
+* instagram — reads comments per media via the Graph API; a reply
+  threads onto the COMMENT (``reply_target = "comment"``); DMs read
+  through the Messaging API and send back into the conversation —
+  both need the ``instagram_manage_messages`` scope;
+* facebook — reads comments per Page post; a reply threads onto
+  the COMMENT; Page conversations read and send as DMs;
+* threads — reads replies per thread via the Threads API; a reply
+  threads onto the post (``reply_to_id``); there is NO public
+  Threads API for DMs, so Threads has no DM route here at all.
+
+DMs land in the same inbox as comments, as ``kind == "dm"`` items
+whose ``post_external_id`` is the CONVERSATION id (there is no post
+to attach them to) and whose ``post_id`` is empty — the post-gone
+escalation skips them, and a reply draft for one carries
+``dm_conversation_id`` so the approved draft SENDS as a DM instead
+of posting to the feed.
 
 The personal-surface live gate governs the personal adapters'
 poll path exactly as it governs their posts: the poll consults
@@ -384,6 +400,10 @@ def poll_engagement(
         "failed": 0,
         "skipped_no_account": 0,
         "skipped_no_adapter": 0,
+        "dm_new": 0,
+        "dm_duplicates": 0,
+        "dm_failed": 0,
+        "dm_failures": [],
         "outcomes_fed": 0,
         "outcomes_unlinked": 0,
         "outcomes_ambiguous": 0,
@@ -524,10 +544,73 @@ def poll_engagement(
             "ambiguous": "outcomes_ambiguous",
             "already_recorded": "outcomes_already_recorded",
         }[verdict]] += 1
+    # Direct messages: a second pass over the adapters that
+    # override read_direct_messages (Instagram, Facebook). A DM
+    # has no post row, so it lands with an empty post_id and the
+    # CONVERSATION id as post_external_id — the reply draft's
+    # address. A platform's DM failure is recorded by name and
+    # never blocks the others, exactly like a post-read failure.
+    for platform in sorted(manager.adapters):
+        adapter = manager.adapters[platform]
+        if type(adapter).read_direct_messages is \
+                PlatformAdapter.read_direct_messages:
+            continue
+        gate_fn = getattr(adapter, "engagement_gate", None)
+        if callable(gate_fn):
+            try:
+                verdict = str(gate_fn() or "")
+            except Exception as exc:  # noqa: BLE001 - verdict, not crash
+                verdict = f"the live gate could not be read ({exc})"
+            if verdict:
+                report["gated"] += 1
+                gated.setdefault(platform, verdict)
+                continue
+        accounts = manager.list_accounts(
+            platform=platform, active_only=True)
+        if not accounts:
+            continue
+        account = accounts[0]
+        try:
+            found_dms = adapter.read_direct_messages(account)
+        except Exception as exc:  # noqa: BLE001 - a read failure is data
+            report["dm_failed"] += 1
+            _log.warning(
+                "engagement poll DM read failed for %s (@%s): %s: %s",
+                platform, account.handle, type(exc).__name__, exc)
+            if len(report["dm_failures"]) < 10:
+                report["dm_failures"].append({
+                    "platform": platform, "handle": account.handle,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+            continue
+        for item in found_dms or []:
+            item_id = str(item.get("item_id") or "")
+            if not item_id:
+                continue
+            conv_id = str(item.get("dm_conversation_id") or "")
+            inserted = store.add_item(
+                platform=platform, post_id="",
+                post_external_id=conv_id,
+                account_id=str(account.id or ""),
+                item_external_id=item_id,
+                author=str(item.get("author") or ""),
+                text=str(item.get("text") or ""),
+                kind="dm",
+                arrived_at=float(item.get("created_at") or 0)
+                or moment)
+            if inserted:
+                report["dm_new"] += 1
+                report["new_items"] += 1
+            else:
+                report["dm_duplicates"] += 1
+                report["duplicates"] += 1
     # Escalation: an open item whose post row is GONE from the
     # ledger cannot be routed by Devon — it becomes the owner's
-    # call, named, never silently dropped.
+    # call, named, never silently dropped. DM items have no post
+    # row by design, so they are never escalated on that ground.
     for item in store.items(states=OPEN_STATES, limit=200):
+        if str(item.get("kind") or "") == "dm":
+            continue
         if manager.posts.get(str(item.get("post_id") or "")) is None:
             store.set_state(
                 item["id"], STATE_NEEDS_OWNER,
@@ -539,13 +622,15 @@ def poll_engagement(
     report["gated_reasons"] = gated
     report["seconds"] = round(time.perf_counter() - started, 3)
     report["text"] = (
-        f"engagement poll: {report['new_items']} new item(s), "
-        f"{report['duplicates']} already held, "
+        f"engagement poll: {report['new_items']} new item(s)"
+        + (f" ({report['dm_new']} DM)" if report["dm_new"] else "")
+        + f", {report['duplicates']} already held, "
         f"{report['unavailable']} unavailable "
         f"({', '.join(report['unavailable_platforms']) or 'none'}), "
         f"{report['gated']} gated "
         f"({', '.join(report['gated_platforms']) or 'none'}), "
         f"{report['failed']} failed, "
+        f"{report['dm_failed']} DM reads failed, "
         f"{report['outcomes_fed']} outcomes fed to briefs")
     return report
 
@@ -574,6 +659,12 @@ def draft_reply(
     store: EngagementStore, queue: Any, item_id: str, *,
     llm_fn: Callable[[str], str] | None = None,
     adapters: dict[str, PlatformAdapter] | None = None,
+    shop_profile: Any = None,
+    authority: Any = None,
+    catalog: Any = None,
+    order_lookup: Any = None,
+    customer_name: str = "",
+    push_count: int = 0,
 ) -> dict[str, Any]:
     """Draft ONE reply to an engagement item, through the queue.
 
@@ -581,13 +672,30 @@ def draft_reply(
     rule owns every outward step from there, unchanged. The
     drafter rung is recorded in the draft's metadata (``brain``
     when the brain wrote it, ``template`` for the deterministic
-    fallback), never disguised.
+    fallback, ``spine`` for the customer-reply spine), never
+    disguised.
 
     Threading honesty: the executable ``reply_to`` link is set
     ONLY when the platform's adapter declares ``supports_reply``
     — then approving + posting the draft threads it onto the
     original post. Otherwise the draft is a plain post draft and
-    its metadata (and the return value) SAY so.
+    its metadata (and the return value) SAY so. Which id the link
+    carries follows the adapter's ``reply_target``: the comment's
+    id on Instagram/Facebook, the post's id elsewhere. A DM item
+    drafts a DM instead: no ``reply_to``, a ``dm_conversation_id``
+    in the metadata, and the approved draft sends into that
+    conversation rather than posting to the feed.
+
+    Shop spine (business-operator slice): when ``shop_profile`` is
+    given, the reply is drafted by
+    :mod:`nomorals.social.customer_reply` — warm, holds the
+    shop's boundaries (no discount beyond policy, no delivery-date
+    promise, no invented price/status), and escalates hard cases:
+    an escalated item is drafted as a holding reply AND moved to
+    ``needs_owner``. A brain-written reply is checked with
+    :func:`spine_veto` first — a reply that out-promises the policy
+    is discarded for the spine draft.
+
     """
     item = store.get(item_id)
     if item is None:
@@ -600,12 +708,45 @@ def draft_reply(
     adapter = (adapters or {}).get(platform)
     reply_native = bool(
         adapter is not None and getattr(adapter, "supports_reply", False))
+    is_dm = str(item.get("kind") or "") == "dm"
+    # Which id the reply threads onto: the adapter's reply_target
+    # says it — the comment's id for Instagram/Facebook (their APIs
+    # have no reply-to-post call), the post's id for everyone else.
+    # A DM has no thread at all: its address is the conversation.
+    if is_dm:
+        reply_native = False
+        reply_to_value = ""
+    elif getattr(adapter, "reply_target", "post") == "comment":
+        reply_to_value = str(item.get("item_external_id") or "")
+    else:
+        reply_to_value = str(item.get("post_external_id") or "")
     text = ""
     rung = "template"
+    spine_verdict: Any = None
+    if shop_profile is not None:
+        from .customer_reply import draft_customer_reply, spine_prompt_for_llm, spine_veto
+
+        profile = shop_profile
+        auth = authority if authority is not None else getattr(
+            profile, "authority", None)
+        spine_verdict = draft_customer_reply(
+            str(item.get("text") or ""), profile=profile,
+            authority=auth, catalog=catalog,
+            order_lookup=order_lookup,
+            customer_name=customer_name
+            or str(item.get("author") or ""),
+            push_count=push_count)
     if llm_fn is not None:
         limit = int(getattr(adapter, "max_chars", 0) or 0)
+        spine_rules = ""
+        if spine_verdict is not None:
+            spine_rules = spine_prompt_for_llm(
+                shop_profile,
+                authority if authority is not None else getattr(
+                    shop_profile, "authority", None)) + "\n"
         prompt = (
-            "Draft a short, warm reply to a response on the "
+            spine_rules
+            + "Draft a short, warm reply to a response on the "
             f"owner's {platform} post. The response, from "
             f"{item.get('author') or 'a reader'}: "
             f"\"{item.get('text') or ''}\". Reply in the owner's "
@@ -619,11 +760,25 @@ def draft_reply(
         except Exception:  # noqa: BLE001 - fallback is the design
             out = ""
         if out and str(out).strip():
-            text = str(out).strip()
-            rung = "brain"
+            candidate = str(out).strip()
+            vetoed: list[str] = []
+            if spine_verdict is not None:
+                from .customer_reply import spine_veto
+
+                vetoed = spine_veto(
+                    candidate,
+                    authority=authority if authority is not None
+                    else getattr(shop_profile, "authority", None))
+            if not vetoed:
+                text = candidate
+                rung = "brain"
     if not text:
-        text = _template_reply(item)
-        rung = "template"
+        if spine_verdict is not None:
+            text = spine_verdict.text
+            rung = "spine"
+        else:
+            text = _template_reply(item)
+            rung = "template"
     metadata: dict[str, Any] = {
         "origin": "engagement",
         "engagement_item": item["id"],
@@ -633,8 +788,23 @@ def draft_reply(
         "drafter": rung,
         "reply_native": reply_native,
     }
-    if reply_native:
-        metadata["reply_to"] = str(item.get("post_external_id") or "")
+    if spine_verdict is not None:
+        metadata["spine"] = True
+        metadata["intent"] = spine_verdict.intent
+        metadata["escalated"] = bool(spine_verdict.escalate)
+        metadata["blocked"] = list(spine_verdict.blocked)
+        if spine_verdict.escalation_reason:
+            metadata["escalation_reason"] = spine_verdict.escalation_reason
+    if is_dm:
+        # The approved draft SENDS as a DM into this conversation
+        # (execute_post routes it) — it never becomes a feed post.
+        metadata["dm_conversation_id"] = str(
+            item.get("post_external_id") or "")
+        metadata["reply_note"] = (
+            f"sends as a direct message on {platform} when approved "
+            "— it is an answer to a DM, not a post")
+    elif reply_native:
+        metadata["reply_to"] = reply_to_value
     else:
         metadata["reply_note"] = (
             f"posts as a standalone post on {platform} — "
@@ -645,13 +815,24 @@ def draft_reply(
         text, platforms=[platform] if platform else [],
         metadata=metadata)
     queue.propose(draft.id)
-    store.set_state(
-        item["id"],
-        STATE_TRIAGED if item["state"] == STATE_NEW else item["state"],
-        reply_draft_id=draft.id)
+    if spine_verdict is not None and spine_verdict.escalate:
+        store.set_state(
+            item["id"], STATE_NEEDS_OWNER,
+            detail=spine_verdict.escalation_reason or
+            "the shop's spine escalated this — owner to handle",
+            reply_draft_id=draft.id)
+    else:
+        store.set_state(
+            item["id"],
+            STATE_TRIAGED if item["state"] == STATE_NEW else item["state"],
+            reply_draft_id=draft.id)
     return {"ok": True, "draft_id": draft.id, "text": text,
             "reply_native": reply_native, "drafter": rung,
-            "platform": platform}
+            "platform": platform,
+            "escalate": bool(spine_verdict.escalate)
+            if spine_verdict is not None else False,
+            "intent": spine_verdict.intent
+            if spine_verdict is not None else ""}
 
 
 def mark_reply_posted(

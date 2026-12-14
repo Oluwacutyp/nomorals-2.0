@@ -7,8 +7,10 @@
 - ``chat`` — a PNG snapshot for chat surfaces (Telegram photo).
   Diagrams render through the motion studio's deterministic
   ``frame_image`` at full build; overlays draw their markers on a
-  neutral canvas. A 3D scene has no PNG rung — it refuses honestly
-  and names the live page instead of faking a render.
+  neutral canvas; 3D scenes render headlessly — the software
+  rasterizer (``visuals.raster3d``) by default, deterministic and
+  offline, or headless Chromium screenshotting the live page
+  (``visuals.chromium3d``) for fidelity.
 - ``terminal`` — structured text for GodConsole.
 
 Every file renderer writes a real file under the visuals output
@@ -36,6 +38,7 @@ __all__ = [
     "default_output_dir",
     "render_live_html",
     "render_png",
+    "render_png_detailed",
     "render_scene",
     "render_text",
     "write_live_page",
@@ -287,13 +290,43 @@ def _overlay_png(spec: dict[str, Any], path: Path,
     return str(path)
 
 
+def _scene_png(spec: dict[str, Any], path: Path,
+               size: tuple[int, int], *, engine: str,
+               t: float) -> dict[str, Any]:
+    """A 3D scene → a PNG through the named headless engine.
+
+    ``engine`` is ``software`` (the deterministic rasterizer —
+    the default), ``chromium`` (the fidelity rung), or ``auto``
+    (the default engine from ``NM_VISUALS_3D_ENGINE``).
+    ``t`` is the fixed spin time — the same ``t`` always yields
+    the same software pixels. Returns the rung's record.
+    """
+    from .limits import default_3d_engine
+
+    wanted = (engine or "auto").strip().lower()
+    if wanted == "auto":
+        wanted = default_3d_engine()
+    if wanted == "software":
+        from .raster3d import render_scene_png as _software_png
+
+        return _software_png(spec, str(path), size, t=t)
+    if wanted == "chromium":
+        from .chromium3d import render_scene_chromium
+
+        return render_scene_chromium(spec, str(path), size=size)
+    raise SceneSpecError(
+        f"scene spec: 3D engine must be software|chromium|auto, "
+        f"got {engine!r}")
+
+
 def render_png(spec: dict[str, Any], path: str | Path, *,
-               size: tuple[int, int] = _DEFAULT_SIZE) -> str:
+               size: tuple[int, int] = _DEFAULT_SIZE,
+               engine: str = "auto", t: float = 0.0) -> str:
     """A spec → a PNG snapshot at ``path``; return the path.
 
-    Diagrams and overlays only. A 3D scene has no PNG rung — it
-    raises :class:`SceneSpecError` naming the live page instead of
-    faking a render.
+    Diagrams, overlays, and 3D scenes. A 3D scene renders
+    headlessly through ``engine`` (``software`` by default —
+    deterministic, offline; ``chromium`` for the fidelity rung).
     """
     validated = validate_scene_spec(spec)
     target = Path(path)
@@ -301,9 +334,34 @@ def render_png(spec: dict[str, Any], path: str | Path, *,
         return _diagram_png(validated, target, size)
     if validated["kind"] == "overlay":
         return _overlay_png(validated, target, size)
-    raise SceneSpecError(
-        "scene spec: 3D scenes have no PNG rung — render the live "
-        "HTML page instead (target='live')")
+    _scene_png(validated, target, size, engine=engine, t=t)
+    return str(target)
+
+
+def render_png_detailed(spec: dict[str, Any], path: str | Path, *,
+                        size: tuple[int, int] = _DEFAULT_SIZE,
+                        engine: str = "auto", t: float = 0.0
+                        ) -> dict[str, Any]:
+    """A spec → a PNG snapshot; return the full render record.
+
+    The diagram/overlay rungs return a record shaped like the 3D
+    rungs' (``engine``, ``path``, ``size``, ``objects``,
+    ``notes``, ``deterministic``) so callers — the understand
+    loop, the media seams — read one shape for every kind.
+    """
+    validated = validate_scene_spec(spec)
+    target = Path(path)
+    if validated["kind"] == "diagram":
+        _diagram_png(validated, target, size)
+        return {"engine": "diagram", "path": str(target),
+                "size": [int(size[0]), int(size[1])],
+                "objects": [], "notes": [], "deterministic": True}
+    if validated["kind"] == "overlay":
+        _overlay_png(validated, target, size)
+        return {"engine": "overlay", "path": str(target),
+                "size": [int(size[0]), int(size[1])],
+                "objects": [], "notes": [], "deterministic": True}
+    return _scene_png(validated, target, size, engine=engine, t=t)
 
 
 # ── terminal text ────────────────────────────────────────────────────
@@ -353,14 +411,22 @@ def render_scene(spec: dict[str, Any], *,
                  title: str = "",
                  out_dir: str | Path | None = None,
                  profile_kind: str | None = None,
-                 size: tuple[int, int] = _DEFAULT_SIZE
+                 size: tuple[int, int] = _DEFAULT_SIZE,
+                 engine: str = "auto",
+                 t: float = 0.0
                  ) -> dict[str, Any]:
     """Render one spec into a deliverable; return the record.
 
-    ``target`` is ``auto`` (diagram/overlay → PNG, scene → live
-    page), ``live``, ``chat`` or ``terminal``. The record carries the
-    file path (or the text, for terminal), the counts, and the
-    validated spec itself — the handoff to the next stage.
+    ``target`` is ``auto`` (every kind → PNG, 3D included, via the
+    headless engine), ``live``, ``chat`` or ``terminal``.
+    ``engine`` picks the headless 3D rung (``auto`` = the default
+    from ``NM_VISUALS_3D_ENGINE``, ``software`` = deterministic
+    rasterizer, ``chromium`` = fidelity screenshots). ``t`` is the
+    fixed spin time for the software rung. The record carries the
+    file path (or the text, for terminal), the counts, the engine
+    and determinism of the render, the 3D objects' projected
+    screen boxes, and the validated spec itself — the handoff to
+    the next stage.
     """
     validated = validate_scene_spec(spec)
     if title:
@@ -386,6 +452,10 @@ def render_scene(spec: dict[str, Any], *,
         "text": None,
         "spec": validated,
         "profile": profile_kind or "",
+        "render_engine": "",
+        "deterministic": True,
+        "objects_3d": [],
+        "notes": [],
         **counts,
     }
     if picked == "live":
@@ -396,12 +466,17 @@ def render_scene(spec: dict[str, Any], *,
         record["note"] = f"live page written to {path}"
         return record
     if picked == "chat":
-        path = render_png(
+        detail = render_png_detailed(
             validated, out / _file_name(validated["title"], "png"),
-            size=size)
+            size=size, engine=engine, t=t)
         record["format"] = "png"
-        record["path"] = path
-        record["note"] = f"PNG snapshot written to {path}"
+        record["path"] = detail["path"]
+        record["render_engine"] = detail["engine"]
+        record["deterministic"] = detail["deterministic"]
+        record["objects_3d"] = detail.get("objects", [])
+        record["notes"] = detail.get("notes", [])
+        record["note"] = (f"PNG snapshot written to {detail['path']} "
+                          f"(engine {detail['engine']})")
         return record
     record["format"] = "text"
     record["text"] = render_text(validated)

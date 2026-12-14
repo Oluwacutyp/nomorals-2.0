@@ -1053,6 +1053,62 @@ class JijiConnector(Connector):
         )
         return self.resume_checkpoint(cp, db=db, context=context)
 
+    def prepare_listing(self, product: dict[str, Any]) -> dict[str, Any]:
+        """Build the complete Jiji listing pack for a catalog product.
+
+        Jiji has no seller API and sits behind Cloudflare, so Devon
+        cannot publish an ad herself — this pack is the honest selling
+        step: title, price, description, category and ready-to-paste
+        text for the owner to post. See :meth:`publish_listing`.
+        """
+        from ..commerce.marketplaces import listing_pack
+
+        return listing_pack(product, "jiji")
+
+    def publish_listing(self, product: dict[str, Any], *,
+                        db: Any = None,
+                        context: Any = None) -> dict[str, Any]:
+        """Publish a product on Jiji — owner-completed, Devon-prepared.
+
+        Opens a human checkpoint with the complete listing pack and
+        exact publish steps; the owner posts the ad in their own
+        browser and resolves the checkpoint with the live ad URL.
+        Devon never automates the Jiji login or the ad form.
+        """
+        from .checkpoints import CheckpointKind
+
+        pack = self.prepare_listing(product)
+        if db is None:
+            return {
+                "done": False,
+                "status": "draft_ready",
+                "marketplace": "jiji",
+                "pack": pack,
+                "message": (
+                    "Jiji has no seller API — listing prepared. Publish "
+                    "it in your browser (steps in the pack), then tell "
+                    "Devon the ad URL."),
+            }
+        cp = self.request_human(
+            CheckpointKind.MANUAL_STEP,
+            f"Publish on Jiji: {pack['title']}",
+            "\n".join([
+                "Jiji has no seller API, so this step is yours — Devon "
+                "prepared everything:",
+                "",
+                pack["paste_text"],
+                "",
+                *("  " + s for s in (pack.get("publish_steps") or [])),
+                "",
+                "Resolve this checkpoint with the live ad URL once it "
+                "is published.",
+            ]),
+            db=db,
+            context=context,
+            resume_state={"stage": "publish_listing", "pack": pack},
+        )
+        return self.resume_checkpoint(cp, db=db, context=context)
+
     def resume_checkpoint(
         self,
         checkpoint: Any,
@@ -1087,6 +1143,18 @@ class JijiConnector(Connector):
                 "message": (
                     "Owner signed in personally; session cookies persist in "
                     "the rendered-tab storage for this machine only."
+                ),
+            }
+        if stage == "publish_listing":
+            return {
+                "done": True,
+                "identity": "owner",
+                "marketplace": "jiji",
+                "pack": (checkpoint.resume_state or {}).get("pack", {}),
+                "message": (
+                    "Owner published the Jiji ad personally — Devon "
+                    "prepared the listing and did not automate any "
+                    "Jiji step."
                 ),
             }
         raise JijiError(

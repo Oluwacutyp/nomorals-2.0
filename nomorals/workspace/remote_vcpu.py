@@ -133,6 +133,13 @@ class RemoteFarm:
         self.fallback_local = bool(fallback_local)
         self._workers: dict[str, RemoteWorker] = {}
         self._runners: dict[str, Callable[..., Any]] = {}
+        #: Envelope runners: worker name -> ``runner(envelope_dict)
+        #: -> result dict``.  An envelope runner is how a serializable
+        #: :class:`~nomorals.workspace.spawn.TaskEnvelope` reaches a
+        #: real remote box (hub-HTTP via ``HubEnvelopeRunner``); a
+        #: worker without one runs envelopes locally and says so
+        #: (``route="local"``), never pretending a remote run.
+        self._envelope_runners: dict[str, Callable[..., Any]] = {}
         self._pools: dict[str, ThreadPoolExecutor] = {}
         self._inflight: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -173,6 +180,7 @@ class RemoteFarm:
                 return False
             del self._workers[name]
             self._runners.pop(name, None)
+            self._envelope_runners.pop(name, None)
             pool = self._pools.pop(name, None)
             self._inflight.pop(name, None)
         if pool is not None:
@@ -313,6 +321,143 @@ class RemoteFarm:
                 duration_s=time.perf_counter() - started))
 
         threading.Thread(target=_do, name="remote-farm-dispatch-local",
+                         daemon=True).start()
+
+    def register_envelope_runner(self, name: str,
+                                 runner: Callable[..., Any]) -> None:
+        """Register the transport for serializable envelopes on worker
+        ``name``: ``runner(envelope_dict) -> result dict``.  This is
+        the envelope form of the ``runner=`` injection point — the one
+        a real remote box needs, since live callables cannot cross a
+        network.  See ``nomorals.workspace.spawn.make_remote_farm_runner``
+        for the hub-HTTP runner and ``HubEnvelopeRunner``."""
+        with self._lock:
+            if name not in self._workers:
+                raise KeyError(f"unknown remote worker: {name}")
+            self._envelope_runners[name] = runner
+
+    def submit_envelope(self, envelope: Any,
+                        require: frozenset[str] | set[str] | None = None,
+                        prefer_gpu: bool = False) -> "Future[RemoteResult]":
+        """Route a serializable :class:`TaskEnvelope` to the best
+        worker.  Returns ``Future[RemoteResult]`` whose ``result`` is
+        the envelope result dict.  A worker with an envelope runner
+        runs it remotely (``route="remote"``); without one the
+        envelope runs locally via its handler (``route="local"`` —
+        honest, never a fake remote).  A failed remote attempt falls
+        back to local when ``fallback_local`` is set, recorded as
+        ``route="local-fallback"``."""
+        from .spawn import TaskEnvelope, execute_envelope
+        if not isinstance(envelope, TaskEnvelope):
+            envelope = TaskEnvelope.from_dict(dict(envelope))
+        envelope.validate()
+        with self._lock:
+            self.stats["submitted"] += 1
+        worker = self.pick_worker(require, prefer_gpu=prefer_gpu)
+        future: Future = Future()
+        if worker is None:
+            self._run_envelope_local(future, envelope)
+            return future
+        self._run_envelope_remote(future, worker, envelope)
+        return future
+
+    def _run_envelope_remote(self, future: Future, worker: RemoteWorker,
+                             envelope: Any) -> None:
+        from .spawn import execute_envelope
+
+        def _do() -> None:
+            started = time.perf_counter()
+            with self._lock:
+                self._inflight[worker.name] = \
+                    self._inflight.get(worker.name, 0) + 1
+            runner = self._envelope_runners.get(worker.name)
+            try:
+                if runner is not None:
+                    outcome = runner(envelope.to_dict())
+                else:
+                    outcome = execute_envelope(envelope)
+                    route = "local"
+                    with self._lock:
+                        self._inflight[worker.name] -= 1
+                        self.stats["local_ok"] += 1
+                    future.set_result(RemoteResult(
+                        result=outcome.get("result"), worker=worker.name,
+                        host=worker.host, route=route,
+                        error="" if outcome.get("ok") else str(outcome.get("error") or ""),
+                        duration_s=time.perf_counter() - started))
+                    return
+                route = "remote"
+            except Exception as exc:  # noqa: BLE001 — fallback path below
+                with self._lock:
+                    self._inflight[worker.name] -= 1
+                    self.stats["remote_failures"] += 1
+                if self.fallback_local:
+                    with self._lock:
+                        self.stats["local_fallback"] += 1
+                    self._run_envelope_local(
+                        future, envelope, route="local-fallback",
+                        fallback_error=str(exc))
+                    return
+                future.set_result(RemoteResult(
+                    worker=worker.name, host=worker.host, route="remote",
+                    error=f"{type(exc).__name__}: {exc}",
+                    duration_s=time.perf_counter() - started))
+                return
+            with self._lock:
+                self._inflight[worker.name] -= 1
+                self.stats["remote_ok"] += 1
+            if isinstance(outcome, dict) and not outcome.get("ok", True):
+                future.set_result(RemoteResult(
+                    result=None, worker=worker.name, host=worker.host,
+                    route=route, error=str(outcome.get("error") or ""),
+                    duration_s=time.perf_counter() - started))
+                return
+            future.set_result(RemoteResult(
+                result=outcome.get("result") if isinstance(outcome, dict) else outcome,
+                worker=worker.name, host=worker.host, route=route,
+                duration_s=time.perf_counter() - started))
+
+        threading.Thread(target=_do,
+                         name=f"remote-farm-envelope-{worker.name}",
+                         daemon=True).start()
+
+    def _run_envelope_local(self, future: Future, envelope: Any, *,
+                            route: str = "local",
+                            fallback_error: str = "") -> None:
+        from .spawn import execute_envelope
+
+        def _do() -> None:
+            started = time.perf_counter()
+            with self._lock:
+                self._local_inflight += 1
+            try:
+                outcome = execute_envelope(envelope)
+            except Exception as exc:  # noqa: BLE001 - reported on result
+                with self._lock:
+                    self._local_inflight -= 1
+                future.set_result(RemoteResult(
+                    worker="local", host="local", route=route,
+                    fallback=(route == "local-fallback"),
+                    error=(fallback_error + " | " if fallback_error else "")
+                    + f"{type(exc).__name__}: {exc}",
+                    duration_s=time.perf_counter() - started))
+                return
+            with self._lock:
+                self._local_inflight -= 1
+                self.stats["local_ok"] += 1
+            err = ""
+            if fallback_error:
+                err = fallback_error
+            if not outcome.get("ok", True):
+                err = (err + " | " if err else "") + str(outcome.get("error") or "")
+            future.set_result(RemoteResult(
+                result=outcome.get("result") if isinstance(outcome, dict) else outcome,
+                worker="local", host="local", route=route,
+                fallback=(route == "local-fallback"),
+                error=err,
+                duration_s=time.perf_counter() - started))
+
+        threading.Thread(target=_do, name="remote-farm-envelope-local",
                          daemon=True).start()
 
     # ── reporting ───────────────────────────────────────────────────────

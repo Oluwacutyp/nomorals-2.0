@@ -318,8 +318,10 @@ limit 20 + depth == 1, filename slug 40 chars, dossier label
 48 chars, annotation timeout 0 impossible (`or 5000` coercions).
 
 Dishonesty found: package doc implies offline live pages, but the
-3D-scene live page needs the three.js CDN at view time; 3D has no
-PNG rung (render refuses honestly — good, now surfaced in status);
+3D-scene live page needs the three.js CDN at view time; 3D had no
+PNG rung then (render refused honestly — good, now surfaced in
+status; the headless-3D round added the rung — software rasterizer
+by default, headless Chromium for fidelity);
 bridge "running" state was unknowable from status (token file ≠
 running server).
 
@@ -416,7 +418,9 @@ integration step 4). `test_visuals_scene_organ.py` fully green.
   only from Python/tests.
 - A CLI-started bridge dies with the CLI process (the command says
   so); long-lived bridge = start from brain/runtime.
-- 3D scene: still no PNG rung, live page still needs three.js CDN.
+- 3D scene: PNG rung now exists (software rasterizer by default,
+  headless Chromium for fidelity); live page still needs three.js
+  CDN at view time.
   Both are now stated in status instead of implied away.
 - Bridge with default (unlimited) body/rate relies on loopback +
   token auth; owners who want clickyX's numbers set

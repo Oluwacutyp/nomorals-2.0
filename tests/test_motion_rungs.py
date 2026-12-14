@@ -187,9 +187,25 @@ class ThreeScenePageTests(unittest.TestCase):
         self.assertIn("BatchedParticleRenderer", page)
         self.assertIn("ParticleSystem", page)
         self.assertIn("ConeEmitter", page)
-        self.assertIn("Tweakpane.Pane", page)
+        # Tweakpane 4 is ESM-only: the page imports Pane from the
+        # 'tweakpane' import-map entry — it must NOT load it as a
+        # classic script (that left window.Tweakpane undefined and
+        # the builder threw before the first frame).
+        self.assertIn("from 'tweakpane'", page)
+        self.assertIn("new Pane(", page)
+        self.assertNotIn("window.Tweakpane", page)
+        self.assertNotIn('<script src="' + mr.MOTION_CDN["tweakpane"]["url"] + '">', page)
         self.assertIn("addBinding", page)
         self.assertIn('"speed": 1.0', page)
+
+    def test_every_object_type_has_a_working_geometry_call(self):
+        # Cylinder and cone used to throw at page runtime: the
+        # validated cylinder size is [radius, height] (two numbers,
+        # not three) and a cone's size is a scalar (not a list).
+        page = mr.three_scene_page({"objects": [
+            {"type": "cylinder"}, {"type": "cone"}]})
+        self.assertIn("CylinderGeometry(s[0], s[0], s[1], 32)", page)
+        self.assertIn("ConeGeometry(r, h, 32)", page)
 
     def test_no_particles_means_no_particle_system(self):
         # The generic builder is always present; what changes is the
@@ -307,7 +323,9 @@ class MotionServerTests(unittest.TestCase):
         self.assertIn(mr.MOTION_CDN["three-quarks"]["url"], body)
         self.assertIn(mr.MOTION_CDN["tweakpane"]["url"], body)
         self.assertIn("BatchedParticleRenderer", body)
-        self.assertIn("Tweakpane.Pane", body)
+        self.assertIn("from 'tweakpane'", body)
+        self.assertIn("new Pane(", body)
+        self.assertNotIn("window.Tweakpane", body)
         self.assertIn("#ffcc33", body)
 
     def test_three_route_with_a_spec(self):
