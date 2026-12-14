@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from typing import Any
 
@@ -93,11 +94,24 @@ CREATE INDEX IF NOT EXISTS idx_cog_lessons_kind_name
 
 
 def _db_of(context_or_db: Any) -> Any:
-    """Accept a Database, a path, or a context carrying ``.db``."""
+    """Accept a Database, a path, or a context carrying ``.db``.
+
+    A context with no ``.db`` resolves to None — never to the
+    context itself: ``TrajectoryStore`` stringifies whatever it is
+    handed into a database path, so passing the context through
+    minted junk directories named after the context's repr (seen
+    from a GeneralAgent test whose fake context had ``db=None``).
+    """
     if context_or_db is None:
         return None
     db = getattr(context_or_db, "db", None)
-    return db if db is not None else context_or_db
+    if db is not None:
+        return db
+    if isinstance(context_or_db, (str, os.PathLike)):
+        return context_or_db
+    if hasattr(context_or_db, "query"):
+        return context_or_db  # a Database (or a duck-typed one)
+    return None
 
 
 def record_action(context_or_db: Any, *, kind: str, name: str,

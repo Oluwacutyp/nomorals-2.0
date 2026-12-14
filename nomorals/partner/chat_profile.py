@@ -60,6 +60,52 @@ def _ensure_table(db: Any) -> None:
             updated_at REAL NOT NULL DEFAULT 0
         )"""
     )
+    # Active per-person profile for this chat (profile-runtime
+    # Track B): which Profile the runtime speaks as here. Stored
+    # alongside the mined per-chat profile; "" / missing = owner.
+    # ALTER TABLE is best-effort — an old sqlite that already has
+    # the column raises "duplicate column", which is the success
+    # case, not a failure.
+    try:
+        db.execute(
+            "ALTER TABLE chat_profiles "
+            "ADD COLUMN active_profile_id TEXT NOT NULL DEFAULT ''")
+    except Exception as exc:  # noqa: BLE001
+        if "duplicate column" not in str(exc).lower():
+            _log.debug("chat_profiles active_profile_id ensure: %s", exc)
+
+
+def get_active_profile_id(db: Any, chat_key: str) -> str:
+    """The active profile id for ``chat_key`` ("" = owner default)."""
+    try:
+        _ensure_table(db)
+        row = db.query_one(
+            "SELECT active_profile_id FROM chat_profiles "
+            "WHERE chat_key = ?",
+            (chat_key,),
+        )
+        if row:
+            return str(row.get("active_profile_id") or "")
+    except Exception:  # noqa: BLE001 - no stored profile beats a broken chat
+        _log.debug("active profile read failed for %s", chat_key,
+                   exc_info=True)
+    return ""
+
+
+def set_active_profile_id(db: Any, chat_key: str,
+                          profile_id: str) -> str:
+    """Store the active profile id for ``chat_key``; returns it."""
+    profile_id = (profile_id or "").strip()
+    _ensure_table(db)
+    db.execute(
+        "INSERT INTO chat_profiles (chat_key, profile_json, "
+        "message_count, updated_at, active_profile_id) "
+        "VALUES (?, '{}', 0, ?, ?) "
+        "ON CONFLICT(chat_key) DO UPDATE SET "
+        "active_profile_id = excluded.active_profile_id",
+        (chat_key, time.time(), profile_id),
+    )
+    return profile_id
 
 
 def _mine_topics(texts: list[str]) -> list[str]:

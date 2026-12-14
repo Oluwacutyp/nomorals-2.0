@@ -33,7 +33,7 @@ def _small_registry() -> ToolRegistry:
     @registry.register(
         "memory_recall",
         description="Recall a memory from the journal by topic",
-        capability="none", annotations={"read_only": True},
+        capability=Capability.FS_READ, annotations={"read_only": True},
         parameters={"query": "str — what to recall"},
     )
     def _recall(query: str = "") -> dict[str, Any]:
@@ -42,7 +42,7 @@ def _small_registry() -> ToolRegistry:
     @registry.register(
         "echo_tool",
         description="Echo text back for testing",
-        capability="none", annotations={"read_only": True},
+        capability=Capability.FS_READ, annotations={"read_only": True},
         parameters={"text": "str — text to echo"},
     )
     def _echo(text: str = "") -> dict[str, Any]:
@@ -181,11 +181,15 @@ class ControlDiscoveryTests(unittest.TestCase):
         names = {t["name"] for t in tools["tools"]}
         self.assertEqual(names, {"memory_recall", "echo_tool", "file_write"})
         # A capability-gated caller never sees the tool it cannot call.
+        # (The two read-only doubles declare FS_READ under the
+        # deny-closed rule, so a none() grant sees neither of them
+        # nor file_write.)
         gated = plane.discover(grant=CapabilitySet.none())
         gated_names = {t["name"]
                        for t in gated["sections"]["tools"]["tools"]}
         self.assertNotIn("file_write", gated_names)
-        self.assertIn("memory_recall", gated_names)
+        self.assertNotIn("memory_recall", gated_names)
+        self.assertNotIn("echo_tool", gated_names)
 
     def test_discover_sections_name_what_is_missing(self) -> None:
         plane = _plane()
@@ -251,6 +255,7 @@ class ControlRoutingTests(unittest.TestCase):
     def test_route_executes_through_the_registry_and_receipts_it(self) -> None:
         plane = _plane()
         result = plane.route("echo hello", execute=True,
+                             grant=CapabilitySet.all(),
                              args={"text": "hi"})
         self.assertTrue(result["ok"])
         self.assertTrue(result["executed"])

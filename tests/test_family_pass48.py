@@ -358,4 +358,6 @@ def test_state_survives_reopen_byte_for_byte(tmp_path):
     items = reg2.call("family_item_list", actor_id="adult1",
                       actor_role="adult", person_id="adult1")
     assert items == before_items
-    assert reg2.household.store.get_profile("adult1") == before_profile
+    assert reg2.household.store.get_profile(
+        "adult1", requester_id="owner1",
+        requester_role="owner") == before_profile

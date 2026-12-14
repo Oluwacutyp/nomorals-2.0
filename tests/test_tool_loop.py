@@ -12,8 +12,14 @@ from nomorals.agents.partner.tool_loop import (
     parse_tool_calls,
     _strip_tool_blocks,
 )
+from nomorals.core.policy import Capability, CapabilitySet
 from nomorals.llm.base import Message, LLMResponse
 from nomorals.tools.registry import ToolRegistry
+
+# Test doubles declare a real read capability: the registry is
+# deny-closed for capability-less tools (profile-runtime Track B,
+# item 8), so a "none" double is denied at call time instead of
+# running. These fakes only echo / fail, so FS_READ fits.
 
 
 class FakeLLM:
@@ -82,13 +88,14 @@ class TestLoop:
         r = ToolRegistry()
         r.register("echo_test", lambda text="": f"echo:{text}",
                    description="echoes text", parameters={"text": "str"},
-                   capability="none", annotations={"read_only": True})
+                   capability=Capability.FS_READ, annotations={"read_only": True})
         llm = FakeLLM([
             'Let me echo that.\n```tool\n{"tool": "echo_test", "args": {"text": "hi"}}\n```',
             "Done — the tool said echo:hi.",
         ])
         loop = ToolCallingLoop(llm, r, max_iterations=3)
-        result = loop.run("echo hi", actor="owner")
+        result = loop.run("echo hi", actor="owner",
+                        capabilities=CapabilitySet.all())
         assert result.ok
         assert result.tools_used == ["echo_test"]
         assert "echo:hi" in result.answer or "Done" in result.answer
@@ -118,9 +125,10 @@ class TestLoop:
         from nomorals.tools.registry import ToolRegistry
         r = ToolRegistry()
         r.register("echo_test", lambda: "x", description="x", parameters={},
-                   capability="none", annotations={"read_only": True})
+                   capability=Capability.FS_READ, annotations={"read_only": True})
         loop = ToolCallingLoop(llm, r, max_iterations=3)
-        result = loop.run("go", actor="owner")
+        result = loop.run("go", actor="owner",
+                        capabilities=CapabilitySet.all())
         assert result.iterations == 3
         assert result.degraded
         assert not result.ok
@@ -131,13 +139,14 @@ class TestLoop:
         def _boom():
             raise RuntimeError("kaput")
         r.register("boom", _boom, description="always fails", parameters={},
-                   capability="none", annotations={"read_only": True})
+                   capability=Capability.FS_READ, annotations={"read_only": True})
         llm = FakeLLM([
             '```tool\n{"tool": "boom", "args": {}}\n```',
             "The tool failed with 'kaput', so I can't complete that.",
         ])
         loop = ToolCallingLoop(llm, r, max_iterations=3)
-        result = loop.run("break it", actor="owner")
+        result = loop.run("break it", actor="owner",
+                        capabilities=CapabilitySet.all())
         assert result.ok
         obs = " ".join(m.content for m in llm.seen_messages[1])
         assert "kaput" in obs or "failed" in obs
@@ -177,7 +186,7 @@ class TestBackgroundJobs:
                    lambda text="": (__import__("time").sleep(sleep_s),
                                     f"slow:{text}")[1],
                    description="slow echo", parameters={"text": "str"},
-                   capability="none", annotations={"read_only": True})
+                   capability=Capability.FS_READ, annotations={"read_only": True})
         return r
 
     def test_fast_tool_returns_inline_no_park(self):
@@ -185,9 +194,10 @@ class TestBackgroundJobs:
         from nomorals.agents.partner.tool_loop import ToolCall
         r = ToolRegistry()
         r.register("quick", lambda: "fast-result", description="q",
-                   parameters={}, capability="none", annotations={"read_only": True})
+                   parameters={}, capability=Capability.FS_READ, annotations={"read_only": True})
         loop = ToolCallingLoop(FakeLLM(["done"]), r, park_after_s=5.0)
-        obs = loop._execute(ToolCall(name="quick", args={}), actor="owner")
+        obs = loop._execute(ToolCall(name="quick", args={}), actor="owner",
+                          capabilities=CapabilitySet.all())
         assert "fast-result" in obs
         assert "parked" not in obs
 
@@ -196,7 +206,8 @@ class TestBackgroundJobs:
         r = self._loop_with_slow_tool(sleep_s=2.0)
         loop = ToolCallingLoop(FakeLLM(["done"]), r, park_after_s=0.1)
         obs = loop._execute(ToolCall(name="slow_echo", args={"text": "x"}),
-                            actor="owner")
+                            actor="owner",
+                            capabilities=CapabilitySet.all())
         assert "parked as a background job" in obs
         assert "Do NOT re-issue" in obs
         # The job keeps running; collect it directly — nothing is lost.
@@ -214,9 +225,10 @@ class TestBackgroundJobs:
             raise RuntimeError("kaput")
 
         r.register("boom", _boom, description="b", parameters={},
-                   capability="none", annotations={"read_only": True})
+                   capability=Capability.FS_READ, annotations={"read_only": True})
         loop = ToolCallingLoop(FakeLLM(["done"]), r, park_after_s=0.1)
-        obs = loop._execute(ToolCall(name="boom", args={}), actor="owner")
+        obs = loop._execute(ToolCall(name="boom", args={}), actor="owner",
+                          capabilities=CapabilitySet.all())
         # _invoke formats the crash honestly as text — no fake success,
         # no parked message for a finished (crashed) call.
         assert "[tool failed]" in obs and "kaput" in obs
@@ -233,7 +245,8 @@ class TestBackgroundJobs:
             "The slow tool is running in the background.",
         ])
         loop = ToolCallingLoop(llm, r, max_iterations=3, park_after_s=0.1)
-        result = loop.run("do the slow thing", actor="owner")
+        result = loop.run("do the slow thing", actor="owner",
+                        capabilities=CapabilitySet.all())
         assert result.ok
         parked_obs = " ".join(result.trace[0].observations)
         assert "parked as a background job" in parked_obs

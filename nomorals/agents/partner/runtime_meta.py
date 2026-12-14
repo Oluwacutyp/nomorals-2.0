@@ -5031,7 +5031,7 @@ class RuntimeMetaMixin:
                     "persisted. Retry: `/model house`")
         return _render_house_provision(report, adapter)
 
-    def _control_model(self, arg: str) -> str:
+    def _control_model(self, arg: str, *, chat_key: str = "") -> str:
         """Live model switch — validated BEFORE anything persists.
 
         ``/model`` reports answering + override vs env; ``/model
@@ -5039,18 +5039,37 @@ class RuntimeMetaMixin:
         keys, builds the router, pings, and only then persists;
         ``/model reset`` clears the stored override. ``/model house``
         provisions the literary house.
+
+        The switch is scoped to this chat's active profile (Track B,
+        item 4): switching the model here changes only that
+        profile's route, never another chat's — the global chain is
+        the fallback when the profile sets none.
         """
         parts = [p for p in (arg or "").split() if p]
+        # The chat's active profile scopes the override; a failure
+        # resolving it falls back to the owner (the global switch).
+        _profile_id = "owner"
+        try:
+            from ...profiles.service import ProfileService
+
+            _profile_id = ProfileService(
+                context=self.context).active_profile_id(chat_key)
+        except Exception:  # noqa: BLE001 - owner default on failure
+            _profile_id = "owner"
+        _profile_note = (f" (profile {_profile_id})"
+                         if _profile_id != "owner" else "")
         if not parts:
             override_line = ""
             try:
                 from ..context import read_provider_override
-                ov = read_provider_override(self.context.db)
+                ov = read_provider_override(self.context.db,
+                                            profile_id=_profile_id)
                 env_provider = ""
                 import os as _os
                 env_provider = _os.environ.get("NM_LLM_PROVIDER", "")
                 override_line = (
-                    f"\noverride: {ov['provider'] or '(none)'}"
+                    f"\noverride{_profile_note}: "
+                    f"{ov['provider'] or '(none)'}"
                     + (f" chain {ov['chain']}" if ov["chain"] else "")
                     + f" · env NM_LLM_PROVIDER={env_provider or '(unset)'}"
                     + "\nreset: `/model reset`")
@@ -5063,7 +5082,8 @@ class RuntimeMetaMixin:
         if parts[0].lower() == "reset":
             from ..context import build_router, clear_provider_override
             try:
-                clear_provider_override(self.context.db)
+                clear_provider_override(self.context.db,
+                                        profile_id=_profile_id)
                 # Rebuild from env/settings without the override: the
                 # in-memory settings may carry the override provider,
                 # so reload provider from env when present.
@@ -5077,7 +5097,8 @@ class RuntimeMetaMixin:
                 self.context.router = new_router
             except Exception as exc:  # noqa: BLE001
                 return f"could not reset the model override: {exc}"
-            return f"model override cleared — now: {self._model_status_line()}"
+            return (f"model override cleared{_profile_note} — now: "
+                    f"{self._model_status_line()}")
         provider = parts[0].lower()
         chain = [p.lower() for p in parts[1:]]
         from ...llm.providers import build_provider, get_provider_spec
@@ -5131,9 +5152,12 @@ class RuntimeMetaMixin:
             self.settings.llm.provider = old_provider
             self.settings.llm.fallback_chain = old_chain
             return f"could not switch to {provider}: {exc}"
-        # 4. Only now persist + swap live.
+        # 4. Only now persist + swap live (scoped to this chat's
+        # active profile — other chats keep their own route).
         try:
-            persist_provider_override(self.context.db, provider, chain or None)
+            persist_provider_override(self.context.db, provider,
+                                      chain or None,
+                                      profile_id=_profile_id)
         except Exception as exc:  # noqa: BLE001
             self.settings.llm.provider = old_provider
             self.settings.llm.fallback_chain = old_chain
@@ -5145,8 +5169,10 @@ class RuntimeMetaMixin:
             _invalidate_power(self.context)
         except Exception as exc:  # noqa: BLE001
             record_failure("runtime_meta._control_model", exc)
-        _log.info("model switched live: provider=%s chain=%s", provider, chain)
-        return f"model switched — now: {self._model_status_line()}"
+        _log.info("model switched live: provider=%s chain=%s profile=%s",
+                  provider, chain, _profile_id)
+        return (f"model switched{_profile_note} — now: "
+                f"{self._model_status_line()}")
 
     def _control_providers(self) -> str:
         """Probe every registered provider and report live/dead with reasons.
@@ -5415,6 +5441,12 @@ class RuntimeMetaMixin:
             mode = "mission"
             task = task[len("mission "):].strip()
         result = agent.run({"goal": task, "mode": mode,
+                            # Explicit owner grant: the general
+                            # agent defaults a capability-less spec
+                            # to read-only (fail closed), so this
+                            # owner-only command states its grant.
+                            "capabilities": getattr(
+                                self.context, "capabilities", None),
                             "loop_ctx": {"chat_key": chat_key,
                                          "is_owner": True}})
         if not result.ok:

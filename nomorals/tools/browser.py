@@ -362,6 +362,11 @@ class BrowserSession:
         self.title: str = ""
         self.dom: Node | None = None
         self._raw: str = ""
+        #: Extra request headers from an applied BrowserProfile
+        #: (never User-Agent — that rides in self.user_agent).
+        self._profile_headers: dict[str, str] = {}
+        #: Name of the applied BrowserProfile, "" when none.
+        self.browser_profile_name: str = ""
         #: agent-supplied field overrides (fill); form fields keep their own
         #: value attribute unless overridden here
         self._form_values: dict[str, str] = {}
@@ -404,6 +409,62 @@ class BrowserSession:
         _log.info("browser session %r: proxy -> %s", self.name,
                   self.proxy_url or "direct")
         return {"session": self.name,
+                "proxy": self.proxy_url or "direct"}
+
+    def apply_profile(self, profile: Any) -> dict[str, Any]:
+        """Apply a plain-HTTP :class:`BrowserProfile` identity to
+        this session (Track A item 7 — the wiring that makes
+        ``browser/profiles.py`` a live system instead of a
+        parallel dead one): the profile's user agent becomes
+        this session's UA, its stored headers ride on every
+        request, its proxy becomes the session proxy, and its
+        cookies (live, unexpired) load into the jar. The
+        session's estate/persisted cookies are untouched — the
+        profile jar adds to them, never replaces them. Returns
+        a log-safe summary (cookie names/domains only)."""
+        from ..browser.profiles import BrowserProfile
+
+        if not isinstance(profile, BrowserProfile):
+            raise ToolError(
+                "apply_profile needs a BrowserProfile, got "
+                f"{type(profile).__name__}")
+        errs = profile.validate()
+        if errs:
+            raise ToolError(
+                "browser profile is invalid: " + "; ".join(errs))
+        if profile.user_agent:
+            self.user_agent = profile.user_agent
+        headers = profile.headers_for_request()
+        headers.pop("User-Agent", None)
+        self._profile_headers = {
+            str(k): str(v) for k, v in headers.items()}
+        if profile.proxy:
+            self.set_proxy(profile.proxy)
+        self.browser_profile_name = profile.name
+        import time as _time
+
+        now = _time.time()
+        live = []
+        for cookie in (profile.cookies or []):
+            expires = cookie.get("expires")
+            if expires:
+                try:
+                    if float(expires) < now:
+                        continue
+                except (TypeError, ValueError):
+                    pass  # unparseable expiry = session cookie
+            live.append(cookie)
+        count = 0
+        for cookie in cookies_from_payload(
+                [_cookie_state_from_record(c) for c in live]):
+            try:
+                self.cookie_jar.set_cookie(cookie)
+                count += 1
+            except Exception:  # noqa: BLE001 - one bad cookie
+                continue  # never sinks the profile
+        _log.info("browser session %r: applied profile %r (%d "
+                  "cookies)", self.name, profile.name, count)
+        return {"profile": profile.name, "cookies": count,
                 "proxy": self.proxy_url or "direct"}
 
     def _robots_blocked(self, url: str) -> bool:
@@ -450,6 +511,8 @@ class BrowserSession:
         elif form is not None:
             data = urllib.parse.urlencode(form).encode("utf-8")
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if getattr(self, "_profile_headers", None):
+            headers.update(self._profile_headers)
         if extra_headers:
             headers.update(extra_headers)
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -522,12 +585,15 @@ class BrowserSession:
             raise ToolError(f"robots.txt disallows {url}")
         dest = _Path(dest_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        request = urllib.request.Request(url, headers={
+        _dl_headers: dict[str, str] = {
             "User-Agent": self.user_agent,
             "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9",
             "Referer": self.url or url,
-        }, method="GET")
+        }
+        _dl_headers.update(getattr(self, "_profile_headers", {}) or {})
+        request = urllib.request.Request(url, headers=_dl_headers,
+                                         method="GET")
         started = time.perf_counter()
         try:
             with self._opener.open(request,

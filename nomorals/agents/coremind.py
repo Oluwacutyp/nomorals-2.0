@@ -1634,9 +1634,16 @@ class CoreMind:
 
     PENDING_TTL = 86400.0  # a clarification older than a day is stale
 
-    def __init__(self, context: Any, *, runtime: Any = None) -> None:
+    def __init__(self, context: Any, *, runtime: Any = None,
+                 allow_no_runtime_dm: bool = False) -> None:
         self.context = context
         self.runtime = runtime
+        #: Test-only override for the no-runtime DM gate (profile-
+        #: runtime Track B, item 12): a standalone CoreMind with no
+        #: runtime treats NO DM as the owner's. Tests / the CLI that
+        #: need the old "plain DM is the owner" behaviour pass this
+        #: explicitly; production never sets it.
+        self.allow_no_runtime_dm = bool(allow_no_runtime_dm)
         try:
             self.state_dir = Path(context.settings.resolve("data/coremind"))
             self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -2315,7 +2322,11 @@ class CoreMind:
 
         ``_is_operator`` is exactly "console or a configured owner chat" —
         group chats and other people's DMs never match, so no launch path
-        exists for them.  In tests/CLI (no runtime) we accept a plain DM.
+        exists for them. With no runtime there is no operator check at
+        all, so a standalone CoreMind treats NO DM as the owner's
+        (fail closed, profile-runtime Track B item 12) — the old
+        "accept a plain DM" behaviour is kept behind the test-only
+        ``allow_no_runtime_dm`` flag, never in production.
         """
         if chat_key.endswith(":console"):
             return True
@@ -2325,6 +2336,8 @@ class CoreMind:
             except Exception as exc:  # noqa: BLE001
                 record_failure("coremind.is_owner_dm", exc)
                 return False
+        if not self.allow_no_runtime_dm:
+            return False
         return self._dm_kind(message)
 
     def _dm_kind(self, message: Any) -> bool:

@@ -1406,8 +1406,11 @@ def _fake_devon_browser(tmp_path, svc):
         def __init__(self):
             self.service = svc
             self.store = store
+            self.opened: list[dict] = []
 
-        def open_tab(self, name, url, proxy=""):
+        def open_tab(self, name, url, proxy="", **kw):
+            self.opened.append({"name": name, "url": url,
+                                "proxy": proxy, **kw})
             return SharedTab.open(
                 svc, f"devon-{name}", url, proxy=proxy)
 
@@ -1418,6 +1421,10 @@ def _fake_devon_browser(tmp_path, svc):
                 if session.startswith("devon-"):
                     names.add(session[len("devon-"):])
             return names
+
+        def delete_profile(self, name):
+            return self.store.delete_with_cleanup(
+                name, live_names=self.live_profile_names())
 
         def describe(self):
             return ("Devon's browser — "
@@ -1657,3 +1664,162 @@ def test_verdict_browser_owner_devon(tmp_path):
         assert mgr.control_verdict(grant2.token)["browser_owner"] == "owner"
     finally:
         mgr.shutdown()
+
+
+# -- Track A: vendor-claim gate, proxy tier gate, Devon re-resolve ---------
+
+class _FakeProxyPool:
+    """Pool rows with tier + country, healthy right now."""
+
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def list_proxies(self):
+        return [dict(r) for r in self._rows]
+
+    def health_check(self, proxy_id):
+        return None
+
+    def get_proxy(self, proxy_id):
+        row = next(r for r in self._rows if r["id"] == proxy_id)
+        return {"url_with_auth": row["auth"]}
+
+
+def _tracka_pool_rows():
+    import time as _time
+
+    now = _time.time()
+    health = {"status": "healthy", "last_checked": now,
+              "score": 90.0}
+    return [
+        {"id": "free-1", "url": "http://1.1.1.1:8080",
+         "tier": "free", "country": "DE", "host": "1.1.1.1",
+         "port": 8080, "protocol": "http", "health": dict(health),
+         "auth": "http://u:pw@1.1.1.1:8080"},
+        {"id": "paid-1", "url": "http://2.2.2.2:8080",
+         "tier": "paid", "country": "DE", "host": "2.2.2.2",
+         "port": 8080, "protocol": "http", "health": dict(health),
+         "auth": "http://u:pw@2.2.2.2:8080"},
+    ]
+
+
+def _install_tracka_pool(rt, rows=None):
+    rt._proxy_pool_inst = _FakeProxyPool(rows if rows is not None
+                                         else _tracka_pool_rows())
+    rt._proxy_pool_tried = True
+
+
+def test_run_on_engine_refuses_unclaimed_vendor_profile(
+        runtime, monkeypatch):
+    """Track A L3: Devon drives ONLY a claimed vendor profile
+    via /browser run — an unclaimed profile is refused before
+    start_profile is ever called."""
+    rt, _adapter = runtime
+    started = []
+
+    def _start(e, ref, **kw):
+        started.append((e, ref))
+        return _fake_engine_profile(e, ref)
+
+    monkeypatch.setattr(
+        "nomorals.browser.engines.start_profile", _start)
+    rt._start_attached_run = lambda *a, **k: ("attached", False)
+    with pytest.raises(ValueError, match="not Devon's"):
+        rt._start_run_on_engine("https://example.test/", "check it",
+                                "octo", "uuid-9")
+    assert started == []
+    # Claimed as hers, the same run drives it.
+    rt._devon_browser().store.claim_vendor_profile("octo", "uuid-9")
+    out = rt._start_run_on_engine("https://example.test/", "check it",
+                                  "octo", "uuid-9")
+    assert out == ("attached", False)
+    assert started == [("octo", "uuid-9")]
+
+
+def test_start_external_unclaimed_still_starts_for_owner(
+        runtime, monkeypatch):
+    """Track A L3, re-verified: /browser start on an external
+    engine is the OWNER starting their own profile — it is not
+    refused for being unclaimed (the gate is at Devon's drive
+    time, /browser run). The reply says whose profile it is."""
+    rt, _adapter = runtime
+    _patch_engine(monkeypatch, "octo",
+                  start=lambda e, ref, **kw: _fake_engine_profile())
+    reply = rt._control_browser(
+        "start https://example.test/ browser octo profile uuid-9",
+        chat_key="telegram:111",
+        message=_owner_msg())
+    assert "your browser is open:" in reply
+    assert "yours, not Devon's" in reply
+    # Claimed as hers, the same start says so.
+    rt._devon_browser().store.claim_vendor_profile("octo", "uuid-9")
+    reply = rt._control_browser(
+        "start https://example.test/ browser octo profile uuid-9",
+        chat_key="telegram:111",
+        message=_owner_msg())
+    assert "one of Devon's claimed profiles" in reply
+
+
+def test_resolve_proxy_tier_gate_and_auto_next(runtime):
+    """Track A item 5: _resolve_proxy gates a pool hit's tier —
+    a free proxy is refused for credential-carrying traffic
+    and the auto-next only offers non-free replacements."""
+    rt, _adapter = runtime
+    _install_tracka_pool(rt)
+    # A free proxy is refused for credential traffic — but the
+    # resolver auto-nexts to a non-free replacement (same
+    # country first) instead of refusing outright, and the
+    # label says the free one failed the gate.
+    url, label, err = rt._resolve_proxy(
+        "free-1", carries_credentials=True)
+    assert err == ""
+    assert url == "http://u:pw@2.2.2.2:8080"
+    assert "auto" in label
+    # With no non-free replacement at all, the refusal stands.
+    _install_tracka_pool(rt, rows=_tracka_pool_rows()[:1])
+    url, _label, err = rt._resolve_proxy(
+        "free-1", carries_credentials=True)
+    assert url == "" and err
+    assert "free" in err.lower()
+    # Anonymous traffic may still use the free proxy.
+    _install_tracka_pool(rt)
+    url, _label, err = rt._resolve_proxy("free-1")
+    assert url == "http://u:pw@1.1.1.1:8080" and err == ""
+    # Paid is fine for credential traffic.
+    url, _label, err = rt._resolve_proxy(
+        "paid-1", carries_credentials=True)
+    assert url == "http://u:pw@2.2.2.2:8080" and err == ""
+
+
+def test_proxy_country_and_locale_timezone(runtime):
+    rt, _adapter = runtime
+    _install_tracka_pool(rt)
+    assert rt._proxy_country_for_ref("free-1") == "DE"
+    assert rt._proxy_country_for_ref("http://1.2.3.4:8080") == ""
+    assert rt._proxy_country_for_ref("no-such-proxy") == ""
+    assert rt._proxy_locale_timezone("free-1") == (
+        "de-DE", "Europe/Berlin")
+    assert rt._proxy_locale_timezone("no-such-proxy") == (None, None)
+
+
+def test_devon_start_re_resolves_profile_proxy(runtime, tmp_path):
+    """Track A item 5: starting Devon's browser with no proxy
+    named re-resolves the profile's STORED proxy at open time
+    — it used to be silently dropped (direct) instead."""
+    rt, _adapter = runtime
+    devon = _fake_devon_browser(tmp_path, rt._test_service)
+    rt._devon_browser_inst = devon
+    devon.store.create(
+        "alpha", preset="windows-chrome", seed=3,
+        proxy="http://user:pw@1.2.3.4:8080",
+        proxy_label="http://1.2.3.4:8080")
+    reply = rt._control_browser(
+        "start https://example.test/ browser devon profile alpha",
+        chat_key="telegram:111",
+        message=_owner_msg())
+    assert "Devon's browser is open:" in reply
+    assert len(devon.opened) == 1
+    assert devon.opened[0]["proxy"] == "http://user:pw@1.2.3.4:8080"
+    rec = rt._user_session_store().list_live()[0]
+    assert rec.proxy == "http://user:pw@1.2.3.4:8080"
+    assert "pw" not in reply  # the label is masked

@@ -58,6 +58,144 @@ def test_canvas_noise_script_is_seeded_and_distinct():
     assert "getImageData" in a and "toDataURL" in a
 
 
+def test_canvas_noise_is_per_pixel_deterministic_not_per_read():
+    """Track A item 3: the noise is a hash of (seed, x, y) per
+    pixel — never a closure PRNG advancing per read — and
+    toDataURL encodes a noised COPY (noisedCopy), never
+    putImageData() back onto the live canvas. The WebGL /
+    OffscreenCanvas / toBlob paths are patched too."""
+    js = canvas_noise_js(7)
+    assert "pxHash" in js
+    assert "noisedCopy" in js
+    assert "toBlob" in js and "readPixels" in js
+    assert "convertToBlob" in js and "OffscreenCanvas" in js
+    # No live-canvas mutation: the old
+    # putImageData(noise(...)) shape must be gone (the new
+    # code only putImageData()s into throwaway copies, via
+    # noiseImg), and no closure-level PRNG state survives.
+    assert "putImageData(noise(" not in js
+    assert "let s=" not in js
+    # R/G channels only, 2% of pixels.
+    assert "d[i+1]" in js and "d[i+2]" not in js.split("noiseRGBA")[1].split("return d;")[0]
+    assert "(h%100)<2" in js
+
+
+def test_devon_profile_device_shape_from_preset(tmp_path):
+    """Track A item 6: a mobile preset stores its device shape
+    on the record, and the stealth profile carries it to the
+    Playwright context. A record written before these fields
+    existed inherits them from its preset on load."""
+    from nomorals.browser.devon_browser import DevonProfile
+
+    store = DevonBrowserStore(str(tmp_path))
+    droid = store.create("droid", preset="android-chrome", seed=5)
+    assert droid.is_mobile is True
+    assert droid.has_touch is True
+    assert droid.device_scale_factor == 2.0
+    stealth = droid.stealth_profile()
+    assert stealth["is_mobile"] is True
+    assert stealth["has_touch"] is True
+    assert stealth["device_scale_factor"] == 2.0
+    desk = store.create("desk", preset="windows-chrome", seed=5)
+    assert desk.is_mobile is False
+    assert desk.device_scale_factor == 1.0
+    # Legacy record (no device fields in the JSON) loads as
+    # mobile again, not silently desktop.
+    legacy = DevonProfile.from_dict(
+        {"name": "old-droid", "preset": "android-chrome"})
+    assert legacy.is_mobile is True
+    assert legacy.has_touch is True
+    assert legacy.device_scale_factor == 2.0
+
+
+def test_estate_fail_closed_refuses_unopenable_db(tmp_path):
+    """Track A item 1 (L1): when Devon's own cookies.sqlite3
+    cannot be opened, her browser refuses — it never falls
+    back to the home estate."""
+    root = tmp_path / "devon-browser"
+    root.mkdir()
+    # A directory where the estate file should be: the DB
+    # cannot open, so the estate (and the service) refuse.
+    (root / "cookies.sqlite3").mkdir()
+    browser = DevonBrowser(str(root))
+    with pytest.raises(ProfileError, match="refusing to seed"):
+        browser._isolated_estate()
+    with pytest.raises(ProfileError, match="refusing to seed"):
+        _ = browser.service
+    # And the refusal is cached, not retried into a fallback.
+    with pytest.raises(ProfileError, match="refusing to seed"):
+        browser._isolated_estate()
+
+
+def test_store_delete_guards_live_tabs_and_clears_estate(tmp_path):
+    """Track A item 4 (L2): delete() refuses a profile with a
+    live tab (the guard lives in the store, not only the chat
+    layer), and delete_with_cleanup() removes the profile's
+    storage state/downloads plus exactly its own estate rows
+    — another source's rows survive."""
+    from nomorals.storage.cookie_estate import (
+        CookieEstate, devon_profile_source)
+    from nomorals.storage.db import open_database
+
+    store = DevonBrowserStore(str(tmp_path))
+    store.create("alpha", preset="windows-chrome", seed=1)
+    store.create("beta", preset="windows-chrome", seed=2)
+    # The estate: two rows alpha earned, one row from the
+    # unscoped service source (pre-scoping history).
+    db, _, _ = open_database(str(tmp_path / "cookies.sqlite3"))
+    estate = CookieEstate(db, legacy_roots={
+        "profile_dir": None, "service_data_dir": None,
+        "sessions_dir": None, "solved_dir": None})
+    estate.ensure()
+    estate.upsert([
+        {"name": "a-sid", "value": "aaa", "domain": "example.com",
+         "path": "/", "expires": -1.0, "secure": False,
+         "httpOnly": False, "sameSite": ""},
+        {"name": "a-tok", "value": "bbb", "domain": "other.test",
+         "path": "/", "expires": -1.0, "secure": False,
+         "httpOnly": False, "sameSite": ""},
+    ], source=devon_profile_source("alpha"))
+    estate.upsert([
+        {"name": "svc-sid", "value": "ccc", "domain": "example.com",
+         "path": "/", "expires": -1.0, "secure": False,
+         "httpOnly": False, "sameSite": ""},
+    ], source="service")
+    db.close()
+    # Alpha's storage state + downloads on disk.
+    state_dir = (tmp_path / "service" / "cookies" / "devon-alpha")
+    state_dir.mkdir(parents=True)
+    (state_dir / "playwright-storage.json").write_text("{}")
+    dl_dir = tmp_path / "service" / "downloads" / "devon-alpha"
+    dl_dir.mkdir(parents=True)
+    (dl_dir / "file.bin").write_text("x")
+    # Live-tab guard: alpha is live, beta is not.
+    with pytest.raises(ProfileError, match="live tab"):
+        store.delete("alpha", live_names={"alpha"})
+    assert store.get("alpha") is not None  # still there
+    report = store.delete_with_cleanup("beta", live_names={"alpha"})
+    assert report["profile"] is not None
+    assert report["profile"].name == "beta"
+    assert report["estate_cookies_removed"] == 0
+    report = store.delete_with_cleanup("alpha", live_names=set())
+    assert report["profile"] is not None
+    assert report["estate_cookies_removed"] == 2
+    assert report["storage_removed"] is True
+    assert not state_dir.exists()
+    assert not dl_dir.exists()
+    assert store.get("alpha") is None
+    # The unscoped service row survives the delete.
+    db, _, _ = open_database(str(tmp_path / "cookies.sqlite3"))
+    estate = CookieEstate(db, legacy_roots={
+        "profile_dir": None, "service_data_dir": None,
+        "sessions_dir": None, "solved_dir": None})
+    remaining = estate.cookies_for()
+    db.close()
+    assert [(r["name"], r["source"]) for r in remaining] == [
+        ("svc-sid", "service")]
+    # Deleting a missing profile is a no-op report, not a crash.
+    assert store.delete_with_cleanup("alpha")["profile"] is None
+
+
 def test_mask_proxy_url_never_shows_auth():
     assert mask_proxy_url("http://user:secret@1.2.3.4:8080") == \
         "http://1.2.3.4:8080"

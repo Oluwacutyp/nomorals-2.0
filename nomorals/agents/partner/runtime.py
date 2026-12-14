@@ -13666,6 +13666,13 @@ class PartnerRuntime(
             return self._control_diagnose(command.tail or arg,
                                           chat_key=chat_key)
 
+        if kind == "profile" and (command.tail or arg or "").strip().split(
+                maxsplit=1)[0:1] and (command.tail or arg).strip().split(
+                maxsplit=1)[0].lower() in (
+                "list", "show", "switch", "create", "delete"):
+            # profile-runtime: switchable per-person profile verbs;
+            # bare /profile keeps the env-tune meaning below.
+            return self._control_profile(command.tail or arg, chat_key=chat_key)
         if kind == "profile":
             # wave 86: the profile-aware runtime, in chat (owner-only —
             # control commands never reach non-operators)
@@ -14692,7 +14699,7 @@ class PartnerRuntime(
             return self._control_organs(command.tail or "")
 
         if kind == "model":
-            return self._control_model(command.tail)
+            return self._control_model(command.tail, chat_key=chat_key)
 
         if kind == "providers":
             return self._control_providers()
@@ -15842,6 +15849,8 @@ class PartnerRuntime(
                 chat=chat,
                 sender_id=getattr(message, "sender_id", "") if message else "",
                 sender=getattr(message, "sender", "") if message else "",
+                platform=(getattr(getattr(message, "chat", None), "platform", "")
+                          or (str(chat_key).split(":", 1)[0] if chat_key else "")),
             )
         if kind == "focus":
             return self._control_focus(command.tail or arg, chat_key=chat_key)

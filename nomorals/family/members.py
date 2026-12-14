@@ -134,6 +134,43 @@ class Household:
         self._audit(actor_id, "person_add", pid, f"role={role}")
         return dict(members[pid])
 
+    # ── per-person settings (profile.json, read-side) ─────────────
+    def person_settings(self, person_id: str, *,
+                        requester_id: str,
+                        requester_role: str) -> dict[str, Any]:
+        """A member's per-person settings: roster fields merged with
+        their family ``profile.json`` (profile.json wins on overlap).
+
+        This is the family service's read of ``profile.json`` — the
+        read side that used to be dead. Visibility is enforced by
+        the store (same boundary as items): the member themself, or
+        a ``read_private_other`` holder; revoked requesters read
+        nothing; a revoked member's settings are owner-only.
+        """
+        pid = sanitize_person_id(person_id)
+        members = self._load_members()
+        record = members.get(pid)
+        if record is None:
+            raise KeyError(f"no household member {pid!r}")
+        requester = members.get(requester_id) or {}
+        raw = self.store.get_profile(
+            pid, requester_id=requester_id,
+            requester_role=requester_role,
+            requester_revoked=requester.get("status") == "revoked",
+            owner_revoked=record.get("status") == "revoked")
+        merged = {
+            "person_id": pid,
+            "display_name": record.get("display_name") or pid,
+            "role": record.get("role") or "",
+            "locale": record.get("locale") or DEFAULT_LOCALE,
+            "status": record.get("status") or "",
+        }
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                if key not in ("person_id",):
+                    merged[key] = value
+        return merged
+
     def revoke_person(self, *, actor_id: str, actor_role: str,
                       person_id: str, reason: str = "") -> dict[str, Any]:
         """Revoke a member: immediate access cut, data kept owner-only."""

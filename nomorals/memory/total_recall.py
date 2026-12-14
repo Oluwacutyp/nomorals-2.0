@@ -452,7 +452,20 @@ def unified_recall(manager: Any, query: str, *, limit: int = 10,
     messages = conv["messages"]
     lines: list[str] = []
     for m in memories[:limit or None]:
-        lines.append(f"You remember: {m['content']}")
+        # "silent" hides provenance only within the current chat: a
+        # memory that came from another chat is attributed, so Devon
+        # never presents another chat's memory as if it were said
+        # here (profile-runtime Track B, item 7).
+        origin = (m.get("origin") or "").strip()
+        other_chat = ""
+        if origin.startswith("chat:"):
+            other_chat = origin[5:].strip()
+        if prov == "always" and origin:
+            lines.append(f"You remember from {origin}: {m['content']}")
+        elif (other_chat and other_chat != current_chat):
+            lines.append(f"You remember from {other_chat}: {m['content']}")
+        else:
+            lines.append(f"You remember: {m['content']}")
     for msg in messages:
         if current_chat and msg["conversation_id"] == current_chat:
             continue  # already in this chat's own history
@@ -462,7 +475,12 @@ def unified_recall(manager: Any, query: str, *, limit: int = 10,
                 f"You remember from {msg['chat_title'] or msg['conversation_id']}"
                 f" ({msg['platform']}): {who} said: {msg['content']}")
         elif prov == "silent":
-            lines.append(f"You remember {who} said: {msg['content']}")
+            # Every message here is from a different chat (the
+            # current chat was skipped above), so silent still
+            # attributes — silent only within the same chat.
+            lines.append(
+                f"You remember from {msg['chat_title'] or msg['conversation_id']}"
+                f" ({msg['platform']}): {who} said: {msg['content']}")
     cap = limit if limit else len(lines)
     return {"query": query, "memories": memories, "messages": messages,
             "context_lines": lines[:cap], "cross_chat": cross,

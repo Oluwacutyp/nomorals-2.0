@@ -61,6 +61,7 @@ from .commands.iddocs import _cmd_iddocs
 from .commands.life import _cmd_life
 from .commands.people import _cmd_people
 from .commands.prefs import _cmd_prefs
+from .commands.profile import _cmd_profile
 from .commands.focus import _cmd_focus
 from .commands.workflow import _cmd_workflow
 from .commands.plan import _cmd_plan
@@ -719,6 +720,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "life": _CommandSpec(_cmd_life),
     "people": _CommandSpec(_cmd_people),
     "prefs": _CommandSpec(_cmd_prefs),
+    "profile": _CommandSpec(_cmd_profile),
     "focus": _CommandSpec(_cmd_focus),
     "workflow": _CommandSpec(_cmd_workflow),
     "plan": _CommandSpec(_cmd_plan),

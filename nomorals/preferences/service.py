@@ -29,7 +29,7 @@ from .adapters import list_adapters
 from .domain_adapters import ensure_domain_adapters
 from .feedback import learn_from_representation, record_signal, suggest
 from .reader import rank_candidates
-from .store import DOMAIN_DESCRIPTORS, PreferenceStore
+from .store import DEFAULT_PERSON_ID, DOMAIN_DESCRIPTORS, PreferenceStore
 
 __all__ = ["PreferencesService", "parse_pairs", "default_service"]
 
@@ -65,8 +65,17 @@ class PreferencesService:
     """Learned taste: teach it, inspect it, rank with it."""
 
     def __init__(self, store: PreferenceStore | None = None, *,
-                 path: str | None = None) -> None:
+                 path: str | None = None,
+                 person_id: str = DEFAULT_PERSON_ID) -> None:
+        """Taste for one person (default the owner).
+
+        ``person_id`` scopes every read and write: a member's
+        signals and weights live under their own person id and
+        never pollute the owner's (profile-runtime Track B).
+        """
         ensure_domain_adapters()
+        self.person_id = (person_id or DEFAULT_PERSON_ID).strip() \
+            or DEFAULT_PERSON_ID
         if store is not None:
             self.store = store
             self.path = getattr(store, "path", None)
@@ -86,7 +95,7 @@ class PreferencesService:
                 "domains": sorted(DOMAIN_DESCRIPTORS)}
 
     def _domain_summary(self, domain: str) -> dict[str, Any]:
-        weights = self.store.get_weights(domain)
+        weights = self.store.get_weights(domain, self.person_id)
         learned = {axis: {v: w for v, w in bucket.items() if w != 0.0}
                    for axis, bucket in weights.items()}
         learned = {a: b for a, b in learned.items() if b}
@@ -95,7 +104,8 @@ class PreferencesService:
             "axes": list(DOMAIN_DESCRIPTORS[domain]["axes"]),
             "description": DOMAIN_DESCRIPTORS[domain].get("description", ""),
             "learned_weights": sum(len(b) for b in learned.values()),
-            "signals": len(self.store.signals(domain)),
+            "signals": len(self.store.signals(domain,
+                                           person_id=self.person_id)),
             "weights": learned,
         }
 
@@ -197,7 +207,7 @@ class PreferencesService:
                     "error": "item must be a non-empty dict of "
                              "axis:value pairs or a consumer item shape"}
         result = record_signal(self.store, domain, item, bool(approve),
-                               source=source)
+                               source=source, person_id=self.person_id)
         verb = "approve" if approve else "disapprove"
         lines = [f"│ {verb} ({result['delta']:+.2f}) · {domain} · "
                  f"source: {source}"]
@@ -229,7 +239,8 @@ class PreferencesService:
         domain = (domain or "").strip().lower()
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
-        rows = suggest(self.store, domain, list(candidates or []))
+        rows = suggest(self.store, domain, list(candidates or []),
+                       person_id=self.person_id)
         effective = int(limit or 0) or config.rank_limit()
         shown = rows[:effective] if effective > 0 else rows
         lines = []
@@ -255,7 +266,8 @@ class PreferencesService:
         domain = (domain or "").strip().lower()
         if domain and domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
-        rows = self.store.signals(domain or None)
+        rows = self.store.signals(domain or None,
+                                   person_id=self.person_id)
         effective = int(limit or 0) or config.signals_limit()
         shown = rows[-effective:] if effective > 0 else rows
         lines = [f"│ {len(rows)} signal(s)"
@@ -289,7 +301,8 @@ class PreferencesService:
                 return {"ok": False,
                         "error": f"representation ledger unavailable: {exc}",
                         "recorded": 0, "skipped": 0}
-        result = learn_from_representation(self.store, entries)
+        result = learn_from_representation(self.store, entries,
+                                           person_id=self.person_id)
         lines = [f"│ recorded {result['recorded']} · "
                  f"skipped {result['skipped']}"]
         if not result["recorded"]:
@@ -306,7 +319,7 @@ class PreferencesService:
         domain = (domain or "").strip().lower()
         if domain not in DOMAIN_DESCRIPTORS:
             return self._unknown_domain(domain)
-        removed = self.store.clear_domain(domain)
+        removed = self.store.clear_domain(domain, self.person_id)
         return {"ok": True, "domain": domain, "removed": removed,
                 "text": _frame(f"preferences · clear {domain}", [
                     f"│ erased {removed['weights']} weight(s) and "
@@ -320,7 +333,7 @@ class PreferencesService:
                     **kwargs: Any) -> list[Any]:
         """The reader hook, exposed for consumers holding a service."""
         return rank_candidates(domain, candidates, store=self.store,
-                               **kwargs)
+                               person_id=self.person_id, **kwargs)
 
 
 def _accepts_unlimited(ledger: Any) -> bool:

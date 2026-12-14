@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from nomorals.api.acp import ACPServer
 from nomorals.api.server import Principal
-from nomorals.core.policy import CapabilitySet
+from nomorals.core.policy import Capability, CapabilitySet
 from nomorals.tools.registry import ToolRegistry
 
 #: Fake MCP server over stdio (same shape as tests/test_mcp_client.py).
@@ -115,7 +115,7 @@ def _registry_with_ping() -> ToolRegistry:
     @registry.register(
         "ping",
         description="Native ping tool.",
-        capability="none",
+        capability=Capability.FS_READ,
         annotations={"read_only": True},
         parameters={},
     )

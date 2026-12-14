@@ -63,6 +63,16 @@ class LoopContext:
     # machine we're on
     resource_profile: str = "workstation"  # workstation | laptop | termux
 
+    # the per-person profile this turn speaks as (profile-runtime
+    # Track B): the chat's active profile id, resolved per turn
+    # from the chat's stored profile (default "owner"), plus the
+    # settings that profile carries (locale/timezone/verbosity/
+    # provider override). The brain loop resolves it; the router
+    # reads the override per call via the route, never by mutating
+    # the process-global chain.
+    profile: str = "owner"
+    profile_settings: dict[str, Any] = field(default_factory=dict)
+
     # recent dialogue (tiny — last few turns, truncated)
     recent_turns: list[str] = field(default_factory=list)
 
@@ -319,6 +329,22 @@ def build_loop_context(
                     ctx.resource_profile = "termux"
             except Exception:  # noqa: BLE001
                 pass
+
+        # active per-person profile for this chat (default owner):
+        # resolved per turn from the chat's stored profile, so a
+        # switch in one chat never leaks into another chat's turns.
+        try:
+            _ctx_obj = getattr(runtime, "context", None) or \
+                getattr(mind, "context", None)
+            _db = getattr(_ctx_obj, "db", None) if _ctx_obj else None
+            if _db is not None and ctx.chat_key:
+                from ..profiles.service import ProfileService
+                _prof = ProfileService(db=_db, context=_ctx_obj) \
+                    .active_profile(ctx.chat_key)
+                ctx.profile = _prof.id or "owner"
+                ctx.profile_settings = dict(_prof.settings())
+        except Exception:  # noqa: BLE001
+            pass
 
         # recent dialogue — last 4 turns, truncated (history lives on brain)
         if runtime is not None:

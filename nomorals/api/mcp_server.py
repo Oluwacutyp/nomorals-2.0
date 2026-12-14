@@ -367,6 +367,11 @@ class MCPServer:
         self._log_level: str | None = None  # no-session fallback
         self._context_factory: Callable[[], Any] | None = None
         self._context_lock = threading.Lock()
+        #: Token-mode mismatch notice (profile-runtime Track B,
+        #: item 11): set when a presented NM_MCP_TOKEN did not match
+        #: and the server fell back to the bounded local grant.
+        #: Surfaced loudly in status(); the safe fallback is kept.
+        self.token_mismatch_notice: str = ""
         if self._principal is None and self._principal_resolver is None:
             from .server import DEFAULT_PRINCIPAL
             self._principal = DEFAULT_PRINCIPAL
@@ -1353,6 +1358,11 @@ class MCPServer:
             "expose": str(self._opt("server_expose", "granted")),
             "registry_wired": self.registry is not None,
             "sessions": sessions,
+            # Loud token-mode failure notice (item 11): a mismatch
+            # falls back to the bounded local grant, and status()
+            # says so plainly instead of failing silently.
+            "token_mismatch": bool(self.token_mismatch_notice),
+            "token_mismatch_notice": self.token_mismatch_notice,
         }
 
     def serve(self, stdin: Any = None, stdout: Any = None) -> int:
@@ -1764,12 +1774,25 @@ def server_info(context: Any = None, *,
 # ── stdio entry point ─────────────────────────────────────────────────
 
 def _build_stdio_context(mode: str, settings: Any) -> Any:
+    """The stdio context: memory + full registry, NO grant of its own.
+
+    Built with ``CapabilitySet.none()`` (profile-runtime Track B,
+    item 11): safety used to rest on every call site passing the
+    principal grant explicitly — the one registry call site
+    (``_call_registry_tool``) does — but a context built without an
+    explicit grant used to be owner-full, so any future call site
+    that forgot the grant would silently run as the owner. Now a
+    forgotten grant is deny-closed instead.
+    """
     from ..agents.context import build_context
+    from ..core.policy import CapabilitySet
     if mode == "full":
-        return build_context(settings, actor="mcp-stdio")
+        return build_context(settings, actor="mcp-stdio",
+                             capabilities=CapabilitySet.none())
     # standard: memory + full registry, no router probe/executor pool.
     return build_context(settings, actor="mcp-stdio",
-                         with_router=False, with_executor=False)
+                         with_router=False, with_executor=False,
+                         capabilities=CapabilitySet.none())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1808,9 +1831,21 @@ def main(argv: list[str] | None = None) -> int:
         principal = OWNER_PRINCIPAL if expected and \
             presented == expected else DEFAULT_PRINCIPAL
         if principal is DEFAULT_PRINCIPAL:
-            _log.warning("mcp: NM_MCP_TOKEN missing/mismatched; serving "
-                         "with the bounded local grant")
+            # Loud failure notice (item 11): the safe fallback to
+            # the bounded local grant is kept, but the mismatch is
+            # recorded on the server and surfaced in status()
+            # instead of a single quiet warning line.
+            _log.error(
+                "mcp: NM_MCP_TOKEN missing/mismatched — REFUSED owner "
+                "principal; serving with the bounded local grant. "
+                "Set NM_MCP_TOKEN to the configured api token to "
+                "restore owner access.")
+            _token_notice = (
+                "NM_MCP_TOKEN missing/mismatched: owner principal "
+                "refused, serving with the bounded local grant")
     mcp = MCPServer(settings=settings, principal=principal)
+    if principal_mode == "token" and principal is DEFAULT_PRINCIPAL:
+        mcp.token_mismatch_notice = _token_notice
     if mode != "memory":
         mcp.set_context_factory(
             lambda: _build_stdio_context(mode, settings))

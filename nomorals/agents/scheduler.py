@@ -1162,6 +1162,7 @@ class Scheduler:
         self._ensure_routine_column()
         self._ensure_run_status_column()
         self._ensure_claim_column()
+        self._ensure_origin_columns()
         self._ensure_policy_columns()
         # Crash evidence: attempts left 'running' by a dead process
         # are marked interrupted, never silently lost.
@@ -1484,6 +1485,28 @@ class Scheduler:
             except Exception:  # noqa: BLE001
                 _log.debug("scheduler routine backfill failed for %s",
                            row.get("id"), exc_info=True)
+
+    def _ensure_origin_columns(self) -> None:
+        """Lazily add ``schedule_jobs.chat_key`` / ``profile_id``.
+
+        Track B, item 14 (groundwork): a job stamps where it came
+        from at creation, so a later data-scoping pass can tell
+        whose chat and profile a firing belongs to. Legacy rows keep
+        '' (no origin known). Same discipline as the other
+        ``_ensure_*`` columns: idempotent, best-effort, never stops
+        the scheduler.
+        """
+        if self.db is None:
+            return
+        for column in ("chat_key", "profile_id"):
+            try:
+                self.db.execute(
+                    f"ALTER TABLE schedule_jobs ADD COLUMN {column} "
+                    "TEXT NOT NULL DEFAULT ''")
+            except Exception as exc:  # noqa: BLE001
+                if "duplicate column" not in str(exc).lower():
+                    _log.debug("scheduler origin column %s ensure failed: %s",
+                               column, exc)
 
     def _ensure_claim_column(self) -> None:
         """Lazily add ``schedule_jobs.firing_claim`` (H-25 atomic claim).
@@ -1861,6 +1884,8 @@ class Scheduler:
         dst_gap: str = "skip",
         rrule_month_end: str = "clamp",
         on_reregister: str = "update",
+        chat_key: str = "",
+        profile_id: str = "",
     ) -> dict[str, Any]:
         if self.db is None:
             raise RuntimeError("scheduler needs a database context")
@@ -1964,6 +1989,10 @@ class Scheduler:
             # spec like "daily 22:00 America/New_York" embeds the tz in detail
             _, embedded_tz = _split_daily_detail(str(detail))
             timezone = embedded_tz
+        # Origin stamp (Track B, item 14): where the job came from.
+        # Empty means "no origin known" (legacy / system jobs).
+        origin_chat_key = (chat_key or "").strip()
+        origin_profile_id = (profile_id or "").strip()
         now = time.time()
         if kind == "at" and detail <= now:
             raise ValueError("one-shot time is in the past")
@@ -2045,8 +2074,10 @@ class Scheduler:
                         "detached_retry = ?, depends_freshness_s = ?, "
                         "enable_missed = ?, blackout_oneshot = ?, "
                         "dst_gap = ?, rrule_month_end = ?, "
+                        "chat_key = ?, profile_id = ?, "
                         "updated_at = ? WHERE id = ?",
-                        (*policy_values, now, existing["id"]))
+                        (*policy_values, origin_chat_key,
+                         origin_profile_id, now, existing["id"]))
                 return {"id": existing["id"], "name": job_name,
                         "kind": kind, "next_run": existing["next_run"],
                         "deduped": True,
@@ -2059,9 +2090,10 @@ class Scheduler:
                 "missed_fire_policy, overlap_policy, run_timeout_s, heavy, weight, "
                 "blackout_dates, routine, detached, progress_unit, progress_total, "
                 "alert_on, retry_floor, detached_retry, depends_freshness_s, "
-                "enable_missed, blackout_oneshot, dst_gap, rrule_month_end) "
+                "enable_missed, blackout_oneshot, dst_gap, rrule_month_end, "
+                "chat_key, profile_id) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL, '', ?, ?, ?, ?, ?, ?, ?, "
-                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     job_id, job_name, kind, spec_str,
                     payload_kind, canonical_payload,
@@ -2080,6 +2112,7 @@ class Scheduler:
                     1 if detached_retry else 0, depends_freshness_s,
                     enable_missed, blackout_oneshot, dst_gap,
                     rrule_month_end,
+                    origin_chat_key, origin_profile_id,
                 ),
             )
         self._ledger("schedule", job_id,
@@ -2087,7 +2120,8 @@ class Scheduler:
                      metadata={"kind": kind, "spec": spec_str,
                                "payload_kind": payload_kind})
         return {"id": job_id, "name": (name or "").strip() or "job", "kind": kind,
-                "next_run": next_run}
+                "next_run": next_run, "chat_key": origin_chat_key,
+                "profile_id": origin_profile_id}
 
     # ── canonical registrar upsert ───────────────────────────────────
     #: Policy fields ensure_job accepts (mirrors add()'s kwargs).
@@ -2099,7 +2133,8 @@ class Scheduler:
         "routine", "detached", "progress_unit", "progress_total",
         "alert_on", "retry_floor", "detached_retry",
         "depends_freshness_s", "enable_missed", "blackout_oneshot",
-        "dst_gap", "rrule_month_end", "enabled"})
+        "dst_gap", "rrule_month_end", "enabled",
+        "chat_key", "profile_id"})
 
     def ensure_job(self, name: str, spec: str, payload_kind: str,
                    payload: dict[str, Any], *,
@@ -4135,6 +4170,16 @@ class Scheduler:
         box: dict[str, Any] = {}
         try:
             payload = json.loads(row.get("payload") or "{}")
+            # Job context (Track B, item 14): the origin stamped at
+            # creation rides the firing, so a tool called from a job
+            # can read whose chat/profile it fires for from
+            # loop_ctx — groundwork for per-profile data scoping.
+            job_context = {
+                "job_id": str(row.get("id") or ""),
+                "job_name": str(row.get("name") or ""),
+                "chat_key": str(row.get("chat_key") or ""),
+                "profile_id": str(row.get("profile_id") or ""),
+            }
             # Idempotency key delivery, only where the payload shape
             # declares it accepts one: tool args carrying an
             # ``_idempotency_key`` placeholder (or payload
@@ -4171,12 +4216,14 @@ class Scheduler:
                 box["result"], box["doc"], box["silent"] = \
                     self._run_tool_report(
                         payload, job_name=str(row.get("name") or ""),
-                        routine=self._is_routine(row))
+                        routine=self._is_routine(row),
+                        job_context=job_context)
             else:
                 box["result"], box["doc"], box["silent"] = \
                     self._run_command_report(
                         payload, job_name=str(row.get("name") or ""),
-                        routine=self._is_routine(row))
+                        routine=self._is_routine(row),
+                        job_context=job_context)
         except Exception as exc:  # noqa: BLE001 - a job failure is a result
             box["error"] = exc
         return box
@@ -5249,6 +5296,8 @@ class Scheduler:
             "job_id": job_id, "name": job_name, "kind": row.get("kind"),
             "payload_kind": row.get("payload_kind"),
             "trigger_source": trigger_source,
+            "chat_key": str(row.get("chat_key") or ""),
+            "profile_id": str(row.get("profile_id") or ""),
         })
         exec_row = dict(row)
         exec_row["_claim_token"] = _claim
@@ -5461,6 +5510,8 @@ class Scheduler:
                                "will_retry": will_retry,
                                "timed_out": timed_out,
                                "fenced_out": fenced_out,
+                               "chat_key": str(row.get("chat_key") or ""),
+                               "profile_id": str(row.get("profile_id") or ""),
                                "silent": bool(ok and silent_reason)})
         self._emit_bus("scheduler.job.finished", {
             "job_id": job_id, "name": job_name, "kind": row.get("kind"),
@@ -5468,6 +5519,8 @@ class Scheduler:
             "retry_count": retry_count, "timed_out": timed_out,
             "trigger_source": trigger_source,
             "fenced_out": fenced_out,
+            "chat_key": str(row.get("chat_key") or ""),
+            "profile_id": str(row.get("profile_id") or ""),
         })
         # Alerting: failures per alert_on (exhaustion pages — see
         # _should_alert_failure); successes except routine/message/
@@ -5547,6 +5600,28 @@ class Scheduler:
             "idempotency_key": idem_key,
         }
 
+    def _job_call_context(self, job_context: dict[str, Any]) -> Any | None:
+        """Per-firing call context carrying the job origin.
+
+        A shallow copy of the scheduler's AgentContext whose
+        ``loop_ctx`` names the job and its stamped origin — the
+        registry's per-call context (Track B, item 9) delivers it to
+        tools reading ``registry.context.loop_ctx`` without mutating
+        the shared context. ``None`` when the scheduler has no
+        context to copy (test doubles).
+        """
+        base = getattr(self, "context", None)
+        if base is None or not job_context:
+            return None
+        try:
+            import copy
+
+            call_context = copy.copy(base)
+            call_context.loop_ctx = dict(job_context)
+            return call_context
+        except Exception:  # noqa: BLE001 - origin is groundwork, not fatal
+            return None
+
     def _run_message(self, payload: dict[str, Any]) -> str:
         """Deliver the literal message text to the owner's DM.
 
@@ -5576,7 +5651,9 @@ class Scheduler:
 
     def _run_tool_report(self, payload: dict[str, Any], *,
                          job_name: str = "",
-                         routine: bool = False) -> tuple[str, Any, Any]:
+                         routine: bool = False,
+                         job_context: dict[str, Any] | None = None
+                         ) -> tuple[str, Any, Any]:
         """Run a tool payload; return ``(stored string, report Doc,
         silence reason)`` — the silence reason is None when the run
         has something to report (see :func:`.job_reports.noop_reason`).
@@ -5632,8 +5709,13 @@ class Scheduler:
         # (confirm=True), which were denied on every firing.
         _authority = self.routine_authority(
             job_name, tool, payload, routine=routine, args=args)
+        _call_kw: dict[str, Any] = {}
+        _call_context = self._job_call_context(job_context or {})
+        if _call_context is not None and "context" not in args \
+                and "context" not in _authority:
+            _call_kw["context"] = _call_context
         outcome = tools.call(tool, capabilities=self.grant_for_tool(tool),
-                             **_authority, **args)
+                             **_authority, **args, **_call_kw)
         if not outcome.ok:
             raise RuntimeError(f"tool {tool} failed: {getattr(outcome.error, 'message', outcome.error)}")
         value = outcome.value
@@ -5678,7 +5760,9 @@ class Scheduler:
 
     def _run_command_report(self, payload: dict[str, Any], *,
                             job_name: str = "",
-                            routine: bool = False) -> tuple[str, Any, Any]:
+                            routine: bool = False,
+                            job_context: dict[str, Any] | None = None
+                            ) -> tuple[str, Any, Any]:
         """Run a command payload; return ``(stored string, report
         Doc, silence reason)``.
 
@@ -5728,6 +5812,9 @@ class Scheduler:
         _call_kw: dict[str, Any] = {}
         if isinstance(_env, dict) and _env:
             _call_kw["env"] = {str(k): str(v) for k, v in _env.items()}
+        _call_context = self._job_call_context(job_context or {})
+        if _call_context is not None and "context" not in _authority:
+            _call_kw["context"] = _call_context
         outcome = tools.call(
             "shell_run", command=command,
             capabilities=self.grant_for_command(),

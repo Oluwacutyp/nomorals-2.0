@@ -1325,7 +1325,9 @@ class RuntimeReachMixin:
                     or (not new_proxy
                         and current_label == "stored profile proxy")):
                 proxy_url, proxy_label, err = self._resolve_proxy(
-                    new_proxy)
+                    new_proxy,
+                    carries_credentials=(
+                        (rec.browser or "chromium") == "devon"))
                 if err:
                     errors.append(err)
                 elif (rec.browser or "chromium") == "chromium":
@@ -1905,6 +1907,22 @@ class RuntimeReachMixin:
             profile = start_profile(browser_name, profile_id)
         except EngineError as exc:
             return f"can't start {browser_name} profile {profile_id}: {exc}"[:500]
+        # Vendor-claim status (Track A L3, re-verified): this
+        # start is the OWNER starting their own profile, so an
+        # unclaimed profile is NOT refused here — refusing it
+        # would break the owner's own browser, and the drive-
+        # time gate lives where Devon drives: /browser run
+        # (see _start_run_on_engine) refuses an unclaimed
+        # profile outright, and /browser give is an explicit
+        # owner handover of the live tab. The reply says
+        # which side of the line this profile sits on, so the
+        # owner is never left guessing.
+        try:
+            _claimed = self._devon_browser().store \
+                .is_devon_vendor_profile(browser_name,
+                                         profile.profile_id)
+        except Exception:  # noqa: BLE001 - status is advisory
+            _claimed = False
         adapter = ExternalTabAdapter(
             profile.http_base, url if url != "about:blank" else "",
             engine=browser_name, profile_id=profile.profile_id)
@@ -1959,6 +1977,17 @@ class RuntimeReachMixin:
                  "Cookies live in the vendor profile, not in "
                  "Devon's cookie estate — a login earned here "
                  "stays in this profile."]
+        if _claimed:
+            lines.append(
+                "This is one of Devon's claimed profiles — she "
+                "can drive it with /browser run too.")
+        else:
+            lines.append(
+                "This profile is yours, not Devon's — she can "
+                "drive it only when you hand her the live tab "
+                "(/browser give), or once you claim it as hers "
+                "(/browser devon profile claim "
+                f"{browser_name} {profile.profile_id}).")
         if dropped_proxy_note:
             lines.append(dropped_proxy_note)
         if used_last:
@@ -2151,7 +2180,9 @@ class RuntimeReachMixin:
         except Exception:  # noqa: BLE001 - display never raises
             return "proxy"
 
-    def _resolve_proxy(self, ref: str) -> tuple[str, str, str]:
+    def _resolve_proxy(self, ref: str, *,
+                       carries_credentials: bool = False
+                       ) -> tuple[str, str, str]:
         """Resolve a proxy ref to ``(proxy_url, label, error)``.
 
         ``""``/``direct`` = no proxy. Otherwise the ref is matched
@@ -2166,6 +2197,18 @@ class RuntimeReachMixin:
         like a proxy URL (``scheme://host:port``) is the owner's
         own proxy and is used as-is. Anything else is an honest
         error naming the pool.
+
+        Tier gate (Track A item 5): a pool hit's tier is gated
+        here — the path actually used — not only in the picker
+        rows and the service rotation. ``carries_credentials=True``
+        refuses a ``free`` (scraped) pool proxy, because a Devon
+        tab seeds estate cookies through it; the auto-next
+        fallback then only offers non-free replacements. Raw-URL
+        refs carry no tier information (they are the owner's own
+        proxy, not a pool entry) and are used as-is, exactly as
+        before. Callers that do not know whether the traffic
+        carries credentials leave the default False and keep the
+        old behaviour.
         """
         ref = (ref or "").strip()
         if not ref or ref.lower() in ("direct", "none", "off"):
@@ -2195,11 +2238,35 @@ class RuntimeReachMixin:
                 checked, label, url_with_auth = self._check_pool_proxy(
                     pool, hit)
                 if checked:
-                    return url_with_auth, label, ""
-                # The named proxy failed its check-on-demand:
-                # auto-next from the fresh pool (same country
-                # first, then anywhere), never silently retry the
-                # dead entry.
+                    # Tier gate on the pool hit itself: a free
+                    # proxy never carries credential traffic.
+                    # A refusal falls through to the auto-next
+                    # below (non-free replacements only), never
+                    # to a silent use of the refused proxy. An
+                    # unrecognised tier string is treated as
+                    # free (fail-closed), never as trusted.
+                    from ...core.proxy_tiers import (
+                        TierGate, TierGateRefusal, normalize_tier)
+
+                    try:
+                        tier = normalize_tier(hit.get("tier"))
+                    except ValueError:
+                        tier = "free"
+                    try:
+                        TierGate.require(
+                            tier,
+                            carries_credentials=carries_credentials)
+                    except TierGateRefusal as exc:
+                        checked = False
+                        label = str(exc)
+                    if checked:
+                        return url_with_auth, label, ""
+                # The named proxy failed its check-on-demand (or
+                # the tier gate refused it): auto-next from the
+                # fresh pool (same country first, then anywhere),
+                # never silently retry the dead entry. The
+                # candidates are tier-gated too when the traffic
+                # carries credentials.
                 try:
                     from ...browser.proxy_picker import picker_rows
 
@@ -2208,8 +2275,13 @@ class RuntimeReachMixin:
                     candidates: list[dict[str, Any]] = []
                     if country:
                         candidates.extend(
-                            picker_rows(pool, country=country))
-                    candidates.extend(picker_rows(pool))
+                            picker_rows(
+                                pool, country=country,
+                                carries_credentials=carries_credentials))
+                    candidates.extend(
+                        picker_rows(
+                            pool,
+                            carries_credentials=carries_credentials))
                     for row in candidates:
                         if str(row.get("id") or "") in tried:
                             continue
@@ -2238,6 +2310,55 @@ class RuntimeReachMixin:
         return "", "", (f"no proxy {ref!r} in the active pool"
                         f"{pool_note}; use a pool id, an endpoint, "
                         "or a full proxy URL.")
+
+    def _proxy_country_for_ref(self, ref: str) -> str:
+        """The exit country (ISO alpha-2, upper case) of the pool
+        proxy ``ref`` names, or "" when the ref is direct, a raw
+        URL, or not in the pool. Used for the proxy→locale/
+        timezone alignment on a Devon switch: the country is
+        read from the pool row, never guessed from the URL."""
+        ref = (ref or "").strip()
+        if not ref or ref.lower() in ("direct", "none", "off"):
+            return ""
+        if "://" in ref or (":" in ref and "/" not in ref):
+            return ""
+        pool = self._proxy_pool()
+        if pool is None:
+            return ""
+        try:
+            rows = pool.list_proxies() or []
+        except Exception:  # noqa: BLE001 - pool read is data
+            return ""
+        low = ref.lower()
+        for row in rows:
+            ident = str(row.get("id") or "")
+            endpoint = str(row.get("url") or "")
+            if ident.lower() == low or endpoint.lower() == low:
+                return str(row.get("country") or "").strip().upper()
+        for row in rows:
+            ident = str(row.get("id") or "")
+            endpoint = str(row.get("url") or "")
+            if low in ident.lower() or low in endpoint.lower():
+                return str(row.get("country") or "").strip().upper()
+        return ""
+
+    def _proxy_locale_timezone(self, ref: str
+                               ) -> tuple[str | None, str | None]:
+        """``(locale, timezone_id)`` aligning a Devon tab to the
+        proxy ``ref`` exits through, or ``(None, None)`` when
+        the country is unknown — the profile's own values stand
+        then. The override is per-tab only; the stored profile
+        is never mutated by a switch."""
+        from ...browser.devon_browser import (
+            locale_timezone_for_country)
+
+        country = self._proxy_country_for_ref(ref)
+        if not country:
+            return None, None
+        found = locale_timezone_for_country(country)
+        if found is None:
+            return None, None
+        return found[0], found[1]
 
     def _check_pool_proxy(
             self, pool: Any, row: dict[str, Any]
@@ -2280,7 +2401,10 @@ class RuntimeReachMixin:
     def _relaunch_user_tab(self, rec: Any, *, proxy_url: str,
                            proxy_ref: str, proxy_label: str,
                            browser_name: str, chat_key: str = "",
-                           profile_id: str = "") -> tuple[Any, Any, str]:
+                           profile_id: str = "",
+                           locale: str | None = None,
+                           timezone_id: str | None = None
+                           ) -> tuple[Any, Any, str]:
         """Relaunch a user session's tab through a new proxy/engine.
 
         Opens the NEW tab first (same per-session service name, so
@@ -2317,8 +2441,14 @@ class RuntimeReachMixin:
             cur_url = "about:blank"
         try:
             if is_devon:
+                _tab_kw: dict[str, Any] = {}
+                if locale:
+                    _tab_kw["locale"] = locale
+                if timezone_id:
+                    _tab_kw["timezone_id"] = timezone_id
                 new_tab = devon.open_tab(name, cur_url,
-                                         proxy=proxy_url)
+                                         proxy=proxy_url,
+                                         **_tab_kw)
             else:
                 new_tab = self._open_shared_user_tab(
                     service, f"user-{rec.session_id}", cur_url,
@@ -2408,21 +2538,48 @@ class RuntimeReachMixin:
             return ("browser start is owner-only — run it from the "
                     "owner's chat.")
         store = self._user_session_store()
-        proxy_url, proxy_label, perr = self._resolve_proxy(proxy_ref)
-        if perr:
-            return perr
         devon = self._devon_browser()
         name = (profile_id or "").strip()
         if not name:
             name = devon.store.ensure_default().name
-        if devon.store.get(name) is None:
+        profile = devon.store.get(name)
+        if profile is None:
             return (f"no Devon profile {name!r}.\n"
                     + devon.store.describe())
+        # Re-resolve the profile's stored proxy at open time
+        # (Track A item 5): with no proxy named, the profile's
+        # own proxy is the ref — a pool ref is re-checked on
+        # demand right now (a proxy that passed 30 minutes ago
+        # may already be dead; the stored snapshot is never
+        # trusted stale), and a Devon tab carries estate
+        # cookies, so the tier gate runs with
+        # carries_credentials=True. An explicit proxy ref
+        # wins over the profile's, as before.
+        effective_ref = (proxy_ref or "").strip() or profile.proxy
+        proxy_url, proxy_label, perr = self._resolve_proxy(
+            effective_ref, carries_credentials=True)
+        if perr:
+            return perr
+        # Align this tab's locale/timezone to the proxy's exit
+        # country (per-tab override — the stored profile is
+        # not mutated).
+        locale, timezone_id = self._proxy_locale_timezone(
+            effective_ref)
         rec = store.start(url="" if url == "about:blank" else url,
-                          proxy=proxy_ref, proxy_label=proxy_label,
+                          proxy=effective_ref,
+                          proxy_label=proxy_label,
                           browser="devon", profile_id=name)
         try:
-            shared = devon.open_tab(name, url, proxy=proxy_url)
+            # locale/timezone only when the proxy country is
+            # known — a plain open_tab(name, url, proxy=...)
+            # call stays the same shape fakes expect.
+            _tab_kw: dict[str, Any] = {}
+            if locale:
+                _tab_kw["locale"] = locale
+            if timezone_id:
+                _tab_kw["timezone_id"] = timezone_id
+            shared = devon.open_tab(
+                name, url, proxy=proxy_url, **_tab_kw)
             self._shared_tabs()[rec.session_id] = shared
         except Exception as exc:  # noqa: BLE001 - playwright/config errors
             store.close(rec.session_id, by="owner")
@@ -2444,7 +2601,7 @@ class RuntimeReachMixin:
                               "url": str(getattr(shared, "url", "") or url),
                               "started_by": "owner",
                               "user_session_id": rec.session_id,
-                              "proxy": proxy_ref,
+                              "proxy": effective_ref,
                               "proxy_label": proxy_label,
                               "browser": "devon",
                               "profile_id": name},
@@ -2644,14 +2801,34 @@ class RuntimeReachMixin:
             if len(parts) < 2:
                 return ("usage: /browser devon profile delete <name>")
             name = parts[1]
-            if name in devon.live_profile_names():
-                return (f"Devon's profile {name!r} has a live tab — "
-                        "close it first (/browser close <session>).")
-            gone = devon.store.delete(name)
-            if gone is None:
+            # The live-tab guard lives in the store now
+            # (delete_with_cleanup refuses a live profile) —
+            # the chat layer keeps its own check so the reply
+            # stays the same shape, and the delete also clears
+            # the profile's storage state, downloads and estate
+            # cookies (a deleted profile's logins do not survive
+            # to be re-seeded).
+            try:
+                report = devon.delete_profile(name)
+            except Exception as exc:  # noqa: BLE001 - store data
+                return str(exc)
+            if report["profile"] is None:
                 return (f"no Devon profile {name!r}.\n"
                         + devon.store.describe())
-            return f"Devon's profile {name!r} is deleted."
+            bits = [f"Devon's profile {name!r} is deleted."]
+            if report["estate_cookies_removed"]:
+                bits.append(
+                    f"{report['estate_cookies_removed']} estate "
+                    "cookie(s) cleared.")
+            if not report["storage_removed"]:
+                bits.append(
+                    "some profile storage could not be removed: "
+                    + "; ".join(report.get("storage_errors") or []))
+            if report.get("estate_error"):
+                bits.append(
+                    "estate cleanup failed: "
+                    + str(report["estate_error"]))
+            return " ".join(bits)
         if verb == "claim":
             if len(parts) < 3:
                 return ("usage: /browser devon profile claim <engine> "
@@ -2774,7 +2951,13 @@ class RuntimeReachMixin:
         rec = store.find(ref)
         if rec is None:
             return (f"no user session {ref!r}.\n" + store.describe())
-        proxy_url, proxy_label, err = self._resolve_proxy(proxy_ref)
+        # A Devon session's tab seeds estate cookies through
+        # its proxy, so the tier gate runs credential-carrying
+        # here (a free pool proxy is refused for it).
+        proxy_url, proxy_label, err = self._resolve_proxy(
+            proxy_ref,
+            carries_credentials=((rec.browser or "chromium")
+                                 == "devon"))
         if err:
             return err
         if (not proxy_url and not (rec.proxy or "")
@@ -3028,26 +3211,33 @@ class RuntimeReachMixin:
         estate. Cookies do not carry across browsers: a login the
         owner earned in their browser stays there.
         """
-        proxy_url, _label, err = self._resolve_proxy(rec.proxy or "")
-        if err:
-            return err
-        # Devon profiles carry their own stored proxy only when
-        # the session has none; a session that came from an
-        # external engine with no proxy is direct here, whatever
-        # its record still says.
-        proxy_label = ((rec.proxy_label or "direct")
-                       if (rec.proxy or "") else "direct")
         devon = self._devon_browser()
         name = (profile_id or "").strip()
         if not name:
             name = devon.store.ensure_default().name
-        if devon.store.get(name) is None:
+        profile = devon.store.get(name)
+        if profile is None:
             return (f"no Devon profile {name!r}.\n"
                     + devon.store.describe())
+        # The session's proxy wins; with none, the profile's
+        # stored proxy is re-resolved at switch time (never
+        # trusted stale) — a session from an external engine
+        # with no proxy and a profile with no proxy is direct.
+        effective_ref = (rec.proxy or "").strip() or profile.proxy
+        proxy_url, _label, err = self._resolve_proxy(
+            effective_ref, carries_credentials=True)
+        if err:
+            return err
+        proxy_label = ((rec.proxy_label or "direct")
+                       if (rec.proxy or "") else
+                       (_label or "direct"))
+        locale, timezone_id = self._proxy_locale_timezone(
+            effective_ref)
         _tab, grant, rerr = self._relaunch_user_tab(
-            rec, proxy_url=proxy_url, proxy_ref=rec.proxy or "",
+            rec, proxy_url=proxy_url, proxy_ref=effective_ref,
             proxy_label=proxy_label, browser_name="devon",
-            chat_key=chat_key, profile_id=name)
+            chat_key=chat_key, profile_id=name,
+            locale=locale, timezone_id=timezone_id)
         if rerr and grant is None:
             return rerr
         store = self._user_session_store()
@@ -3081,11 +3271,17 @@ class RuntimeReachMixin:
         Returns ``(grant_url, error)`` — the grant URL is ""
         when no link could be issued (H-28 parks the session
         idle; the tab still reopened on the new proxy).
+        The relaunch is the switch path (a rendered tab's proxy
+        is launch-bound — see relaunch_rendered_tab), and the
+        new tab's locale/timezone align to the new proxy's exit
+        country (per-tab override; the profile is untouched).
         """
+        locale, timezone_id = self._proxy_locale_timezone(proxy_ref)
         _tab, grant, rerr = self._relaunch_user_tab(
             rec, proxy_url=proxy_url, proxy_ref=proxy_ref,
             proxy_label=proxy_label, browser_name="devon",
-            chat_key=chat_key)
+            chat_key=chat_key, locale=locale,
+            timezone_id=timezone_id)
         if rerr and grant is None:
             return "", rerr
         store = self._user_session_store()
@@ -4055,6 +4251,23 @@ class RuntimeReachMixin:
             raise ValueError(
                 f"browser {engine} needs a profile: /browser run "
                 f"{url} {goal} browser {engine} profile <id>")
+        # Vendor-claim gate, enforced at drive time (Track A
+        # L3): Devon drives ONLY a vendor profile claimed as
+        # hers. An unclaimed profile is the owner's, and a run
+        # must never silently borrow it — the owner claims it
+        # first (/browser devon profile claim <engine> <id>),
+        # or hands the live tab to her (/browser give).
+        devon = self._devon_browser()
+        if not devon.store.is_devon_vendor_profile(
+                engine, profile_id):
+            raise ValueError(
+                f"that {engine} profile ({profile_id}) is not "
+                "Devon's — she only drives vendor profiles "
+                "claimed as hers. Claim it first: /browser "
+                f"devon profile claim {engine} {profile_id} "
+                "[name <n>] — or hand her the live tab with "
+                "/browser give <session> once you have started "
+                "it yourself.")
         try:
             profile = start_profile(engine, profile_id)
         except EngineError as exc:
@@ -4359,7 +4572,12 @@ class RuntimeReachMixin:
                     slug = self._slug(name)
                     if not slug:
                         return "give a name with letters in it."
-                    person = store.ensure(slug, name)
+                    # Same-name people are distinct records: a slug
+                    # already held by a *different* person gets a
+                    # suffix (-2, -3, ...) instead of merging.
+                    from ...people.service import unique_person_id
+                    person = store.ensure(
+                        unique_person_id(store, slug, name), name)
                     return (f"added {person.get('display_name')} "
                             f"(id {person.get('person_id')}). "
                             "/people note <name> <text> attaches a note.")
@@ -5650,6 +5868,86 @@ class RuntimeReachMixin:
             else:
                 item[axis] = value
         return item
+
+    def _control_profile(self, tail: str, *, chat_key: str = "") -> str:
+        """Profiles: /profile list|show|switch|create|delete.
+
+        The active profile is PER CHAT (stored alongside the per-chat
+        profile in ``chat_profiles.active_profile_id``); a chat with
+        nothing stored runs as the owner. ``switch`` refuses an
+        unknown id instead of silently landing on owner. ``create``
+        makes a custom profile, or a member profile when given
+        ``kind=member person_id=<id>`` (its settings merge into that
+        member's family ``profile.json`` — the profile stays a view).
+        Owner-only: the kind is absent from PUBLIC_COMMANDS, so
+        caller_may_run denies non-owners before this runs.
+        """
+        from ...profiles.service import (
+            ProfileService, render_profile, render_profiles)
+
+        usage = ("usage: /profile list | show [id] | switch <id> "
+                 "| create <name> [kind=custom|member] [person_id=<id>] "
+                 "[locale=..] [timezone=..] [provider=..] "
+                 "[verbosity=..] [fallback=a,b] | delete <id>")
+        parts = (tail or "").strip().split(None, 1)
+        verb = parts[0].lower() if parts else "list"
+        rest = parts[1] if len(parts) > 1 else ""
+        try:
+            svc = ProfileService(context=self.context)
+        except Exception as exc:  # noqa: BLE001 - profiles never break chat
+            return f"profiles unavailable: {exc}"
+        try:
+            active = svc.active_profile_id(chat_key)
+            if verb in ("list", ""):
+                return render_profiles(svc.list_profiles(),
+                                       active_id=active)
+            if verb == "show":
+                pid = rest.strip().split()[0] if rest.strip() else ""
+                if pid:
+                    profile = svc.get_profile(pid)
+                else:
+                    # bare /profile show: the chat's active profile
+                    profile = svc.active_profile(chat_key)
+                if profile is None:
+                    return (f"no profile {pid!r} — /profile list.")
+                return render_profile(profile, active=profile.id == active)
+            if verb == "switch":
+                pid = rest.strip().split()[0] if rest.strip() else ""
+                if not pid:
+                    return "usage: /profile switch <id>"
+                profile = svc.switch(chat_key, pid)
+                return (f"this chat now runs as {profile.name} "
+                        f"({profile.id}).\n"
+                        + render_profile(profile, active=True))
+            if verb == "create":
+                fields = rest.strip().split()
+                if not fields:
+                    return "usage: /profile create <name> [key=value ...]"
+                name = fields[0]
+                kwargs: dict[str, Any] = {}
+                for field in fields[1:]:
+                    if "=" in field:
+                        key, _, value = field.partition("=")
+                        kwargs[key.strip().lower()] = value.strip()
+                if "fallback" in kwargs:
+                    kwargs["fallback_chain"] = [
+                        c.strip() for c in str(kwargs.pop("fallback")).split(",")
+                        if c.strip()]
+                profile = svc.create_profile(name, **kwargs)
+                return (f"created {profile.name} ({profile.id}).\n"
+                        + render_profile(profile))
+            if verb == "delete":
+                pid = rest.strip().split()[0] if rest.strip() else ""
+                if not pid:
+                    return "usage: /profile delete <id>"
+                if svc.delete_profile(pid):
+                    return f"deleted profile {pid}."
+                return f"no profile {pid!r} — /profile list."
+            return usage
+        except (ValueError, KeyError) as exc:
+            return f"{exc}\n{usage}"
+        except Exception as exc:  # noqa: BLE001 - profiles never break chat
+            return f"profiles failed: {exc}"
 
     def _control_prefs(self, tail: str, *, chat_key: str = "") -> str:
         """Preferences: /prefs list|show|like|dislike|rank|signals|learn.

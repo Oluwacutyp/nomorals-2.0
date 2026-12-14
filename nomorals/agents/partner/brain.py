@@ -1220,6 +1220,30 @@ class PartnerBrain:
             # evidence of intent (video-defects, 2026-11-19).
             "turn_text": message.text or "",
         }
+        # Per-turn profile (Track B, items 2/4): the active profile
+        # for this chat resolves here, once per turn — its id and
+        # settings ride loop_ctx, and its model/provider override
+        # becomes the route the loop chats with (falling back to the
+        # global chain when the profile sets none). Best-effort and
+        # never raising: a profile failure must never break a turn.
+        _route: dict[str, Any] | None = None
+        try:
+            from ...profiles.service import ProfileService
+
+            _svc = ProfileService(context=self.context)
+            _profile = _svc.active_profile(
+                str(getattr(chat, "key", "") or ""))
+            loop_ctx["profile_id"] = _profile.id
+            loop_ctx["profile_settings"] = dict(_profile.settings())
+            _db = getattr(self.context, "db", None)
+            if _db is not None:
+                from ..context import provider_route_for_profile
+
+                _route = provider_route_for_profile(_db, _profile.id)
+        except Exception as exc:  # noqa: BLE001 - owner default on failure
+            _log.debug("per-turn profile resolution failed: %s", exc)
+            loop_ctx["profile_id"] = "owner"
+            loop_ctx["profile_settings"] = {}
         _budget = 0
         try:
             _budget = int(getattr(
@@ -1249,7 +1273,7 @@ class PartnerBrain:
                     "goal": goal, "mode": "inline",
                     "actor": actor, "capabilities": capabilities,
                     "context_lines": lines, "history": list(history),
-                    "loop_ctx": loop_ctx,
+                    "loop_ctx": loop_ctx, "route": _route,
                 })
                 if outcome.ok and isinstance(outcome.output, dict):
                     loop_result = outcome.output.get("loop_result")
@@ -1268,6 +1292,7 @@ class PartnerBrain:
             actor=actor,
             capabilities=capabilities,
             loop_ctx=loop_ctx,
+            route=_route,
         )
         return result
 

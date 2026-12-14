@@ -154,19 +154,97 @@ class PerPersonStore:
         return self.person_dir(person_id) / "profile.json"
 
     # ── profiles ─────────────────────────────────────────────────────
-    def put_profile(self, person_id: str, profile: dict[str, Any]) -> dict[str, Any]:
+    # Per-person settings (locale, timezone, provider override,
+    # verbosity, ...). The same requester/visibility enforcement as
+    # get_item/list_items: a profile is the member's own private
+    # record — the member themself, or a ``read_private_other``
+    # holder (the household owner), may read it; a revoked
+    # requester reads nothing; a revoked member's profile is
+    # owner-only. Writes: the member themself, or the household
+    # owner acting on their behalf (the roster layer passes the
+    # owner's own role). ``requester_role`` defaults to "owner"
+    # for the roster's own internal writes (add_person), which run
+    # as the household owner by construction.
+    def put_profile(self, person_id: str, profile: dict[str, Any], *,
+                    requester_id: str | None = None,
+                    requester_role: str = "owner") -> dict[str, Any]:
+        role = roles_mod.validate_role(requester_role)
+        requester = requester_id or person_id
+        if requester != person_id and not roles_mod.can(role, "read_private_other"):
+            raise PermissionError(
+                "only the member or the household owner may write a profile")
+        # Schema: known keys only, typed. Unknown keys are refused
+        # rather than stored — profile.json is read by the runtime
+        # as settings, so a typo'd key must not silently do nothing.
+        allowed: dict[str, Any] = {
+            "display_name": str, "role": str, "locale": str,
+            "timezone": str, "provider": str, "verbosity": str,
+            "fallback_chain": list,
+        }
+        data: dict[str, Any] = {}
+        for key, value in dict(profile).items():
+            if key in ("person_id", "updated_ts", "created_ts"):
+                continue
+            if key not in allowed:
+                raise ValueError(f"unknown profile setting {key!r}")
+            if not isinstance(value, allowed[key]):
+                raise ValueError(
+                    f"profile setting {key!r} must be "
+                    f"{allowed[key].__name__}, got "
+                    f"{type(value).__name__}")
+            data[key] = value
+        if "verbosity" in data and data["verbosity"] not in (
+                "", "terse", "normal", "verbose"):
+            raise ValueError(
+                f"unknown verbosity {data['verbosity']!r}")
+        if data.get("timezone"):
+            try:
+                from zoneinfo import ZoneInfo
+                ZoneInfo(str(data["timezone"]))
+            except Exception:
+                raise ValueError(
+                    f"unknown timezone {data['timezone']!r}") from None
+        if data.get("provider"):
+            data["provider"] = str(data["provider"]).strip().lower()
+        if data.get("fallback_chain") is not None:
+            data["fallback_chain"] = [
+                str(c).strip().lower() for c in data["fallback_chain"]
+                if str(c).strip()]
         with self._lock:
             d = self.person_dir(person_id)
             d.mkdir(parents=True, exist_ok=True)
-            data = dict(profile)
-            data["person_id"] = sanitize_person_id(person_id)
-            data["updated_ts"] = time.time()
+            # Merge: a partial write updates settings, never wipes
+            # the ones it does not name.
+            existing = self.get_profile(
+                person_id, requester_id=requester,
+                requester_role=requester_role) or {}
+            merged = {**existing, **data}
+            merged["person_id"] = sanitize_person_id(person_id)
+            merged["updated_ts"] = time.time()
             atomic_write_text(
                 self._profile_path(person_id),
-                json.dumps(data, indent=2, sort_keys=True))
-            return data
+                json.dumps(merged, indent=2, sort_keys=True))
+            return merged
 
-    def get_profile(self, person_id: str) -> dict[str, Any] | None:
+    def get_profile(self, person_id: str, *,
+                    requester_id: str, requester_role: str,
+                    requester_revoked: bool = False,
+                    owner_revoked: bool = False) -> dict[str, Any] | None:
+        """Read one member's per-person settings, visibility-enforced.
+
+        Same boundary as ``get_item``: revoked requesters read
+        nothing; a revoked member's profile is owner-only; anyone
+        else must be the member or hold ``read_private_other``.
+        """
+        role = roles_mod.validate_role(requester_role)
+        if requester_revoked:
+            raise PermissionError("revoked members cannot read profiles")
+        if owner_revoked and role != roles_mod.OWNER:
+            raise PermissionError(
+                "profiles of a revoked member are owner-only")
+        if requester_id != person_id and not roles_mod.can(
+                role, "read_private_other"):
+            raise PermissionError("private profile: not the owner")
         p = self._profile_path(person_id)
         if not p.exists():
             return None

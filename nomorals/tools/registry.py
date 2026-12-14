@@ -61,6 +61,43 @@ _CALL_FRAMES: contextvars.ContextVar[tuple] = contextvars.ContextVar(
     "nomorals_tool_call_frames", default=())
 
 
+#: Per-call context override (profile-runtime Track B — the
+#: loop_ctx race): :meth:`ToolRegistry.call` sets this for the
+#: duration of one tool call to a shallow copy of the shared
+#: context carrying that turn's ``loop_ctx``. Tools read the
+#: context through :attr:`ToolRegistry.context`, so they see the
+#: per-call copy; the shared context is never mutated mid-turn,
+#: and two concurrent chats can never observe each other's turn
+#: context. ContextVar, so each thread (each parked job) carries
+#: its own override; nested calls inherit the outer call's copy
+#: unless they pass an explicit context of their own.
+_CALL_CONTEXT: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "nomorals_tool_call_context", default=None)
+
+
+#: Capability-less tools that may run without a grant
+#: (profile-runtime Track B, item 8). Measured 2026-12-13 by a
+#: static scan of every ``registry.register`` call in
+#: ``nomorals/tools/`` + ``nomorals/agents/``: 748 tools declare a
+#: real capability, 0 declare an empty one (strict registration
+#: already rejects those), and exactly these 2 declare
+#: ``capability="none"`` — both genuinely read-only, both annotated
+#: ``read_only`` + ``idempotent``. Any other capability-less tool is
+#: deny-closed at call time until it is audited and added here with
+#: its reason. (The runtime ``register_builtins`` count could not
+#: be taken in this VM — the import-map scan exceeds 600s here —
+#: but strict registration makes the static count authoritative
+#: for the empty case: an empty capability cannot register.)
+PUBLIC_CAPABILITYLESS_ALLOWLIST: dict[str, str] = {
+    # help: read-only command-catalog search (helpdesk.py); knowing
+    # what exists must never need a grant.
+    "help": "read-only command catalog search",
+    # tools_list: read-only registry listing (helpdesk.py); the
+    # ranked listing itself is the public catalog.
+    "tools_list": "read-only tool catalog listing",
+}
+
+
 def current_call_frame() -> dict[str, Any] | None:
     """The innermost live tool-call frame, or None outside a tool."""
     frames = _CALL_FRAMES.get()
@@ -2947,6 +2984,21 @@ class ToolRegistry:
                              "unlimited")
     NESTED_GRANT_MODES = ("inherit", "none", "all")
 
+    # ── per-call context (profile-runtime Track B, loop_ctx race) ──
+    @property
+    def context(self) -> Any:
+        """The context tools see: the per-call override when one is
+        live for this call (see :data:`_CALL_CONTEXT`), else the
+        shared context this registry was built with. Tools read it
+        through this property, so a turn's ``loop_ctx`` reaches them
+        without the shared context ever being mutated."""
+        override = _CALL_CONTEXT.get()
+        return override if override is not None else self._context
+
+    @context.setter
+    def context(self, value: Any) -> None:
+        self._context = value
+
     def __init__(self, context: Any = None, *, enforce: bool = True,
                  needs_brain_cache: str | Path | bool | None = None,
                  default_grant_mode: str | None = None,
@@ -3632,6 +3684,7 @@ class ToolRegistry:
             "life_standalone",  # life archive brain tool
             "people_standalone",  # people spine brain tool
             "preferences_standalone",  # learned taste brain tool
+            "profile_standalone",  # switchable per-person profile (Track B)
             # the agent bridge registers last: agent modules own the real
             # implementations, and thin tools/ wrappers of the same name
             # must never shadow them (last registration wins).
@@ -4571,6 +4624,28 @@ class ToolRegistry:
         elif spec.confirm and self.confirm_mode == "off":
             _log.warning("tool %r has confirm=%r but confirm_mode=off; running without confirmation", name, spec.confirm)
 
+        if self.enforce and (not spec.capability
+                             or spec.capability == "none"):
+            # Deny-closed for capability-less tools (profile-runtime
+            # Track B, item 8): the grant checks below only fire
+            # when a real capability is declared, so a tool with an
+            # empty / "none" capability used to run ungated for ANY
+            # actor — including the scheduler's none() grant and an
+            # outsider's narrowed grant. Only the audited public
+            # allowlist runs grant-free; everything else is denied
+            # with a named reason (add it to
+            # PUBLIC_CAPABILITYLESS_ALLOWLIST with its audit reason,
+            # or declare a real capability).
+            if name not in PUBLIC_CAPABILITYLESS_ALLOWLIST:
+                self._audit(name, actor, spec.capability, "deny", kwargs,
+                            0.0, error="capability-less tool not allowlisted")
+                self._bump_stats(denied=1)
+                return Err(CapabilityDenied(
+                    f"tool {name!r} declares no capability and is not "
+                    f"on the public allowlist — declare a real "
+                    f"capability or add it to "
+                    f"PUBLIC_CAPABILITYLESS_ALLOWLIST with its reason",
+                    capability=spec.capability, actor=actor))
         if self.enforce and spec.capability and spec.capability != "none" and policy is not None:
             # Argument-bound enforcement: the policy sees the exact
             # arguments, not just the capability string, so a
@@ -5251,6 +5326,63 @@ class ToolRegistry:
             _log.debug("tool.call event failed", exc_info=True)
 
     def call(
+        self,
+        name: str,
+        /,
+        *args: Any,
+        actor: str = "system",
+        capabilities: CapabilitySet | None = None,
+        confirmation: str | None = None,
+        idempotency_key: str | None = None,
+        routine_grant: Any = None,
+        routine_mode: str | None = None,
+        context: Any = None,
+        **kwargs: Any,
+    ) -> Outcome[Any]:
+        """Check the capability, run the tool, and audit the call.
+
+        ``context`` is the per-call context (profile-runtime Track B):
+        when given, tools reading ``registry.context`` see this
+        object for the duration of the call instead of the shared
+        one — the turn's ``loop_ctx`` rides a per-call copy, never a
+        mutation of the shared context. Nested calls inherit the
+        outer call's context unless they pass their own.
+
+        ``idempotency_key`` makes a call safely repeatable: a previous
+        successful result for the same (tool, key, actor, argument
+        digest, tool version) is returned instead of re-executing —
+        the MCP two-step rule for destructive work (preview, then commit
+        with a key so a retry can't double-apply). Reuse with different
+        arguments is a conflict error, never a stale replay; reuse by a
+        different actor is denied. Concurrent duplicates execute once:
+        the second caller waits for the owner's result. Successful
+        results persist to the db when one is available, so a restart
+        keeps the protection. The claim is taken durably BEFORE the
+        effect runs: a caller that cannot obtain the owner's result
+        within the wait budget — or that finds a claim whose owner
+        never published (a crash after the effect) — receives an
+        explicit ``tool.idempotency_uncertain`` error instead of
+        silently executing the operation a second time.
+        """
+        if context is None:
+            return self._call_impl(
+                name, *args, actor=actor, capabilities=capabilities,
+                confirmation=confirmation,
+                idempotency_key=idempotency_key,
+                routine_grant=routine_grant, routine_mode=routine_mode,
+                **kwargs)
+        _token = _CALL_CONTEXT.set(context)
+        try:
+            return self._call_impl(
+                name, *args, actor=actor, capabilities=capabilities,
+                confirmation=confirmation,
+                idempotency_key=idempotency_key,
+                routine_grant=routine_grant, routine_mode=routine_mode,
+                **kwargs)
+        finally:
+            _CALL_CONTEXT.reset(_token)
+
+    def _call_impl(
         self,
         name: str,
         /,

@@ -35,6 +35,7 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "DOMAIN_DESCRIPTORS",
+    "DEFAULT_PERSON_ID",
     "PreferenceStore",
     "extract_axis_values",
 ]
@@ -168,7 +169,8 @@ CREATE TABLE IF NOT EXISTS preferences (
     axis   TEXT NOT NULL,
     value  TEXT NOT NULL,
     weight REAL NOT NULL DEFAULT 0.0,
-    PRIMARY KEY (domain, axis, value)
+    person_id TEXT NOT NULL DEFAULT 'owner',
+    PRIMARY KEY (domain, axis, value, person_id)
 );
 CREATE TABLE IF NOT EXISTS preference_signals (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,9 +179,18 @@ CREATE TABLE IF NOT EXISTS preference_signals (
     approve  INTEGER NOT NULL,
     delta    REAL NOT NULL,
     source   TEXT NOT NULL DEFAULT '',
+    person_id TEXT NOT NULL DEFAULT 'owner',
     created_at REAL NOT NULL
 );
 """
+
+#: Who the taste belongs to. Every row carries a person_id;
+#: "owner" is the default and the migration value — existing rows
+#: (written before the dimension existed) stay the owner's, and a
+#: family member's taste never pollutes it (profile-runtime Track B,
+#: item 3). A profile's person_id is its family person id, or
+#: "owner" / "devon" for the built-ins.
+DEFAULT_PERSON_ID = "owner"
 
 
 class PreferenceStore:
@@ -210,6 +221,19 @@ class PreferenceStore:
             self._load_json()
         elif path is not None and str(path) != ":memory:":
             if port is not None:
+                # Migrate the file FIRST: the seam import SELECTs the
+                # new person_id column, so a legacy file must gain it
+                # before the import reads it (its rows stay owner's).
+                try:
+                    _tmp = sqlite3.connect(str(path))
+                    try:
+                        _tmp.executescript(_PREFS_DDL)
+                        _tmp.commit()
+                        self._migrate_person_dimension(_tmp)
+                    finally:
+                        _tmp.close()
+                except Exception as exc:  # noqa: BLE001 - import still tries
+                    _log.debug("preferences pre-import migration: %s", exc)
                 max_signal = [0]
 
                 def write_preferences(rows: list[dict[str, Any]]) -> int:
@@ -247,6 +271,55 @@ class PreferenceStore:
         with self._lock:
             self._conn.executescript(_PREFS_DDL)
             self._conn.commit()
+            self._migrate_person_dimension(self._conn)
+
+    @staticmethod
+    def _migrate_person_dimension(conn: sqlite3.Connection) -> None:
+        """Migrate pre-person_id stores (Track B, item 3).
+
+        Legacy rows keep the owner: the added column defaults to
+        'owner', and the primary key is rebuilt to cover person_id
+        (otherwise two people could never hold a weight for the
+        same axis value — the upsert would collide). Fresh stores
+        already have the new schema and skip both steps.
+        """
+        try:
+            cols = [r["name"] for r in conn.execute(
+                "PRAGMA table_info(preferences)").fetchall()]
+            if "person_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE preferences ADD COLUMN "
+                    "person_id TEXT NOT NULL DEFAULT 'owner'")
+            sig_cols = [r["name"] for r in conn.execute(
+                "PRAGMA table_info(preference_signals)").fetchall()]
+            if "person_id" not in sig_cols:
+                conn.execute(
+                    "ALTER TABLE preference_signals ADD COLUMN "
+                    "person_id TEXT NOT NULL DEFAULT 'owner'")
+            conn.commit()
+            pk_cols = [r["name"] for r in conn.execute(
+                "PRAGMA table_info(preferences)").fetchall()
+                if r["pk"]]
+            if "person_id" not in pk_cols:
+                conn.executescript("""
+                CREATE TABLE preferences_new (
+                    domain TEXT NOT NULL,
+                    axis   TEXT NOT NULL,
+                    value  TEXT NOT NULL,
+                    weight REAL NOT NULL DEFAULT 0.0,
+                    person_id TEXT NOT NULL DEFAULT 'owner',
+                    PRIMARY KEY (domain, axis, value, person_id)
+                );
+                INSERT INTO preferences_new
+                    (domain, axis, value, weight, person_id)
+                    SELECT domain, axis, value, weight, person_id
+                    FROM preferences;
+                DROP TABLE preferences;
+                ALTER TABLE preferences_new RENAME TO preferences;
+                """)
+                conn.commit()
+        except Exception as exc:  # noqa: BLE001 - migration never breaks boot
+            _log.debug("preferences person migration skipped: %s", exc)
 
     # ── JSON backend ─────────────────────────────────────────────
     def _load_json(self) -> None:
@@ -261,16 +334,27 @@ class PreferenceStore:
             return
         weights = raw.get("weights") or {}
         if isinstance(weights, dict):
-            for domain, axes in weights.items():
-                if not isinstance(axes, dict):
+            # Person-keyed shape: {person: {domain: {axis: {value: w}}}}.
+            # Legacy shape (domain-keyed, pre-person_id) reads as the
+            # owner's — the migration, not a silent reinterpretation.
+            if weights and any(
+                    key in DOMAIN_DESCRIPTORS for key in weights):
+                weights = {DEFAULT_PERSON_ID: weights}
+            for person, domains in weights.items():
+                if not isinstance(domains, dict):
                     continue
-                for axis, values in axes.items():
-                    if not isinstance(values, dict):
+                for domain, axes in domains.items():
+                    if not isinstance(axes, dict):
                         continue
-                    for value, weight in values.items():
-                        if isinstance(weight, (int, float)):
-                            self._weights.setdefault(str(domain), {}).setdefault(
-                                str(axis), {})[str(value)] = float(weight)
+                    for axis, values in axes.items():
+                        if not isinstance(values, dict):
+                            continue
+                        for value, weight in values.items():
+                            if isinstance(weight, (int, float)):
+                                self._weights.setdefault(
+                                    str(person), {}).setdefault(
+                                    str(domain), {}).setdefault(
+                                    str(axis), {})[str(value)] = float(weight)
         signals = raw.get("signals") or []
         if isinstance(signals, list):
             self._signals = [s for s in signals if isinstance(s, dict)]
@@ -301,56 +385,73 @@ class PreferenceStore:
         return sorted(DOMAIN_DESCRIPTORS)
 
     # ── weights ──────────────────────────────────────────────────
-    def get_weights(self, domain: str) -> dict[str, dict[str, float]]:
-        """{axis: {value: weight}} for a domain.  Empty when unknown / no signals."""
+    def get_weights(self, domain: str,
+                    person_id: str = DEFAULT_PERSON_ID
+                    ) -> dict[str, dict[str, float]]:
+        """{axis: {value: weight}} for a domain, for one person.
+
+        ``person_id`` defaults to the owner; a member's weights live
+        under their own person id and never mix with the owner's.
+        Empty when unknown / no signals.
+        """
         if domain not in DOMAIN_DESCRIPTORS:
             return {}
+        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
         if self._is_json:
             with self._lock:
                 return {axis: dict(values)
                         for axis, values in
-                        self._weights.get(domain, {}).items()}
+                        self._weights.get(person, {}).get(domain, {}).items()}
         if self._port is not None:
             # The seam shape is carry-v1: the composite key
-            # (domain, axis, value) lives in the document _id, not in
-            # fields, so reads address documents by id / scan + filter
-            # on the restored rows — the weights table is small by
-            # construction (axes × observed values per domain).
+            # (person, domain, axis, value) lives in the document _id,
+            # not in fields, so reads address documents by id / scan +
+            # filter on the restored rows — the weights table is small
+            # by construction (axes × observed values per domain).
             out: dict[str, dict[str, float]] = {}
             for row in self._port.tables["preferences"].all():
-                if row["domain"] == domain:
+                if row["domain"] == domain and \
+                        str(row.get("person_id") or DEFAULT_PERSON_ID) == person:
                     out.setdefault(row["axis"], {})[row["value"]] = float(row["weight"])
             return out
         with self._lock:
             rows = self._conn.execute(
-                "SELECT axis, value, weight FROM preferences WHERE domain = ?",
-                (domain,)).fetchall()
+                "SELECT axis, value, weight FROM preferences "
+                "WHERE domain = ? AND person_id = ?",
+                (domain, person)).fetchall()
         out: dict[str, dict[str, float]] = {}
         for row in rows:
             out.setdefault(row["axis"], {})[row["value"]] = float(row["weight"])
         return out
 
-    def weights(self, domain: str) -> dict[str, dict[str, float]]:
-        return self.get_weights(domain)
+    def weights(self, domain: str,
+                person_id: str = DEFAULT_PERSON_ID) -> dict[str, dict[str, float]]:
+        return self.get_weights(domain, person_id)
 
-    def get_weight(self, domain: str, axis: str, value: str) -> float:
+    def get_weight(self, domain: str, axis: str, value: str,
+                   person_id: str = DEFAULT_PERSON_ID) -> float:
         """Weight for one (domain, axis, value).  0.0 when unseen."""
         norm = _normalise_value(value)
+        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
         if self._is_json:
             with self._lock:
-                return float(self._weights.get(domain, {}).get(axis, {}).get(norm, 0.0))
+                return float(self._weights.get(person, {}).get(domain, {})
+                             .get(axis, {}).get(norm, 0.0))
         if self._port is not None:
+            # The seam's _id is the PK columns joined in DDL order:
+            # (domain, axis, value, person_id).
             row = self._port.tables["preferences"].get(
-                "\x1f".join((domain, axis, norm)))
+                "\x1f".join((domain, axis, norm, person)))
             return float(row["weight"]) if row else 0.0
         with self._lock:
             row = self._conn.execute(
-                "SELECT weight FROM preferences WHERE domain = ? AND axis = ? AND value = ?",
-                (domain, axis, norm)).fetchone()
+                "SELECT weight FROM preferences WHERE domain = ? AND axis = ? AND value = ? AND person_id = ?",
+                (domain, axis, norm, person)).fetchone()
         return float(row["weight"]) if row else 0.0
 
     def update_weight(self, domain: str, axis: str, value: str,
-                      delta: float) -> float:
+                      delta: float,
+                      person_id: str = DEFAULT_PERSON_ID) -> float:
         """Add ``delta`` to one weight; returns the new weight.
 
         Unknown domains / axes outside the descriptor are refused
@@ -363,31 +464,35 @@ class PreferenceStore:
         norm = _normalise_value(value)
         if not norm:
             return 0.0
+        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
         with self._lock:
             if self._is_json:
-                bucket = self._weights.setdefault(domain, {}).setdefault(axis, {})
+                bucket = self._weights.setdefault(person, {}).setdefault(
+                    domain, {}).setdefault(axis, {})
                 bucket[norm] = float(bucket.get(norm, 0.0)) + float(delta)
                 self._save_json()
                 return bucket[norm]
             if self._port is not None:
-                new = self.get_weight(domain, axis, norm) + float(delta)
+                new = self.get_weight(domain, axis, norm, person) + float(delta)
                 self._port.tables["preferences"].put(
                     {"domain": domain, "axis": axis, "value": norm,
-                     "weight": new})
+                     "weight": new, "person_id": person})
                 return new
-            current = self.get_weight(domain, axis, norm)
+            current = self.get_weight(domain, axis, norm, person)
             new = current + float(delta)
             self._conn.execute(
-                "INSERT INTO preferences (domain, axis, value, weight)"
-                " VALUES (?, ?, ?, ?) ON CONFLICT(domain, axis, value)"
+                "INSERT INTO preferences (domain, axis, value, weight, person_id)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, axis, value, person_id)"
                 " DO UPDATE SET weight = excluded.weight",
-                (domain, axis, norm, new))
+                (domain, axis, norm, new, person))
             self._conn.commit()
             return new
 
     # ── signals log ──────────────────────────────────────────────
     def log_signal(self, domain: str, item: Any, approve: bool,
-                   delta: float, source: str = "") -> None:
+                   delta: float, source: str = "",
+                   person_id: str = DEFAULT_PERSON_ID) -> None:
+        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
         try:
             item_json = json.dumps(item, default=str, ensure_ascii=False)[:2000]
         except (TypeError, ValueError):
@@ -397,7 +502,8 @@ class PreferenceStore:
                 self._signals.append({
                     "domain": domain, "item": item,
                     "approve": bool(approve), "delta": float(delta),
-                    "source": source, "created_at": time.time()})
+                    "source": source, "person_id": person,
+                    "created_at": time.time()})
                 self._save_json()
                 return
             if self._port is not None:
@@ -405,21 +511,33 @@ class PreferenceStore:
                     "id": self._port.next_id("preference_signals"),
                     "domain": domain, "item_json": item_json,
                     "approve": 1 if approve else 0, "delta": float(delta),
-                    "source": source, "created_at": time.time()})
+                    "source": source, "person_id": person,
+                    "created_at": time.time()})
                 return
             self._conn.execute(
-                "INSERT INTO preference_signals (domain, item_json, approve, delta, source, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO preference_signals (domain, item_json, approve, delta, source, person_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (domain, item_json, 1 if approve else 0, float(delta),
-                 source, time.time()))
+                 source, person, time.time()))
             self._conn.commit()
 
-    def signals(self, domain: str | None = None) -> list[dict[str, Any]]:
+    def signals(self, domain: str | None = None,
+                person_id: str | None = DEFAULT_PERSON_ID
+                ) -> list[dict[str, Any]]:
+        """The signal log, optionally narrowed by domain and person.
+
+        ``person_id=None`` reads every person's signals (audit);
+        the default is the owner's only.
+        """
         if self._is_json:
             with self._lock:
                 rows = list(self._signals)
             if domain is not None:
                 rows = [r for r in rows if r.get("domain") == domain]
+            if person_id is not None:
+                rows = [r for r in rows
+                        if str(r.get("person_id") or DEFAULT_PERSON_ID)
+                        == person_id]
             return rows
         if self._port is not None:
             found = self._port.tables["preference_signals"].find(
@@ -427,6 +545,9 @@ class PreferenceStore:
             found.sort(key=lambda r: int(r["id"]))
             out: list[dict[str, Any]] = []
             for row in found:
+                if person_id is not None and str(
+                        row.get("person_id") or DEFAULT_PERSON_ID) != person_id:
+                    continue
                 try:
                     item = json.loads(row["item_json"] or "{}")
                 except ValueError:
@@ -435,16 +556,26 @@ class PreferenceStore:
                             "approve": bool(row["approve"]),
                             "delta": float(row["delta"]),
                             "source": row["source"],
+                            "person_id": str(row.get("person_id")
+                                            or DEFAULT_PERSON_ID),
                             "created_at": float(row["created_at"])})
             return out
         with self._lock:
-            if domain is None:
+            if domain is None and person_id is None:
                 rows = self._conn.execute(
                     "SELECT * FROM preference_signals ORDER BY id").fetchall()
-            else:
+            elif domain is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM preference_signals WHERE person_id = ? ORDER BY id",
+                    (person_id,)).fetchall()
+            elif person_id is None:
                 rows = self._conn.execute(
                     "SELECT * FROM preference_signals WHERE domain = ? ORDER BY id",
                     (domain,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM preference_signals WHERE domain = ? AND person_id = ? ORDER BY id",
+                    (domain, person_id)).fetchall()
         out: list[dict[str, Any]] = []
         for row in rows:
             try:
@@ -455,20 +586,25 @@ class PreferenceStore:
                         "approve": bool(row["approve"]),
                         "delta": float(row["delta"]),
                         "source": row["source"],
+                        "person_id": str(row["person_id"]
+                                        if "person_id" in row.keys()
+                                        else DEFAULT_PERSON_ID),
                         "created_at": float(row["created_at"])})
         return out
 
     # ── serialisation ────────────────────────────────────────────
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, person_id: str = DEFAULT_PERSON_ID) -> dict[str, Any]:
         return {
-            "weights": {domain: self.get_weights(domain)
+            "person_id": person_id,
+            "weights": {domain: self.get_weights(domain, person_id)
                         for domain in self.domains()},
-            "signals": self.signals(),
+            "signals": self.signals(person_id=person_id),
         }
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "PreferenceStore":
         store = cls()
+        person = str(raw.get("person_id") or DEFAULT_PERSON_ID)
         weights = raw.get("weights") or {}
         if isinstance(weights, dict):
             for domain, axes in weights.items():
@@ -479,7 +615,8 @@ class PreferenceStore:
                         continue
                     for value, weight in values.items():
                         if isinstance(weight, (int, float)):
-                            store.update_weight(domain, axis, value, float(weight))
+                            store.update_weight(domain, axis, value,
+                                                float(weight), person)
         # Restore the signal log too — to_dict exports it, and a
         # round-trip that silently drops it loses the audit trail
         # the weights were learned from. Rows are inserted verbatim
@@ -498,52 +635,65 @@ class PreferenceStore:
                 with store._lock:
                     store._conn.execute(
                         "INSERT INTO preference_signals (domain, item_json,"
-                        " approve, delta, source, created_at)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        " approve, delta, source, person_id, created_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (str(entry.get("domain", "")), item_json,
                          1 if entry.get("approve") else 0,
                          float(entry.get("delta") or 0.0),
                          str(entry.get("source", "")),
+                         str(entry.get("person_id") or person),
                          float(entry.get("created_at") or time.time())))
             store._conn.commit()
         return store
 
-    def clear_domain(self, domain: str) -> dict[str, int]:
+    def clear_domain(self, domain: str,
+                     person_id: str = DEFAULT_PERSON_ID) -> dict[str, int]:
         """Erase learned weights + signals for one domain (owner reset).
 
         Returns ``{"weights": n, "signals": n}`` removed.  Unknown
-        domain → zeros, nothing touched.
+        domain → zeros, nothing touched. Only the named person's
+        rows are cleared — one person's reset never wipes another's.
         """
         if domain not in DOMAIN_DESCRIPTORS:
             return {"weights": 0, "signals": 0}
+        person = (person_id or DEFAULT_PERSON_ID).strip() or DEFAULT_PERSON_ID
         with self._lock:
             if self._is_json:
                 weights = sum(len(v) for v in
-                              self._weights.pop(domain, {}).values())
+                              self._weights.get(person, {}).pop(domain, {}).values())
                 before = len(self._signals)
                 self._signals = [s for s in self._signals
-                                 if s.get("domain") != domain]
+                                 if not (s.get("domain") == domain
+                                         and str(s.get("person_id")
+                                                 or DEFAULT_PERSON_ID) == person)]
                 self._save_json()
                 return {"weights": weights,
                         "signals": before - len(self._signals)}
             if self._port is not None:
                 weights = 0
                 for row in self._port.tables["preferences"].all():
-                    if row["domain"] == domain:
+                    if row["domain"] == domain and str(
+                            row.get("person_id") or DEFAULT_PERSON_ID) == person:
                         self._port.tables["preferences"].delete(
-                            "\x1f".join((domain, row["axis"], row["value"])))
+                            "\x1f".join((domain, row["axis"], row["value"],
+                                         person)))
                         weights += 1
                 signals = 0
                 for row in self._port.tables["preference_signals"].find(
                         {"domain": domain}):
+                    if str(row.get("person_id")
+                           or DEFAULT_PERSON_ID) != person:
+                        continue
                     self._port.tables["preference_signals"].delete(row["id"])
                     signals += 1
                 return {"weights": weights, "signals": signals}
             cur = self._conn.execute(
-                "DELETE FROM preferences WHERE domain = ?", (domain,))
+                "DELETE FROM preferences WHERE domain = ? AND person_id = ?",
+                (domain, person))
             weights = cur.rowcount
             cur = self._conn.execute(
-                "DELETE FROM preference_signals WHERE domain = ?", (domain,))
+                "DELETE FROM preference_signals WHERE domain = ? AND person_id = ?",
+                (domain, person))
             signals = cur.rowcount
             self._conn.commit()
             return {"weights": weights, "signals": signals}

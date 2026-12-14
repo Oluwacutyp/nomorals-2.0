@@ -82,6 +82,7 @@ __all__ = [
     "SOURCE_SOLVED",
     "SOURCE_WEBNAV",
     "default_legacy_roots",
+    "devon_profile_source",
     "home_estate",
     "migrate_legacy",
     "normalize_record",
@@ -96,6 +97,18 @@ SOURCE_WEBNAV = "webnav"
 SOURCE_SERVICE = "service"
 SOURCE_SOLVED = "solved"
 SOURCE_LOGIN = "login"
+
+
+def devon_profile_source(name: str) -> str:
+    """The estate ``source`` for cookies one Devon browser profile
+    earned (``devon-profile:<name>``) — the per-profile scope
+    (profile-runtime Track A, L2): a profile's tab seeds only
+    its own source's rows, and deleting the profile clears
+    exactly those rows. Rows written before per-profile scoping
+    carry ``source="service"`` and belong to no profile — they
+    are never seeded into any profile's tab (fail-closed: an
+    unattributed login must not leak into another profile)."""
+    return f"devon-profile:{(name or '').strip()}"
 
 #: Chromium's epoch: microseconds since 1601-01-01.  The
 #: profile's ``Cookies`` DB stores expiry/last-access in it.
@@ -513,21 +526,47 @@ class CookieEstate:
         return out
 
     def cookies_for(self, host: str = "", *,
-                    now: float | None = None) -> list[dict[str, Any]]:
+                    now: float | None = None,
+                    source: str = "") -> list[dict[str, Any]]:
         """Live (non-expired) records — all of them, or only
         the ones whose domain covers *host* (the site and its
         subdomains).  Canonical shape, the same records the
-        webnav seam hands Playwright."""
+        webnav seam hands Playwright.  ``source`` narrows to
+        one writer (e.g. one Devon profile's
+        ``devon-profile:<name>``) — the per-profile scope."""
         now = time.time() if now is None else float(now)
         host = str(host or "").strip().lower()
+        source = str(source or "").strip()
         out = []
         for rec in self._rows():
             if 0 < float(rec["expires"]) <= now:
                 continue
             if host and not _domain_covers(rec["domain"], host):
                 continue
+            if source and str(rec.get("source") or "") != source:
+                continue
             out.append(rec)
         return out
+
+    def clear_by_source(self, source: str) -> int:
+        """Remove every record one writer wrote (``source`` as
+        stored — e.g. ``devon-profile:<name>`` on profile
+        delete). Returns how many went. The audit log carries
+        the source and the count, never a value."""
+        source = str(source or "").strip()
+        if not source:
+            return 0
+        with self.db.transaction():
+            rows = [r for r in self._rows()
+                    if str(r.get("source") or "") == source]
+            for rec in rows:
+                self.db.execute(
+                    "DELETE FROM browser_cookies "
+                    "WHERE domain = ? AND name = ? AND path = ?",
+                    (rec["domain"], rec["name"], rec["path"]))
+        _log.info("cookie estate clear by source (%s): %d removed",
+                  source, len(rows))
+        return len(rows)
 
     def status(self) -> list[dict[str, Any]]:
         """Per-domain counts + nearest expiry (no values) —

@@ -103,6 +103,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "life": [],
     "people": [],
     "prefs": [],
+    "profile": [],
     "focus": [],
     "workflow": [],
     "plan": [],
@@ -3106,6 +3107,17 @@ def _parser() -> argparse.ArgumentParser:
         help="learned cross-domain taste (same store as chat /prefs)")
     prefs_p.add_argument("prefs_args", nargs=argparse.REMAINDER,
                          help="status|list|show|like|dislike|rank|signals|learn|clear ...")
+    profile_p = sub.add_parser("profile", aliases=CLI_ALIASES["profile"],
+        help="switchable per-person profile (same service as chat /profile)")
+    profile_p.add_argument("profile_action", nargs="?", default="list",
+                           choices=["list", "show", "switch", "create",
+                                    "delete", "status"],
+                           help="Action to perform")
+    profile_p.add_argument("profile_rest", nargs="*", default=[],
+                           help="action arguments")
+    profile_p.add_argument("--chat", default="",
+                           help="chat key the switch/status applies to")
+    profile_p.add_argument("--json", action="store_true", help="Output as JSON")
 
     decisions_p = sub.add_parser("decisions", aliases=CLI_ALIASES["decisions"],
         help="decision journal: list, add, resolve, review, calibration, whatif, rfc",

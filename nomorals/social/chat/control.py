@@ -461,7 +461,6 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "stage": (0, 1),
     "power": (1, 3),  # /power on <key> | /power on <identity> <passphrase> (seal)
     "quit": (0, 1),        # /quit [confirm|cancel] — the 1 arg is the confirm verb
-    "profile": (0, 0),      # /profile — the profile-aware runtime (env + tuned knobs)
     # self-update from chat (Step 9): drain → checkpoint → restart → resume.
     # Owner-only: absent from PUBLIC_COMMANDS, so caller_may_run denies
     # non-owners in the policy layer (menu hiding is not the enforcement).
@@ -538,6 +537,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "stream": (0, None),      # /stream status|dashboard|events [n]|watch [n] [topic] (owner-only, live SSE stream inspection — census #22)
     "life": (0, None),       # /life list [kind] [n]|add <kind> | <text> [| source | provenance | YYYY-MM-DD]|show <id>|search <query> (owner-only, private life archive — audit gap R1-17)
     "prefs": (0, None),      # /prefs list|show <domain>|like <domain> | axis:value ...|dislike <domain> | axis:value ...|rank <domain> | <label>=axis:value,... | ...|signals [domain] [n]|learn (owner-only, learned taste — audit gap R1-18)
+    "profile": (0, None),   # /profile (bare = env tune) | list|show [id]|switch <id>|create <name> [kind=custom|member] [person_id=<id>] [locale=..] [timezone=..] [provider=..] [verbosity=..] [fallback=a,b]|delete <id> (owner-only, switchable per-person profile — profile-runtime Track B)
     "presence": (0, None),   # /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status (owner-only, presence watch — census §6 #4)
     "publicface": (0, None),  # /publicface list|draft <pack> | <title> | <content>|approve <id>|unpublish <id>|remove <id>|show <id> (owner-only, publishing gate)
     "backup": (0, 3),        # /backup status | list [local|coordinator] | run [local|coordinator] | ship | drill [id] | verify [local|coordinator] [id] | key [show] — BOTH backup systems, labelled (owner-only via caller_may_run)
@@ -4802,9 +4802,6 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/swarm <goal> [workers]  |  /swarm research <topic>  |  /swarm board [run-id]",
               "example": "/swarm audit this repo 4 · /swarm research is termux fast enough for llm inference · /swarm board",
               "related": "/devon /research"},
-    "profile": {"what": "the profile-aware runtime: detected environment (termux/mobile/pc/vps/workstation) and every tuned knob — threads, VCPUs, download caps, memory pressure, parallel chats, mission aggressiveness, model preference — with the source of each value.",
-                "usage": "/profile", "example": "/profile",
-                "related": "/status /workspace"},
     "dns": {"what": "DNS records with zero dependencies: A/AAAA/MX/NS/TXT/SPF/CAA.",
             "usage": "/dns <domain> [record]", "example": "/dns example.com MX",
             "related": "/whois /osint"},
@@ -5687,6 +5684,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/prefs list | show <domain> | like <domain> | axis:value ... | dislike <domain> | axis:value ... | rank <domain> | <label>=axis:value,... | ... | signals [domain] [n] | learn",
               "example": "/prefs like music | genre:afrobeats | energy:high",
               "related": "/review · /play · /dj"},
+    "profile": {"what": "Switchable per-person profile — which person a chat runs as: the owner, a household member, Devon, or a custom profile, each with its own locale, timezone, model/provider override and verbosity. The active profile is per chat (default owner); switching one chat never touches another. Member profiles are views over the family roster plus that member's profile.json. Owner-only.",
+              "usage": "/profile list | show [id] | switch <id> | create <name> [kind=custom|member] [person_id=<id>] [locale=..] [timezone=..] [provider=..] [verbosity=..] [fallback=a,b] | delete <id>",
+              "example": "/profile switch devon",
+              "related": "/people · /prefs · /household · /family"},
     "presence": {"what": "Presence watch (census §6 #4) — alert when a named contact posts a status, comes online, or joins a channel she follows, across WhatsApp and Telegram. One alert per episode, delivered to your DM. WhatsApp status and joins fire live; Telegram online fires live off UserUpdate events; Telegram story watches fire when status saving is on. WhatsApp online can't be watched — neither bridge forwards contact presence. Owner-only.",
                 "usage": "/presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status",
                 "example": "/presence watch @zoey online join",
@@ -5720,7 +5721,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "identity", "book", "books", "features",
                            "checkpoint", "checkpoints", "rewind", "novel"]),
     ("memory & thinking", ["remember", "recall", "forget", "memories", "think",
-                           "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "presence", "publicface", "characters"]),
+                           "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "profile", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
                           "balances", "fx", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
     ("games — 45, DM + group, start them directly",
@@ -6230,7 +6231,6 @@ LIST_ONELINERS: dict[str, str] = {
     "core": "config truth: truth | explain <key> | env | audit — what is in effect and why",
     "context": "context assembly: budget | preview | waste | cache | compact",
     "organs": "organ catalogue: list | find <keyword> | verify — wired/dormant/partial status",
-    "profile": "profile-aware runtime: detected environment + every tuned knob",
     "update": "self-update from chat: gate + checkpoint + pull + restart",
     "pull": "git pull --ff-only, no restart",
     "deploy": "deploy this code: gate + checkpoint + pull + restart",
@@ -6721,6 +6721,7 @@ LIST_ONELINERS: dict[str, str] = {
     "stream": "live event stream (owner-only): /stream status | dashboard | events [n] | watch [n] [topic]",
     "life": "life archive — the private, append-only life log (owner-only): /life list [kind] [n] | add <kind> | <text> [| source | provenance | YYYY-MM-DD] | show <id> | search <query>",
     "prefs": "learned taste (owner-only): /prefs list | show <domain> | like <domain> | axis:value ... | dislike <domain> | axis:value ... | rank <domain> | <label>=axis:value,... | ... | signals [domain] [n] | learn",
+    "profile": "switchable per-person profile (owner-only): /profile list | show [id] | switch <id> | create <name> [kind=custom|member] [person_id=<id>] [locale=..] [timezone=..] [provider=..] [verbosity=..] [fallback=a,b] | delete <id>",
     "presence": "presence watch (owner-only): /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status — alert when a named contact posts a status, comes online, or joins a channel",
     "ghealth": "WhatsApp group health (admins): /ghealth [name] [refresh] — churn, growth, topics, activity rhythm and silent members from the records already kept",
     "digest": "WhatsApp group digests (admins): /digest [group] [policy <always|only-when-mentioned|never>] — what needs you: mentions, decisions, resolved threads from the recorded log",

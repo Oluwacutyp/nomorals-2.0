@@ -46,7 +46,7 @@ from typing import Any, Callable
 from . import config
 from .domain_adapters import ensure_domain_adapters
 from .feedback import score_item
-from .store import DOMAIN_DESCRIPTORS, PreferenceStore
+from .store import DEFAULT_PERSON_ID, DOMAIN_DESCRIPTORS, PreferenceStore
 
 _log = logging.getLogger(__name__)
 
@@ -104,7 +104,8 @@ def _resolve_store(store: PreferenceStore | None) -> PreferenceStore | None:
 
 
 def preference_score(domain: str, item: Any, *,
-                     store: PreferenceStore | None = None) -> float:
+                     store: PreferenceStore | None = None,
+                     person_id: str = DEFAULT_PERSON_ID) -> float:
     """Raw learned score for one item.  0.0 when unknown/unlearned."""
     try:
         if domain not in DOMAIN_DESCRIPTORS:
@@ -113,7 +114,7 @@ def preference_score(domain: str, item: Any, *,
         if resolved is None:
             return 0.0
         ensure_domain_adapters()
-        return float(score_item(resolved, domain, item))
+        return float(score_item(resolved, domain, item, person_id))
     except Exception:  # noqa: BLE001 - taste never breaks a consumer
         _log.debug("preferences reader score failed", exc_info=True)
         return 0.0
@@ -122,7 +123,8 @@ def preference_score(domain: str, item: Any, *,
 def score_adjustment(domain: str, item: Any, *,
                      store: PreferenceStore | None = None,
                      weight: float | None = None,
-                     mode: str | None = None) -> float | None:
+                     mode: str | None = None,
+                     person_id: str = DEFAULT_PERSON_ID) -> float | None:
     """Consumer-score adjustment for one item.
 
     Returns ``reader_weight * learned_score`` (optionally clamped by
@@ -136,7 +138,8 @@ def score_adjustment(domain: str, item: Any, *,
         effective_mode = (mode or config.reader_mode()).strip().lower()
         if effective_mode == "off":
             return 0.0
-        learned = preference_score(domain, item, store=store)
+        learned = preference_score(domain, item, store=store,
+                                   person_id=person_id)
         if learned == 0.0:
             return 0.0
         if effective_mode == "filter" \
@@ -158,7 +161,8 @@ def rank_candidates(domain: str, candidates: list[Any], *,
                     base_score_fn: Callable[[Any], float] | None = None,
                     store: PreferenceStore | None = None,
                     weight: float | None = None,
-                    mode: str | None = None) -> list[Any]:
+                    mode: str | None = None,
+                    person_id: str = DEFAULT_PERSON_ID) -> list[Any]:
     """Reorder ``candidates`` by base score + learned-taste adjustment.
 
     ``key_fn`` maps a candidate to the item the adapter reads (default:
@@ -180,7 +184,7 @@ def rank_candidates(domain: str, candidates: list[Any], *,
         if resolved is None:
             return items
         ensure_domain_adapters()
-        if not resolved.get_weights(domain):
+        if not resolved.get_weights(domain, person_id):
             return items  # nothing learned in this domain yet
         scored: list[tuple[float, int, Any]] = []
         kept: list[tuple[float, int, Any]] = []
@@ -188,7 +192,7 @@ def rank_candidates(domain: str, candidates: list[Any], *,
             item = key_fn(candidate) if key_fn is not None else candidate
             adjustment = score_adjustment(
                 domain, item, store=resolved, weight=weight,
-                mode=effective_mode)
+                mode=effective_mode, person_id=person_id)
             base = float(base_score_fn(candidate)) \
                 if base_score_fn is not None else 0.0
             row = (base + (adjustment or 0.0), index, candidate)

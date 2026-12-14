@@ -58,12 +58,14 @@ OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR,
 from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
-TOOL_CENSUS = 1059
+#: 1063 at profile-runtime merge (main tools + profile brain tool), recomputed.
+TOOL_CENSUS = 1063
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 80
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
+#: 767 recomputed at profile-runtime merge (/profile in cmdline catalog).
 CONTROL_COMMAND_CENSUS = 767
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).

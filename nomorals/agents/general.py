@@ -55,7 +55,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.logging_setup import get_logger
-from ..core.policy import Capability
+from ..core.policy import Capability, CapabilitySet
 from .base import Agent, Budget
 
 __all__ = ["GeneralAgent", "register", "MODES"]
@@ -245,6 +245,7 @@ class GeneralAgent(Agent):
             "directive": str(spec.get("directive") or ""),
             "actor": str(spec.get("actor") or "owner"),
             "capabilities": spec.get("capabilities"),
+            "route": dict(spec.get("route") or {}),
             "context_lines": list(spec.get("context_lines") or ()),
             "history": list(spec.get("history") or ()),
             "loop_ctx": dict(spec.get("loop_ctx") or {}),
@@ -308,7 +309,20 @@ class GeneralAgent(Agent):
             context_lines.append(directive["lessons_digest"])
         capabilities = spec["capabilities"]
         if capabilities is None:
-            capabilities = getattr(self.context, "capabilities", None)
+            # Fail closed (profile-runtime Track B): a spec that
+            # names no capabilities runs with the safe read-only
+            # preset (fs.read, mem.read, db.read, sched.read) —
+            # never the full owner grant the context happens to
+            # carry. Callers that need more pass it explicitly:
+            # the brain passes its turn grant, /general passes the
+            # owner grant, the general_agent tool passes the
+            # context grant. An explicit empty set stays empty.
+            try:
+                capabilities = CapabilitySet.role("readonly")
+            except Exception:  # noqa: BLE001 - preset must never break a run
+                capabilities = CapabilitySet.of(
+                    Capability.FS_READ, Capability.MEM_READ,
+                    Capability.DB_READ, Capability.SCHED_READ)
         # Embodiment: the general agent works inside the body —
         # identity/catalog/tools/organs/state ride every run,
         # caller persona notes append, never replace.
@@ -325,6 +339,7 @@ class GeneralAgent(Agent):
             history=spec["history"],
             actor=spec["actor"],
             capabilities=capabilities,
+            route=spec["route"] or None,
             persona_extra="\n\n".join(
                 part for part in (_body, spec["persona_extra"])
                 if part),
@@ -526,7 +541,14 @@ def register(registry: Any) -> None:
                     "error": "general_agent needs a goal"}
         agent = GeneralAgent(context)
         result = agent.run({"goal": goal, "mode": mode,
-                            "directive": directive})
+                            "directive": directive,
+                            # Explicit grant: a capability-less spec
+                            # defaults to read-only (fail closed), and
+                            # this tool is registry-gated to
+                            # AGENT_SPAWN holders, so it states the
+                            # context grant it runs under.
+                            "capabilities": getattr(
+                                context, "capabilities", None)})
         if not result.ok:
             return {"ok": False, "error": result.error,
                     "agent": agent.to_dict()}

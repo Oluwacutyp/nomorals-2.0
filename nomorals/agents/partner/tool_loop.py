@@ -595,14 +595,24 @@ class ToolCallingLoop:
             return (f"[tool error] unknown tool '{call.name}'.{hint} "
                     f"Use only tools from the list.")
 
-        # Loop context (platform, chat, owner identity) rides on the
-        # registry's context so tools can read it without signature changes.
+        # Loop context (platform, chat, owner identity) rides a
+        # PER-CALL copy of the registry's context, never the shared
+        # one (profile-runtime Track B, item 9): mutating
+        # ``registry.context`` let concurrent chats overwrite each
+        # other's turn context, so a tool reading ``ctx.loop_ctx``
+        # could observe another chat's chat_key/sender_id. The copy
+        # shares everything else (db, bus, router, grants); only
+        # loop_ctx differs, and only for this call.
+        call_context = None
         ctx = getattr(self.registry, "context", None)
         if ctx is not None and loop_ctx:
             try:
-                setattr(ctx, "loop_ctx", dict(loop_ctx))
+                import copy
+                call_context = copy.copy(ctx)
+                call_context.loop_ctx = dict(loop_ctx)
             except Exception as e:
                 record_failure("tool_loop.ToolCallingLoop._invoke:527", e)
+                call_context = None
 
         # Social gate: code-enforced, not prompt-only. For non-owner actors,
         # social-adjacent tools go through the grant check BEFORE the
@@ -661,6 +671,8 @@ class ToolCallingLoop:
                 # the model must not choose the replay identity of its
                 # own effects.
                 tool_args["idempotency_key"] = key
+            if call_context is not None and "context" not in tool_args:
+                kwargs["context"] = call_context
             return self.registry.call(
                 call.name, actor=actor, **kwargs, **tool_args)
 
@@ -982,6 +994,7 @@ class ToolCallingLoop:
         history: Sequence[Any] = (),
         request_id: str = "",
         run_id: str = "",
+        route: dict[str, Any] | None = None,
     ) -> ToolLoopResult:
         """Run the loop until the model answers or budgets run out.
 
@@ -991,6 +1004,9 @@ class ToolCallingLoop:
         chat key, and owner identity to tools that read it.
         ``request_id`` / ``run_id`` join this turn to the caller's
         request (correlation); generated when omitted.
+        ``route`` is the per-call router route (e.g. the active
+        profile's provider ``prefer`` list) — threaded to every model
+        call this run makes, never applied to the shared chain.
         """
         from ...core.correlation import (
             correlation_context,
@@ -1006,7 +1022,7 @@ class ToolCallingLoop:
                 goal, context_lines=context_lines, actor=actor,
                 capabilities=capabilities, persona_extra=persona_extra,
                 loop_ctx=loop_ctx, history=history,
-                request_id=request_id, run_id=run_id)
+                request_id=request_id, run_id=run_id, route=route)
 
     def _run_inner(
         self,
@@ -1020,6 +1036,7 @@ class ToolCallingLoop:
         history: Sequence[Any] = (),
         request_id: str = "",
         run_id: str = "",
+        route: dict[str, Any] | None = None,
     ) -> ToolLoopResult:
         from ...llm.base import Message
 
@@ -1073,9 +1090,14 @@ class ToolCallingLoop:
                                      (self.total_timeout_s - elapsed
                                       if self.total_timeout_s > 0 else 0.0))
                          if c > 0]
-                resp = self.llm.chat(
-                    messages, task_kind="tool_loop",
-                    timeout_s=(min(_caps) if _caps else None))
+                _chat_kw: dict[str, Any] = {
+                    "task_kind": "tool_loop",
+                    "timeout_s": (min(_caps) if _caps else None)}
+                if route is not None:
+                    # Only passed when a profile names an override —
+                    # an llm double without a route knob keeps working.
+                    _chat_kw["route"] = route
+                resp = self.llm.chat(messages, **_chat_kw)
             except Exception as exc:  # noqa: BLE001
                 return ToolLoopResult(
                     answer="", ok=False,

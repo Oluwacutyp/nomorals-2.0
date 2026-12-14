@@ -45,6 +45,7 @@ __all__ = [
     "render_people_status",
     "render_person",
     "slugify",
+    "unique_person_id",
 ]
 
 _UNBOUNDED = 10 ** 18
@@ -110,6 +111,38 @@ def default_db_path(context: Any = None, home: Any = None) -> Path:
 def slugify(name: str) -> str:
     """The same person_id slug chat ``/people add`` derives."""
     return re.sub(r"[^a-z0-9]+", "_", (name or "").strip().lower()).strip("_")
+
+
+def unique_person_id(store: Any, base_slug: str, name: str) -> str:
+    """A collision-free person id for a name slug.
+
+    Two distinct people who share a display name used to merge into
+    one spine record (``/people add`` slugified the name and
+    ``ensure`` returned the existing row). Now the second person gets
+    ``<slug>-2``, the third ``<slug>-3``, and so on — the same name
+    re-added returns its own existing id instead of minting a twin.
+    An explicit id (``person_id=``, including ``platform:sender_id``
+    keys) is never disambiguated: it is used verbatim, so a known
+    platform identity always wins over a name slug.
+    """
+    slug = (base_slug or "").strip()
+    if not slug:
+        raise ValueError("give a name with letters in it")
+    wanted = (name or "").strip().lower()
+    existing = store.get(slug)
+    if existing is None:
+        return slug
+    if (existing.get("display_name") or "").strip().lower() == wanted:
+        return slug
+    suffix = 2
+    while True:
+        cand = f"{slug}-{suffix}"
+        row = store.get(cand)
+        if row is None:
+            return cand
+        if (row.get("display_name") or "").strip().lower() == wanted:
+            return cand
+        suffix += 1
 
 
 class PeopleService:
@@ -193,12 +226,23 @@ class PeopleService:
         return out
 
     def add(self, name: str, *, person_id: str = "") -> dict[str, Any]:
-        """Get-or-create a person (id defaults to the chat slug)."""
+        """Get-or-create a person.
+
+        An explicit ``person_id`` (including ``platform:sender_id``
+        keys) is used verbatim — a known platform identity always
+        wins over a name slug. Otherwise the id is the name slug,
+        disambiguated (``-2``, ``-3``, …) when a *different* person
+        already holds it, so two same-name people never merge.
+        """
         name = (name or "").strip()
-        pid = (person_id or "").strip() or slugify(name)
-        if not pid:
+        pid = (person_id or "").strip()
+        if pid:
+            return self.store.ensure(pid, name)
+        slug = slugify(name)
+        if not slug:
             raise ValueError("give a name with letters in it")
-        return self.store.ensure(pid, name)
+        return self.store.ensure(
+            unique_person_id(self.store, slug, name), name)
 
     def note(self, ref: str, text: str) -> dict[str, Any] | None:
         """Append a note to a resolved person; None when unresolved."""

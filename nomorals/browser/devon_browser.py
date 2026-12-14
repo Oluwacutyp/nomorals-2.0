@@ -119,10 +119,12 @@ __all__ = [
     "DevonProfile",
     "FINGERPRINT_PRESETS",
     "FingerprintPreset",
+    "PROXY_COUNTRY_LOCALE_TZ",
     "ProfileError",
     "ProxyProofError",
     "canvas_noise_js",
     "generate_fingerprint",
+    "locale_timezone_for_country",
     "mask_proxy_url",
     "resolve_input_mode",
 ]
@@ -153,6 +155,80 @@ class ProfileError(ValueError):
 
 class CanvasNoiseError(RuntimeError):
     """A fingerprint could not be generated (bad preset/seed)."""
+
+
+#: Representative (locale, timezone) per proxy exit country
+#: (ISO 3166-1 alpha-2, upper case) — the proxy→locale/timezone
+#: alignment (profile-runtime Track A, item 5). The timezone is
+#: the country's primary zone (the one its capital uses); the
+#: locale is the country's primary language where it is a
+#: Playwright locale, else the preset's English default is
+#: kept by the caller. This is a small curated table, not a
+#: claim to cover every country — unknown codes return None
+#: and the profile's own locale/timezone stand.
+PROXY_COUNTRY_LOCALE_TZ: dict[str, tuple[str, str]] = {
+    "US": ("en-US", "America/New_York"),
+    "GB": ("en-GB", "Europe/London"),
+    "NG": ("en-NG", "Africa/Lagos"),
+    "DE": ("de-DE", "Europe/Berlin"),
+    "FR": ("fr-FR", "Europe/Paris"),
+    "NL": ("nl-NL", "Europe/Amsterdam"),
+    "ES": ("es-ES", "Europe/Madrid"),
+    "IT": ("it-IT", "Europe/Rome"),
+    "PL": ("pl-PL", "Europe/Warsaw"),
+    "SE": ("sv-SE", "Europe/Stockholm"),
+    "NO": ("nb-NO", "Europe/Oslo"),
+    "DK": ("da-DK", "Europe/Copenhagen"),
+    "FI": ("fi-FI", "Europe/Helsinki"),
+    "IE": ("en-IE", "Europe/Dublin"),
+    "PT": ("pt-PT", "Europe/Lisbon"),
+    "CH": ("de-CH", "Europe/Zurich"),
+    "AT": ("de-AT", "Europe/Vienna"),
+    "BE": ("nl-BE", "Europe/Brussels"),
+    "CZ": ("cs-CZ", "Europe/Prague"),
+    "GR": ("el-GR", "Europe/Athens"),
+    "TR": ("tr-TR", "Europe/Istanbul"),
+    "RU": ("ru-RU", "Europe/Moscow"),
+    "UA": ("uk-UA", "Europe/Kyiv"),
+    "CA": ("en-CA", "America/Toronto"),
+    "MX": ("es-MX", "America/Mexico_City"),
+    "BR": ("pt-BR", "America/Sao_Paulo"),
+    "AR": ("es-AR", "America/Argentina/Buenos_Aires"),
+    "CL": ("es-CL", "America/Santiago"),
+    "CO": ("es-CO", "America/Bogota"),
+    "PE": ("es-PE", "America/Lima"),
+    "IN": ("en-IN", "Asia/Kolkata"),
+    "JP": ("ja-JP", "Asia/Tokyo"),
+    "KR": ("ko-KR", "Asia/Seoul"),
+    "CN": ("zh-CN", "Asia/Shanghai"),
+    "TW": ("zh-TW", "Asia/Taipei"),
+    "HK": ("zh-HK", "Asia/Hong_Kong"),
+    "SG": ("en-SG", "Asia/Singapore"),
+    "MY": ("en-MY", "Asia/Kuala_Lumpur"),
+    "ID": ("id-ID", "Asia/Jakarta"),
+    "PH": ("en-PH", "Asia/Manila"),
+    "TH": ("th-TH", "Asia/Bangkok"),
+    "VN": ("vi-VN", "Asia/Ho_Chi_Minh"),
+    "AU": ("en-AU", "Australia/Sydney"),
+    "NZ": ("en-NZ", "Pacific/Auckland"),
+    "ZA": ("en-ZA", "Africa/Johannesburg"),
+    "KE": ("en-KE", "Africa/Nairobi"),
+    "GH": ("en-GH", "Africa/Accra"),
+    "EG": ("ar-EG", "Africa/Cairo"),
+    "IL": ("he-IL", "Asia/Jerusalem"),
+    "AE": ("ar-AE", "Asia/Dubai"),
+    "SA": ("ar-SA", "Asia/Riyadh"),
+}
+
+
+def locale_timezone_for_country(country: str) -> tuple[str, str] | None:
+    """``(locale, timezone_id)`` for a proxy exit country, or
+    None when the country is unknown — the caller then keeps
+    the profile's own locale/timezone."""
+    if not country:
+        return None
+    return PROXY_COUNTRY_LOCALE_TZ.get(
+        str(country).strip().upper())
 
 
 def mask_proxy_url(proxy_url: str) -> str:
@@ -211,6 +287,120 @@ def generate_fingerprint(preset_name: str, seed: int) -> dict[str, Any]:
     }
 
 
+def canvas_noise_js(seed: int) -> str:
+    """Seeded canvas-noise init script for one profile.
+
+    Perturbs canvas read-back with noise that is deterministic
+    PER PIXEL (a hash of the profile seed + the pixel's absolute
+    canvas coordinates), so the same canvas read twice returns
+    the same bytes — the old closure-level PRNG advanced per
+    read, so a second ``getImageData`` differed from the first,
+    and ``toDataURL`` permanently mutated the live canvas with
+    ``putImageData``. Both defects are fixed here:
+
+    * ``getImageData`` / ``toDataURL`` / ``toBlob`` /
+      ``readPixels`` / ``OffscreenCanvas`` read the SAME
+      per-pixel noise, so the paths agree with each other;
+    * ``toDataURL`` / ``toBlob`` / ``convertToBlob`` copy the
+      canvas to a throwaway canvas, noise the COPY, and encode
+      that — the live canvas is never written to;
+    * only the R/G channels, 2% of pixels, +/-1 — the page
+      still draws normally.
+
+    It does NOT forge a device: it only makes this profile's
+    canvas read-back stable for itself and distinct from other
+    profiles. Every patch is guarded (a missing API or a
+    throwing canvas falls back to the original call), so the
+    script never breaks a page that draws oddly.
+    """
+    seed = int(seed) % (2 ** 31)
+    return (
+        "(function(){"
+        f"const SEED={seed};"
+        # Per-pixel hash: xorshift on (seed, x, y). The noise for
+        # one pixel depends only on its coordinates, never on
+        # call order or on how many reads happened before.
+        "function pxHash(x,y){let h=(SEED^Math.imul(x+1,374761393)"
+        "^Math.imul(y+1,668265263))>>>0;"
+        "h^=h>>>13;h=Math.imul(h,1274126177);h^=h>>>16;return h>>>0;}"
+        "function noiseRGBA(d,ox,oy,w){"
+        "for(let i=0;i<d.length;i+=4){"
+        "const px=ox+(i/4)%w,py=oy+((i/4)/w)|0;"
+        "const h=pxHash(px,py);"
+        "if((h%100)<2){"
+        "const dlt=((h>>>8)&1)?1:-1;"
+        "d[i]=Math.max(0,Math.min(255,d[i]+dlt));"
+        "d[i+1]=Math.max(0,Math.min(255,d[i+1]+(((h>>>9)&1)?1:-1)));}}"
+        "return d;}"
+        "function noiseImg(img,ox,oy){noiseRGBA(img.data,ox,oy,img.width);"
+        "return img;}"
+        "const _get=CanvasRenderingContext2D.prototype.getImageData;"
+        "function patchGetImageData(proto){"
+        "if(!proto||!proto.getImageData)return null;"
+        "const orig=proto.getImageData;"
+        "proto.getImageData=function(x,y,w,h){"
+        "const img=orig.call(this,x,y,w,h);"
+        "try{return noiseImg(img,x|0,y|0);}catch(e){return img;}};"
+        "return orig;}"
+        "patchGetImageData(CanvasRenderingContext2D.prototype);"
+        "let _getOff=null;"
+        "try{if(typeof OffscreenCanvasRenderingContext2D!=='undefined')"
+        "{_getOff=patchGetImageData("
+        "OffscreenCanvasRenderingContext2D.prototype);}"
+        "}catch(e){}"
+        # toDataURL / toBlob: encode a noised COPY, never the live canvas.
+        "function noisedCopy(cv){"
+        "const c=document.createElement('canvas');"
+        "c.width=cv.width;c.height=cv.height;"
+        "const ctx=c.getContext('2d');if(!ctx)return null;"
+        "ctx.drawImage(cv,0,0);"
+        # The raw read (not the patched one) — noising twice
+        # would double the delta and split the two paths.
+        "const img=_get.call(ctx,0,0,c.width,c.height);"
+        "ctx.putImageData(noiseImg(img,0,0),0,0);return c;}"
+        "const _url=HTMLCanvasElement.prototype.toDataURL;"
+        "HTMLCanvasElement.prototype.toDataURL=function(){"
+        "try{const c=noisedCopy(this);if(c)return _url.apply(c,arguments);}"
+        "catch(e){}return _url.apply(this,arguments);};"
+        "const _blob=HTMLCanvasElement.prototype.toBlob;"
+        "if(_blob){HTMLCanvasElement.prototype.toBlob=function(cb){"
+        "const args=Array.prototype.slice.call(arguments,1);"
+        "try{const c=noisedCopy(this);"
+        "if(c)return _blob.apply(c,[cb].concat(args));}"
+        "catch(e){}return _blob.apply(this,arguments);};}"
+        # WebGL readPixels: same per-pixel noise on the RGBA bytes.
+        "try{const gl2=typeof WebGLRenderingContext!=='undefined'"
+        "?WebGLRenderingContext.prototype:null;"
+        "if(gl2&&gl2.readPixels){const _rp=gl2.readPixels;"
+        "gl2.readPixels=function(x,y,w,h,fmt,type,pixels){"
+        "const out=_rp.apply(this,arguments);"
+        "try{if(pixels&&type===5121){noiseRGBA(pixels,x|0,y|0,w|0);}}"
+        "catch(e){}return out;};}"
+        "const gl3=typeof WebGL2RenderingContext!=='undefined'"
+        "?WebGL2RenderingContext.prototype:null;"
+        "if(gl3&&gl3.readPixels&&gl3!==gl2){const _rp2=gl3.readPixels;"
+        "gl3.readPixels=function(x,y,w,h,fmt,type,pixels){"
+        "const out=_rp2.apply(this,arguments);"
+        "try{if(pixels&&type===5121){noiseRGBA(pixels,x|0,y|0,w|0);}}"
+        "catch(e){}return out;};}}catch(e){}"
+        # OffscreenCanvas.convertToBlob: same copy-then-encode rule.
+        "try{if(typeof OffscreenCanvas!=='undefined'"
+        "&&OffscreenCanvas.prototype.convertToBlob){"
+        "const _ctb=OffscreenCanvas.prototype.convertToBlob;"
+        "OffscreenCanvas.prototype.convertToBlob=function(){"
+        "const args=arguments;"
+        "try{const ctx=this.getContext('2d');"
+        "if(ctx){const c=new OffscreenCanvas(this.width,this.height);"
+        "const c2=c.getContext('2d');if(c2){c2.drawImage(this,0,0);"
+        "const img=(_getOff||c2.getImageData).call("
+        "c2,0,0,c.width,c.height);"
+        "c2.putImageData(noiseImg(img,0,0),0,0);"
+        "return _ctb.apply(c,args);}}}catch(e){}"
+        "return _ctb.apply(this,args);};}}catch(e){}"
+        "})();"
+    )
+
+
 @dataclass
 class DevonProfile:
     """One of Devon's browser identities.
@@ -233,6 +423,14 @@ class DevonProfile:
     locale: str = "en-US"
     timezone_id: str = "Africa/Lagos"
     canvas_seed: int = 0
+    # Device shape from the preset (Track A item 6): stored on
+    # the record so the Playwright context actually wears it —
+    # a mobile preset used to launch a desktop context with a
+    # mobile UA and no touch. Profiles written before this
+    # field existed get it from their preset on load.
+    is_mobile: bool = False
+    has_touch: bool = False
+    device_scale_factor: float = 1.0
     vendor_engine: str = ""
     vendor_profile_id: str = ""
     created_at: float = 0.0
@@ -254,7 +452,20 @@ class DevonProfile:
         data = {k: v for k, v in (raw or {}).items()
                 if k in cls.__dataclass_fields__}
         data.setdefault("name", DEFAULT_PROFILE_NAME)
-        return cls(**data)  # type: ignore[arg-type]
+        rec = cls(**data)  # type: ignore[arg-type]
+        # Records written before the device-shape fields
+        # existed inherit them from their preset (an
+        # android-chrome profile is mobile again on load,
+        # not silently desktop).
+        if not any(k in (raw or {})
+                   for k in ("is_mobile", "has_touch",
+                             "device_scale_factor")):
+            preset = FINGERPRINT_PRESETS.get(rec.preset)
+            if preset is not None:
+                rec.is_mobile = preset.is_mobile
+                rec.has_touch = preset.has_touch
+                rec.device_scale_factor = preset.device_scale_factor
+        return rec
 
     @property
     def is_vendor(self) -> bool:
@@ -262,7 +473,8 @@ class DevonProfile:
 
     def stealth_profile(self) -> dict[str, Any]:
         """The Playwright stealth override this profile launches
-        with (the service's stealth keys, nothing else)."""
+        with (the service's stealth keys, nothing else) — the
+        device shape included, so the context matches the UA."""
         return {
             "enabled": True,
             "user_agent": self.user_agent,
@@ -270,6 +482,9 @@ class DevonProfile:
                                                "height": 768}),
             "locale": self.locale,
             "timezone_id": self.timezone_id,
+            "is_mobile": bool(self.is_mobile),
+            "has_touch": bool(self.has_touch),
+            "device_scale_factor": float(self.device_scale_factor),
         }
 
     def canvas_script(self) -> str:
@@ -427,6 +642,10 @@ class DevonBrowserStore:
                 locale=str(fp["locale"]),
                 timezone_id=str(fp["timezone_id"]),
                 canvas_seed=int(fp["canvas_seed"]),
+                is_mobile=bool(fp["is_mobile"]),
+                has_touch=bool(fp["has_touch"]),
+                device_scale_factor=float(
+                    fp["device_scale_factor"]),
                 created_at=self._clock(),
                 note=(note or "").strip(),
                 input_mode=input_mode,
@@ -526,18 +745,117 @@ class DevonBrowserStore:
             return sorted(self._profiles.values(),
                           key=lambda r: r.created_at)
 
-    def delete(self, name: str) -> DevonProfile | None:
-        """Delete a profile record. The caller stops live tabs on
-        it first — deleting a record never kills a running tab by
-        surprise (the runtime refuses a delete with live tabs)."""
+    def delete(self, name: str, *,
+               live_names: set[str] | frozenset[str] | None = None
+               ) -> DevonProfile | None:
+        """Delete a profile record (plus its storage and estate
+        rows — see :meth:`delete_with_cleanup`).
+
+        ``live_names`` is the set of profiles with a live tab
+        right now (Devon's browser supplies it; the chat layer
+        used to be the only guard). Deleting a profile with a
+        live tab is refused with :class:`ProfileError` — a
+        delete never kills a running tab by surprise, and the
+        guard now lives in the store, not only in the caller.
+        """
+        result = self.delete_with_cleanup(
+            name, live_names=live_names)
+        return result["profile"]
+
+    def delete_with_cleanup(
+            self, name: str, *,
+            live_names: set[str] | frozenset[str] | None = None
+            ) -> dict[str, Any]:
+        """Delete a profile record AND everything it earned:
+
+        * the record itself (``profiles.json``);
+        * its Playwright storage state + downloads under
+          ``service/cookies/devon-<name>/`` and
+          ``service/downloads/devon-<name>/``;
+        * its estate cookies — the rows tagged
+          ``devon-profile:<name>`` in ``cookies.sqlite3``.
+
+        A deleted profile's logins used to persist and could be
+        re-seeded into a new profile of the same name (Track A,
+        L2). Returns ``{"profile", "estate_cookies_removed",
+        "storage_removed"}``; ``profile`` is None when there
+        was no such profile (nothing is cleaned then). Storage
+        and estate cleanup are best-effort per piece — a piece
+        that cannot be removed is reported in the result
+        (``storage_errors`` / ``estate_error``) instead of
+        sinking the delete.
+        """
+        import shutil
+
         name = (name or "").strip()
+        if live_names is not None and name in live_names:
+            raise ProfileError(
+                f"Devon's profile {name!r} has a live tab — "
+                "close it first (/browser close <session>).")
         with self._lock:
             rec = self._profiles.pop(name, None)
             if rec is None:
-                return None
+                return {"profile": None,
+                        "estate_cookies_removed": 0,
+                        "storage_removed": False}
             self._save()
             self._audit("deleted", rec)
-            return rec
+        storage_removed = True
+        storage_errors: list[str] = []
+        for sub in (self._dir / "service" / "cookies"
+                    / f"devon-{name}",
+                    self._dir / "service" / "downloads"
+                    / f"devon-{name}"):
+            try:
+                if sub.is_dir():
+                    shutil.rmtree(sub)
+                elif sub.exists():
+                    sub.unlink()
+            except OSError as exc:
+                storage_removed = False
+                storage_errors.append(f"{sub}: {exc}")
+        estate_removed = 0
+        estate_error = ""
+        estate_path = self._dir / "cookies.sqlite3"
+        if estate_path.is_file():
+            try:
+                from ..storage.cookie_estate import (
+                    devon_profile_source, home_estate)
+                from ..storage.db import open_database
+
+                db, _recovered, _note = open_database(
+                    str(estate_path))
+                try:
+                    # Legacy roots off here too: opening the
+                    # estate for a delete must not import the
+                    # home's old stores into it on the way.
+                    estate = home_estate(
+                        db=db, legacy_roots={
+                            "profile_dir": None,
+                            "service_data_dir": None,
+                            "sessions_dir": None,
+                            "solved_dir": None})
+                    estate_removed = estate.clear_by_source(
+                        devon_profile_source(name))
+                finally:
+                    try:
+                        db.close()
+                    except Exception:  # noqa: BLE001 - best effort
+                        pass
+            except Exception as exc:  # noqa: BLE001 - cleanup
+                estate_error = str(exc)  # is reported, not fatal
+                _log.debug("devon profile %r estate cleanup failed: %s",
+                           name, exc)
+        result: dict[str, Any] = {
+            "profile": rec,
+            "estate_cookies_removed": estate_removed,
+            "storage_removed": storage_removed,
+        }
+        if storage_errors:
+            result["storage_errors"] = storage_errors
+        if estate_error:
+            result["estate_error"] = estate_error
+        return result
 
     def ensure_default(self) -> DevonProfile:
         """The default profile (``devon-main``), created on first
@@ -654,6 +972,7 @@ class DevonBrowser:
         except Exception:  # noqa: BLE001 - release is best effort
             _log.debug("devon guard release failed for %s",
                        profile_name, exc_info=True)
+        self._estate_error: str | None = None
 
     # -- service -----------------------------------------------------------------
     @property
@@ -661,7 +980,10 @@ class DevonBrowser:
         """The Playwright service for Devon's tabs (built lazily,
         once). Its cookie estate is a separate database under
         this browser's root — her logins never land in the home
-        estate, and the home estate never seeds her tabs."""
+        estate, and the home estate never seeds her tabs. The
+        service is fail-closed on the estate (``estate_fail_closed``):
+        a tab whose estate cannot be opened raises instead of
+        falling back to the home DB."""
         if self._service is not None:
             return self._service
         from .service import BrowserService
@@ -670,15 +992,38 @@ class DevonBrowser:
         self._service = BrowserService(
             data_dir=self.data_dir / "service",
             mission_id="devon-browser",
-            cookie_estate=estate)
+            cookie_estate=estate,
+            estate_fail_closed=True)
         return self._service
 
+    def delete_profile(self, name: str) -> dict[str, Any]:
+        """Delete a profile with the live-tab guard (the store
+        enforces it) and full cleanup of its storage + estate
+        rows. Returns the store's cleanup report."""
+        return self.store.delete_with_cleanup(
+            name, live_names=self.live_profile_names())
+
     def _isolated_estate(self) -> Any:
-        """Devon's own cookie estate, or None when it cannot be
-        opened (the tabs then fall back to their per-profile
-        storage-state files under the devon service dir — still
-        separate from the user's). Never raises."""
+        """Devon's own cookie estate (fail-closed, Track A L1).
+
+        The estate database is opened here, once. When it
+        cannot be opened this raises :class:`ProfileError`
+        instead of returning None: the old fail-open returned
+        None and the service then lazily opened the shared
+        HOME estate, so a Devon tab seeded from the user's
+        cookies. A Devon service that cannot open its own
+        estate refuses to start a tab at all — there is no
+        silent fallback to the home estate, and no silent
+        fallback to per-profile files either (a tab that
+        cannot seed cannot honestly claim to be Devon's
+        browser). The estate is opened with every legacy
+        root disabled: the one-time legacy migration must
+        never import the home's old cookie stores into
+        Devon's estate either.
+        """
         if self._estate_tried:
+            if self._estate_error is not None:
+                raise ProfileError(str(self._estate_error))
             return self._estate
         self._estate_tried = True
         try:
@@ -687,10 +1032,20 @@ class DevonBrowser:
 
             db, _recovered, _note = open_database(
                 str(self.data_dir / "cookies.sqlite3"))
-            self._estate = home_estate(db=db)
-        except Exception as exc:  # noqa: BLE001 - estate is optional
-            _log.debug("devon estate unavailable: %s", exc)
-            self._estate = None
+            self._estate = home_estate(
+                db=db, legacy_roots={
+                    "profile_dir": None,
+                    "service_data_dir": None,
+                    "sessions_dir": None,
+                    "solved_dir": None})
+        except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+            self._estate_error = (
+                "Devon's cookie estate cannot be opened "
+                f"({self.data_dir / 'cookies.sqlite3'}: {exc}) — "
+                "refusing to seed her tabs from the home estate "
+                "instead. Fix or delete that file and retry.")
+            _log.warning("devon estate unavailable: %s", exc)
+            raise ProfileError(str(self._estate_error)) from exc
         return self._estate
 
     # -- tabs -----------------------------------------------------------------------
@@ -745,7 +1100,9 @@ class DevonBrowser:
     def open_tab(self, profile_name: str, url: str = "", *,
                  proxy: str | None = None,
                  pool: Any = None,
-                 resolver: Any = None) -> Any:
+                 resolver: Any = None,
+                 locale: str | None = None,
+                 timezone_id: str | None = None) -> Any:
         """Open a tab in Devon's browser on a profile.
 
         Returns a :class:`SharedTab` (owner-threaded, lease-held
@@ -771,7 +1128,19 @@ class DevonBrowser:
            failure — the audit reports, it does not block);
         6. a drop watcher re-proves the proxy mid-session and
            CUTS the tab if the proxy drops.
+        ``proxy`` here is already resolved by the caller (the
+        runtime re-resolves the profile's stored proxy at open
+        time — see ``runtime_reach._control_browser_start_devon``;
+        a raw stored URL reaches the tab verbatim, a pool ref
+        is re-checked on demand there, never snapshotted stale).
+        ``locale`` / ``timezone_id`` override the profile's own
+        for THIS tab only (the proxy→locale/timezone alignment
+        on a switch); the stored profile is not mutated.
+        The tab seeds estate cookies only from this profile's
+        own source (``devon-profile:<name>``), never the whole
+        estate.
         """
+        from ..storage.cookie_estate import devon_profile_source
         from .shared_tab import SharedTab
 
         profile = self.store.get(profile_name)
@@ -812,6 +1181,10 @@ class DevonBrowser:
                 f"(exit {proof.exit_ip}, "
                 f"{proof.country or 'country unresolved'}); "
                 f"{aligned['note']}")
+        if locale:
+            launch_locale = locale
+        if timezone_id:
+            launch_tz = timezone_id
         # -- 1: single-owner guard slot --------------------------
         self._acquire_slot(profile.name)
         stealth = profile.stealth_profile()
@@ -831,7 +1204,8 @@ class DevonBrowser:
                 stealth=stealth,
                 extra_init_scripts=init_scripts,
                 extra_launch_args=launch_args,
-                geolocation=geolocation)
+                geolocation=geolocation,
+                estate_source=devon_profile_source(profile.name))
         except Exception:
             self._release_slot(profile.name)
             raise

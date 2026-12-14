@@ -24,7 +24,8 @@ from typing import Any
 
 from . import config as _config
 from .adapters import get_adapter
-from .store import DOMAIN_DESCRIPTORS, PreferenceStore, extract_axis_values
+from .store import (DEFAULT_PERSON_ID, DOMAIN_DESCRIPTORS,
+                    PreferenceStore, extract_axis_values)
 
 __all__ = [
     "APPROVE_WEIGHT",
@@ -103,7 +104,8 @@ def _feedback_of(entry: Any) -> Any:
 
 
 def record_signal(store: PreferenceStore, domain: str, item: Any,
-                  approve: bool, source: str = "representation") -> dict[str, Any]:
+                  approve: bool, source: str = "representation",
+                  person_id: str = DEFAULT_PERSON_ID) -> dict[str, Any]:
     """Record one approve (``True``) / disapprove (``False``) signal.
 
     Updates the learned weight of every (axis, value) the item carries
@@ -125,14 +127,17 @@ def record_signal(store: PreferenceStore, domain: str, item: Any,
     updates: dict[str, dict[str, float]] = {}
     for axis, axis_values in values.items():
         for value in axis_values:
-            new = store.update_weight(domain, axis, value, delta)
+            new = store.update_weight(domain, axis, value, delta,
+                                    person_id)
             updates.setdefault(axis, {})[value] = new
-    store.log_signal(domain, item, bool(approve), delta, source)
+    store.log_signal(domain, item, bool(approve), delta, source,
+                     person_id)
     return {"recorded": True, "domain": domain, "approve": bool(approve),
             "delta": delta, "updates": updates}
 
 
-def score_item(store: PreferenceStore, domain: str, item: Any) -> float:
+def score_item(store: PreferenceStore, domain: str, item: Any,
+               person_id: str = DEFAULT_PERSON_ID) -> float:
     """Score one item by summing learned weights of its axis values.
 
     Unknown domain → 0.0.  Unseen values contribute 0.0 — a fresh
@@ -143,7 +148,7 @@ def score_item(store: PreferenceStore, domain: str, item: Any) -> float:
     adapter = get_adapter(domain)
     values = (adapter.extract(item) if adapter is not None
               else extract_axis_values(item, domain))
-    weights = store.get_weights(domain)
+    weights = store.get_weights(domain, person_id)
     total = 0.0
     for axis, axis_values in values.items():
         bucket = weights.get(axis, {})
@@ -153,7 +158,8 @@ def score_item(store: PreferenceStore, domain: str, item: Any) -> float:
 
 
 def suggest(store: PreferenceStore, domain: str,
-            candidates: list[Any] | None) -> list[dict[str, Any]]:
+            candidates: list[Any] | None,
+            person_id: str = DEFAULT_PERSON_ID) -> list[dict[str, Any]]:
     """Rank supplied candidates by learned weights.
 
     Returns ``[{"item": candidate, "candidate": candidate, "score": float}]``
@@ -179,7 +185,9 @@ suggest_ranked = suggest
 
 
 def learn_from_representation(store: PreferenceStore,
-                              ledger_entries: list[Any] | Any | None) -> dict[str, Any]:
+                              ledger_entries: list[Any] | Any | None,
+                              person_id: str = DEFAULT_PERSON_ID
+                              ) -> dict[str, Any]:
     """Consume RepresentationLedger-style entries as preference signals.
 
     Each entry needs a domain (``domain`` / ``action_type`` / ``action``,
@@ -225,6 +233,7 @@ def learn_from_representation(store: PreferenceStore,
                             "reason": "missing domain / feedback / unknown domain"})
             continue
         result = record_signal(store, domain, item, approve,
+                               person_id=person_id,
                                source="representation")
         if result.get("recorded") and result.get("updates"):
             recorded += 1

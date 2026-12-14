@@ -15,13 +15,13 @@ when running `scripts/count_claims.py` and the script prints the manual
 numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
-packages: 106
+packages: 107
 schema version: 96
 migrations: 96
 tables: 128 real (156 total incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding
-`__pycache__` (106) plus 16 top-level `.py` modules = 122 entries total;
+`__pycache__` (107) plus 16 top-level `.py` modules = 123 entries total;
 `schema version` = `max(version)` in `nomorals/storage/migrations.py`
 (`MIGRATIONS`, 96 entries) and a freshly migrated database's
 `schema_migrations` table (96 rows, `integrity_check()` = ok);

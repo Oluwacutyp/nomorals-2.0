@@ -25,7 +25,9 @@ from ..storage.docstore import attach_document_store, set_ambient_document_store
 from ..storage.kv import KVStore
 
 __all__ = ["AgentContext", "build_context", "build_router",
-           "persist_provider_override", "ensure_local_gguf"]
+           "persist_provider_override", "read_provider_override",
+           "clear_provider_override", "provider_route_for_profile",
+           "ensure_local_gguf"]
 
 _log = get_logger(__name__)
 
@@ -80,8 +82,20 @@ class AgentContext:
 
     started_at: float = field(default_factory=time.time)
     actor: str = "system"
+    #: The active per-person profile this context speaks as
+    #: (profile-runtime Track B). Process-global contexts carry
+    #: the owner default; a turn resolves its chat's active
+    #: profile per turn (LoopContext.profile) and threads it
+    #: through the call — the shared context itself is never
+    #: mutated mid-turn for a chat's profile.
+    profile_id: str = "owner"
     capabilities: CapabilitySet = field(default_factory=CapabilitySet.all)
     extras: dict[str, Any] = field(default_factory=dict)
+    #: Per-call turn context (platform, chat_key, sender_id, ...).
+    #: NEVER set on the shared context — the tool loop sets it on a
+    #: per-call shallow copy (profile-runtime Track B, item 9).
+    #: Empty on the shared context; tools read it with getattr.
+    loop_ctx: dict[str, Any] = field(default_factory=dict)
 
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
@@ -149,6 +163,7 @@ class AgentContext:
         *,
         actor: str = "",
         capabilities: CapabilitySet | None = None,
+        profile_id: str | None = None,
         **extras: Any,
     ) -> AgentContext:
         """Derive a scoped context for a sub-agent.
@@ -173,6 +188,7 @@ class AgentContext:
             blackboard=self.blackboard,
             started_at=time.time(),
             actor=actor or f"{self.actor}.child",
+            profile_id=profile_id or self.profile_id,
             capabilities=grant,
             # A child shares the parent's database — it must never close
             # it (see `owns_db`).
@@ -255,6 +271,7 @@ def build_context(
     with_db_agent: bool = True,
     capabilities: CapabilitySet | None = None,
     actor: str = "system",
+    profile_id: str = "owner",
 ) -> AgentContext:
     """Assemble a fully wired context.
 
@@ -323,6 +340,7 @@ def build_context(
         policy=Policy(default_grant=capabilities or CapabilitySet.all()),
         capabilities=capabilities or CapabilitySet.all(),
         actor=actor,
+        profile_id=(profile_id or "owner").strip() or "owner",
     )
     context.ensure_permits()
 
@@ -652,14 +670,26 @@ PROVIDER_OVERRIDE_KEY = "llm.provider_override"
 FALLBACK_CHAIN_KEY = "llm.fallback_chain"
 
 
+def _scoped_key(base: str, profile_id: str | None) -> str:
+    """Per-profile override key; unscoped (global) when no profile."""
+    pid = (profile_id or "").strip()
+    return f"{base}:{pid}" if pid else base
+
+
 def persist_provider_override(db: Any, provider: str,
-                              chain: list[str] | None = None) -> None:
+                              chain: list[str] | None = None,
+                              profile_id: str | None = None) -> None:
     """Durably store the live provider switch (the /model control command).
 
     Lives in kv_store, not the .env file: the .env is the user's hand —
     rewriting it from chat would surprise them. The store is applied again
     at every boot (:func:`_apply_provider_override`), so a switch made mid-
     conversation survives a restart.
+
+    ``profile_id`` scopes the switch to one profile: a ``/model``
+    switch in a chat changes the model for that chat's active
+    profile only. Unscoped (``None``) keeps the old global switch —
+    the fallback when a profile names no override of its own.
     """
 
     provider = (provider or "").strip().lower()
@@ -668,15 +698,28 @@ def persist_provider_override(db: Any, provider: str,
 
     kv = KVStore(db)
     for key, payload in (
-        (PROVIDER_OVERRIDE_KEY, {"provider": provider}),
-        (FALLBACK_CHAIN_KEY, {"chain": [c.strip().lower() for c in (chain or []) if c.strip()]}),
+        (_scoped_key(PROVIDER_OVERRIDE_KEY, profile_id),
+         {"provider": provider}),
+        (_scoped_key(FALLBACK_CHAIN_KEY, profile_id),
+         {"chain": [c.strip().lower() for c in (chain or []) if c.strip()]}),
     ):
         kv.set(key, payload)
 
 
-def read_provider_override(db: Any) -> dict[str, Any]:
+def read_provider_override(db: Any,
+                           profile_id: str | None = None) -> dict[str, Any]:
+    """The provider override in effect: the profile's own switch when
+    it names one, else the global switch ("" provider = .env rules)."""
     try:
         kv = KVStore(db)
+        pid = (profile_id or "").strip()
+        if pid:
+            data = kv.get(_scoped_key(PROVIDER_OVERRIDE_KEY, pid)) or {}
+            cdata = kv.get(_scoped_key(FALLBACK_CHAIN_KEY, pid)) or {}
+            provider = str(data.get("provider") or "")
+            if provider:
+                return {"provider": provider,
+                        "chain": [str(c) for c in (cdata.get("chain") or [])]}
         data = kv.get(PROVIDER_OVERRIDE_KEY) or {}
         cdata = kv.get(FALLBACK_CHAIN_KEY) or {}
         return {"provider": str(data.get("provider") or ""),
@@ -685,18 +728,42 @@ def read_provider_override(db: Any) -> dict[str, Any]:
         return {"provider": "", "chain": []}
 
 
+def provider_route_for_profile(db: Any,
+                               profile_id: str | None = None
+                               ) -> dict[str, Any] | None:
+    """Per-call router route for a profile's override (None = global).
+
+    The router's ``prefer`` knob orders the chain for one call, so a
+    profile's model choice applies per turn without mutating the
+    process-global chain — a switch in one chat never leaks into
+    another chat's turns.
+    """
+    ov = read_provider_override(db, profile_id)
+    provider = (ov.get("provider") or "").strip()
+    if not provider:
+        return None
+    prefer = [provider]
+    for fallback in ov.get("chain") or []:
+        if fallback and fallback not in prefer:
+            prefer.append(fallback)
+    return {"prefer": prefer}
 
 
-def clear_provider_override(db: Any) -> bool:
+def clear_provider_override(db: Any,
+                            profile_id: str | None = None) -> bool:
     """Remove the persisted provider switch (``nm models --clear-provider``).
 
-    Returns True when an override was actually present. After clearing,
-    ``_apply_provider_override`` is a no-op and .env defaults rule again.
+    Scoped: clears only the named profile's switch (``None`` clears
+    the global one). Returns True when an override was actually present.
+    After clearing, ``_apply_provider_override`` is a no-op and .env
+    defaults rule again.
     """
     kv = KVStore(db)
-    had = kv.get(PROVIDER_OVERRIDE_KEY) is not None
-    kv.delete(PROVIDER_OVERRIDE_KEY)
-    kv.delete(FALLBACK_CHAIN_KEY)
+    key = _scoped_key(PROVIDER_OVERRIDE_KEY, profile_id)
+    chain_key = _scoped_key(FALLBACK_CHAIN_KEY, profile_id)
+    had = kv.get(key) is not None
+    kv.delete(key)
+    kv.delete(chain_key)
     return had
 
 

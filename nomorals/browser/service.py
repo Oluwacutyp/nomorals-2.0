@@ -471,6 +471,13 @@ _DEFAULT_STEALTH: dict[str, Any] = {
     "viewport": {"width": 1366, "height": 768},
     "locale": "en-US",
     "timezone_id": "Africa/Lagos",
+    # Device shape (Track A item 6): applied to the Playwright
+    # context, so a mobile preset is actually mobile (touch,
+    # device scale factor) instead of a desktop context wearing
+    # a mobile UA.
+    "is_mobile": False,
+    "has_touch": False,
+    "device_scale_factor": 1.0,
 }
 _STEALTH_KEYS = frozenset(_DEFAULT_STEALTH)
 
@@ -764,6 +771,8 @@ class RenderedTab:
         extra_init_scripts: list[str] | None = None,
         extra_launch_args: list[str] | None = None,
         geolocation: dict[str, Any] | None = None,
+        estate_fail_closed: bool = False,
+        estate_source: str | None = None,
     ) -> None:
         self.tab_id = tab_id
         self.session_name = session_name
@@ -807,9 +816,21 @@ class RenderedTab:
         self._snap_refs: dict[str, str] = {}
         #: The unified cookie estate (Navigator A6), injected
         #: by the service; None = opened lazily from the home
-        #: DB on first use (failure cached, file fallback).
+        #: DB on first use (failure cached, file fallback) —
+        #: unless ``estate_fail_closed`` (Devon's tabs), where
+        #: a missing estate raises instead of falling back to
+        #: the home DB.
         self._cookie_estate = cookie_estate
         self._estate_failed = False
+        self._estate_fail_closed = bool(estate_fail_closed)
+        #: The estate ``source`` this tab writes as and seeds
+        #: from (``devon-profile:<name>`` for a Devon profile
+        #: tab — per-profile scoping; None = the shared
+        #: ``service`` source, the old unscoped behaviour).
+        from ..storage.cookie_estate import SOURCE_SERVICE
+
+        self._estate_source = (
+            (estate_source or "").strip() or SOURCE_SERVICE)
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
@@ -972,10 +993,20 @@ class RenderedTab:
     def _estate(self) -> Any:
         """The tab's cookie estate, or None when the home DB
         cannot be opened.  Never raises — the storage-state
-        file is the fallback, never a launch failure."""
+        file is the fallback, never a launch failure — EXCEPT
+        for a fail-closed tab (Devon's): there a missing
+        estate raises :class:`BrowserError` instead of
+        silently opening the home estate (Track A L1). The
+        fail-closed raise is what stops a Devon tab seeding
+        from the user's cookies; the plain service keeps the
+        old fallback, because the home estate IS its estate."""
         if self._cookie_estate is not None:
             return self._cookie_estate
         if self._estate_failed:
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "this tab's cookie estate cannot be opened — "
+                    "refusing to fall back to the home estate")
             return None
         try:
             from ..storage.cookie_estate import home_estate
@@ -985,8 +1016,13 @@ class RenderedTab:
             self._cookie_estate = home_estate(
                 legacy_roots={"service_data_dir": str(data_dir)})
             return self._cookie_estate
-        except Exception:  # noqa: BLE001 - estate is an enhancement
+        except Exception as exc:  # noqa: BLE001 - estate is an enhancement
             self._estate_failed = True
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "this tab's cookie estate cannot be opened — "
+                    f"refusing to fall back to the home estate: {exc}"
+                ) from exc
             return None
 
     def _origins_only_state(self) -> dict[str, Any] | None:
@@ -1011,24 +1047,57 @@ class RenderedTab:
         """Seed the fresh context from the unified estate (all
         domains — the browser itself scopes cookies per
         domain, so a webnav login is live in a rendered tab
-        with no per-site wiring).  Best-effort: a seeding
-        failure leaves the tab working logged-out, never a
-        launch failure."""
+        with no per-site wiring).  A tab with a per-profile
+        estate source (a Devon profile tab) seeds ONLY its
+        own source's rows — profile A's login is never live
+        in profile B's tab (Track A L2); unscoped rows
+        (``source="service"``, written before scoping) seed
+        into no profile.  Best-effort for the plain service:
+        a seeding failure leaves the tab working logged-out,
+        never a launch failure.  Fail-closed tabs raise
+        instead: refusing to seed is the whole point there."""
         if self._context is None:
             return
         estate = self._estate()
         if estate is None:
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "refusing to open this tab: its cookie estate "
+                    "cannot be opened, and falling back to the "
+                    "home estate (or to no cookies) would hide "
+                    "whose logins the tab carries")
             return
         try:
-            from ..storage.cookie_estate import playwright_cookie_payload
+            from ..storage.cookie_estate import (
+                SOURCE_SERVICE, playwright_cookie_payload)
 
-            records = estate.cookies_for()
+            if self._estate_source == SOURCE_SERVICE:
+                # Unscoped tabs keep the old behaviour: every
+                # live record seeds (the shared estate is
+                # theirs by design).
+                records = estate.cookies_for()
+            else:
+                try:
+                    records = estate.cookies_for(
+                        source=self._estate_source)
+                except TypeError:
+                    # A duck-typed estate without the source
+                    # filter: filter here instead.
+                    records = [r for r in estate.cookies_for()
+                               if str(r.get("source") or "")
+                               == self._estate_source]
             if not records:
                 return
             add = getattr(self._context, "add_cookies", None)
             if callable(add):
                 add(playwright_cookie_payload(records))
+        except BrowserError:
+            raise
         except Exception as exc:  # noqa: BLE001 - seeding best effort
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "refusing to open this tab: estate cookie "
+                    f"seeding failed: {exc}") from exc
             _log.debug("rendered tab %s: estate cookie seed failed: %s",
                        self.tab_id, exc)
 
@@ -1075,6 +1144,13 @@ class RenderedTab:
                     "viewport": dict(self._stealth["viewport"]),
                     "locale": self._stealth["locale"],
                     "timezone_id": self._stealth["timezone_id"],
+                    # Device shape (Track A item 6): a mobile
+                    # preset gets a mobile context, not a
+                    # desktop one wearing a mobile UA.
+                    "is_mobile": bool(self._stealth.get("is_mobile")),
+                    "has_touch": bool(self._stealth.get("has_touch")),
+                    "device_scale_factor": float(
+                        self._stealth.get("device_scale_factor") or 1.0),
                 })
             if self._geolocation:
                 ctx_kwargs["geolocation"] = dict(self._geolocation)
@@ -1302,12 +1378,23 @@ class RenderedTab:
         origins = state.get("origins") or []
         harvested = False
         if cookies:
-            estate = self._estate()
+            try:
+                estate = self._estate()
+            except BrowserError:
+                # Fail-closed tab whose estate cannot be
+                # opened: the cookies stay in this tab's own
+                # per-session file below (they are this
+                # profile's, never the home estate's) — the
+                # harvest is skipped, the login is not lost,
+                # and nothing is written to the home estate.
+                estate = None
             if estate is not None:
                 try:
-                    from ..storage.cookie_estate import SOURCE_SERVICE
-
-                    estate.upsert(cookies, source=SOURCE_SERVICE)
+                    # Harvest under this tab's source, so the
+                    # next tab on the same profile seeds them
+                    # back — and no other profile does.
+                    estate.upsert(cookies,
+                                  source=self._estate_source)
                     harvested = True
                 except Exception as exc:  # noqa: BLE001 - estate
                     # failure falls back to the file below
@@ -3326,6 +3413,10 @@ class SessionHandle:
         self._service = service
         self._tabs: dict[str, Tab] = {}
         self._active_tab_id: str = ""
+        #: Plain-HTTP identity profile for this session's tabs
+        #: (a BrowserProfile, or None) — set by
+        #: BrowserService.open_session(profile=...).
+        self.browser_profile: Any = None
 
     # -- tabs ----------------------------------------------------------------
     def open_tab(self, url: str = "") -> Tab:
@@ -3565,6 +3656,7 @@ class BrowserService:
         mission_id: str = "",
         stealth: dict[str, Any] | None = None,
         cookie_estate: Any = None,
+        estate_fail_closed: bool = False,
     ) -> None:
         self.data_dir = Path(
             data_dir if data_dir is not None
@@ -3574,8 +3666,12 @@ class BrowserService:
         #: The unified cookie estate (Navigator A6), injected
         #: by the caller; None = opened lazily from the home
         #: DB on first use (failure cached, legacy jars).
+        #: ``estate_fail_closed`` (Devon's service): a missing
+        #: estate raises instead of falling back to the home
+        #: DB — see :attr:`cookie_estate` (Track A L1).
         self._cookie_estate = cookie_estate
         self._estate_failed = False
+        self._estate_fail_closed = bool(estate_fail_closed)
         self._sessions: dict[str, SessionHandle] = {}
         self._rendered_tabs: dict[str, RenderedTab] = {}
         #: playwright driver for rendered tabs: started once, lazily, and
@@ -3637,10 +3733,20 @@ class BrowserService:
         estate is opened lazily so a service that never
         touches cookies never touches the home DB; the
         failure is cached and every tab falls back to its
-        legacy jar instead of raising."""
+        legacy jar instead of raising — UNLESS the service
+        is fail-closed (Devon's): then the failure raises
+        :class:`BrowserError` instead of returning None, so
+        no tab is ever built on the home estate by accident
+        (Track A L1). Callers that only need the estate
+        opportunistically should catch that raise."""
         if self._cookie_estate is not None:
             return self._cookie_estate
         if self._estate_failed:
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "this service's cookie estate cannot be "
+                    "opened — refusing to fall back to the home "
+                    "estate")
             return None
         try:
             from ..storage.cookie_estate import home_estate
@@ -3648,8 +3754,13 @@ class BrowserService:
             self._cookie_estate = home_estate(
                 legacy_roots={"service_data_dir": str(self.data_dir)})
             return self._cookie_estate
-        except Exception:  # noqa: BLE001 - estate is an enhancement
+        except Exception as exc:  # noqa: BLE001 - estate is an enhancement
             self._estate_failed = True
+            if self._estate_fail_closed:
+                raise BrowserError(
+                    "this service's cookie estate cannot be "
+                    "opened — refusing to fall back to the home "
+                    f"estate: {exc}") from exc
             return None
 
     def set_pacing(self, pacing: Pacing | None = None, *,
@@ -3810,25 +3921,56 @@ class BrowserService:
         # the gate, so the service never trusts the pool's word alone.
         TierGate.require(tier, carries_credentials=carries_credentials,
                          require_tier=require_tier)
-        names = [session_name] if session_name else list(self._sessions)
+        if session_name:
+            names = [session_name]
+        else:
+            # Every session, plain or rendered-only (rendered
+            # tabs live in _rendered_tabs, not in _sessions).
+            names = sorted(set(self._sessions)
+                           | {t.session_name
+                              for t in self._rendered_tabs.values()})
         applied = 0
+        relaunched = 0
+        failures: list[str] = []
         for name in names:
             handle = self._sessions.get(name)
-            if handle is None:
+            rendered_here = [
+                t for t in self._rendered_tabs.values()
+                if t.session_name == name]
+            if handle is None and not rendered_here:
                 raise BrowserError(f"unknown session {name!r}")
             self._session_proxies[name] = proxy_url
             self._session_proxy_tiers[name] = tier
-            for tab in handle._tabs.values():
-                tab.session.set_proxy(proxy_url)
-                applied += 1
+            if handle is not None:
+                for tab in handle._tabs.values():
+                    tab.session.set_proxy(proxy_url)
+                    applied += 1
+            for tab in rendered_here:
+                # A rendered tab's proxy is bound at Chromium
+                # launch — it cannot be set live. Relaunch it
+                # through the new proxy (new tab first, old
+                # tab closed only after) instead of silently
+                # skipping it, which the old code did.
+                try:
+                    self.relaunch_rendered_tab(
+                        tab.tab_id, proxy=proxy_url)
+                    relaunched += 1
+                except Exception as exc:  # noqa: BLE001 - per-tab
+                    failures.append(f"{tab.tab_id}: {exc}")
         _emit("browser.proxy.rotated", {
             "session": session_name or "*",
             "proxy": _mask_proxy(proxy_url),
             "tabs": applied,
+            "rendered_relaunched": relaunched,
             "tier": tier,
         })
-        return {"proxy": _mask_proxy(proxy_url), "sessions": names,
-                "tabs": applied, "tier": tier}
+        result: dict[str, Any] = {
+            "proxy": _mask_proxy(proxy_url), "sessions": names,
+            "tabs": applied, "rendered_relaunched": relaunched,
+            "tier": tier}
+        if failures:
+            result["rendered_failures"] = failures
+        return result
 
     def set_session_proxy(self, session_name: str,
                           proxy_url: str = "", *,
@@ -3844,22 +3986,48 @@ class BrowserService:
         ``TierGateRefusal``.  Callers that know the session will carry
         a login must pass ``carries_credentials=True``.
         """
-        handle = self.get_session(session_name)  # fail fast: unknown session
+        handle = self._sessions.get(session_name)
+        rendered_here = [t for t in self._rendered_tabs.values()
+                         if t.session_name == session_name]
+        if handle is None and not rendered_here:
+            raise BrowserError(f"unknown session {session_name!r}")
         proxy_url = (proxy_url or "").strip()
         tier = normalize_tier(tier) if proxy_url else "direct"
         TierGate.require(tier, carries_credentials=carries_credentials)
         self._session_proxies[session_name] = proxy_url
         self._session_proxy_tiers[session_name] = tier
-        for tab in handle._tabs.values():
-            tab.session.set_proxy(proxy_url)
+        applied = 0
+        relaunched = 0
+        failures: list[str] = []
+        if handle is not None:
+            for tab in handle._tabs.values():
+                tab.session.set_proxy(proxy_url)
+                applied += 1
+        for tab in rendered_here:
+            # Rendered tabs relaunch through the new proxy
+            # (launch-bound, never live-set) — see
+            # relaunch_rendered_tab. New tab first, old tab
+            # closed only after it loads.
+            try:
+                self.relaunch_rendered_tab(tab.tab_id,
+                                           proxy=proxy_url)
+                relaunched += 1
+            except Exception as exc:  # noqa: BLE001 - per-tab
+                failures.append(f"{tab.tab_id}: {exc}")
         _emit("browser.proxy.set", {
             "session": session_name,
             "proxy": _mask_proxy(proxy_url) if proxy_url else "direct",
             "tier": tier,
         })
-        return {"session": session_name,
-                "proxy": _mask_proxy(proxy_url) if proxy_url else "direct",
-                "tier": tier}
+        result: dict[str, Any] = {
+            "session": session_name,
+            "proxy": _mask_proxy(proxy_url) if proxy_url else "direct",
+            "tier": tier,
+            "tabs": applied,
+            "rendered_relaunched": relaunched}
+        if failures:
+            result["rendered_failures"] = failures
+        return result
 
     def session_proxy_tier(self, session_name: str) -> str:
         """The trust tier of a session's proxy (``direct`` = no proxy)."""
@@ -3894,6 +4062,13 @@ class BrowserService:
             session_dir=self._cookie_dir(handle.name),
             cookie_estate=self.cookie_estate,
         )
+        # A plain-HTTP identity profile on the session (item 7:
+        # BrowserProfile is wired here, not a parallel dead
+        # system): its UA, headers, proxy and cookies ride on
+        # every tab the session opens.
+        profile = getattr(handle, "browser_profile", None)
+        if profile is not None:
+            session.apply_profile(profile)
         # new tabs inherit the session's proxy (rotation applies live)
         proxy = self._session_proxies.get(handle.name, "")
         if proxy:
@@ -3902,7 +4077,20 @@ class BrowserService:
         tab.pacing = self._pacing
         return tab
 
-    def open_session(self, name: str) -> SessionHandle:
+    def open_session(self, name: str, *,
+                     profile: Any = None) -> SessionHandle:
+        """Open a plain-HTTP session, optionally under a
+        :class:`BrowserProfile` identity (``profile`` is a
+        profile object, a stored profile name, or None).
+        A stored name is loaded from the service's
+        ``profiles/`` dir (``ProfileStore``); the profile's
+        user agent, headers, proxy and cookies then apply to
+        every tab in the session (see
+        :meth:`BrowserSession.apply_profile`). This is the
+        plain-HTTP tab path the parallel profile system was
+        wired into (Track A item 7) — Devon profiles are a
+        separate system (``devon_browser``) and are untouched.
+        """
         name = (name or "").strip()
         if not name:
             raise BrowserError("session name must not be empty")
@@ -3914,10 +4102,58 @@ class BrowserService:
             raise BrowserError(
                 f"session cap reached ({_cap}, "
                 "NM_BROWSER_MAX_SESSIONS; 0 = unlimited)")
+        resolved = self._resolve_browser_profile(profile)
         handle = SessionHandle(name, self)
+        handle.browser_profile = resolved
         self._sessions[name] = handle
-        _emit("browser.session.opened", {"session": name})
+        _emit("browser.session.opened", {
+            "session": name,
+            "profile": (resolved.name if resolved is not None
+                        else "")})
         return handle
+
+    def _resolve_browser_profile(self, profile: Any) -> Any:
+        """A profile argument → a :class:`BrowserProfile` or
+        None. Accepts a profile object (validated), a stored
+        profile name (loaded from ``<data_dir>/profiles``),
+        or None."""
+        if profile is None:
+            return None
+        from .profiles import BrowserProfile, ProfileStore
+
+        if isinstance(profile, BrowserProfile):
+            errs = profile.validate()
+            if errs:
+                raise BrowserError(
+                    "browser profile is invalid: " + "; ".join(errs))
+            return profile
+        if isinstance(profile, str) and profile.strip():
+            store = ProfileStore(self.data_dir / "profiles")
+            try:
+                return store.load(profile.strip())
+            except Exception as exc:
+                raise BrowserError(str(exc)) from exc
+        raise BrowserError(
+            "browser profile must be a BrowserProfile or a "
+            f"stored profile name, got {type(profile).__name__}")
+
+    def save_browser_profile(self, profile: Any) -> str:
+        """Persist a :class:`BrowserProfile` under this
+        service's ``profiles/`` dir so :meth:`open_session`
+        can load it by name. Returns the stored path."""
+        from .profiles import BrowserProfile, ProfileStore
+
+        if not isinstance(profile, BrowserProfile):
+            raise BrowserError(
+                "save_browser_profile needs a BrowserProfile, got "
+                f"{type(profile).__name__}")
+        return str(ProfileStore(self.data_dir / "profiles").save(profile))
+
+    def list_browser_profiles(self) -> list[str]:
+        """Names of the stored plain-HTTP browser profiles."""
+        from .profiles import ProfileStore
+
+        return ProfileStore(self.data_dir / "profiles").list_profiles()
 
     def close_session(self, name: str) -> None:
         handle = self._sessions.get(name)
@@ -3987,7 +4223,8 @@ class BrowserService:
                           retries: int = 2,
                           extra_init_scripts: list[str] | None = None,
                           extra_launch_args: list[str] | None = None,
-                          geolocation: dict[str, Any] | None = None
+                          geolocation: dict[str, Any] | None = None,
+                          estate_source: str | None = None,
                           ) -> RenderedTab:
         """Open a playwright-backed tab in ``session_name``'s cookie space.
 
@@ -3997,9 +4234,13 @@ class BrowserService:
         ("" = inherit the session proxy, which may itself be direct).
         ``stealth`` overrides the service's stealth profile for this tab;
         ``shot_on_error`` captures screenshot+DOM on action failures;
-        ``retries`` is the navigate retry count. Fail fast: raises
+        ``retries`` is the navigate retry count. ``estate_source``
+        scopes the tab's estate reads/writes to one writer
+        (``devon-profile:<name>`` for a Devon profile tab);
+        None = the shared service source. Fail fast: raises
         BrowserError when playwright or its chromium build is missing, or
-        when the initial navigate fails.
+        when the initial navigate fails — and, on a fail-closed
+        service, when the cookie estate cannot be opened.
         """
         session_name = (session_name or "").strip()
         if not session_name:
@@ -4033,6 +4274,8 @@ class BrowserService:
             extra_init_scripts=extra_init_scripts,
             extra_launch_args=extra_launch_args,
             geolocation=geolocation,
+            estate_fail_closed=self._estate_fail_closed,
+            estate_source=estate_source,
         )
         # Wire the tab into the service: shared pacing, the download
         # auto-capture sink, and the per-session active tab.
@@ -4100,6 +4343,41 @@ class BrowserService:
                 self._active_rendered[tab.session_name] = rest[-1]
             else:
                 self._active_rendered.pop(tab.session_name, None)
+
+    def relaunch_rendered_tab(self, tab_id: str, *,
+                              proxy: str | None = None) -> RenderedTab:
+        """Reopen a rendered tab through a new proxy (or the same
+        one, re-resolving it) — the switch path for rendered
+        tabs, whose proxy is bound at Chromium launch and
+        cannot be changed live (there is no ``set_proxy`` on a
+        running Chromium). The NEW tab opens first on the same
+        session (same storage state, same URL, same stealth and
+        init scripts, same estate source), and only then is the
+        old tab closed — a failed relaunch leaves the old tab
+        untouched. Returns the new tab. This is what
+        :meth:`rotate_proxy` / :meth:`set_session_proxy` use
+        for rendered tabs instead of silently skipping them."""
+        old = self._rendered_tabs.get(tab_id)
+        if old is None:
+            raise BrowserError(f"unknown rendered tab {tab_id!r}")
+        url = (getattr(old, "url", "") or "").strip()
+        new = self.open_rendered_tab(
+            old.session_name, url,
+            proxy=(old._proxy if proxy is None else proxy),
+            stealth=dict(getattr(old, "_stealth", {}) or {}),
+            shot_on_error=bool(
+                getattr(old, "shot_on_error", True)),
+            retries=int(getattr(old, "retries", 2)),
+            extra_init_scripts=list(
+                getattr(old, "_extra_init_scripts", []) or []),
+            estate_source=getattr(old, "_estate_source", None),
+        )
+        try:
+            self.close_rendered_tab(tab_id)
+        except Exception:  # noqa: BLE001 - old tab close best-effort
+            _log.debug("relaunch: old tab %s close failed", tab_id,
+                       exc_info=True)
+        return new
 
     def switch_rendered_tab(self, session_name: str, tab_id: str) -> dict[str, Any]:
         """Make ``tab_id`` the active rendered tab of ``session_name``.

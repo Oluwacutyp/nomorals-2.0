@@ -76,7 +76,9 @@ def _grant(context: Any) -> Any:
 
 def _health(url: str) -> dict[str, Any] | None:
     try:
-        with urllib.request.urlopen(f"{url}/health", timeout=3) as resp:
+        from ..core.http import http_urlopen
+        with http_urlopen(f"{url}/health", timeout=3,
+                          allow_private_ips=True) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         return payload if isinstance(payload, dict) else None
     except Exception:  # noqa: BLE001 - unreachable server is an answer

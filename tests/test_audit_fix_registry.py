@@ -109,6 +109,8 @@ def test_register_rejects_owner_capability(tmp_path: Path):
 
 
 def test_register_allows_none_read_only(tmp_path: Path):
+    # CR-7 registration rule is unchanged: a genuinely public
+    # read-only tool may still DECLARE capability="none".
     reg = _registry(tmp_path)
 
     @reg.register("public_tool", description="x", capability="none",
@@ -116,7 +118,24 @@ def test_register_allows_none_read_only(tmp_path: Path):
     def _fn() -> dict:
         return {"ok": True}
 
-    assert reg.call("public_tool").ok
+    # …but calling it is deny-closed (profile-runtime Track B,
+    # item 8): only the allowlisted known-safe capability-less
+    # tools (help, tools_list) run; any other "none" tool is
+    # denied at call time instead of running on the caller's grant.
+    outcome = reg.call("public_tool")
+    assert not outcome.ok
+    assert "allowlist" in str(outcome.error)
+
+
+def test_allowlisted_capabilityless_tools_run(tmp_path: Path):
+    reg = _registry(tmp_path)
+
+    @reg.register("help", description="x", capability="none",
+                  annotations={"read_only": True})
+    def _help() -> dict:
+        return {"ok": True}
+
+    assert reg.call("help").ok
 
 
 def test_default_grant_is_none_deny_closed(tmp_path: Path):
