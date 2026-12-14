@@ -76,7 +76,7 @@ class RuntimeHardwareMeshMixin:
                 "kinect: no SDK and no device — "
                 f"{result.get('sdk_error')}")
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="kinect")
+            record_failure("hardware_mesh.kinect", exc)
             _log.exception("kinect command failed: %s", exc)
             return f"kinect: failed ({exc})"
 
@@ -203,7 +203,7 @@ class RuntimeHardwareMeshMixin:
                                                     default=str)
             return self._control_mesh_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="mesh")
+            record_failure("hardware_mesh.mesh", exc)
             _log.exception("mesh command failed: %s", exc)
             return f"mesh: failed ({exc})"
 
@@ -277,7 +277,7 @@ class RuntimeHardwareMeshMixin:
                 return "hubserver: not running in this process"
             return self._control_hubserver_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="hubserver")
+            record_failure("hardware_mesh.hubserver", exc)
             _log.exception("hubserver command failed: %s", exc)
             return f"hubserver: failed ({exc})"
 
@@ -336,7 +336,7 @@ class RuntimeHardwareMeshMixin:
                     f"  agreement: {result.get('agreement')}")
             return self._control_native_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="native")
+            record_failure("hardware_mesh.native", exc)
             _log.exception("native command failed: %s", exc)
             return f"native: failed ({exc})"
 
@@ -421,7 +421,7 @@ class RuntimeHardwareMeshMixin:
                     f"  pending after: {result.get('pending_after', 0)}")
             return self._control_offline_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="offline")
+            record_failure("hardware_mesh.offline", exc)
             _log.exception("offline command failed: %s", exc)
             return f"offline: failed ({exc})"
 
@@ -521,7 +521,7 @@ class RuntimeHardwareMeshMixin:
                                      default=str))
             return self._control_devonos_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="devonos")
+            record_failure("hardware_mesh.devonos", exc)
             _log.exception("devonos command failed: %s", exc)
             return f"devonos: failed ({exc})"
 
@@ -724,7 +724,7 @@ class RuntimeHardwareMeshMixin:
                         f"{result.get('path')} ({result.get('backend')})")
             return self._control_host_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="host")
+            record_failure("hardware_mesh.host", exc)
             _log.exception("host command failed: %s", exc)
             return f"host: failed ({exc})"
 
@@ -844,7 +844,7 @@ class RuntimeHardwareMeshMixin:
                     f"  {result.get('hint')}")
             return self._control_powerplan_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="powerplan")
+            record_failure("hardware_mesh.powerplan", exc)
             _log.exception("powerplan command failed: %s", exc)
             return f"powerplan: failed ({exc})"
 
@@ -923,7 +923,7 @@ class RuntimeHardwareMeshMixin:
                 return text
             return self._control_sysprofile_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="sysprofile")
+            record_failure("hardware_mesh.sysprofile", exc)
             _log.exception("sysprofile command failed: %s", exc)
             return f"sysprofile: failed ({exc})"
 

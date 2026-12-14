@@ -64,6 +64,13 @@ class ProvisionEntry:
     purge_paths: tuple = ()   # relative to NM_HOME (bytes purge)
     aliases: tuple = ()
     notes: str = ""
+    detect: str = ""          # dotted "module:attr" path to a no-arg
+    # callable returning bool — an extra on-disk proof a pip entry
+    # needs beyond its importable module (e.g. a pip package whose
+    # runnable half lives outside pip). Detection requires module
+    # AND this check; the detail names both halves separately.
+    detect_label: str = ""    # human label for the extra check, e.g.
+    # "Chromium browser" — shown in the status detail.
 
 
 def _bin(id, family, label, binary, size, pkgs, manual, **kw):
@@ -790,6 +797,8 @@ EXTRA_ENTRIES: tuple[ProvisionEntry, ...] = (
          "playwright", "playwright", 170,
          warm=("from nomorals.browser.provision import ensure_playwright; "
                "raise SystemExit(0 if ensure_playwright() else 1)"),
+         detect="nomorals.browser.provision:chromium_present",
+         detect_label="Chromium browser",
          aliases=("chromium",),
          notes="the browser engine: /models install playwright-chromium "
                "covers both the pip package and the Chromium binary; "
@@ -850,6 +859,26 @@ def ollama_model_name() -> str:
             or os.environ.get("OLLAMA_MODEL") or "qwen3:4b").strip()
 
 
+def _run_detect(path: str) -> bool:
+    """Call a ``detect`` dotted path (``"module:attr"``), no-arg bool.
+
+    Any failure (bad path, import error, the check raising) is
+    "not present" — a detector never kills status, and a broken
+    extra check must read as missing, never as installed.
+    """
+    import importlib
+
+    try:
+        module_name, _, attr = path.partition(":")
+        if not module_name or not attr:
+            return False
+        module = importlib.import_module(module_name)
+        fn = getattr(module, attr)
+        return bool(fn())
+    except Exception:  # noqa: BLE001 - detector never kills status
+        return False
+
+
 def detect_entry(entry: ProvisionEntry) -> tuple[bool, str]:
     """Fast detector (no subprocess import probes): (installed, detail)."""
     try:
@@ -857,8 +886,23 @@ def detect_entry(entry: ProvisionEntry) -> tuple[bool, str]:
             found = shutil.which(entry.binary)
             return bool(found), found or f"{entry.binary} not on PATH"
         if entry.kind == "pip":
-            ok = _module_present(entry.module)
-            return ok, f"module {entry.module} {'present' if ok else 'missing'}"
+            pkg = _module_present(entry.module)
+            if not entry.detect:
+                return pkg, (f"module {entry.module} "
+                             f"{'present' if pkg else 'missing'}")
+            # A pip package whose runnable half lives outside pip
+            # (Playwright + its Chromium build): the module alone
+            # is not "installed". Both halves are named in the
+            # detail so status never over-reports the engine.
+            extra = _run_detect(entry.detect)
+            label = entry.detect_label or "extra check"
+            installed = bool(pkg and extra)
+            detail = (f"module {entry.module} "
+                      f"{'present' if pkg else 'missing'}; {label} "
+                      f"{'present' if extra else 'missing'}")
+            if pkg and not extra:
+                detail += f" — run /models install {entry.id}"
+            return installed, detail
         if entry.kind == "hf":
             ok = _weights_present(entry)
             return ok, (f"weights in {nm_path(entry.dest)}" if ok

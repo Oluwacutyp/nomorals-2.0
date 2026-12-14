@@ -231,7 +231,7 @@ class RuntimeRobotMixin:
                         f"{result.get('pgm')}, {result.get('json')}")
             return self._control_robot_help()
         except Exception as exc:  # noqa: BLE001 - chat replies, never traces
-            record_failure(self, exc, context="robot")
+            record_failure("robot.robot", exc)
             _log.exception("robot command failed: %s", exc)
             return f"robot: failed ({exc})"
 
