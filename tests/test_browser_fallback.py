@@ -962,6 +962,8 @@ def test_live_threads_home_and_login_mapping():
         try:
             driver.goto("https://www.threads.com/", timeout_ms=90000)
             assert "threads.com" in driver.url
+            # Threads renders its nav lazily; settle before asserting on it.
+            driver.wait_for_network_idle(timeout_ms=20000)
             messages = driver.find(role="button", name="Messages")
             assert messages is not None, "Messages nav button not found"
             login = driver.find(role="button", name="Log in")
@@ -969,6 +971,7 @@ def test_live_threads_home_and_login_mapping():
             # The DM inbox is login-gated: direct navigation redirects.
             driver.goto("https://www.threads.com/inbox", timeout_ms=90000)
             assert "/login" in driver.url, driver.url
+            driver.wait_for_network_idle(timeout_ms=20000)
             user = driver.find(role="textbox", name="Username, phone or email")
             assert user is not None, "login username field not found"
             password = driver.find(role="textbox", name="Password")
@@ -996,8 +999,9 @@ def test_live_threads_home_feed_is_public():
         driver = _live_driver()
         try:
             driver.goto("https://www.threads.com/", timeout_ms=90000)
-            # The feed renders lazily; scroll-reveal first, as the
-            # earlier probe did to see the post links.
+            # The feed renders lazily; settle, then scroll-reveal first, as
+            # the earlier probe did to see the post links.
+            driver.wait_for_network_idle(timeout_ms=20000)
             driver.observe(scroll_reveal=True)
             links = driver.extract("links").get("items", [])
             post_links = [
