@@ -81,6 +81,18 @@ asked for, with the verdict per item and the evidence.
   bootstrap/provisioning for that poller exists yet.
 * A real hub-HTTP end-to-end run (not shared-DB) has not been
   exercised.
+
+**Closed 2026-12-14 (feat/documented-gaps):** both items above.
+`scripts/spawn_remote_box.py` is the runnable far-side poller
+(shared-DB `--db` path or HTTP `--hub-url` path, registers the box
+and heartbeats). The hub-HTTP run is real now: `HttpTransport`
+grew a working `result()` (`GET /mesh/job`) and `wait_for_result()`
+(`GET /mesh/wait`), `dispatch` forwards the full option set, and
+`nomorals.mesh.tasks.TransportTasks` presents any transport as the
+`MeshTasks` shape the spawn code expects. Tests:
+`tests/test_vcpu_spawn.py::TestHubHttpEndToEnd` (real HTTP hub on
+loopback) and `TestSpawnRemoteBoxScript`. See
+`docs/VCPU_REMOTE_BOX.md`.
 * After-hours silence + DB-close/self-stop: **open investigation,
   separate from the proven rate-limit case** (user walk-back
   2026-12-13 16:52). Ruled out so far: logging queue death (no

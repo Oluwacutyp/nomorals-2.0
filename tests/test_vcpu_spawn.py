@@ -681,3 +681,159 @@ class TestWorkspaceSeam:
             assert out["ok"] is True and out["result"] == {"k": "v"}
         finally:
             ws.shutdown()
+
+
+# ── hub-HTTP end-to-end (documented-gaps round) ──────────────────────────
+
+class TestHubHttpEndToEnd:
+    """The open item from the vcpu-spawn inventory: a real hub-HTTP
+    end-to-end run (not shared-DB).
+
+    The hub server (``nomorals.hub.serve``) and the HTTP client
+    (``HttpTransport``) both existed, but the spawn code could not use
+    them: ``HttpTransport.result()`` raised unconditionally, there was
+    no ``wait_for_result`` over HTTP, ``dispatch`` dropped dedupe/
+    delay/max-attempts, and nothing presented the transport as the
+    ``MeshTasks`` shape ``HubEnvelopeRunner`` / ``poll_and_execute``
+    expect.  ``TransportTasks`` is that adapter.  These tests run a
+    real HTTP hub on loopback and drive it end to end.
+    """
+
+    def _hub(self, db):
+        from nomorals.hub import serve
+
+        server = serve(db, host="127.0.0.1", port=0, background=True)
+        return server
+
+    def test_envelope_round_trip_over_real_http_hub(self):
+        from nomorals.mesh import HttpTransport
+        from nomorals.mesh.tasks import TransportTasks
+
+        db = _db()
+        server = self._hub(db)
+        try:
+            url = f"http://127.0.0.1:{server.port}"
+            hub_tasks = TransportTasks(HttpTransport(url, timeout=10.0))
+            runner = HubEnvelopeRunner(hub_tasks, origin_node="hub-a",
+                                       timeout_s=15.0)
+            result_holder: list = []
+
+            def _far_side():
+                for _ in range(150):
+                    if poll_and_execute(hub_tasks, "far-node", batch=5):
+                        return
+                    time.sleep(0.1)
+
+            t = threading.Thread(target=_far_side, daemon=True)
+            t.start()
+            out = runner.run_envelope(
+                TaskEnvelope(handler="add", payload={"values": [4, 5]}),
+                target_node="far-node")
+            t.join(timeout=10)
+            assert out["ok"] is True and out["result"] == {"sum": 9}
+        finally:
+            server.stop()
+
+    def test_http_result_and_wait_for_result(self):
+        from nomorals.mesh import HttpTransport
+        from nomorals.mesh.tasks import TransportTasks
+
+        db = _db()
+        server = self._hub(db)
+        try:
+            url = f"http://127.0.0.1:{server.port}"
+            transport = HttpTransport(url, timeout=10.0)
+            tasks = TransportTasks(transport)
+            job_id = tasks.dispatch(
+                "vcpu.spawn",
+                {"task_type": "ping", "handler": "ping", "payload": {}},
+                origin_node="hub-a", target_node="far-node",
+                dedupe_key="ping-once")
+            # Unfinished: result is None (local semantics, over HTTP).
+            assert tasks.result(job_id) is None
+            # Dedupe honoured end to end: same key returns the same job.
+            again = tasks.dispatch(
+                "vcpu.spawn",
+                {"task_type": "ping", "handler": "ping", "payload": {}},
+                origin_node="hub-a", target_node="far-node",
+                dedupe_key="ping-once")
+            assert again == job_id
+            done: list = []
+
+            def _far_side():
+                for _ in range(150):
+                    if poll_and_execute(tasks, "far-node", batch=5):
+                        done.append(True)
+                        return
+                    time.sleep(0.1)
+
+            t = threading.Thread(target=_far_side, daemon=True)
+            t.start()
+            out = tasks.wait_for_result(job_id, timeout=15.0)
+            t.join(timeout=10)
+            assert done, "far side never executed the envelope"
+            assert out["ok"] is True
+            # Unknown job: TaskNotFound, not a generic transport error.
+            from nomorals.mesh.errors import TaskNotFound
+
+            with pytest.raises(TaskNotFound):
+                tasks.result("no-such-job")
+            with pytest.raises(TaskNotFound):
+                tasks.wait_for_result("no-such-job", timeout=2.0)
+        finally:
+            server.stop()
+
+    def test_transport_tasks_rejects_unsupported_options_over_http(self):
+        from nomorals.mesh import HttpTransport
+        from nomorals.mesh.tasks import RetryPolicy, TransportTasks
+
+        db = _db()
+        server = self._hub(db)
+        try:
+            url = f"http://127.0.0.1:{server.port}"
+            tasks = TransportTasks(HttpTransport(url, timeout=10.0))
+            with pytest.raises(ValueError, match="MeshTasks"):
+                tasks.dispatch(
+                    "vcpu.spawn", {"x": 1}, origin_node="hub-a",
+                    retry_policy=RetryPolicy(max_attempts=2))
+            # ... but the same options work over a local MeshTasks.
+            local = TransportTasks(MeshTasks(db))
+            job_id = local.dispatch(
+                "vcpu.spawn", {"x": 1}, origin_node="hub-a",
+                retry_policy=RetryPolicy(max_attempts=2))
+            assert job_id
+        finally:
+            server.stop()
+
+
+class TestSpawnRemoteBoxScript:
+    """``scripts/spawn_remote_box.py``: the runnable far-side poller."""
+
+    def test_once_against_shared_db(self, tmp_path):
+        import subprocess
+        import sys
+
+        db_path = tmp_path / "mesh.db"
+        db = Database(str(db_path))
+        db.migrate()
+        tasks = MeshTasks(db)
+        runner = HubEnvelopeRunner(tasks, origin_node="hub-a",
+                                   timeout_s=5.0)
+        # Dispatch first, then let the script's single poll round run it.
+        job_id = tasks.dispatch(
+            "vcpu.spawn",
+            TaskEnvelope(handler="add",
+                         payload={"values": [10, 20]}).to_dict(),
+            origin_node="hub-a", target_node="far-node")
+        assert job_id
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts",
+                              "spawn_remote_box.py")
+        proc = subprocess.run(
+            [sys.executable, script, "--db", str(db_path),
+             "--node-id", "far-node", "--once", "--batch", "5"],
+            capture_output=True, text=True, timeout=60,
+            cwd=os.path.join(os.path.dirname(__file__), ".."))
+        assert proc.returncode == 0, proc.stderr
+        assert "executed 1" in proc.stdout, proc.stdout
+        assert tasks.result(job_id)["ok"] is True
+        assert tasks.result(job_id)["result"] == {"sum": 30}

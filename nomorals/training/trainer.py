@@ -363,12 +363,31 @@ class _AdamW:
         grads: dict[str, Any],
         lr: float,
         weight_decay: float,
+        *,
+        vectorize: bool | None = None,
     ) -> None:
+        """One AdamW step over every parameter.
+
+        ``vectorize`` pins the path: True = numpy, False = pure Python.
+        None (default) auto-detects — numpy when it imports and
+        ``NM_TRAIN_VECTORIZE`` is not ``0`` — the same rule the batch
+        gradients use, so the optimizer matches the backend that
+        produced the grads.  The numpy path mutates the caller's
+        lists in place (slice assignment from the computed arrays),
+        exactly as the pure path does.
+        """
         self.t += 1
         bias1 = 1.0 - self.beta1 ** self.t
         bias2 = 1.0 - self.beta2 ** self.t
+        if vectorize is None:
+            vectorize = _numpy() is not None and os.environ.get(
+                "NM_TRAIN_VECTORIZE", "1").strip() != "0"
         for name, param in params.items():
             grad = grads[name]
+            if vectorize:
+                self._numpy_step_one(name, param, grad, lr, weight_decay,
+                                     bias1, bias2)
+                continue
             m = self.m.setdefault(name, _zeros_like(param))
             v = self.v.setdefault(name, _zeros_like(param))
             if param and isinstance(param[0], list):
@@ -387,6 +406,35 @@ class _AdamW:
                     vj = v[j] = self.beta2 * v[j] + (1.0 - self.beta2) * g * g
                     update = (mj / bias1) / (math.sqrt(vj / bias2) + self.eps)
                     param[j] -= lr * (update + weight_decay * param[j])
+
+    def _numpy_step_one(self, name: str, param: Any, grad: Any, lr: float,
+                        weight_decay: float, bias1: float,
+                        bias2: float) -> None:
+        """Vectorized AdamW update for one parameter (same math)."""
+        np = _numpy()
+        assert np is not None  # caller checked availability
+        p = np.asarray(param, dtype=np.float64)
+        g = np.asarray(grad, dtype=np.float64)
+        m = self.m.get(name)
+        v = self.v.get(name)
+        # Moments may be lists from an earlier pure-Python step (or
+        # absent on the first step): normalize to arrays once.
+        m = np.asarray(m, dtype=np.float64) if m is not None \
+            else np.zeros_like(p)
+        v = np.asarray(v, dtype=np.float64) if v is not None \
+            else np.zeros_like(p)
+        m = self.beta1 * m + (1.0 - self.beta1) * g
+        v = self.beta2 * v + (1.0 - self.beta2) * g * g
+        self.m[name] = m
+        self.v[name] = v
+        update = (m / bias1) / (np.sqrt(v / bias2) + self.eps)
+        new = p - lr * (update + weight_decay * p)
+        if new.ndim == 2:
+            for row, new_row in zip(param, new.tolist()):
+                row[:] = new_row
+        elif new.ndim == 1:
+            param[:] = new.tolist()
+        # ndim 0 (empty param): nothing to write back.
 
 
 def _sgd_step(
@@ -587,7 +635,8 @@ class NativeTrainer:
                     if config.grad_clip > 0:
                         clip_grads(grads, config.grad_clip)
                     if optimizer is not None:
-                        optimizer.step(params, grads, lr, config.l2)
+                        optimizer.step(params, grads, lr, config.l2,
+                                       vectorize=use_numpy)
                     else:
                         _sgd_step(params, grads, lr, config.l2)
                 running += loss
@@ -921,7 +970,87 @@ class NativeTrainer:
         output_weights: list[list[float]],
         output_bias: Sequence[float],
     ) -> float:
-        """Mean negative log-likelihood over a held-out set."""
+        """Mean negative log-likelihood over a held-out set.
+
+        Dispatches to the numpy path when the config enables
+        vectorization (same gate as the batch gradients); probes built
+        via ``__new__`` without a config take the pure path.
+        """
+        cfg = getattr(self, "config", None)
+        if cfg is not None and _vectorize_enabled(cfg):
+            return self._numpy_evaluate(
+                samples, embedding, hidden_weights, hidden_bias,
+                output_weights, output_bias)
+        return self._pure_evaluate(
+            samples, embedding, hidden_weights, hidden_bias,
+            output_weights, output_bias)
+
+    def _numpy_evaluate(
+        self,
+        samples: Sequence[Sequence[int]],
+        embedding: list[list[float]],
+        hidden_weights: list[list[float]],
+        hidden_bias: Sequence[float],
+        output_weights: list[list[float]],
+        output_bias: Sequence[float],
+    ) -> float:
+        """Vectorized :meth:`_pure_evaluate` — same math, batched matmuls.
+
+        Positions are batched per sequence (the cooperative-stop check
+        stays per sequence, as in the pure path, so an abandoned worker
+        unwinds promptly).  The log-softmax matches :meth:`_forward`'s
+        clamp (``exp(min(50, v-max))``); the pure path additionally
+        floors each probability at 1e-12 before the log, which only
+        differs when a probability underflows that floor — far below
+        any parity tolerance a test can meaningfully pin.
+        """
+        np = _numpy()
+        assert np is not None  # caller checked availability
+        vocab = len(output_bias)
+        hidden = len(hidden_bias)
+        context = self.config.context_window
+        emb = np.asarray(embedding, dtype=np.float64)
+        wh = np.asarray(hidden_weights, dtype=np.float64)
+        bh = np.asarray(hidden_bias, dtype=np.float64)
+        wo = np.asarray(output_weights, dtype=np.float64)
+        bo = np.asarray(output_bias, dtype=np.float64)
+        total = 0.0
+        count = 0
+        for sequence in samples:
+            if self._stopped():
+                break
+            windows = [[t % vocab
+                        for t in sequence[pos - context:pos]]
+                       for pos in range(context, len(sequence))]
+            targets = [sequence[pos]
+                       for pos in range(context, len(sequence))]
+            if not targets:
+                continue
+            win = np.asarray(windows, dtype=np.int64)
+            tgt = np.asarray(targets, dtype=np.int64)
+            ctx = emb[win].mean(axis=1)
+            pre = ctx @ wh.T + bh
+            post = np.maximum(pre, 0.0)
+            logits = post @ wo + bo
+            top = logits.max(axis=1, keepdims=True)
+            shifted = np.minimum(50.0, logits - top)
+            exps = np.exp(shifted)
+            log_probs = shifted - np.log(exps.sum(axis=1, keepdims=True))
+            rows = np.arange(len(targets))
+            total += float(-log_probs[rows, tgt].sum())
+            count += len(targets)
+        return total / max(1, count)
+
+    def _pure_evaluate(
+        self,
+        samples: Sequence[Sequence[int]],
+        embedding: list[list[float]],
+        hidden_weights: list[list[float]],
+        hidden_bias: Sequence[float],
+        output_weights: list[list[float]],
+        output_bias: Sequence[float],
+    ) -> float:
+        """Mean negative log-likelihood over a held-out set (pure Python)."""
         total = 0.0
         count = 0
         for sequence in samples:

@@ -234,13 +234,25 @@ def _overlay_png(spec: dict[str, Any], path: Path,
     from PIL import Image, ImageDraw
 
     width, height = size
-    image = Image.new("RGB", size, _BG)
+    background = spec.get("background")
+    if background:
+        try:
+            image = Image.open(background).convert("RGB")
+        except (OSError, ValueError) as exc:
+            raise SceneSpecError(
+                f"scene spec: overlay background {background!r} "
+                f"could not be read: {exc}") from exc
+        if image.size != size:
+            image = image.resize(size)
+    else:
+        image = Image.new("RGB", size, _BG)
     draw = ImageDraw.Draw(image, "RGBA")
-    for i in range(1, 8):
-        x = width * i // 8
-        draw.line([(x, 0), (x, height)], fill="#1E1E2E")
-        y = height * i // 8
-        draw.line([(0, y), (width, y)], fill="#1E1E2E")
+    if not background:
+        for i in range(1, 8):
+            x = width * i // 8
+            draw.line([(x, 0), (x, height)], fill="#1E1E2E")
+            y = height * i // 8
+            draw.line([(0, y), (width, y)], fill="#1E1E2E")
     for ann in spec["annotations"]:
         x, y = int(ann["x"] * width), int(ann["y"] * height)
         kind = ann["kind"]

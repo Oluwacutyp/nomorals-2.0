@@ -283,6 +283,125 @@ class DevonEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["object"], "list")
 
+    # -- endpoint-backends routing (documented-gaps round) --------------
+    #
+    # TTS / STT / removebg used to hand-roll their own native-only paths
+    # (503 when the binary was absent, even with a usable key).  They now
+    # go through nomorals.core.endpoint_backends.call().  These tests pin
+    # the routing by patching that one call: the endpoint must deliver
+    # whatever the backends module returns, and must 503 with the same
+    # code when the backends module says neither path can run.
+
+    def test_tts_routes_through_endpoint_backends(self):
+        from unittest import mock
+
+        from nomorals.core import endpoint_backends as eb
+
+        seen = {}
+
+        def _fake_call(capability, *args, **kwargs):
+            seen["capability"] = capability
+            seen["kwargs"] = kwargs
+            return b"FAKE-MP3-BYTES", None
+
+        with mock.patch.object(eb, "call", side_effect=_fake_call):
+            status, ctype, payload = self.call(
+                "POST", "/v1/audio/speech", {"input": "hello there"})
+        self.assertEqual(status, 200)
+        self.assertIn("audio/mpeg", ctype)
+        self.assertEqual(payload, b"FAKE-MP3-BYTES")
+        self.assertEqual(seen["capability"], "tts")
+        self.assertEqual(seen["kwargs"].get("voice"), "en-US-AriaNeural")
+
+    def test_stt_routes_through_endpoint_backends(self):
+        from unittest import mock
+
+        from nomorals.core import endpoint_backends as eb
+
+        seen = {}
+
+        def _fake_call(capability, *args, **kwargs):
+            seen["capability"] = capability
+            return "hello world", None
+
+        boundary = "----devontest"
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; "
+                f"name=\"file\"; filename=\"audio.wav\"\r\n"
+                f"Content-Type: audio/wav\r\n\r\n").encode() + \
+            b"\x00\x01\x02\x03" + f"\r\n--{boundary}--\r\n".encode()
+        with mock.patch.object(eb, "call", side_effect=_fake_call):
+            status, payload = self.call_json(
+                "POST", "/v1/audio/transcriptions", raw=body,
+                ctype=f"multipart/form-data; boundary={boundary}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"text": "hello world"})
+        self.assertEqual(seen["capability"], "stt")
+
+    def test_removebg_routes_through_endpoint_backends(self):
+        from unittest import mock
+
+        from nomorals.core import endpoint_backends as eb
+
+        seen = {}
+
+        def _fake_call(capability, *args, **kwargs):
+            seen["capability"] = capability
+            self.assertEqual(args[0], _png_bytes())
+            return _png_bytes(), None
+
+        img_b64 = base64.b64encode(_png_bytes()).decode()
+        with mock.patch.object(eb, "call", side_effect=_fake_call):
+            status, ctype, payload = self.call(
+                "POST", "/v1/devon/removebg", {"image_b64": img_b64})
+        self.assertEqual(status, 200)
+        self.assertIn("png", ctype)
+        self.assertEqual(payload, _png_bytes())
+        self.assertEqual(seen["capability"], "removebg")
+
+    def test_backend_unavailable_stays_503_with_same_code(self):
+        from unittest import mock
+
+        from nomorals.core import endpoint_backends as eb
+
+        def _nope(*args, **kwargs):
+            raise eb.BackendUnavailable("neither path can run")
+
+        with mock.patch.object(eb, "call", side_effect=_nope):
+            status, body = self.call_json(
+                "POST", "/v1/audio/speech", {"input": "hello"})
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"]["code"], "tts_unavailable")
+        with mock.patch.object(eb, "call", side_effect=_nope):
+            status, body = self.call_json(
+                "POST", "/v1/devon/removebg",
+                {"image_b64": base64.b64encode(_png_bytes()).decode()})
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"]["code"], "removebg_unavailable")
+
+    def test_dead_sora_and_openai_transcribe_rungs_are_gone(self):
+        from nomorals.api.devon_endpoints import DevonEndpoints
+
+        self.assertFalse(hasattr(DevonEndpoints, "_openai_video_job"),
+                         "the retired Sora rung must be gone, not kept")
+        self.assertFalse(hasattr(DevonEndpoints, "_openai_transcribe"),
+                         "the hand-rolled OpenAI STT must be gone — "
+                         "endpoint_backends.openai_stt owns that call now")
+
+    def test_sora_model_video_renders_locally_with_retirement_note(self):
+        status, body = self.call_json("POST", "/v1/videos", {
+            "prompt": "a red ball bouncing", "model": "sora-2",
+            "seconds": 1})
+        self.assertEqual(status, 202)
+        job = self.poll_job(body["id"], timeout=300)
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        note = str(job.get("note") or "")
+        self.assertIn("retired", note,
+                      "a sora-model request must say Sora is retired")
+        status, ctype, payload = self.call(
+            "GET", f"/v1/videos/{body['id']}/content")
+        self.assertEqual(status, 200)
+        self.assertIn("video/mp4", ctype)
+
 
 if __name__ == "__main__":
     unittest.main()

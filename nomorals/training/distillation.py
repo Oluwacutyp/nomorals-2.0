@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,13 +201,40 @@ def maybe_liger_kwargs() -> dict[str, Any]:
 
 
 class DistillationStore:
-    """Deduped, append-only store for distillation pairs (JSONL-backed)."""
+    """Deduped, append-only store for distillation pairs (JSONL-backed).
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    Bounded by ``max_pairs`` (constructor kwarg, else
+    ``NM_DISTILL_STORE_MAX_PAIRS`` env, else 0 = unlimited — the
+    user's no-caps rule: any limit is configurable with unlimited as
+    the default).  The bound exists because the store feeds
+    ``periodic_distill`` whole: at ~2000+ pairs the tick's tokenize +
+    train work creeps back toward the abandonment window the
+    distill-no-stall round fixed.  Over-cap adds evict the *oldest*
+    pairs (by ``created_at``) and the on-disk file is rewritten so
+    the bound covers disk as well as memory; the newest pairs — the
+    freshest teacher behaviour — always survive.
+    """
+
+    def __init__(self, path: str | Path | None = None,
+                 *, max_pairs: int | None = None) -> None:
         self.path = Path(path) if path else None
+        self.max_pairs = self._resolve_max_pairs(max_pairs)
         self._pairs: dict[str, DistillationPair] = {}
         if self.path and self.path.exists():
             self._load()
+            self.prune()
+
+    @staticmethod
+    def _resolve_max_pairs(max_pairs: int | None) -> int:
+        """0 = unlimited.  Invalid env values fall back to unlimited."""
+        if max_pairs is not None:
+            return max(0, int(max_pairs))
+        try:
+            return max(0, int(
+                (os.environ.get("NM_DISTILL_STORE_MAX_PAIRS") or "0")
+                .strip() or "0"))
+        except ValueError:
+            return 0
 
     def _load(self) -> None:
         assert self.path is not None
@@ -220,12 +248,44 @@ class DistillationStore:
                 continue
             self._pairs[pair.pair_hash] = pair
 
+    def prune(self) -> int:
+        """Enforce the cap now; returns how many pairs were evicted.
+
+        Evicts oldest-first and rewrites the on-disk file when
+        anything was evicted, so a store reloaded from a pre-cap file
+        is bounded on disk too.  No-op (returns 0) when unlimited or
+        already within the cap.
+        """
+        if self.max_pairs <= 0 or len(self._pairs) <= self.max_pairs:
+            return 0
+        ordered = sorted(self._pairs.values(), key=lambda p: p.created_at)
+        evicted = ordered[:len(ordered) - self.max_pairs]
+        for pair in evicted:
+            self._pairs.pop(pair.pair_hash, None)
+        self._rewrite()
+        return len(evicted)
+
+    def _rewrite(self) -> None:
+        """Rewrite the whole JSONL file from the in-memory pairs."""
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            "".join(json.dumps(p.to_dict()) + "\n" for p in self.pairs()),
+            encoding="utf-8")
+
     def add(self, pair: DistillationPair | None) -> bool:
-        """Add a pair; False when None or an exact duplicate."""
+        """Add a pair; False when None or an exact duplicate.
+
+        Over the cap, the oldest pair is evicted first so the store
+        never grows past ``max_pairs`` (unlimited when 0).
+        """
         if pair is None or pair.pair_hash in self._pairs:
             return False
         self._pairs[pair.pair_hash] = pair
-        if self.path:
+        if self.max_pairs > 0 and len(self._pairs) > self.max_pairs:
+            self.prune()
+        elif self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(pair.to_dict()) + "\n")

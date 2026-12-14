@@ -55,7 +55,7 @@ EXPECTED_BACKENDS = (
     "faster-whisper", "parakeet", "whisper-cpp",
     "chatterbox", "kokoro", "piper", "f5tts",
     "librosa", "whisperx",
-    "sd15", "ace-step", "trellis", "unirig",
+    "sd15", "ace-step", "rembg", "trellis", "unirig",
     "sklearn", "lightgbm", "xgboost", "catboost",
     "clamav",
 )
@@ -130,6 +130,39 @@ def test_inventory_marks_installed_honestly(monkeypatch):
     rows = {row["id"]: row for row in mp.inventory()}
     assert rows["piper"]["installed"] is True
     assert rows["kokoro"]["installed"] is False
+
+
+def test_rembg_detector_needs_cached_model(monkeypatch, tmp_path):
+    """rembg is installed only when the package AND the cached
+    profile-default model are present — the package alone still
+    downloads ~800 MB on first use, so it must not read as installed."""
+    mp = _modelsprov()
+    monkeypatch.setattr(mp, "_module_present", lambda m: False)
+    assert mp._detect_rembg() is False
+    monkeypatch.setattr(mp, "_module_present", lambda m: m == "rembg")
+    monkeypatch.setenv("U2NET_HOME", str(tmp_path / "u2net-home"))
+    assert mp._detect_rembg() is False  # package yes, model no
+    from nomorals.media_edit.segment import default_model
+
+    model = default_model()
+    model_dir = tmp_path / "u2net-home"
+    model_dir.mkdir()
+    (model_dir / f"{model}.onnx").write_bytes(b"fake-model")
+    assert mp._detect_rembg() is True
+
+
+def test_rembg_provision_entry(monkeypatch):
+    """The models command knows rembg: inventory row, pip spec, and a
+    warm load that downloads the model (the install)."""
+    mp = _modelsprov()
+    monkeypatch.setattr(mp, "_measure_box", lambda: dict(BIG_BOX))
+    rows = {row["id"]: row for row in mp.inventory()}
+    row = rows["rembg"]
+    assert row["family"] == "image"
+    assert row["installed"] is False  # no rembg on this box
+    spec = mp._ENGINE_INSTALL["rembg"]
+    assert spec["pip"] == "rembg" and spec["module"] == "rembg"
+    assert "new_session" in spec["warm"] and "default_model" in spec["warm"]
 
 
 def test_inventory_follows_profile_orders():

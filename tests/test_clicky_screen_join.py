@@ -1,0 +1,488 @@
+"""The Clicky screen-driving join, proved: screenshot → overlay →
+[POINT] → gated click.
+
+Unit half (no display): the overlay PNG rung composites a real
+background, the [CLICK:...] tag family parses as an actuation verb
+that never reaches the board, and the click glue refuses
+out-of-bounds coordinates, unknown screens, and closed gates
+without ever calling the driver.
+
+Live half (real Xvfb + real bridge, no mocks): a real Tk app is
+launched, perceived, pointed at, clicked, and verified by its
+retitled window — and the same click refuses with takeover active
+and with a degraded brain, the pointer unmoved in both cases.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nomorals.computer import loop, provision  # noqa: E402
+from nomorals.computer.screen_join import (  # noqa: E402
+    click_point,
+    drive_click,
+    open_app,
+    screenshot_to_overlay,
+)
+from nomorals.computer.service import ComputerService  # noqa: E402
+from nomorals.computer.sessions import SessionManager  # noqa: E402
+from nomorals.visuals.render import render_png  # noqa: E402
+from nomorals.visuals.spec import SceneSpecError  # noqa: E402
+from nomorals.visuals.tags import (  # noqa: E402
+    parse_tags,
+    tags_to_annotations,
+)
+
+FIXTURE_APP = '''
+import tkinter as tk
+
+root = tk.Tk()
+root.title("JoinPad")
+root.geometry("420x200+120+90")
+entry = tk.Entry(root, width=40)
+entry.place(x=20, y=15, width=380, height=30)
+
+
+def apply():
+    text = entry.get()
+    if text:
+        root.title(text)
+
+
+tk.Button(root, text="Apply", command=apply).place(
+    x=160, y=120, width=100, height=30)
+entry.focus_force()
+root.mainloop()
+'''
+
+
+def _solid_png(path: Path, size: tuple[int, int],
+               colour: tuple[int, int, int]) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", size, colour).save(path, format="PNG")
+    return path
+
+
+# ------------------------------------------------------------ overlay rung
+
+
+class TestOverlayBackground:
+    def test_background_is_the_picture_not_the_canvas(self, tmp_path):
+        shot = _solid_png(tmp_path / "shot.png", (200, 100), (200, 30, 30))
+        out = render_png(
+            {"kind": "overlay", "title": "",
+             "background": str(shot),
+             "annotations": [
+                 {"kind": "rect", "x": 0.5, "y": 0.5,
+                  "w": 0.2, "h": 0.2, "text": "win"}]},
+            tmp_path / "overlay.png", size=(200, 100))
+        from PIL import Image
+
+        image = Image.open(out)
+        assert image.size == (200, 100)
+        # Far from the rect: the screenshot's own red, not the
+        # neutral canvas (#101018) and not the grid.
+        assert image.getpixel((5, 5)) == (200, 30, 30)
+        # On the rect's border: the annotation blue drew over it.
+        assert image.getpixel((80, 40)) == (0x38, 0xBD, 0xF8)
+
+    def test_background_resized_to_the_render_size(self, tmp_path):
+        shot = _solid_png(tmp_path / "shot.png", (100, 50), (10, 200, 10))
+        out = render_png(
+            {"kind": "overlay", "title": "",
+             "background": str(shot),
+             "annotations": [{"kind": "cursor", "x": 0.5, "y": 0.5}]},
+            tmp_path / "overlay.png", size=(200, 100))
+        from PIL import Image
+
+        assert Image.open(out).size == (200, 100)
+
+    def test_unreadable_background_is_an_error_not_a_blank(self, tmp_path):
+        with pytest.raises(SceneSpecError, match="background"):
+            render_png(
+                {"kind": "overlay", "title": "",
+                 "background": str(tmp_path / "no-such-shot.png"),
+                 "annotations": [{"kind": "cursor", "x": 0.5, "y": 0.5}]},
+                tmp_path / "overlay.png", size=(200, 100))
+
+    def test_no_background_still_draws_the_neutral_canvas(self, tmp_path):
+        out = render_png(
+            {"kind": "overlay", "title": "",
+             "annotations": [{"kind": "cursor", "x": 0.5, "y": 0.5}]},
+            tmp_path / "overlay.png", size=(200, 100))
+        from PIL import Image
+
+        assert Image.open(out).getpixel((5, 5)) == (0x10, 0x10, 0x18)
+
+
+# -------------------------------------------------------------- [CLICK] tags
+
+
+class TestClickTags:
+    def test_click_tag_parses_like_a_point_but_is_a_click(self):
+        parsed = parse_tags(
+            "press [CLICK:640,360:Apply] now", width=1280, height=720)
+        assert len(parsed.tags) == 1
+        tag = parsed.tags[0]
+        assert tag.kind == "click"
+        assert tag.x == pytest.approx(0.5)
+        assert tag.y == pytest.approx(0.5)
+        assert tag.label == "Apply"
+        assert tag.screen == 1
+        assert "[CLICK:" not in parsed.text
+
+    def test_click_tag_screen_suffix(self):
+        # screen_count bounds the suffix, as with [POINT]: an
+        # out-of-range screen falls back to screen 1.
+        parsed = parse_tags("[CLICK:0.25,0.75:OK:screen2]",
+                            screen_count=2)
+        assert parsed.tags[0].screen == 2
+        assert parse_tags("[CLICK:0.25,0.75:OK:screen2]").tags[0].screen == 1
+
+    def test_click_tag_never_becomes_an_annotation(self):
+        parsed = parse_tags(
+            "[POINT:0.1,0.2:here] [CLICK:0.3,0.4:Apply]")
+        annotations = tags_to_annotations(parsed.tags)
+        assert len(annotations) == 1
+        assert annotations[0]["kind"] == "cursor"
+        assert annotations[0]["text"] == "here"
+
+    def test_click_only_text_places_nothing_and_flies_nowhere(self,
+                                                              tmp_path,
+                                                              monkeypatch):
+        from types import SimpleNamespace as _NS
+
+        from nomorals.tools.registry import ToolRegistry
+
+        monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
+        reg = ToolRegistry(context=_NS(settings=None), enforce=False)
+        reg.register_builtins()
+        out = reg._tools["scene_interact"].fn(
+            action="tag", text="do it [CLICK:0.3,0.4:Apply]")
+        assert out["ok"] is True
+        assert out["placed"] == []
+        assert out["flight"] == []
+        assert out["click_tags"] == [
+            {"x": 0.3, "y": 0.4, "label": "Apply", "screen": 1}]
+        assert "intents only" in out["click_note"]
+        listed = reg._tools["scene_interact"].fn(action="list")
+        assert listed["annotations"] == []
+
+    def test_tag_action_reports_click_intent_beside_the_point(self,
+                                                              tmp_path,
+                                                              monkeypatch):
+        from types import SimpleNamespace as _NS
+
+        from nomorals.tools.registry import ToolRegistry
+
+        monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
+        reg = ToolRegistry(context=_NS(settings=None), enforce=False)
+        reg.register_builtins()
+        out = reg._tools["scene_interact"].fn(
+            action="tag",
+            text="[POINT:0.1,0.2:here] then [CLICK:0.3,0.4:Apply]")
+        assert len(out["placed"]) == 1
+        assert len(out["click_tags"]) == 1
+        assert out["flight"]
+
+
+# ------------------------------------------------------- fake-service glue
+
+
+class _FakeManager:
+    """A session manager stand-in: records driver calls, never moves."""
+
+    def __init__(self, home: Path, gate: list[str] | None = None):
+        self.root = home / "computer"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._gate = list(gate or [])
+        self.calls: list[tuple[str, dict]] = []
+        self.journaled: list[tuple[str, str, dict]] = []
+
+    def resolve(self, session_id: str = ""):
+        return SimpleNamespace(id="sess-1", display=":99")
+
+    def gate_reasons(self, rec):
+        return list(self._gate)
+
+    def act(self, rec, method, params=None):
+        self.calls.append((method, dict(params or {})))
+        params = params or {}
+        return {"x": params.get("x", 0), "y": params.get("y", 0)}
+
+    def journal(self, event, session_id="", **detail):
+        self.journaled.append((event, session_id, detail))
+
+
+class _FakeService:
+    def __init__(self, tmp_path: Path, gate: list[str] | None = None,
+                 after_pointer: tuple[int, int] | None = None):
+        self.manager = _FakeManager(tmp_path, gate)
+        self._before_png = _solid_png(
+            tmp_path / "before.png", (128, 64), (10, 10, 10))
+        self._after_png = _solid_png(
+            tmp_path / "after.png", (128, 64), (90, 10, 10))
+        self._after_pointer = after_pointer
+
+    def availability(self):
+        return {"available": True, "profile": "linux",
+                "reason": "fake display answers"}
+
+    def perceive(self, session_id=""):
+        if self._after_pointer is not None and getattr(
+                self, "_clicked", False):
+            png = self._after_png
+            pointer = {"x": self._after_pointer[0],
+                       "y": self._after_pointer[1]}
+        else:
+            png = self._before_png
+            pointer = {"x": 0, "y": 0}
+        raw = png.read_bytes()
+        return {"ok": True, "session": "sess-1", "width": 128,
+                "height": 64, "frame_path": str(png),
+                "frame_hash": hashlib.sha256(raw).hexdigest(),
+                "windows": [], "focused_id": 0, "pointer": pointer}
+
+    def mark_clicked(self):
+        self._clicked = True
+
+
+class TestClickGlueRefusals:
+    def test_out_of_bounds_refuses_and_never_calls_the_driver(
+            self, tmp_path):
+        svc = _FakeService(tmp_path)
+        out = click_point(svc, "sess-1", x=1.5, y=0.5, label="off-screen")
+        assert out["ok"] is False
+        assert out["refused"] is True
+        assert "outside the frame" in out["error"]
+        assert svc.manager.calls == []
+
+    def test_unknown_screen_refuses_and_never_calls_the_driver(
+            self, tmp_path):
+        svc = _FakeService(tmp_path)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5, screen=2)
+        assert out["ok"] is False
+        assert "screen 2 does not exist" in out["error"]
+        assert svc.manager.calls == []
+
+    def test_closed_gate_refuses_in_words_and_never_calls_the_driver(
+            self, tmp_path):
+        svc = _FakeService(
+            tmp_path, gate=["the owner has taken over this desktop"])
+        out = click_point(svc, "sess-1", x=0.5, y=0.5, label="Apply")
+        assert out["ok"] is False
+        assert "taken over" in out["error"]
+        assert svc.manager.calls == []
+        assert any(event == "screen_click_refused"
+                   for event, _, _ in svc.manager.journaled)
+
+    def test_bad_expectation_is_a_refusal_not_a_click(self, tmp_path):
+        svc = _FakeService(tmp_path)
+        out = click_point(svc, "sess-1", x=0.5, y=0.5,
+                          expect="bogus:thing")
+        assert out["ok"] is False
+        assert "expect" in out["error"]
+        assert svc.manager.calls == []
+
+    def test_good_click_calls_the_driver_at_frame_pixels_and_verifies(
+            self, tmp_path):
+        svc = _FakeService(tmp_path, after_pointer=(64, 32))
+        # The fake's after-perception only appears once a click ran.
+        real_act = svc.manager.act
+
+        def _act(rec, method, params=None):
+            svc.mark_clicked()
+            return real_act(rec, method, params)
+
+        svc.manager.act = _act
+        out = click_point(svc, "sess-1", x=0.5, y=0.5, label="Apply")
+        assert out["ok"] is True, out
+        assert out["px"] == 64 and out["py"] == 32
+        assert svc.manager.calls == [
+            ("mouse_click", {"x": 64, "y": 32, "button": "left",
+                             "clicks": 1})]
+        assert out["verified"] is True
+        assert "pointer is at 64,32" in out["verification"]
+        audit = out["audit"]
+        assert audit["display"] == ":99"
+        assert audit["session"] == "sess-1"
+        assert audit["label"] == "Apply"
+        assert audit["verified"] is True
+        assert any(event == "screen_click"
+                   for event, _, _ in svc.manager.journaled)
+
+
+class TestOpenAppHonesty:
+    def test_unknown_app_is_an_honest_no_match_not_a_guessed_binary(
+            self, tmp_path):
+        svc = _FakeService(tmp_path)
+        out = open_app(svc, "no-such-app-xyz-123")
+        assert out["ok"] is False
+        assert "no installed app matches" in out["error"]
+
+
+# ------------------------------------------------------------- live: Xvfb
+
+
+@pytest.fixture()
+def live_session(tmp_path, monkeypatch):
+    number = provision.find_free_display()
+    auth = tmp_path / "xauth"
+    provision.write_xauthority(auth, number)
+    server = provision.start_xvfb(number, 1280, 1024, auth)
+    monkeypatch.setenv("NM_COMPUTER_DISPLAY", f":{number}")
+    monkeypatch.setenv("XAUTHORITY", str(auth))
+    manager = SessionManager(home=tmp_path / "nmhome")
+    svc = ComputerService(manager=manager)
+    rec = manager.open_session(mission="screen join proof")
+    yield svc, manager, rec
+    manager.close_session(rec.id)
+    provision.stop_process(server.pid)
+
+
+@pytest.fixture()
+def app_path(tmp_path):
+    path = tmp_path / "joinpad.py"
+    path.write_text(FIXTURE_APP)
+    return path
+
+
+def _launch_pad(svc, app_path, timeout: float = 10.0) -> dict:
+    launched = svc.act("launch", {"argv": [sys.executable, str(app_path)]})
+    assert launched.get("ok"), launched
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        seen = svc.perceive()
+        assert seen.get("ok"), seen
+        for win in seen.get("windows") or []:
+            if win.get("title") == "JoinPad":
+                return win
+        time.sleep(0.25)
+    raise AssertionError("JoinPad never appeared")
+
+
+class TestLiveJoin:
+    pytestmark = pytest.mark.skipif(
+        shutil.which("Xvfb") is None,
+        reason="Xvfb not installed on this host")
+
+    def test_screenshot_to_overlay_is_the_real_frame(
+            self, live_session, app_path):
+        svc, _manager, _rec = live_session
+        win = _launch_pad(svc, app_path)
+        overlay = screenshot_to_overlay(svc)
+        assert overlay["ok"] is True, overlay
+        assert overlay["width"] == 1280 and overlay["height"] == 1024
+        assert overlay["frame_path"] != overlay["overlay_path"]
+        assert os.path.exists(overlay["overlay_path"])
+        assert overlay["spec"]["background"] == overlay["frame_path"]
+        rects = [a for a in overlay["spec"]["annotations"]
+                 if a["kind"] == "rect" and a["text"] == "JoinPad"]
+        assert len(rects) == 1
+        rect = rects[0]
+        assert abs(rect["x"] - (win["x"] + win["width"] / 2) / 1280) < 0.01
+        assert abs(rect["y"] - (win["y"] + win["height"] / 2) / 1024) < 0.01
+        # The overlay really is the screenshot: the desktop corner
+        # is X black, not the neutral canvas (#101018).
+        from PIL import Image
+
+        image = Image.open(overlay["overlay_path"])
+        assert image.size == (1280, 1024)
+        assert image.getpixel((5, 5)) == (0, 0, 0)
+
+    def test_full_loop_clicks_a_real_button_and_the_title_changes(
+            self, live_session, app_path):
+        svc, _manager, _rec = live_session
+        win = _launch_pad(svc, app_path)
+        entry_x = (win["x"] + 210) / 1280
+        entry_y = (win["y"] + 30) / 1024
+        clicked_entry = click_point(svc, _rec.id, x=entry_x, y=entry_y,
+                                    label="entry", expect="pointer")
+        assert clicked_entry["ok"] is True, clicked_entry
+        assert clicked_entry["verified"] is True
+        typed = svc.act("type", {"text": "Clicked!"})
+        assert typed.get("ok"), typed
+        apply_x = (win["x"] + 210) / 1280
+        apply_y = (win["y"] + 135) / 1024
+        out = click_point(svc, _rec.id, x=apply_x, y=apply_y,
+                          label="Apply", expect="title:Clicked!")
+        assert out["ok"] is True, out
+        assert out["verified"] is True, out["verification"]
+        assert "Clicked!" in out["verification"]
+        assert out["audit"]["machine"]
+        assert out["audit"]["display"] == _rec.display
+        seen = svc.perceive()
+        assert any(w.get("title") == "Clicked!"
+                   for w in seen.get("windows") or [])
+
+    def test_drive_click_runs_the_whole_loop_in_one_call(
+            self, live_session, app_path):
+        svc, _manager, _rec = live_session
+        win = _launch_pad(svc, app_path)
+        entry = click_point(svc, _rec.id, x=(win["x"] + 210) / 1280,
+                            y=(win["y"] + 30) / 1024, label="entry",
+                            expect="pointer")
+        assert entry["ok"] is True, entry
+        typed = svc.act("type", {"text": "Driven!"})
+        assert typed.get("ok"), typed
+        out = drive_click(svc, x=(win["x"] + 210) / 1280,
+                          y=(win["y"] + 135) / 1024, label="Apply",
+                          expect="title:Driven!",
+                          session_id=_rec.id)
+        assert out["ok"] is True, out
+        assert out["verified"] is True, out["verification"]
+        assert os.path.exists(out["overlay"]["overlay_path"])
+        assert out["click"]["audit"]["label"] == "Apply"
+
+    def test_takeover_refuses_and_the_pointer_does_not_move(
+            self, live_session, app_path):
+        svc, _manager, rec = live_session
+        _launch_pad(svc, app_path)
+        before = svc.perceive()["pointer"]
+        assert svc.takeover(rec.id)["ok"] is True
+        out = click_point(svc, rec.id, x=0.5, y=0.5, label="Apply")
+        assert out["ok"] is False
+        assert "taken over" in out["error"]
+        after = svc.perceive()["pointer"]
+        assert after == before
+        assert svc.handback(rec.id)["ok"] is True
+
+    def test_degraded_brain_refuses_and_the_pointer_does_not_move(
+            self, live_session, app_path, tmp_path):
+        svc, _manager, rec = live_session
+        _launch_pad(svc, app_path)
+        before = svc.perceive()["pointer"]
+        degraded_manager = SessionManager(
+            home=tmp_path / "nmhome-degraded",
+            brain_probe=lambda: False)
+        degraded = ComputerService(manager=degraded_manager)
+        # Same display, second session: the gate is the brain probe.
+        rec2 = degraded_manager.open_session(mission="degraded proof")
+        try:
+            out = click_point(degraded, rec2.id, x=0.5, y=0.5,
+                              label="Apply")
+            assert out["ok"] is False
+            assert "degraded" in out["error"]
+            after = svc.perceive()["pointer"]
+            assert after == before
+        finally:
+            degraded_manager.close_session(rec2.id)
+
+    def test_out_of_bounds_refuses_live_with_nothing_moved(
+            self, live_session, app_path):
+        svc, _manager, rec = live_session
+        _launch_pad(svc, app_path)
+        before = svc.perceive()["pointer"]
+        out = click_point(svc, rec.id, x=1.2, y=0.5, label="nowhere")
+        assert out["ok"] is False
+        assert "outside the frame" in out["error"]
+        assert svc.perceive()["pointer"] == before

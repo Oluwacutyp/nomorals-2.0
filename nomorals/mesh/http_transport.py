@@ -44,6 +44,7 @@ from .errors import (
     HubUnreachable,
     MeshError,
     NodeUnknown,
+    TaskNotFound,
     TransportError,
 )
 from .node import MeshNode
@@ -399,6 +400,8 @@ class HttpTransport(Transport):
             return AuthError(detail or "hub rejected credentials")
         if status == 404 and error_code == "node_unknown":
             return NodeUnknown(detail or "node not registered")
+        if status == 404 and error_code == "job_not_found":
+            return TaskNotFound(detail or "no task with that job id")
         if status == 400:
             return ValueError(detail or "bad request")
         return TransportError(f"hub error {status}: {detail}")
@@ -449,13 +452,30 @@ class HttpTransport(Transport):
         origin_node: str,
         target_node: str | None = None,
         priority: int = 0,
+        delay: float = 0.0,
+        max_attempts: int = 5,
+        dedupe_key: str | None = None,
+        expire_after: float | None = None,
+        target_capabilities: list[str] | None = None,
+        target_labels: dict[str, str] | None = None,
     ) -> str:
+        """Dispatch to the hub.  The server honours the full option set
+        (``delay`` / ``max_attempts`` / ``dedupe_key`` / ``expire_after`` /
+        target selectors) — earlier this client forwarded only the first
+        five fields, so a caller asking for dedupe or a delayed task
+        silently got neither."""
         data = self._request("POST", "/mesh/dispatch", payload={
             "task_type": task_type,
             "payload": payload or {},
             "origin_node": origin_node,
             "target_node": target_node,
             "priority": priority,
+            "delay": delay,
+            "max_attempts": max_attempts,
+            "dedupe_key": dedupe_key,
+            "expire_after": expire_after,
+            "target_capabilities": target_capabilities,
+            "target_labels": target_labels,
         })
         job_id = str(data.get("job_id") or "")
         if not job_id:
@@ -507,9 +527,44 @@ class HttpTransport(Transport):
             "cancel against the hub's local transport instead")
 
     def result(self, job_id: str) -> Any:
-        raise MeshError(
-            "hub does not expose task results; "
-            "fetch results against the hub's local transport instead")
+        """Stored result of a finished task (None when unfinished).
+
+        The hub exposes it at ``GET /mesh/job`` — earlier this raised
+        ``MeshError`` unconditionally, which is what kept the
+        hub-HTTP end-to-end path unwired: no caller over HTTP could
+        ever read a result back.  Unknown job ids raise
+        :class:`TaskNotFound`, matching the local path.
+        """
+        data = self._request("GET", "/mesh/job", params={"job_id": job_id})
+        job = data.get("job") or {}
+        return job.get("result")
+
+    def wait_for_result(self, job_id: str, timeout: float = 30.0) -> Any:
+        """Block until the task finishes; return its result.
+
+        Long-polls the hub's ``GET /mesh/wait`` in chunks (the server
+        caps a single wait at its ``max_wait``).  Raises
+        :class:`TaskNotFound` for unknown ids, :exc:`TimeoutError` on
+        timeout, and :class:`MeshError` when the task died or was
+        cancelled — the same contract as
+        :meth:`MeshTasks.wait_for_result`.
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"timed out waiting for hub task {job_id}")
+            chunk = min(remaining, 30.0)
+            data = self._request(
+                "GET", "/mesh/wait",
+                params={"job_id": job_id, "timeout": chunk},
+                timeout=chunk + 10.0)
+            if not data.get("ready"):
+                continue
+            if data.get("error"):
+                raise MeshError(str(data["error"]))
+            return data.get("result")
 
     def stats(self) -> dict[str, Any]:
         raise MeshError(

@@ -97,14 +97,24 @@ def register(registry: Any) -> None:
             "places them on the shared board, flies the cursor to the "
             "first point, and returns the clean text plus the flight "
             "frames. action=point moves the cursor to (x, y) with a "
-            "label and returns the flight. action=annotate places one "
-            "explicit annotation (kind, x, y, w, h, points, shape, "
+            "label and returns the flight. action=click is the screen "
+            "join's deliberate actuation verb: it clicks at normalized "
+            "0..1 (x, y) on the desktop session (or at the [CLICK:...] "
+            "tag in text), behind the computer organ's gates — owner "
+            "takeover / sticky stop, degraded brain, no-desktop "
+            "profile — and verifies the click against a fresh "
+            "perception; a refusal says so in words and nothing "
+            "moves. action=screen renders the session's current "
+            "screenshot as an annotated overlay PNG (window rects "
+            "pre-placed) for Devon to point at. action=annotate places "
+            "one explicit annotation (kind, x, y, w, h, points, shape, "
             "text, screen, timeout_ms). action=list|clear|sweep reads, "
             "clears, or expires the board. action=page writes the "
             "interactive live page from the board and returns its path. "
             "action=idle reports or arms the idle trigger "
             "(text=status|on|off). A tag is a marker only — it never "
-            "moves a mouse or clicks."
+            "moves a mouse or clicks; only action=click clicks, and "
+            "only behind the gates."
         ),
         capability=Capability.MEDIA,
     )
@@ -124,14 +134,53 @@ def register(registry: Any) -> None:
             title: str = "",
             width: float | None = None,
             height: float | None = None,
-            ann_id: str = "") -> dict[str, Any]:
+            ann_id: str = "",
+            session: str = "",
+            expect: str = "") -> dict[str, Any]:
         home = _home_of(context)
         board = get_board(home)
         verb = (action or "tag").strip().lower()
+        if verb == "screen":
+            from ..computer.screen_join import screenshot_to_overlay
+            from ..computer.service import default_service
+
+            svc = default_service(context=context)
+            return {"ok": True, "action": "screen", **{
+                k: v for k, v in
+                screenshot_to_overlay(svc, session).items()
+                if k != "ok"}}
+        if verb == "click":
+            from ..computer.screen_join import click_point
+            from ..computer.service import default_service
+
+            cx, cy = float(x), float(y)
+            cscreen, clabel = int(screen), label
+            if text and (cx == 0.0 and cy == 0.0):
+                parsed = parse_tags(text, width=width, height=height)
+                clicks = [t for t in parsed.tags if t.kind == "click"]
+                if not clicks:
+                    return {"ok": False, "action": "click",
+                            "error": "click needs (x, y) or a "
+                                     "[CLICK:x,y:label] tag in text"}
+                first = clicks[0]
+                cx, cy = first.x, first.y
+                cscreen, clabel = first.screen, first.label
+            svc = default_service(context=context)
+            result = click_point(svc, session, x=cx, y=cy,
+                                 screen=cscreen, label=clabel or label,
+                                 expect=expect or None)
+            return {"ok": result.get("ok", False), "action": "click",
+                    **{k: v for k, v in result.items()
+                       if k not in ("ok",)}}
         if verb == "tag":
             if not isinstance(text, str) or not text:
                 raise ValueError("scene_interact tag needs text")
             parsed = parse_tags(text, width=width, height=height)
+            # [CLICK:...] tags are actuation intents, not markers:
+            # they are never placed on the board and never fly the
+            # cursor — they are reported back so the explicit click
+            # action can execute them behind the computer gates.
+            click_tags = [t for t in parsed.tags if t.kind == "click"]
             placed: list[str] = []
             for ann in tags_to_annotations(parsed.tags):
                 created = board.create(
@@ -149,10 +198,20 @@ def register(registry: Any) -> None:
                 flight = flight_frames(start, (first.x, first.y))
                 board.move_cursor(first.x, first.y, first.screen)
                 board.set_last_flight(flight)
-            return {"ok": True, "action": "tag",
+            out: dict[str, Any] = {"ok": True, "action": "tag",
                     "text": parsed.text, "placed": placed,
                     "none": parsed.none, "flight": flight,
                     "annotations": len(board.list())}
+            if click_tags:
+                out["click_tags"] = [
+                    {"x": t.x, "y": t.y, "label": t.label,
+                     "screen": t.screen} for t in click_tags]
+                out["click_note"] = (
+                    "click tags are intents only — they place no "
+                    "marker and move nothing. Call scene_interact "
+                    "click (x, y, screen, label) to execute one "
+                    "behind the computer organ's gates.")
+            return out
         if verb == "point":
             start = (board.cursor[0], board.cursor[1])
             frames = flight_frames(start, (float(x), float(y)))

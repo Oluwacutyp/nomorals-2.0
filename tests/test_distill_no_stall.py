@@ -333,5 +333,182 @@ class GuardedRunTests(unittest.TestCase):
         self.assertFalse(timed_out)
 
 
+class AdamWVectorizeTests(unittest.TestCase):
+    """_AdamW.step: numpy path is the same math as the pure path."""
+
+    def _params_grads(self, rng):
+        params = {
+            "w2": [[rng.uniform(-0.5, 0.5) for _ in range(6)]
+                   for _ in range(4)],
+            "b1": [rng.uniform(-0.5, 0.5) for _ in range(5)],
+        }
+        grads = {
+            "w2": [[rng.uniform(-0.1, 0.1) for _ in range(6)]
+                   for _ in range(4)],
+            "b1": [rng.uniform(-0.1, 0.1) for _ in range(5)],
+        }
+        return params, grads
+
+    @unittest.skipUnless(_HAVE_NUMPY, "numpy required for the vectorized path")
+    def test_step_matches_pure_python(self) -> None:
+        from nomorals.training.trainer import _AdamW
+
+        rng = random.Random(11)
+        p_vec, g_vec = self._params_grads(rng)
+        rng = random.Random(11)
+        p_pure, g_pure = self._params_grads(rng)
+        vec = _AdamW()
+        pure = _AdamW()
+        for _ in range(5):
+            vec.step(p_vec, g_vec, 0.05, 0.01, vectorize=True)
+            pure.step(p_pure, g_pure, 0.05, 0.01, vectorize=False)
+        for name in p_vec:
+            _np.testing.assert_allclose(
+                _np.asarray(p_vec[name], dtype=float),
+                _np.asarray(p_pure[name], dtype=float),
+                rtol=1e-12, atol=1e-12,
+                err_msg=f"adamw param {name} differs")
+
+    @unittest.skipUnless(_HAVE_NUMPY, "numpy required for the vectorized path")
+    def test_step_matches_after_pure_steps(self) -> None:
+        """Moments kept as lists by pure steps convert cleanly."""
+        from nomorals.training.trainer import _AdamW
+
+        rng = random.Random(3)
+        params, grads = self._params_grads(rng)
+        opt = _AdamW()
+        opt.step(params, grads, 0.05, 0.01, vectorize=False)
+        before = [row[:] for row in params["w2"]]
+        opt.step(params, grads, 0.05, 0.01, vectorize=True)
+        self.assertNotEqual(params["w2"], before, "vectorized step must move weights")
+        for row in params["w2"]:
+            self.assertTrue(all(v == v for v in row), "no NaN in weights")
+
+    @unittest.skipUnless(_HAVE_NUMPY, "numpy required for the vectorized path")
+    def test_adamw_fit_matches_pure_python(self) -> None:
+        """An AdamW fit lands on the same loss either path."""
+        examples = _examples(30)
+        tok = BPETokenizer.train([e.to_chatml() for e in examples],
+                                 vocab_size=400)
+        cfg = dict(hidden_size=8, context_window=8, epochs=2,
+                   batch_size=6, learning_rate=0.05, optimizer="adamw")
+        _, m_vec = NativeTrainer(
+            tok, TrainConfig(vectorize=True, **cfg)).fit(examples)
+        _, m_pure = NativeTrainer(
+            tok, TrainConfig(vectorize=False, **cfg)).fit(examples)
+        self.assertEqual(m_vec.backend, "numpy")
+        self.assertLess(abs(m_vec.final_loss - m_pure.final_loss), 1e-6,
+                        f"adamw loss diverged: {m_vec.final_loss} vs "
+                        f"{m_pure.final_loss}")
+
+
+class EvaluateVectorizeTests(unittest.TestCase):
+    """evaluate(): numpy path is the same NLL as the pure path."""
+
+    @unittest.skipUnless(_HAVE_NUMPY, "numpy required for the vectorized path")
+    def test_evaluate_matches_pure_python(self) -> None:
+        rng = random.Random(7)
+        hidden, vocab, context = 8, 40, 4
+        cfg = TrainConfig(hidden_size=hidden, context_window=context,
+                          epochs=1, batch_size=4)
+        tok = BPETokenizer.train(
+            [e.to_chatml() for e in _examples(8)], vocab_size=400)
+        trainer = NativeTrainer(tok, cfg)
+        emb, hw, hb, ow, ob = _small_weights(rng, hidden, vocab)
+        samples = [[rng.randrange(vocab) for _ in range(14)]
+                   for _ in range(6)]
+        pure = trainer._pure_evaluate(samples, emb, hw, hb, ow, ob)
+        vec = trainer._numpy_evaluate(samples, emb, hw, hb, ow, ob)
+        self.assertAlmostEqual(pure, vec, places=9,
+                               msg=f"evaluate differs: {pure} vs {vec}")
+
+    @unittest.skipUnless(_HAVE_NUMPY, "numpy required for the vectorized path")
+    def test_evaluate_is_fast_on_long_held_out(self) -> None:
+        """The held-out set that used to grind per position now runs
+        in well under a second — the per-epoch eval no longer risks
+        the tick window on a big store."""
+        rng = random.Random(9)
+        hidden, vocab, context = 16, 120, 8
+        cfg = TrainConfig(hidden_size=hidden, context_window=context,
+                          epochs=1, batch_size=4)
+        tok = BPETokenizer.train(
+            [e.to_chatml() for e in _examples(8)], vocab_size=400)
+        trainer = NativeTrainer(tok, cfg)
+        emb, hw, hb, ow, ob = _small_weights(rng, hidden, vocab)
+        samples = [[rng.randrange(vocab) for _ in range(60)]
+                   for _ in range(200)]
+        started = time.perf_counter()
+        loss = trainer.evaluate(samples, emb, hw, hb, ow, ob)
+        elapsed = time.perf_counter() - started
+        self.assertGreater(loss, 0.0, "NLL must be positive")
+        self.assertLess(elapsed, 5.0,
+                        f"vectorized evaluate took {elapsed:.2f}s")
+
+
+class DistillationStoreBoundTests(unittest.TestCase):
+    """DistillationStore: configurable cap, unlimited by default."""
+
+    def test_default_is_unlimited(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NM_DISTILL_STORE_MAX_PAIRS", None)
+            store = DistillationStore()
+        self.assertEqual(store.max_pairs, 0)
+        for pair in _pairs(5):
+            self.assertTrue(store.add(pair))
+        self.assertEqual(len(store), 5)
+
+    def test_env_cap_evicts_oldest(self) -> None:
+        with mock.patch.dict(os.environ,
+                             {"NM_DISTILL_STORE_MAX_PAIRS": "3"}):
+            store = DistillationStore()
+        self.assertEqual(store.max_pairs, 3)
+        for pair in _pairs(5):
+            self.assertTrue(store.add(pair))
+        self.assertEqual(len(store), 3)
+        kept = [p.prompt for p in store.pairs()]
+        self.assertEqual(kept, [p.prompt for p in _pairs(5)[2:]],
+                         "newest three pairs must survive")
+
+    def test_cap_bounds_the_file_too(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pairs.jsonl"
+            store = DistillationStore(path, max_pairs=2)
+            for pair in _pairs(4):
+                store.add(pair)
+            self.assertEqual(len(store), 2)
+            lines = path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2, "on-disk file must be capped too")
+            reloaded = DistillationStore(path, max_pairs=2)
+            self.assertEqual(len(reloaded), 2)
+
+    def test_over_cap_file_prunes_on_load(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pairs.jsonl"
+            store = DistillationStore(path)  # unlimited: writes all 5
+            for pair in _pairs(5):
+                store.add(pair)
+            self.assertEqual(len(store), 5)
+            capped = DistillationStore(path, max_pairs=2)
+            self.assertEqual(capped.max_pairs, 2)
+            self.assertEqual(len(capped), 2)
+            lines = path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2)
+
+    def test_explicit_kwarg_beats_env(self) -> None:
+        with mock.patch.dict(os.environ,
+                             {"NM_DISTILL_STORE_MAX_PAIRS": "1"}):
+            store = DistillationStore(max_pairs=4)
+        self.assertEqual(store.max_pairs, 4)
+        for pair in _pairs(4):
+            store.add(pair)
+        self.assertEqual(len(store), 4)
+
+
 if __name__ == "__main__":
     unittest.main()

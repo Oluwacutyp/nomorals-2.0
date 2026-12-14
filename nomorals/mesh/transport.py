@@ -58,8 +58,40 @@ class Transport(ABC):
         origin_node: str,
         target_node: str | None = None,
         priority: int = 0,
+        delay: float = 0.0,
+        max_attempts: int = 5,
+        dedupe_key: str | None = None,
+        expire_after: float | None = None,
+        target_capabilities: list[str] | None = None,
+        target_labels: dict[str, str] | None = None,
     ) -> str:
+        """Queue a task.  ``dedupe_key`` makes dispatch idempotent;
+        ``delay`` / ``max_attempts`` / ``expire_after`` / target
+        selectors are honoured by every transport — a transport that
+        silently dropped them would lie about the task it queued."""
         ...
+
+    def wait_for_result(self, job_id: str, timeout: float = 30.0) -> Any:
+        """Block until the task finishes; return its result.
+
+        Default implementation polls :meth:`result` — it cannot tell
+        an unfinished task from one that finished with a ``None``
+        result, so a ``None`` result waits out the timeout.  Transports
+        with a server-side wait (HTTP hub ``/mesh/wait``) or a local
+        queue wait override this with the exact contract.
+        Raises :exc:`TimeoutError` on timeout.
+        """
+        import time as _time
+
+        deadline = _time.monotonic() + max(0.0, float(timeout))
+        while True:
+            result = self.result(job_id)
+            if result is not None:
+                return result
+            if _time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"timed out waiting for task {job_id}")
+            _time.sleep(0.25)
 
     @abstractmethod
     def poll(self, node_id: str, *, batch: int = 5,
@@ -140,10 +172,20 @@ class LocalTransport(Transport):
         origin_node: str,
         target_node: str | None = None,
         priority: int = 0,
+        delay: float = 0.0,
+        max_attempts: int = 5,
+        dedupe_key: str | None = None,
+        expire_after: float | None = None,
+        target_capabilities: list[str] | None = None,
+        target_labels: dict[str, str] | None = None,
     ) -> str:
         return self.tasks.dispatch(
             task_type, payload,
-            origin_node=origin_node, target_node=target_node, priority=priority,
+            origin_node=origin_node, target_node=target_node,
+            priority=priority, delay=delay, max_attempts=max_attempts,
+            dedupe_key=dedupe_key, expire_after=expire_after,
+            target_capabilities=target_capabilities,
+            target_labels=target_labels,
         )
 
     def poll(self, node_id: str, *, batch: int = 5,
@@ -160,6 +202,11 @@ class LocalTransport(Transport):
                     return []
                 time.sleep(min(0.25, remaining))
         return self.tasks.poll(node_id, batch=batch)
+
+    def wait_for_result(self, job_id: str, timeout: float = 30.0) -> Any:
+        """Exact wait: the local queue knows terminality (a ``None``
+        result is a finished task, not an unfinished one)."""
+        return self.tasks.wait_for_result(job_id, timeout=timeout)
 
     def complete(self, job_id: str, result: Any = None) -> None:
         self.tasks.complete(job_id, result=result)

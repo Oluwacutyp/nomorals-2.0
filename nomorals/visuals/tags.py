@@ -17,6 +17,15 @@ The vocabulary is the union of the two references, kept as data:
 - Devon's own addition: ``[CAPTION:x,y:text]`` — a text caption pinned
   to a coordinate (the spec already has a ``caption`` annotation kind;
   the references had no way to emit one).
+- The screen join's addition: ``[CLICK:x,y:label]`` /
+  ``[CLICK:x,y:label:screenN]`` — a deliberate ACTUATION verb, not an
+  annotation. A click tag is never placed on the board and never
+  flies the cursor: it is a greppable token the audit trail can tell
+  apart from a pointing tag, and only the explicit ``click`` action
+  (``scene_interact`` / the screen join) executes it, behind the
+  computer organ's gates. Pointing and clicking stay separate verbs
+  — ClickyX's POINT-executes-a-click conflation is not inherited
+  here either.
 
 Better than either reference: tags match anywhere in the text and
 several may appear in one reply (farzaa anchors one tag to the very
@@ -45,9 +54,11 @@ __all__ = [
     "tags_to_annotations",
 ]
 
-#: Tag kinds, in the same words as the scene spec's annotation kinds.
+#: Tag kinds, in the same words as the scene spec's annotation kinds —
+#: plus ``click``, the screen join's actuation verb (no annotation
+#: kind exists for it, by design: a click is not a marker).
 TAG_KINDS = ("point", "rect", "highlight", "scribble", "shape",
-             "caption")
+             "caption", "click")
 
 _NUM = r"(\d+(?:\.\d+)?)"
 _LABEL = r"(?::([^\]:]*?))?"
@@ -79,6 +90,9 @@ _SHAPE_RE = _tag_re(
 _CAPTION_RE = _tag_re(
     "CAPTION",
     _NUM + r"\s*,\s*" + _NUM + r"(?::(.+?))?")
+_CLICK_RE = _tag_re(
+    "CLICK",
+    _NUM + r"\s*,\s*" + _NUM + _LABEL + r"(?::screen(\d+))?")
 
 
 @dataclass(frozen=True)
@@ -268,6 +282,20 @@ def parse_tags(text: str, *,
             label=_label_of(label),
         ))
         spans.append(match.span())
+    for match in _CLICK_RE.finditer(text):
+        x_raw, y_raw, label, screen = match.groups()
+        x = _norm(float(x_raw), width)
+        y = _norm(float(y_raw), height)
+        if x is None or y is None:
+            continue
+        tags.append(Tag(
+            kind="click",
+            x=x,
+            y=y,
+            label=_label_of(label),
+            screen=_screen(screen),
+        ))
+        spans.append(match.span())
     clean = text
     for start, end in sorted(spans, reverse=True):
         clean = clean[:start] + clean[end:]
@@ -302,9 +330,15 @@ def tags_to_annotations(tags: list[Tag]) -> list[dict[str, Any]]:
     Sizes, paths and shapes ride along — the spec validator carries
     them (``w``/``h``/``points``/``shape``/``screen``) so a rect drawn
     from a tag keeps the size the brain authored.
+
+    ``click`` tags are deliberately SKIPPED: a click is an actuation
+    verb, not a marker, and there is no ``click`` annotation kind —
+    the screen join executes them, the board never holds them.
     """
     out: list[dict[str, Any]] = []
     for tag in tags:
+        if tag.kind == "click":
+            continue
         ann: dict[str, Any] = {
             "kind": _TAG_TO_ANNOTATION.get(tag.kind, "cursor"),
             "x": tag.x,

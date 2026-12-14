@@ -1,4 +1,18 @@
-# Clicky screen-driving: the join point (not built yet)
+# Clicky screen-driving: the join point (BUILT — branch `feat/clicky-screen-join`)
+
+> **Built 2026-12-14** on branch `feat/clicky-screen-join`
+> (`nomorals/computer/screen_join.py`, `[CLICK:...]` tag family in
+> `nomorals/visuals/tags.py`, background compositing in
+> `nomorals/visuals/render.py::_overlay_png`, `scene_interact`
+> `click`/`screen` actions, tests in
+> `tests/test_clicky_screen_join.py`). The loop below is now the
+> implemented path, not the design. What is still unproven live:
+> the app-launch → window leg on a real GUI app — on this VM
+> LibreOffice is the only installed GUI app and its process starts
+> but never paints a window on Xvfb in this sandbox (see
+> "What still needs the user's Windows box" at the end).
+> Everything else in the verification list below is proven live on
+> this VM (Xvfb) by that test file plus the standalone proof run.
 
 This doc records the exact seam where the Clicky visual organ
 meets the screen-driving organ, so the next round can close it
@@ -155,3 +169,60 @@ asks "what machine am I on" today:
    degraded, the same action refuses in words and nothing moves.
 4. Full loop on a real app: launch → perceive → point → click →
    perceive again showing the change.
+
+## What the join round built (2026-12-14)
+
+- `nomorals/computer/screen_join.py` — `screenshot_to_overlay()`
+  (perceive → overlay spec with the frame as `background`, window
+  rects pre-placed, pointer cursor, rendered at frame size),
+  `click_point()` (normalized 0..1 → frame pixels, screen 1 = the
+  session's display, out-of-bounds/out-of-range refuses, never
+  clamps; gates inherited from the organ; verification against a
+  fresh perception; audit journaled with the machine summary from
+  `core/profile_visible.py`, display, session, coordinates, label,
+  verification), `open_app()` (discover → launch → perceive through
+  the installed-apps surface — `system_profile/apps.py`, NOT
+  `os/host_access.py`, which has no app inventory; the doc's path
+  for that surface was wrong), `drive_click()` (the whole loop in
+  one call).
+- `nomorals/visuals/render.py::_overlay_png` — composites over the
+  spec's `background` image (resized to the render size); an
+  unreadable background raises `SceneSpecError` instead of drawing
+  a blank canvas.
+- `nomorals/visuals/tags.py` — `[CLICK:x,y:label]` /
+  `[CLICK:x,y:label:screenN]` as a parsed tag kind; `tags_to_annotations`
+  skips click tags (no `click` annotation kind exists, by design).
+  `scene_interact tag` reports click tags as intents only — it never
+  places or executes them.
+- `nomorals/tools/visuals.py` — `scene_interact` actions `click`
+  (explicit x/y or a `[CLICK:...]` tag in text; `expect` =
+  `pixels`/`pointer`/`window:<substr>`/`title:<title>`) and `screen`
+  (screenshot → overlay).
+- `tests/test_clicky_screen_join.py` — 22 tests: overlay rung
+  (background pixels, resize, unreadable background errors),
+  `[CLICK]` parsing, refusal unit tests with a fake service
+  (bounds, screen, closed gate, bad expectation — driver never
+  called), and live Xvfb tests (real Tk app: overlay is the real
+  frame, full loop retitles the window to the typed text, takeover
+  and degraded-brain refusals with the pointer unmoved,
+  out-of-bounds refusal live).
+
+## What still needs the user's Windows box
+
+- The app-launch → window leg on a real GUI app. On this VM the
+  only installed GUI app is LibreOffice: `open_app("LibreOffice")`
+  returns ok with a real pid and the processes stay alive, but no
+  window ever maps on Xvfb here (soffice.bin sleeps at ~3 MB RSS,
+  the frame stays all black even after 180 s) — the sandbox, not
+  the join. The first live proof on the user's box should be:
+  open a real app (e.g. Notepad) through `open_app`, perceive its
+  window, point at a real button, click it, verify the change.
+- The console desktop target itself (Win32 driver path) — the
+  Linux/Xvfb path is proven; the Windows driver (`mouse_click` in
+  `driver_windows.go`) is exercised only by its own unit tests.
+- One transient, unreproduced: a single `open_app("LibreOffice")`
+  call in the standalone proof run returned ok=False; the same
+  call succeeded immediately before and after (and twice in a
+  dedicated repro). The error text was not captured in that run,
+  so the cause is unknown — if it recurs, capture
+  `open_app`'s full result dict before anything else.

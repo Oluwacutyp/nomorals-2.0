@@ -107,7 +107,7 @@ BACKENDS: tuple[str, ...] = (
     "faster-whisper", "parakeet", "whisper-cpp",
     "chatterbox", "kokoro", "piper", "f5tts",
     "librosa", "whisperx",
-    "sd15", "ace-step", "trellis", "unirig",
+    "sd15", "ace-step", "rembg", "trellis", "unirig",
     "sklearn", "lightgbm", "xgboost", "catboost",
     "clamav",
 )
@@ -203,6 +203,16 @@ _BACKEND_INFO: dict[str, dict[str, Any]] = {
                # API); the torch/spconv/flash_attn conda env adds
                # several GB more.
                "size_mb": 10000, "disk_gb": 14.0, "ram_gb": 4.0},
+    "rembg": {"family": "image",
+              "label": "rembg background removal (profile-default model)",
+              # Measured 2026-12-14: pip install pulls onnxruntime
+              # (~80 MB with deps); the model is profile-dependent —
+              # u2netp 4.7 MB on termux, birefnet-general ~800 MB
+              # elsewhere — and downloads on first session, so the
+              # warm load is the install.  Without this backend,
+              # /imgedit bg-remove and POST /v1/devon/removebg
+              # honestly 503.
+              "size_mb": 800, "disk_gb": 2.0, "ram_gb": 1.0},
     "sklearn": {"family": "small-ml",
                 "label": "scikit-learn (small-ML default)",
                 "size_mb": 30, "disk_gb": 1.0, "ram_gb": 1.0},
@@ -287,6 +297,17 @@ _ENGINE_INSTALL: dict[str, dict[str, str]] = {
     "lightgbm": {"pip": "lightgbm", "module": "lightgbm", "warm": ""},
     "xgboost": {"pip": "xgboost", "module": "xgboost", "warm": ""},
     "catboost": {"pip": "catboost", "module": "catboost", "warm": ""},
+    "rembg": {
+        "pip": "rembg", "module": "rembg",
+        # The warm load IS the install: creating a session downloads
+        # the profile-default model (u2netp on termux, ~4.7 MB;
+        # birefnet-general elsewhere, ~800 MB) into the rembg model
+        # cache.  Warming a fixed model would leave the default call
+        # downloading on first use — the exact failure this backend
+        # exists to remove.
+        "warm": ("from nomorals.media_edit.segment import default_model; "
+                 "from rembg import new_session; "
+                 "new_session(default_model())")},
 }
 
 #: SD1.5 weights on Hugging Face (public, ungated).
@@ -513,6 +534,45 @@ def _detect_faster_whisper() -> bool:
         ("Systran/faster-whisper-large-v3-turbo", "Systran/faster-whisper-base")) or (_module_present("faster_whisper") and bool((os.environ.get("FASTER_WHISPER_MODEL") or "").strip()) and _hub_weights("Systran/faster-whisper-" + os.environ["FASTER_WHISPER_MODEL"].strip()))
 
 
+def _detect_rembg() -> bool:
+    """rembg counts as installed only when the profile-default model
+    is cached.
+
+    The pip package alone is not enough: the first
+    ``remove_background`` call downloads the model (~800 MB for the
+    laptop/workstation default, birefnet-general), so a box with the
+    package but no cached model still fails offline.  rembg 2.x
+    caches models at ``<home>/models/<model>/<model>.onnx`` under
+    ``~/.rembg`` (``$REMBG_HOME`` overrides it); the pre-2.x flat
+    layout ``~/.u2net/<model>.onnx`` (``$U2NET_HOME``) is still read
+    by rembg, so it counts too.  The same location the warm load in
+    ``_ENGINE_INSTALL["rembg"]`` populates, so provisioning and
+    detection agree.
+    """
+    if not _module_present("rembg"):
+        return False
+    try:
+        from ..media_edit.segment import default_model
+
+        model = str(default_model() or "u2net")
+    except Exception:  # noqa: BLE001 - detection is best-effort
+        model = "u2net"
+    homes: list[Path] = []
+    for env_name in ("REMBG_HOME", "U2NET_HOME"):
+        raw = (os.environ.get(env_name) or "").strip()
+        if raw:
+            homes.append(Path(raw).expanduser())
+    homes.append(Path.home() / ".rembg")
+    homes.append(Path.home() / ".u2net")
+    fname = f"{model}.onnx"
+    for home in homes:
+        if (home / "models" / model / fname).is_file():
+            return True
+        if (home / fname).is_file():
+            return True
+    return False
+
+
 def _detect_parakeet() -> bool:
     return _detect_engine("parakeet", "onnx_asr", ("istupakov/parakeet-tdt-0.6b-v3-onnx",))
 
@@ -675,6 +735,7 @@ _DETECTORS: dict[str, Any] = {
     "librosa": _detect_librosa, "whisperx": _detect_whisperx,
     "sd15": _detect_sd15, "ace-step": _detect_ace_step,
     "trellis": _detect_trellis, "unirig": _detect_unirig,
+    "rembg": _detect_rembg,
     "sklearn": _detect_sklearn, "lightgbm": _detect_lightgbm,
     "xgboost": _detect_xgboost, "catboost": _detect_catboost,
 }

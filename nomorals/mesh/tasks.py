@@ -34,6 +34,7 @@ from .errors import MeshError, TaskNotFound
 __all__ = [
     "MeshTask",
     "MeshTasks",
+    "TransportTasks",
     "RetryPolicy",
     "BROADCAST_TOPIC",
     "MESH_MAX_PAYLOAD_BYTES", "_payload_limit",
@@ -644,3 +645,105 @@ class MeshTasks:
             status=job.status,
             created_at=job.created_at,
         )
+
+
+class TransportTasks:
+    """``MeshTasks``-shaped view over any task backend.
+
+    :class:`~nomorals.workspace.spawn.HubEnvelopeRunner` and
+    :func:`~nomorals.workspace.spawn.poll_and_execute` are written
+    against the ``MeshTasks`` surface (``dispatch`` / ``poll`` /
+    ``fail`` / ``complete`` / ``wait_for_result``) but take it as
+    ``Any`` — this adapter lets them run unchanged over a
+    :class:`~nomorals.mesh.transport.Transport` (local or HTTP hub)
+    instead of only over a shared database.  That is the piece the
+    vcpu-spawn round's "no real hub-HTTP end-to-end run" item was
+    missing: the hub server and the HTTP client both existed, but
+    nothing presented the client as the ``MeshTasks`` the spawn code
+    expects.
+
+    Options a backend cannot honour raise instead of being silently
+    dropped: ``retry_policy`` / ``max_depth`` are ``MeshTasks``-only
+    (the hub wire format has no field for them).  ``lease_seconds``
+    is honoured by a local ``MeshTasks`` and is the hub's server-side
+    default over HTTP.
+    """
+
+    def __init__(self, backend: Any) -> None:
+        self.backend = backend
+
+    def dispatch(
+        self,
+        task_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        origin_node: str,
+        target_node: str | None = None,
+        priority: int = 0,
+        delay: float = 0.0,
+        max_attempts: int = 5,
+        dedupe_key: str | None = None,
+        retry_policy: RetryPolicy | None = None,
+        expire_after: float | None = None,
+        target_capabilities: list[str] | None = None,
+        target_labels: dict[str, str] | None = None,
+        max_depth: int | None = None,
+    ) -> str:
+        if retry_policy is not None or max_depth is not None:
+            if not isinstance(self.backend, MeshTasks):
+                raise ValueError(
+                    "retry_policy/max_depth need a local MeshTasks "
+                    "backend; the hub transport does not support them")
+        kwargs: dict[str, Any] = {
+            "origin_node": origin_node, "target_node": target_node,
+            "priority": priority, "delay": delay,
+            "max_attempts": max_attempts, "dedupe_key": dedupe_key,
+            "expire_after": expire_after,
+            "target_capabilities": target_capabilities,
+            "target_labels": target_labels,
+        }
+        if isinstance(self.backend, MeshTasks):
+            if retry_policy is not None:
+                kwargs["retry_policy"] = retry_policy
+            if max_depth is not None:
+                kwargs["max_depth"] = max_depth
+        return str(self.backend.dispatch(task_type, payload, **kwargs))
+
+    def poll(self, node_id: str, *, batch: int = 5,
+             lease_seconds: float | None = None) -> list[MeshTask]:
+        if isinstance(self.backend, MeshTasks):
+            return self.backend.poll(node_id, batch=batch,
+                                     lease_seconds=lease_seconds)
+        return list(self.backend.poll(node_id, batch=batch))
+
+    def fail(self, job_id: str, error: str = "",
+             *, retry: bool = True) -> None:
+        self.backend.fail(job_id, error, retry=retry)
+
+    def complete(self, job_id: str, result: Any = None) -> None:
+        self.backend.complete(job_id, result=result)
+
+    def result(self, job_id: str) -> Any:
+        return self.backend.result(job_id)
+
+    def wait_for_result(self, job_id: str, timeout: float = 30.0) -> Any:
+        wait = getattr(self.backend, "wait_for_result", None)
+        if callable(wait):
+            return wait(job_id, timeout=timeout)
+        tasks = getattr(self.backend, "tasks", None)
+        wait = getattr(tasks, "wait_for_result", None) if tasks else None
+        if callable(wait):
+            return wait(job_id, timeout=timeout)
+        # Last resort: poll result().  Cannot distinguish an
+        # unfinished task from one that finished with a None result —
+        # transports with a real wait (HTTP hub, local queue) never
+        # reach this branch.
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            result = self.backend.result(job_id)
+            if result is not None:
+                return result
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"timed out waiting for task {job_id}")
+            time.sleep(0.25)

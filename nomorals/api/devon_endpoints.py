@@ -20,13 +20,13 @@ What the WhatsApp bots use, and what Devon offers instead
 * **Sora-style video** — bots call OpenAI's Videos API
   (``POST https://api.openai.com/v1/videos``, poll ``GET /v1/videos/{id}``,
   fetch ``GET /v1/videos/{id}/content``; models ``sora-2`` / ``sora-2-pro``).
-  Devon offers the same shape at ``POST /v1/videos`` etc. With an
-  ``OPENAI_API_KEY`` the job is forwarded to OpenAI's Videos API;
-  without one it renders on Devon's own video pipeline
-  (``nomorals.media.videogen`` — neural LTX/Wan when a model is
-  present, motion/code render otherwise). NOTE: OpenAI shut the Sora 2
-  Videos API down on 2026-09-24, so the OpenAI rung is kept for
-  compatibility but the local pipeline is the rung that works today.
+  Devon offers the same shape at ``POST /v1/videos`` etc. OpenAI shut
+  the Sora 2 Videos API down on 2026-09-24 (calls return 410 Gone), so
+  no request is forwarded to it any more: every video renders on
+  Devon's own video pipeline (``nomorals.media.videogen`` — neural
+  LTX/Wan when a model is present, motion/code render otherwise), and
+  a ``sora-*`` model name is answered with that local render plus a
+  note saying Sora is retired.
 * **Image generation** — bots call ``POST https://api.openai.com/v1/images/generations``
   (keyed) or the keyless-ish ``GET https://gen.pollinations.ai/image/{prompt}``
   (Pollinations now requires a key for generation). Devon offers
@@ -698,6 +698,45 @@ class DevonEndpoints:
                       "total_tokens": sum(len(t) // 4 for t in texts)}})
 
     # -- audio ---------------------------------------------------------
+    # TTS / STT / removebg route through nomorals.core.endpoint_backends
+    # (native first, keyed external fallback, receipt on every call) —
+    # the same routing the rest of Devon uses.  The service used to
+    # hand-roll each path (edge-tts inline, faster-whisper inline plus
+    # a hand-built OpenAI multipart for STT, rembg inline): native-only,
+    # so a box without the binary 503'd even when a usable key existed.
+    # Chat, image-gen and image-edit deliberately do NOT route through
+    # it: the service's chat router (multi-provider, streaming) and its
+    # /imgedit op chain are richer than the backends module's
+    # single-path natives; re-routing them would be a downgrade.
+
+    def _backend_call(self, capability: str, *args: Any,
+                      unavailable_code: str, **kwargs: Any) -> Any:
+        """One capability via ``endpoint_backends.call``.
+
+        Returns ``(result, receipt)``.  Backend errors become the
+        service's own error shape with the same ``*_unavailable`` code
+        the handlers used to raise, plus the receipt line as the hint —
+        so a caller sees which path was tried and why it could not run.
+        """
+        from nomorals.core import endpoint_backends as _eb
+
+        try:
+            return _eb.call(capability, *args, **kwargs)
+        except _eb.BackendUnavailable as exc:
+            receipt = getattr(exc, "receipt", None)
+            raise Unavailable(
+                unavailable_code, str(exc)[:400],
+                receipt.line() if receipt is not None else "") from None
+        except (_eb.NativeUnavailable, _eb.ExternalUnavailable) as exc:
+            raise Unavailable(
+                unavailable_code, str(exc)[:400],
+                "no path could run this capability on this box") from None
+        except _eb.BackendCallError as exc:
+            receipt = getattr(exc, "receipt", None)
+            raise HttpError(
+                502, f"{capability}_failed",
+                (receipt.line() if receipt is not None else str(exc))[:500]
+            ) from None
 
     def h_audio_speech(self, request: Request) -> tuple[int, str, bytes]:
         body = request.json()
@@ -705,71 +744,18 @@ class DevonEndpoints:
         if not text:
             raise HttpError(400, "bad_input", "send input: the text to speak")
         voice = str(body.get("voice") or "en-US-AriaNeural")
-        try:
-            import edge_tts  # type: ignore[import-not-found]
-        except ImportError:
-            raise Unavailable(
-                "tts_unavailable",
-                "no text-to-speech engine is installed on this box",
-                "pip install edge-tts (free Microsoft Edge voices, "
-                "network) — the endpoint then speaks with any edge voice") from None
-        import asyncio
-        out_path = self.jobs.media_dir / f"tts_{secrets.token_hex(8)}.mp3"
-        communicate = edge_tts.Communicate(text, voice)
-        try:
-            asyncio.run(communicate.save(str(out_path)))
-        except Exception as exc:  # noqa: BLE001 - network/voice errors
-            raise HttpError(502, "tts_failed", f"speech synthesis failed: {exc}") from None
-        return 200, "audio/mpeg", out_path.read_bytes()
+        audio, _receipt = self._backend_call(
+            "tts", text, unavailable_code="tts_unavailable", voice=voice)
+        return 200, "audio/mpeg", bytes(audio)
 
     def h_audio_transcriptions(self, request: Request) -> tuple[int, str, bytes]:
         data, _name = request.upload_bytes("file", "audio")
-        suffix = ".wav"
-        tmp = self.jobs.uploads_dir / f"stt_{secrets.token_hex(8)}{suffix}"
-        tmp.write_bytes(data)
-        import importlib.util
-        if importlib.util.find_spec("faster_whisper") is None:
-            key = os.environ.get("OPENAI_API_KEY", "")
-            if not key:
-                raise Unavailable(
-                    "transcription_unavailable",
-                    "no speech-to-text engine is installed on this box",
-                    "pip install faster-whisper (local, free — a "
-                    "large-v3-turbo model is already cached on some boxes) "
-                    "or set OPENAI_API_KEY for whisper-1")
-            return self._openai_transcribe(tmp, key)
-        from faster_whisper import WhisperModel
-        model_name = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
-        try:
-            model = WhisperModel(model_name, device="cpu",
-                                 compute_type="int8")
-            segments, _info = model.transcribe(str(tmp))
-            text = " ".join(s.text.strip() for s in segments).strip()
-        except Exception as exc:  # noqa: BLE001 - model load/transcribe
-            raise HttpError(502, "transcription_failed",
-                            f"transcription failed: {exc}") from None
+        if not data:
+            raise HttpError(400, "bad_input", "send file: the audio to transcribe")
+        text, _receipt = self._backend_call(
+            "stt", data, unavailable_code="transcription_unavailable",
+            filename="audio.wav")
         return 200, "application/json", _json_bytes({"text": text})
-
-    def _openai_transcribe(self, path: Path, key: str) -> tuple[int, str, bytes]:
-        import http.client
-        boundary = "----devon" + secrets.token_hex(8)
-        body = (f"--{boundary}\r\nContent-Disposition: form-data; "
-                f"name=\"model\"\r\n\r\nwhisper-1\r\n"
-                f"--{boundary}\r\nContent-Disposition: form-data; "
-                f"name=\"file\"; filename=\"audio.wav\"\r\n"
-                f"Content-Type: audio/wav\r\n\r\n").encode() + \
-            path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-        conn = http.client.HTTPSConnection("api.openai.com", timeout=120)
-        conn.request("POST", "/v1/audio/transcriptions", body, {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": f"multipart/form-data; boundary={boundary}"})
-        resp = conn.getresponse()
-        payload = json.loads(resp.read().decode("utf-8", "replace"))
-        if resp.status != 200:
-            raise HttpError(502, "provider_error",
-                            f"OpenAI transcription failed: {payload}")
-        return 200, "application/json", _json_bytes(
-            {"text": payload.get("text", "")})
 
 
     # -- images --------------------------------------------------------
@@ -951,6 +937,8 @@ class DevonEndpoints:
         if result.get("file"):
             obj["content_url"] = f"/v1/videos/{job['id']}/content"
             obj["file"] = result["file"]
+        if result.get("note"):
+            obj["note"] = result["note"]
         if job.get("error"):
             obj["error"] = job["error"]
         return obj
@@ -963,10 +951,17 @@ class DevonEndpoints:
         params = job["params"]
         model = str(params.get("model", ""))
         try:
-            if model.startswith("sora") and os.environ.get("OPENAI_API_KEY"):
-                out = self._openai_video_job(params, job_id)
-            else:
-                out = self._local_video_job(params, job_id)
+            out = self._local_video_job(params, job_id)
+            if model.startswith("sora"):
+                # Sora is retired: OpenAI shut the Videos API down on
+                # 2026-09-24 (calls return 410 Gone).  The old code
+                # still forwarded sora-model requests to it; the local
+                # motion-studio job renders instead, and says so.
+                out = dict(out)
+                out["note"] = ("Sora is retired (OpenAI Videos API shut "
+                               "down 2026-09-24); rendered locally by the "
+                               "motion studio instead. " +
+                               str(out.get("note") or ""))
             self.jobs.update(job_id, status="completed", result=out)
         except Exception as exc:  # noqa: BLE001 - backend failures are the result
             self.jobs.update(job_id, status="failed", error={
@@ -991,56 +986,6 @@ class DevonEndpoints:
                 "url": f"/v1/videos/{job_id}/content",
                 "engine": result.engine, "routed": result.routed,
                 "note": result.note}
-
-    def _openai_video_job(self, params: dict[str, Any],
-                          job_id: str) -> dict[str, Any]:
-        """Forward to OpenAI's Videos API (kept for compatibility;
-        OpenAI shut Sora 2 down 2026-09-24 — expect this rung to fail
-        and the local pipeline to be the one that works)."""
-        import http.client
-        key = os.environ["OPENAI_API_KEY"]
-        boundary = "----devon" + secrets.token_hex(8)
-        parts = [("model", str(params.get("model") or "sora-2")),
-                 ("prompt", params["prompt"]),
-                 ("seconds", str(params.get("seconds", 4))),
-                 ("size", str(params.get("size") or "1280x720"))]
-        body = b""
-        for name, value in parts:
-            body += (f"--{boundary}\r\nContent-Disposition: form-data; "
-                     f"name=\"{name}\"\r\n\r\n{value}\r\n").encode()
-        body += f"--{boundary}--\r\n".encode()
-        headers = {"Authorization": f"Bearer {key}",
-                   "Content-Type": f"multipart/form-data; boundary={boundary}"}
-        conn = http.client.HTTPSConnection("api.openai.com", timeout=60)
-        conn.request("POST", "/v1/videos", body, headers)
-        resp = conn.getresponse()
-        payload = json.loads(resp.read().decode("utf-8", "replace"))
-        if resp.status not in (200, 201):
-            raise RuntimeError(f"OpenAI videos API: {payload}")
-        remote_id = payload.get("id", "")
-        deadline = time.time() + 1800  # 30 min; no hard cap on the job itself
-        status = payload.get("status", "")
-        while status not in ("completed", "failed") and time.time() < deadline:
-            time.sleep(10)
-            conn = http.client.HTTPSConnection("api.openai.com", timeout=60)
-            conn.request("GET", f"/v1/videos/{remote_id}", headers={
-                "Authorization": f"Bearer {key}"})
-            resp = conn.getresponse()
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
-            status = payload.get("status", "")
-        if status != "completed":
-            raise RuntimeError(
-                f"OpenAI video {remote_id} ended {status}: {payload}")
-        conn = http.client.HTTPSConnection("api.openai.com", timeout=300)
-        conn.request("GET", f"/v1/videos/{remote_id}/content", headers={
-            "Authorization": f"Bearer {key}"})
-        resp = conn.getresponse()
-        out_path = self.jobs.media_dir / f"{job_id}.mp4"
-        out_path.write_bytes(resp.read())
-        return {"file": out_path.name,
-                "url": f"/v1/videos/{job_id}/content",
-                "engine": "openai-sora", "routed": "openai",
-                "note": f"rendered by OpenAI Videos API job {remote_id}"}
 
     def h_videos_get(self, request: Request,
                      video_id: str) -> tuple[int, str, bytes]:
@@ -1167,19 +1112,12 @@ class DevonEndpoints:
         return 200, "application/json", _json_bytes({"codes": codes})
 
     def h_devon_removebg(self, request: Request) -> tuple[int, str, bytes]:
-        _data, src = self._input_image(request)
-        try:
-            from nomorals.media_edit.images import load_image
-            from nomorals.media_edit.segment import remove_background
-            img = load_image(src)
-            out = remove_background(img)
-            dest = self.jobs.media_dir / \
-                f"removebg_{secrets.token_hex(8)}.png"
-            out.save(dest)
-        except Exception as exc:  # noqa: BLE001 - rembg absence is the answer
-            raise Unavailable("removebg_unavailable", str(exc)[:400],
-                              "pip install rembg (first run downloads the "
-                              "u2net model, ~170 MB)") from None
+        data, _src = self._input_image(request)
+        out_bytes, _receipt = self._backend_call(
+            "removebg", data, unavailable_code="removebg_unavailable")
+        dest = self.jobs.media_dir / \
+            f"removebg_{secrets.token_hex(8)}.png"
+        dest.write_bytes(bytes(out_bytes))
         return self._media_response(dest)
 
     def h_devon_sticker(self, request: Request) -> tuple[int, str, bytes]:

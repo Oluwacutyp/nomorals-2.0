@@ -1391,7 +1391,8 @@ class HubEnvelopeRunner:
     blocks on ``wait_for_result``.  The far side runs
     :func:`poll_and_execute`.  Bearer-token HTTP + retries + circuit
     breaker come from the mesh ``HttpTransport`` when the caller passes
-    a hub-backed ``MeshTasks``; a local-DB ``MeshTasks`` works the same
+    a hub-backed tasks object — :class:`~nomorals.mesh.tasks.TransportTasks`
+    over an ``HttpTransport``; a local-DB ``MeshTasks`` works the same
     way for same-host tests (shared DB = ``LocalTransport`` semantics).
     """
 
