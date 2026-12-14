@@ -39,6 +39,19 @@ _DEFAULT_TIMEOUT = 60
 _DIFF_CAP = 50_000  # characters; larger diffs are truncated with a note
 
 
+def _reject_option(value: Any, field: str) -> None:
+    """Option-injection guard (Dec-11 git reference: the model-facing
+    guards stay even though hostile-repo hardening was dropped). A
+    model-supplied value that starts with ``-`` would be parsed by
+    git as an option (``--upload-pack=<cmd>``, ``-f``, ...) instead
+    of the ref/remote/branch it claims to be. Values passed after
+    ``--`` (paths) or as an option's value (``-m <message>``) do not
+    need this — git never re-parses those as options."""
+    if isinstance(value, str) and value.startswith("-") and value != "-":
+        raise ValidationError(
+            f"{field} must not start with '-': {value!r}", field=field)
+
+
 def _resolve_repo(repo: str | None) -> Path:
     """Resolve the target repo directory. Defaults to the current directory."""
     root = Path(repo).expanduser().resolve() if repo else Path.cwd().resolve()
@@ -103,6 +116,8 @@ def git_diff(ref: str | None = None, paths: list[str] | None = None, repo: str |
     """Unified diff of the working tree (or ``ref``). Output is capped."""
     root = _resolve_repo(repo)
     _ensure_repo(root)
+    if ref:
+        _reject_option(ref, "ref")
     args = ["diff"]
     if ref:
         args.append(ref)
@@ -213,7 +228,9 @@ def git_push(remote: str = "origin", branch: str | None = None, repo: str | None
     """Push the current branch. Requires confirmation via the registry."""
     root = _resolve_repo(repo)
     _ensure_repo(root)
+    _reject_option(remote, "remote")
     target = branch or git_branch(str(root))["current"]
+    _reject_option(target, "branch")
     proc = _run_git(["push", remote, target], root, timeout=120)
     if proc.returncode != 0:
         raise ToolError(f"git push failed: {proc.stderr.strip()}")

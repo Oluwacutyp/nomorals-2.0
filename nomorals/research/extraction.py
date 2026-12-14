@@ -46,6 +46,13 @@ _log = get_logger("nomorals.research.extraction")
 
 UA = "nomorals-research/1.0 (evidence; contact: owner)"
 TIMEOUT = 15
+
+#: Fetch response bounds, matching tools/web.py (Dec-11
+#: GHSA-hv7x-73r7-c6pf): 5 MiB + 64 KiB on the wire, 5 MiB after
+#: decompression. The scholarly fetchers have no settings object;
+#: these are the fixed bounds for them.
+FETCH_MAX_BODY_BYTES = 5_308_416
+FETCH_MAX_DECOMPRESSED_BYTES = 5_242_880
 DEFAULT_LIMIT = 10
 MAX_PER_SOURCE = 25
 REVIEWS_FILENAME = "evidence_reviews.json"
@@ -616,21 +623,30 @@ def synthesize(table: EvidenceTable, question: str) -> dict[str, Any]:
 # ── retrieval (open scholarly sources, full abstracts) ─────────────────────
 
 def _default_fetch_json(url: str, timeout: int = TIMEOUT) -> Any | None:
+    # Bounded like web_fetch (Dec-11 GHSA-hv7x-73r7-c6pf): the old
+    # resp.read() was unbounded on the wire and after decompression.
+    from ..core.http import HttpClient, RequestError
     try:
-        req = urllib.request.Request(
-            url, headers={"User-Agent": UA, "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        client = HttpClient(
+            timeout=timeout, max_body_bytes=FETCH_MAX_BODY_BYTES,
+            max_decompressed_bytes=FETCH_MAX_DECOMPRESSED_BYTES)
+        resp = client.get(url, headers={"User-Agent": UA,
+                                         "Accept": "application/json"})
+        return json.loads(resp.body.decode("utf-8", "replace"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError,
+            RequestError):
         return None
 
 
 def _default_fetch_text(url: str, timeout: int = TIMEOUT) -> str | None:
+    from ..core.http import HttpClient, RequestError
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError, OSError):
+        client = HttpClient(
+            timeout=timeout, max_body_bytes=FETCH_MAX_BODY_BYTES,
+            max_decompressed_bytes=FETCH_MAX_DECOMPRESSED_BYTES)
+        resp = client.get(url, headers={"User-Agent": UA})
+        return resp.body.decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError, OSError, RequestError):
         return None
 
 

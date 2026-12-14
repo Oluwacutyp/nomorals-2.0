@@ -110,6 +110,11 @@ def _git_ok(args: list[str], cwd: str | Path, *,
 
 
 def _resolve_revision(repo: str | Path, revision: str) -> str:
+    # Option-injection guard (same as tools/git.py): a model-influenced
+    # revision starting with "-" would be parsed as a git option.
+    if isinstance(revision, str) and revision.startswith("-") \
+            and revision != "-":
+        raise FleetError(f"revision must not start with '-': {revision!r}")
     return _git_ok(["rev-parse", "--verify", revision], repo).strip()
 
 

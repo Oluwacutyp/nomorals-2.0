@@ -2,8 +2,38 @@
 
 Exposes Devon's memory (query/write), her full tool registry, and
 research to external agents (Claude Desktop, Cursor, Cline, ...) over
-the Model Context Protocol (spec: https://modelcontextprotocol.io,
-protocol version 2025-11-25).
+the Model Context Protocol (spec: https://modelcontextprotocol.io).
+
+Two eras, one endpoint (dispatch by request shape; see
+``mcp.server_legacy_mode`` — "auto" by default):
+
+  * Modern — protocol version 2026-07-28, stateless. No ``initialize``
+    handshake, no ``Mcp-Session-Id``, no ``ping``, no
+    ``logging/setLevel``, no ``resources/subscribe``. Every request
+    carries its version and client capabilities in ``params._meta``
+    (``io.modelcontextprotocol/protocolVersion`` and
+    ``io.modelcontextprotocol/clientCapabilities``); servers answer
+    ``server/discover`` (supported versions, capabilities, identity)
+    and stamp ``io.modelcontextprotocol/serverInfo`` into every
+    result's ``_meta``. Every result carries ``resultType``
+    ("complete" or "input_required"); cacheable list/read results
+    carry ``ttlMs``/``cacheScope``. Streamable HTTP requires the
+    ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name``
+    headers; GET/DELETE answer 405; ``Mcp-Session-Id`` and
+    ``Last-Event-ID`` are ignored. Server-initiated requests are gone:
+    a tool that needs the user answers with an MRTR
+    ``InputRequiredResult`` (``resultType: "input_required"``) and the
+    client retries with ``inputResponses`` + the echoed
+    ``requestState`` (HMAC-signed, short-lived, bound to the
+    principal and the request digest). Change notifications flow
+    through ``subscriptions/listen``, a long-lived POST stream.
+  * Legacy — protocol versions 2025-11-25 down to 2024-11-05, exactly
+    as before: ``initialize`` negotiates, ``Mcp-Session-Id`` sessions,
+    ``ping``, ``logging/setLevel``, ``resources/subscribe``,
+    server→client ``elicitation/create``, GET notification stream,
+    DELETE session termination. Kept so older hosts keep working
+    while they migrate; set ``mcp.server_legacy_mode`` to "modern"
+    to refuse it or "legacy" to serve only it.
 
 Transports:
   * stdio — ``python -m nomorals.api.mcp_server --stdio`` (how MCP
@@ -11,26 +41,28 @@ Transports:
     (Content-Length framing also accepted), concurrent dispatch,
     blank lines tolerated. Boots the real context + registry
     (``mcp.server_stdio_mode``: standard | full | memory) lazily on
-    first use so initialize answers instantly.
+    first use so discovery answers instantly.
   * Streamable HTTP — ``POST /mcp`` (JSON or SSE response by Accept),
-    ``GET /mcp`` (server-notification SSE stream), ``DELETE /mcp``
-    (session termination), mounted on the API server. Sessions via
-    ``Mcp-Session-Id``; Origin validated (localhost + configured
-    origins) as a DNS-rebinding guard.
+    mounted on the API server. Modern requests need no session;
+    legacy requests use ``Mcp-Session-Id`` sessions as before.
+    Origin validated (localhost + configured origins) as a
+    DNS-rebinding guard.
 
 COVERAGE — honest accounting of the spec surface:
 
-  Implemented: initialize (version negotiation, instructions),
-    notifications/initialized, ping, tools/list (built-ins + native
-    registry tools, grant-filtered, paginated), tools/call,
-    resources/list, resources/templates/list, resources/read,
-    resources/subscribe + notifications/resources/updated,
-    prompts/list, prompts/get, completion/complete,
-    logging/setLevel (+ notifications/message),
-    notifications/progress (honors _meta.progressToken),
-    notifications/cancelled (in-flight response suppressed),
-    list-changed notifications, elicitation/create for
-    confirm-required tools when the client declares it.
+  Implemented (modern): server/discover, tools/list (built-ins +
+    native registry tools, grant-filtered, paginated, deterministic
+    order, ttlMs/cacheScope), tools/call (MRTR input_required for
+    confirm-required tools), resources/list, resources/templates/list,
+    resources/read, subscriptions/listen, prompts/list, prompts/get,
+    completion/complete, notifications/progress (honors
+    _meta.progressToken), notifications/cancelled, list-changed
+    notifications via subscriptions/listen.
+  Implemented (legacy only): initialize (version negotiation,
+    instructions), notifications/initialized, ping, logging/setLevel
+    (+ notifications/message), resources/subscribe + unsubscribe,
+    elicitation/create for confirm-required tools when the client
+    declares it, GET notification stream, DELETE termination.
 
   NOT implemented → JSON-RPC -32601 (method_not_found), never fake
     success: sampling/* and roots/* in the server→client direction
@@ -50,6 +82,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
+import hmac
 import json
 import os
 import queue
@@ -77,8 +111,27 @@ def _warn_resolver_failure(resolver: Any, exc: BaseException) -> None:
         "configured principal", type(exc).__name__, exc)
 
 
-MCP_PROTOCOL_VERSION = "2025-11-25"
+#: Current (stateless) protocol version, 2026-07-28.
+MCP_PROTOCOL_VERSION = "2026-07-28"
+#: Legacy protocol versions the server still negotiates (2025-11-25
+#: era). A legacy client that sends ``initialize`` with one of these
+#: gets it back; anything else gets the legacy default below.
+LEGACY_PROTOCOL_VERSION = "2025-11-25"
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+#: Versions the modern (stateless) era serves.
+_MODERN_VERSIONS = (MCP_PROTOCOL_VERSION,)
+#: All protocol versions the HTTP transport accepts in the
+#: MCP-Protocol-Version header (modern + legacy).
+_ACCEPTED_HEADER_VERSIONS = _MODERN_VERSIONS + _MCP_VERSIONS
+
+#: _meta keys the 2026-07-28 spec puts on every request/result.
+_META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
+_META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+_META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
+_META_LOG_LEVEL = "io.modelcontextprotocol/logLevel"
+_META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+_META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+_META_IDEMPOTENCY_KEY = "io.modelcontextprotocol/idempotencyKey"
 
 SERVER_NAME = "devon"
 SERVER_VERSION = "2.0"
@@ -90,6 +143,10 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 RESOURCE_NOT_FOUND = -32002
+#: 2026-07-28 transport errors (all returned with HTTP 400).
+HEADER_MISMATCH = -32020
+MISSING_CAPABILITY = -32021
+UNSUPPORTED_VERSION = -32022
 
 _LOG_LEVELS = ("debug", "info", "notice", "warning", "error", "critical",
                "alert", "emergency")
@@ -100,9 +157,33 @@ EmitFn = Callable[[dict[str, Any]], None]
 
 
 class MCPError(Exception):
-    def __init__(self, message: str, code: int = INTERNAL_ERROR) -> None:
+    def __init__(self, message: str, code: int = INTERNAL_ERROR,
+                 data: Any = None) -> None:
         super().__init__(message)
         self.code = code
+        self.data = data
+
+
+class _InputRequired(Exception):
+    """Internal: a tools/call (or prompts/get, resources/read) needs
+    the client to supply input first. Carries the MRTR
+    ``InputRequiredResult`` to return as the method's result — not an
+    error — so the client retries with inputResponses."""
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        super().__init__("input required")
+        self.result = result
+
+
+class _ListenStream(Exception):
+    """Internal: subscriptions/listen must stream on a streaming
+    transport. Carries the subscription; the transport (stdio or
+    Streamable HTTP) runs the long-lived loop and returns the
+    SubscriptionsListenResult only on a graceful teardown."""
+
+    def __init__(self, subscription: "_Subscription") -> None:
+        super().__init__("subscriptions/listen")
+        self.subscription = subscription
 
 
 def _setting(settings: Any, name: str, default: Any) -> Any:
@@ -302,7 +383,9 @@ _INSTRUCTIONS = (
     "registry. Start with memory_query for anything about the owner. "
     "Registry tools appear natively in tools/list when your grant "
     "allows them; tool_call reaches any tool by name. Confirm-required "
-    "tools ask via elicitation when you declare that capability."
+    "tools ask via elicitation when you declare that capability "
+    "(legacy mode) or answer input_required for a retry with "
+    "inputResponses (stateless mode)."
 )
 
 
@@ -334,6 +417,23 @@ class _Session:
             return f"devon-{self._next_server_id}"
 
 
+class _Subscription:
+    """One subscriptions/listen stream (stateless era).
+
+    ``filter`` is the client's ``params.notifications`` map; only the
+    requested notification types are ever delivered, each tagged with
+    the subscription id in ``params._meta``. ``queue`` carries
+    notification frames to the transport loop; ``closed`` is set when
+    the server tears the subscription down gracefully (the transport
+    then sends the SubscriptionsListenResult and ends the stream)."""
+
+    def __init__(self, sub_id: str, filter_: dict[str, Any]) -> None:
+        self.id = sub_id
+        self.filter = filter_
+        self.queue: queue.Queue = queue.Queue()
+        self.closed = threading.Event()
+
+
 class MCPServer:
     """MCP server endpoint. Transport-agnostic core; see module docstring."""
 
@@ -361,8 +461,18 @@ class MCPServer:
         self._principal_tls = threading.local()
         self._emit_tls = threading.local()
         self._session_tls = threading.local()
+        self._headers_tls = threading.local()
+        self._request_tls = threading.local()
         self._session_id = uuid.uuid4().hex[:16]
         self._sessions: dict[str, _Session] = {}
+        # Stateless-era change subscriptions (subscriptions/listen):
+        # subscription id -> _Subscription. Never sent a notification
+        # type the subscriber did not ask for.
+        self._subscriptions: dict[str, _Subscription] = {}
+        # HMAC key for MRTR requestState (lazy: setting / env / random).
+        self._request_state_key_bytes: bytes | None = None
+        # Set when the stdio read loop ends (client gone).
+        self._shutdown = threading.Event()
         self._tools_fingerprint = ""
         self._log_level: str | None = None  # no-session fallback
         self._context_factory: Callable[[], Any] | None = None
@@ -493,7 +603,15 @@ class MCPServer:
 
     def _server_request(self, method: str,
                         params: dict[str, Any]) -> dict[str, Any]:
-        """Ask the connected client something (elicitation)."""
+        """Ask the connected client something (elicitation, legacy
+        era only). The stateless era has no server→client requests:
+        callers must answer input_required instead."""
+        if self._current_era() == "modern":
+            raise MCPError(
+                f"server→client request {method} does not exist in "
+                "protocol 2026-07-28; use an input_required result "
+                "instead",
+                METHOD_NOT_FOUND)
         session = self._current_session()
         emit = self._current_emit()
         if session is None or emit is None:
@@ -562,9 +680,15 @@ class MCPServer:
             pass
 
     def _broadcast(self, method: str, params: dict[str, Any]) -> None:
-        """Push a notification to every session with a live channel."""
+        """Push a notification to every legacy session with a live
+        channel and every stateless subscription that asked for it.
+
+        Subscriptions only ever receive the notification types in
+        their filter, each tagged with their subscription id in
+        ``params._meta``."""
         with self._lock:
             sessions = list(self._sessions.values())
+            subscriptions = list(self._subscriptions.values())
         for session in sessions:
             if session.emit is None:
                 continue
@@ -576,15 +700,172 @@ class MCPServer:
                               "params": params})
             except Exception:  # noqa: BLE001
                 pass
+        for sub in subscriptions:
+            if not self._subscription_wants(sub, method, params):
+                continue
+            tagged = dict(params)
+            meta = dict(tagged.get("_meta") or {})
+            meta[_META_SUBSCRIPTION_ID] = sub.id
+            tagged["_meta"] = meta
+            try:
+                sub.queue.put_nowait({"jsonrpc": "2.0", "method": method,
+                                      "params": tagged})
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _subscription_wants(sub: _Subscription, method: str,
+                            params: dict[str, Any]) -> bool:
+        """True when this subscription's filter asks for the
+        notification. An absent filter entry means 'not requested' —
+        the server MUST NOT send unrequested types."""
+        flt = sub.filter or {}
+        if method == "notifications/tools/list_changed":
+            return bool(flt.get("toolsListChanged"))
+        if method == "notifications/prompts/list_changed":
+            return bool(flt.get("promptsListChanged"))
+        if method == "notifications/resources/list_changed":
+            return bool(flt.get("resourcesListChanged"))
+        if method == "notifications/resources/updated":
+            wanted = flt.get("resourceSubscriptions") or []
+            return isinstance(wanted, list) and \
+                params.get("uri") in wanted
+        return False
+
+    def _subscriptions_listen(self, params: dict[str, Any],
+                              emit: EmitFn) -> Any:
+        """subscriptions/listen (stateless era): register the filter,
+        acknowledge it, then hand the stream to the transport.
+
+        The subscription id IS the request id (spec). The result is
+        only returned on a graceful server-side teardown; an abrupt
+        transport close ends the stream with no result. The transport
+        loop (stdio / Streamable HTTP) drains ``sub.queue`` and ends
+        the stream when the transport dies or ``sub.closed`` is set."""
+        flt = params.get("notifications")
+        if flt is not None and not isinstance(flt, dict):
+            raise MCPError("params.notifications must be an object",
+                           INVALID_PARAMS)
+        msg_id = getattr(self._emit_tls, "msg_id", None)
+        sub_id = str(msg_id) if msg_id is not None else uuid.uuid4().hex
+        sub = _Subscription(sub_id, dict(flt or {}))
+        with self._lock:
+            self._subscriptions[sub_id] = sub
+        # Acknowledgement first: the client learns its subscription
+        # id before any notification can arrive for it.
+        ack_params = {"notifications": dict(flt or {}),
+                      "_meta": {_META_SUBSCRIPTION_ID: sub_id}}
+        try:
+            emit({"jsonrpc": "2.0",
+                  "method": "notifications/subscriptions/acknowledged",
+                  "params": ack_params})
+        except Exception:  # noqa: BLE001
+            with self._lock:
+                self._subscriptions.pop(sub_id, None)
+            raise MCPError("subscription channel closed",
+                           INTERNAL_ERROR)
+        raise _ListenStream(sub)
+
+    def close_subscription(self, sub_id: str) -> bool:
+        """Gracefully tear a subscriptions/listen stream down: the
+        transport loop sends the SubscriptionsListenResult and ends
+        the stream. Returns False when the id is unknown."""
+        with self._lock:
+            sub = self._subscriptions.pop(sub_id, None)
+        if sub is None:
+            return False
+        sub.closed.set()
+        return True
 
     @staticmethod
     def _ok(msg_id: Any, result: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
     @staticmethod
-    def _err(msg_id: Any, code: int, message: str) -> dict[str, Any]:
-        return {"jsonrpc": "2.0", "id": msg_id,
-                "error": {"code": code, "message": message}}
+    def _err(msg_id: Any, code: int, message: str,
+             data: Any = None) -> dict[str, Any]:
+        error: dict[str, Any] = {"code": code, "message": message}
+        if data is not None:
+            error["data"] = data
+        return {"jsonrpc": "2.0", "id": msg_id, "error": error}
+
+    # ── protocol era (2026-07-28 stateless vs legacy) ──────────────────
+    @property
+    def legacy_mode(self) -> str:
+        """\"auto\" | \"modern\" | \"legacy\" (mcp.server_legacy_mode)."""
+        mode = str(self._opt("server_legacy_mode", "auto") or "auto").lower()
+        return mode if mode in ("auto", "modern", "legacy") else "auto"
+
+    def _classify_era(self, method: str, params: dict[str, Any],
+                      headers: dict[str, Any] | None) -> str:
+        """Which era serves this message: "modern" or "legacy".
+
+        Modern when the message carries 2026-07-28 ``_meta``, calls a
+        modern-only method, or the transport header says so. Legacy
+        when it calls ``initialize``/``ping`` or the transport header
+        names a legacy version. The body's ``_meta`` wins over a
+        conflicting header: a modern body with a legacy header is a
+        header mismatch (-32020), not a legacy request. In "modern"
+        mode everything is modern (legacy methods are refused in
+        _handle); in "legacy" mode everything is legacy
+        (server/discover is unknown there)."""
+        mode = self.legacy_mode
+        if mode == "modern":
+            return "modern"
+        if mode == "legacy":
+            return "legacy"
+        meta = params.get("_meta")
+        # A _meta carrying a modern-only key (protocolVersion or
+        # clientCapabilities) is a modern request. A _meta with only
+        # a progressToken is legacy — legacy clients send that.
+        if isinstance(meta, dict) and (
+                _META_PROTOCOL_VERSION in meta
+                or _META_CLIENT_CAPABILITIES in meta):
+            return "modern"
+        if method in ("server/discover", "subscriptions/listen"):
+            return "modern"
+        if headers:
+            version = headers.get("MCP-Protocol-Version") or \
+                headers.get("mcp-protocol-version")
+            if isinstance(version, str):
+                if version in _MODERN_VERSIONS:
+                    return "modern"
+                if version in _MCP_VERSIONS:
+                    return "legacy"
+        return "legacy"
+
+    def _current_era(self) -> str:
+        return getattr(self._session_tls, "era", "legacy")
+
+    def _server_info_meta(self) -> dict[str, Any]:
+        return {_META_SERVER_INFO: {
+            "name": SERVER_NAME, "title": SERVER_TITLE,
+            "version": SERVER_VERSION,
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "supportedVersions": list(_MODERN_VERSIONS),
+        }}
+
+    def _cache_hints(self, scope: str) -> dict[str, Any]:
+        return {"ttlMs": int(self._opt("server_list_ttl_ms", 60000)),
+                "cacheScope": scope}
+
+    def _modernize_result(self, result: dict[str, Any],
+                          method: str) -> dict[str, Any]:
+        """Stamp a modern-era result: resultType + serverInfo _meta.
+
+        Cacheable list/read results additionally carry ttlMs and
+        cacheScope ("private": grant-filtered, per-principal; the
+        discover result itself is "public")."""
+        out = dict(result)
+        out.setdefault("resultType", "complete")
+        meta = dict(out.get("_meta") or {})
+        meta.setdefault(_META_SERVER_INFO,
+                        self._server_info_meta()[_META_SERVER_INFO])
+        out["_meta"] = meta
+        if method in ("tools/list", "prompts/list", "resources/list",
+                      "resources/templates/list", "resources/read"):
+            out.update(self._cache_hints("private"))
+        return out
 
     def _require_cap(self, capability: str) -> None:
         from .server import _require_capability
@@ -596,8 +877,14 @@ class MCPServer:
     # ── dispatch ───────────────────────────────────────────────────────
     def dispatch(self, msg: Any, emit: EmitFn, *,
                  principal: Any = None,
-                 session: _Session | None = None) -> dict[str, Any] | None:
-        """Handle one JSON-RPC message. Never raises."""
+                 session: _Session | None = None,
+                 headers: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Handle one JSON-RPC message. Never raises.
+
+        ``headers`` carries the transport's MCP headers (Streamable
+        HTTP: MCP-Protocol-Version / Mcp-Method / Mcp-Name), used for
+        era classification and modern header validation. stdio passes
+        none."""
         previous = getattr(self._emit_tls, "emit", None)
         self._emit_tls.emit = emit
         previous_principal = getattr(self._principal_tls, "principal", None)
@@ -608,9 +895,18 @@ class MCPServer:
             self._session_tls.session = session
             if session.emit is None:
                 session.emit = emit
+        previous_headers = getattr(self._headers_tls, "headers", None)
+        if headers is not None:
+            self._headers_tls.headers = headers
         try:
             return self._dispatch_inner(msg, emit)
         finally:
+            if headers is not None:
+                if previous_headers is None:
+                    with _suppress_attr():
+                        del self._headers_tls.headers
+                else:
+                    self._headers_tls.headers = previous_headers
             if session is not None:
                 if previous_session is None:
                     with _suppress_attr():
@@ -635,7 +931,7 @@ class MCPServer:
             if not isinstance(msg, dict):
                 return self._err(None, INVALID_REQUEST,
                                  "message must be a JSON object")
-            # A reply to a server→client request (elicitation).
+            # A reply to a server→client request (elicitation, legacy).
             if "method" not in msg and ("result" in msg or "error" in msg):
                 session = self._current_session()
                 if session is not None and \
@@ -654,6 +950,37 @@ class MCPServer:
                     return None
                 return self._err(msg_id, INVALID_PARAMS,
                                  "params must be an object")
+            headers = getattr(self._headers_tls, "headers", None)
+            era = self._classify_era(method, params, headers)
+            previous_era = getattr(self._session_tls, "era", None)
+            self._session_tls.era = era
+            # Modern (stateless) requests carry their identity in
+            # params._meta; they get an ephemeral session that is never
+            # registered in self._sessions, so no session id is ever
+            # issued or needed. Legacy requests keep the connection /
+            # HTTP session as before.
+            previous_session = getattr(self._session_tls, "session", None)
+            if era == "modern" and msg_id is not None:
+                meta_error = self._validate_modern_meta(params)
+                if meta_error is not None:
+                    return self._err(msg_id, meta_error[0], meta_error[1],
+                                     meta_error[2] if len(meta_error) > 2
+                                     else None)
+                meta = params["_meta"]
+                ephemeral = _Session(
+                    f"stateless-{uuid.uuid4().hex[:12]}")
+                ephemeral.client_info = meta.get(_META_CLIENT_INFO) or {}
+                if not isinstance(ephemeral.client_info, dict):
+                    ephemeral.client_info = {}
+                ephemeral.client_capabilities = \
+                    meta.get(_META_CLIENT_CAPABILITIES) or {}
+                if not isinstance(ephemeral.client_capabilities, dict):
+                    ephemeral.client_capabilities = {}
+                ephemeral.log_level = meta.get(_META_LOG_LEVEL)
+                ephemeral.protocol_version = MCP_PROTOCOL_VERSION
+                ephemeral.initialized = True
+                ephemeral.emit = emit
+                self._session_tls.session = ephemeral
             session = self._current_session()
             if method == "notifications/cancelled":
                 if session is not None:
@@ -661,14 +988,22 @@ class MCPServer:
                 return None
             previous_msg_id = getattr(self._emit_tls, "msg_id", None)
             self._emit_tls.msg_id = msg_id
+            previous_params = getattr(self._request_tls, "params", None)
+            self._request_tls.params = params
             if session is not None and msg_id is not None:
                 session.inflight.add(msg_id)
             try:
                 result = self._handle(method, params, emit)
+            except _InputRequired as exc:
+                # MRTR: an input_required result is a normal result,
+                # not an error — the client retries with inputResponses.
+                result = exc.result
+            except _ListenStream:
+                raise
             except MCPError as exc:
                 if msg_id is None:
                     return None
-                return self._err(msg_id, exc.code, str(exc))
+                return self._err(msg_id, exc.code, str(exc), exc.data)
             except Exception as exc:  # noqa: BLE001
                 _log.exception("mcp: error in %s", method)
                 if msg_id is None:
@@ -677,8 +1012,24 @@ class MCPServer:
                                  f"{type(exc).__name__}: {exc}")
             finally:
                 self._emit_tls.msg_id = previous_msg_id
+                if previous_params is None:
+                    with _suppress_attr():
+                        del self._request_tls.params
+                else:
+                    self._request_tls.params = previous_params
                 if session is not None and msg_id is not None:
                     session.inflight.discard(msg_id)
+                if previous_era is None:
+                    with _suppress_attr():
+                        del self._session_tls.era
+                else:
+                    self._session_tls.era = previous_era
+                if era == "modern" and msg_id is not None:
+                    if previous_session is None:
+                        with _suppress_attr():
+                            del self._session_tls.session
+                    else:
+                        self._session_tls.session = previous_session
             if msg_id is None:
                 return None
             if session is not None and msg_id in session.cancelled:
@@ -686,26 +1037,117 @@ class MCPServer:
                 _log.info("mcp: response to cancelled request %r "
                           "suppressed", msg_id)
                 return None
+            if era == "modern" and isinstance(result, dict):
+                result = self._modernize_result(result, method)
             return self._ok(msg_id, result)
+        except _ListenStream:
+            raise
         except Exception as exc:  # noqa: BLE001
             _log.exception("mcp: dispatch crashed")
             return self._err(None, INTERNAL_ERROR, f"{type(exc).__name__}")
 
+    def _validate_modern_meta(
+            self, params: dict[str, Any]) -> tuple[int, str, Any] | None:
+        """Validate a modern request's ``params._meta``.
+
+        Returns ``(code, message, data)`` on failure, else None. The
+        protocolVersion and clientCapabilities keys are required by
+        the 2026-07-28 spec; an unknown version is
+        UnsupportedProtocolVersion (-32022) with the supported list."""
+        meta = params.get("_meta")
+        if not isinstance(meta, dict):
+            return (INVALID_PARAMS,
+                    "missing required _meta: "
+                    f"{_META_PROTOCOL_VERSION} and "
+                    f"{_META_CLIENT_CAPABILITIES} are required on every "
+                    "stateless request",
+                    None)
+        version = meta.get(_META_PROTOCOL_VERSION)
+        if not isinstance(version, str) or not version:
+            return (INVALID_PARAMS,
+                    f"missing required _meta.{_META_PROTOCOL_VERSION}",
+                    None)
+        if version not in _MODERN_VERSIONS:
+            return (UNSUPPORTED_VERSION,
+                    f"unsupported protocol version: {version}",
+                    {"supported": list(_MODERN_VERSIONS),
+                     "requested": version})
+        if _META_CLIENT_CAPABILITIES not in meta:
+            return (INVALID_PARAMS,
+                    f"missing required _meta.{_META_CLIENT_CAPABILITIES}",
+                    None)
+        if not isinstance(meta[_META_CLIENT_CAPABILITIES], dict):
+            return (INVALID_PARAMS,
+                    f"_meta.{_META_CLIENT_CAPABILITIES} must be an object",
+                    None)
+        level = meta.get(_META_LOG_LEVEL)
+        if level is not None and level not in _LOG_LEVELS:
+            return (INVALID_PARAMS,
+                    f"unknown _meta.{_META_LOG_LEVEL}: {level!r}",
+                    None)
+        return None
+
     def handle_batch(self, msgs: Any, emit: EmitFn, *,
                      principal: Any = None,
-                     session: _Session | None = None) -> Any:
+                     session: _Session | None = None,
+                     headers: dict[str, Any] | None = None) -> Any:
         if isinstance(msgs, list):
             if not msgs:
                 return self._err(None, INVALID_REQUEST, "empty batch")
             out = [self.dispatch(m, emit, principal=principal,
-                                 session=session) for m in msgs]
+                                 session=session, headers=headers)
+                   for m in msgs]
             return [r for r in out if r is not None]
         return self.dispatch(msgs, emit, principal=principal,
-                             session=session)
+                             session=session, headers=headers)
 
     # ── method handlers ────────────────────────────────────────────────
     def _handle(self, method: str, params: dict[str, Any],
                 emit: EmitFn) -> Any:
+        era = self._current_era()
+        if era == "modern":
+            # Removed in 2026-07-28: the handshake, ping, logging
+            # level, and resource subscriptions are gone — and
+            # server→client requests with them (see
+            # _maybe_elicit_confirmation, which answers input_required
+            # instead). Clients that still call them get a plain
+            # method-not-found, not a fake success.
+            if method == "initialize":
+                raise MCPError(
+                    "initialize was removed in protocol 2026-07-28; "
+                    "call server/discover instead",
+                    METHOD_NOT_FOUND)
+            if method == "ping":
+                raise MCPError(
+                    "ping was removed in protocol 2026-07-28",
+                    METHOD_NOT_FOUND)
+            if method == "logging/setLevel":
+                raise MCPError(
+                    "logging/setLevel was removed in protocol "
+                    "2026-07-28; pass logLevel in _meta instead",
+                    METHOD_NOT_FOUND)
+            if method in ("resources/subscribe", "resources/unsubscribe"):
+                raise MCPError(
+                    "resources/subscribe was removed in protocol "
+                    "2026-07-28; use subscriptions/listen instead",
+                    METHOD_NOT_FOUND)
+            if method == "server/discover":
+                return self._discover()
+            if method == "subscriptions/listen":
+                return self._subscriptions_listen(params, emit)
+        else:
+            if method == "server/discover":
+                raise MCPError(
+                    "server/discover requires the stateless protocol "
+                    "(2026-07-28); this request was served in legacy "
+                    "mode",
+                    METHOD_NOT_FOUND)
+            if method == "subscriptions/listen":
+                raise MCPError(
+                    "subscriptions/listen requires the stateless "
+                    "protocol (2026-07-28); this request was served in "
+                    "legacy mode",
+                    METHOD_NOT_FOUND)
         if method == "initialize":
             return self._initialize(params)
         if method == "notifications/initialized":
@@ -741,11 +1183,30 @@ class MCPServer:
         raise MCPError(f"method not implemented: {method}",
                        METHOD_NOT_FOUND)
 
+    def _discover(self) -> dict[str, Any]:
+        """server/discover (stateless era): identity, versions,
+        capabilities, instructions, freshness. The only discovery a
+        modern client needs — no handshake, no session."""
+        return {
+            "resultType": "complete",
+            "supportedVersions": list(_MODERN_VERSIONS),
+            "capabilities": {
+                "tools": {"listChanged": True},
+                "resources": {"listChanged": True},
+                "prompts": {"listChanged": True},
+                "completions": {},
+            },
+            "instructions": _INSTRUCTIONS,
+            "ttlMs": int(self._opt("server_list_ttl_ms", 60000)),
+            "cacheScope": "public",
+            "_meta": self._server_info_meta(),
+        }
+
     @staticmethod
     def _negotiate_version(requested: Any) -> str:
         if isinstance(requested, str) and requested in _MCP_VERSIONS:
             return requested
-        return MCP_PROTOCOL_VERSION
+        return LEGACY_PROTOCOL_VERSION
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         client_version = (params or {}).get("protocolVersion", "")
@@ -905,7 +1366,16 @@ class MCPServer:
             tool_name = name[len(prefix):] if prefix and \
                 name.startswith(prefix) else name
             return self._call_registry_tool(tool_name, arguments)
+        except (_InputRequired, _ListenStream):
+            # Not failures: an input_required result is the answer,
+            # and a listen stream belongs to the transport loop.
+            raise
         except MCPError as exc:
+            if exc.code == MISSING_CAPABILITY:
+                # Protocol-level: the client lacks a capability the
+                # request needs. That is a JSON-RPC error, not a tool
+                # result — let dispatch turn it into one.
+                raise
             self._notify("error", f"tool {name} failed: {exc}")
             return self._tool_error(str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -1038,14 +1508,19 @@ class MCPServer:
 
     def _maybe_elicit_confirmation(self, tool: str,
                                    call_args: dict[str, Any]) -> str | None:
-        """Confirm-required tool + elicitation-capable client → ask the
-        human in the client, then mint the registry token. Anything
-        else returns None and the registry refuses honestly."""
+        """Confirm-required tool → get the human's yes, then mint the
+        registry token. Anything else returns None and the registry
+        refuses honestly.
+
+        Legacy era: ask the client with elicitation/create when it
+        declares the capability (server→client request, reply
+        awaited). Modern era: never send a server→client request —
+        raise _InputRequired with an MRTR InputRequiredResult; the
+        client retries the same tools/call with inputResponses and
+        the echoed requestState (see _mrtr_confirmation). A client
+        that did not declare the elicitation capability gets
+        MissingRequiredClientCapability (-32021)."""
         if str(self._opt("server_elicitation", "confirm")).lower() != "confirm":
-            return None
-        session = self._current_session()
-        if session is None or \
-                "elicitation" not in session.client_capabilities:
             return None
         registry = self.registry
         spec = registry.get(tool) if registry is not None else None
@@ -1058,6 +1533,12 @@ class MCPServer:
             return None
         policy = getattr(self.context, "policy", None)
         if policy is None:
+            return None
+        if self._current_era() == "modern":
+            return self._mrtr_confirmation(tool, call_args, spec, policy)
+        session = self._current_session()
+        if session is None or \
+                "elicitation" not in session.client_capabilities:
             return None
         try:
             result = self._server_request("elicitation/create", {
@@ -1087,6 +1568,133 @@ class MCPServer:
                        if k != "idempotency_key"}
         return policy.issue_confirmation(
             spec.capability, args_digest=args_digest(digest_args))
+
+    # ── MRTR (stateless confirmation) ─────────────────────────────────
+    def _request_state_key(self) -> bytes:
+        """HMAC key for MRTR requestState: configured key, env
+        NM_MCP_REQUEST_STATE_KEY, or a random per-process key (single
+        instance only — set the key for multi-instance deploys so a
+        retry can land on any instance)."""
+        if self._request_state_key_bytes is None:
+            configured = str(self._opt("server_request_state_key", "") or "")
+            if not configured:
+                configured = os.environ.get("NM_MCP_REQUEST_STATE_KEY", "")
+            self._request_state_key_bytes = configured.encode("utf-8") \
+                if configured else os.urandom(32)
+        return self._request_state_key_bytes
+
+    def _sign_request_state(self, payload: dict[str, Any]) -> str:
+        body = base64.urlsafe_b64encode(
+            json.dumps(payload, sort_keys=True,
+                       separators=(",", ":")).encode("utf-8")
+        ).decode("ascii").rstrip("=")
+        sig = hmac.new(self._request_state_key(), body.encode("ascii"),
+                       hashlib.sha256).hexdigest()
+        return f"{body}.{sig}"
+
+    def _verify_request_state(self, state: Any) -> dict[str, Any] | None:
+        """Verify an echoed requestState: HMAC intact, JSON payload,
+        not expired. Any failure returns None (the caller re-asks
+        instead of trusting it)."""
+        if not isinstance(state, str) or "." not in state:
+            return None
+        try:
+            body, sig = state.rsplit(".", 1)
+            expected = hmac.new(
+                self._request_state_key(), body.encode("ascii"),
+                hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, sig):
+                return None
+            padded = body + "=" * (-len(body) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(padded))
+        except Exception:  # noqa: BLE001 — tampered state is not trusted
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if float(payload.get("exp", 0) or 0) < time.time():
+            return None
+        return payload
+
+    def _mrtr_confirmation(self, tool: str, call_args: dict[str, Any],
+                           spec: Any, policy: Any) -> str | None:
+        """Stateless confirmation for one tools/call (SEP-2322).
+
+        First attempt: raise _InputRequired with an ElicitRequest and
+        a signed requestState. Retry (inputResponses + requestState
+        present): verify the state, read the ElicitResult, mint the
+        token on accept. Decline/cancel → None (registry refuses).
+        Bad or expired state → re-ask with a fresh state, never an
+        error: the spec says to ask again rather than fail."""
+        from ..core.oversight import args_digest
+        digest_args = {k: v for k, v in call_args.items()
+                       if k != "idempotency_key"}
+        digest = args_digest(digest_args)
+        principal_name = str(getattr(self.principal, "name", "") or "anon")
+        session = self._current_session()
+        caps = session.client_capabilities if session is not None else {}
+        if "elicitation" not in caps:
+            raise MCPError(
+                f"tool {tool!r} requires confirmation, but this client "
+                "did not declare the elicitation capability",
+                MISSING_CAPABILITY,
+                data={"requiredCapabilities": {
+                    "elicitation": {"form": {}}}})
+        params = getattr(self._request_tls, "params", None) or {}
+        responses = params.get("inputResponses")
+        state = params.get("requestState")
+        payload = self._verify_request_state(state) \
+            if state is not None else None
+        if isinstance(responses, dict) and payload is not None \
+                and payload.get("tool") == tool \
+                and payload.get("digest") == digest \
+                and payload.get("principal") == principal_name:
+            answer = responses.get("elicit-1")
+            if isinstance(answer, dict) and \
+                    answer.get("action") in ("accept", "decline", "cancel"):
+                content = answer.get("content") or {}
+                if answer["action"] == "accept" and \
+                        isinstance(content, dict) and content.get("confirm"):
+                    return policy.issue_confirmation(
+                        spec.capability, args_digest=digest)
+                return None
+        # First attempt, or a retry whose state/answer did not check
+        # out: ask again with a fresh, signed state.
+        ttl = float(self._opt("server_mrtr_ttl_s", 300.0) or 300.0)
+        fresh = self._sign_request_state({
+            "tool": tool, "digest": digest,
+            "principal": principal_name,
+            "exp": time.time() + max(1.0, ttl),
+            "nonce": uuid.uuid4().hex,
+        })
+        message = (
+            f"Devon tool {tool!r} ({spec.capability}) wants to run with "
+            f"arguments {json.dumps(call_args, default=str)[:500]}. "
+            f"Allow it?")
+        if payload is None and state is not None:
+            message = ("That confirmation expired or did not match this "
+                       "request — " + message)
+        raise _InputRequired({
+            "resultType": "input_required",
+            "inputRequests": {
+                "elicit-1": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "form",
+                        "message": message,
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "confirm": {
+                                    "type": "boolean",
+                                    "title": "Allow this tool call"},
+                            },
+                            "required": ["confirm"],
+                        },
+                    },
+                },
+            },
+            "requestState": fresh,
+        })
 
     def _tool_research_run(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require_cap("model.call")
@@ -1195,6 +1803,14 @@ class MCPServer:
                 session.subscriptions.discard(uri)
         return {}
 
+    def _resource_not_found(self, uri: Any) -> MCPError:
+        """Unknown resource: -32002 in the legacy era, -32602
+        (Invalid params) in the stateless era — the 2026-07-28 spec
+        removed ResourceNotFound."""
+        code = INVALID_PARAMS if self._current_era() == "modern" \
+            else RESOURCE_NOT_FOUND
+        return MCPError(f"unknown resource {uri!r}", code)
+
     def _resources_read(self, params: dict[str, Any]) -> dict[str, Any]:
         uri = params.get("uri")
         if uri == "devon://system/status":
@@ -1214,11 +1830,10 @@ class MCPServer:
             fact_id = uri[len("devon://memory/facts/"):]
             fact = self._read_fact(fact_id)
             if fact is None:
-                raise MCPError(f"unknown resource {uri!r}",
-                               RESOURCE_NOT_FOUND)
+                raise self._resource_not_found(uri)
             payload = fact
         else:
-            raise MCPError(f"unknown resource {uri!r}", RESOURCE_NOT_FOUND)
+            raise self._resource_not_found(uri)
         return {"contents": [{
             "uri": uri, "mimeType": "application/json",
             "text": json.dumps(payload, ensure_ascii=False)}]}
@@ -1353,7 +1968,10 @@ class MCPServer:
         return {
             "name": SERVER_NAME,
             "version": SERVER_VERSION,
+            "protocol_version": MCP_PROTOCOL_VERSION,
             "protocol_versions": list(_MCP_VERSIONS),
+            "legacy_mode": self.legacy_mode,
+            "subscriptions": len(self._subscriptions),
             "tools_mode": self.tools_mode,
             "expose": str(self._opt("server_expose", "granted")),
             "registry_wired": self.registry is not None,
@@ -1400,6 +2018,7 @@ class MCPServer:
         stdin = stdin if stdin is not None else sys.stdin.buffer
         stdout = stdout if stdout is not None else sys.stdout.buffer
         write_lock = threading.Lock()
+        self._shutdown = threading.Event()
         session = self._get_session(self._session_id, create=True)
         assert session is not None
 
@@ -1421,6 +2040,36 @@ class MCPServer:
         def handle(msg: Any) -> None:
             try:
                 response = self.handle_batch(msg, emit, session=session)
+            except _ListenStream as exc:
+                # subscriptions/listen on stdio: the acknowledgement
+                # already went out via emit; stream queued frames
+                # until the client disconnects (EOF) or the server
+                # tears the subscription down gracefully (then the
+                # result frame is sent and the stream ends).
+                sub = exc.subscription
+                try:
+                    while not self._shutdown.is_set() \
+                            and not sub.closed.is_set():
+                        try:
+                            frame = sub.queue.get(timeout=1)
+                        except queue.Empty:
+                            continue
+                        emit(frame)
+                    if sub.closed.is_set() and \
+                            not self._shutdown.is_set():
+                        emit(self._ok(sub.id, {
+                            "resultType": "complete",
+                            "_meta": {
+                                _META_SUBSCRIPTION_ID: sub.id,
+                                **self._server_info_meta(),
+                            },
+                        }))
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    with self._lock:
+                        self._subscriptions.pop(sub.id, None)
+                return
             except (BrokenPipeError, ConnectionResetError):
                 return
             if response is None:
@@ -1471,9 +2120,11 @@ class MCPServer:
                     worker.start()
         except (BrokenPipeError, ConnectionResetError):
             _log.info("mcp: stdio client disconnected")
-        # EOF: drain in-flight work — a client that half-closed stdin
-        # is still reading responses. No timeout: the client owns
+        # EOF: tell listen streams the client is gone, then drain
+        # in-flight work — a client that half-closed stdin is still
+        # reading responses. No timeout: the client owns
         # the process lifetime and can kill a hung tool.
+        self._shutdown.set()
         for worker in workers:
             worker.join()
         _log.info("mcp: stdio EOF, shutting down")
@@ -1486,32 +2137,108 @@ class MCPServer:
             _ = notification
         return self.handle_batch(body, emit, principal=principal)
 
+    def _validate_http_headers(
+            self, messages: list[Any],
+            headers: dict[str, str] | None) -> tuple[Any, int, str] | None:
+        """Validate Streamable-HTTP headers for modern requests.
+
+        The 2026-07-28 spec requires, on every POST: MCP-Protocol-
+        Version (must match the request's _meta protocolVersion),
+        Mcp-Method (must match the method), and Mcp-Name for
+        tools/call, resources/read and prompts/get (must match the
+        target name/uri). A mismatch is HeaderMismatch (-32020).
+        Legacy requests and header-less (buffered) callers skip this.
+        Returns (msg_id, code, message) on failure, else None."""
+        if not headers:
+            return None
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            method = msg.get("method")
+            if not isinstance(method, str):
+                continue
+            params = msg.get("params") or {}
+            if not isinstance(params, dict):
+                params = {}
+            if self._classify_era(method, params, headers) != "modern":
+                continue
+            meta = params.get("_meta") or {}
+            version = headers.get("mcp-protocol-version")
+            if version != meta.get(_META_PROTOCOL_VERSION):
+                return (msg.get("id"), HEADER_MISMATCH,
+                        "MCP-Protocol-Version header must match "
+                        "params._meta.io.modelcontextprotocol/"
+                        "protocolVersion")
+            if headers.get("mcp-method") != method:
+                return (msg.get("id"), HEADER_MISMATCH,
+                        "Mcp-Method header must match the method")
+            name = headers.get("mcp-name")
+            if method == "tools/call":
+                if name != params.get("name"):
+                    return (msg.get("id"), HEADER_MISMATCH,
+                            "Mcp-Name header must match tools/call "
+                            "params.name")
+            elif method == "resources/read":
+                if name != params.get("uri"):
+                    return (msg.get("id"), HEADER_MISMATCH,
+                            "Mcp-Name header must match resources/read "
+                            "params.uri")
+            elif method == "prompts/get":
+                if name != params.get("name"):
+                    return (msg.get("id"), HEADER_MISMATCH,
+                            "Mcp-Name header must match prompts/get "
+                            "params.name")
+        return None
+
     def handle_http_request(
             self, body: Any, *, principal: Any = None,
             session_id: str | None = None,
             emit: EmitFn | None = None,
+            headers: dict[str, str] | None = None,
             ) -> tuple[int, dict[str, str], Any]:
-        """Streamable-HTTP semantics: session issuance on initialize,
-        unknown session → 404, notifications/responses → 202.
-        Returns (status, extra_headers, payload-or-None)."""
+        """Streamable-HTTP semantics.
+
+        Legacy: session issuance on initialize, unknown session →
+        404, notifications/responses → 202. Modern: no session is
+        created or required — a Mcp-Session-Id header is ignored
+        entirely — and header mismatches are 400 HeaderMismatch
+        (-32020). Returns (status, extra_headers, payload-or-None)."""
+        headers = {str(k).lower(): str(v)
+                   for k, v in (headers or {}).items()}
         messages = body if isinstance(body, list) else [body]
+        header_error = self._validate_http_headers(messages, headers)
+        if header_error is not None:
+            msg_id, code, message = header_error
+            return 400, {}, self._err(msg_id, code, message)
         is_initialize = any(
             isinstance(m, dict) and m.get("method") == "initialize"
             for m in messages)
+        is_modern = any(
+            isinstance(m, dict) and self._classify_era(
+                str(m.get("method") or ""),
+                m.get("params") if isinstance(m.get("params"), dict)
+                else {}, headers) == "modern"
+            for m in messages)
         session: _Session | None = None
-        headers: dict[str, str] = {}
-        if session_id:
+        extra: dict[str, str] = {}
+        if is_modern:
+            # Stateless: sessions do not exist. A presented
+            # Mcp-Session-Id is ignored, never validated; no new
+            # session is issued even for initialize (modern
+            # initialize is refused by dispatch).
+            session = None
+        elif session_id:
             session = self._get_session(session_id)
             if session is None and not is_initialize:
-                return 404, headers, {
+                return 404, extra, {
                     "jsonrpc": "2.0", "id": None,
                     "error": {"code": INVALID_REQUEST,
                               "message": "unknown or expired session; "
                                          "re-initialize"}}
-        if is_initialize:
+        if is_initialize and not is_modern:
             session = self._get_session(None, create=True)
             assert session is not None
-            headers["Mcp-Session-Id"] = session.id
+            extra["Mcp-Session-Id"] = session.id
         if session is not None:
             if principal is not None:
                 session.principal = principal
@@ -1525,15 +2252,15 @@ class MCPServer:
                 emit(notification)
 
         response = self.handle_batch(body, _emit, principal=principal,
-                                     session=session)
+                                     session=session, headers=headers)
         if response is None or (isinstance(response, list)
                                 and not response):
-            return 202, headers, None
+            return 202, extra, None
         if emit is not None:
             # SSE mode: notifications already streamed; the caller
             # streams the response frame too.
-            return 200, headers, response
-        return 200, headers, response
+            return 200, extra, response
+        return 200, extra, response
 
 
 class _suppress_attr:
@@ -1589,8 +2316,19 @@ def register_mcp(api_server: Any, mcp: MCPServer) -> None:
             return {"jsonrpc": "2.0", "id": None,
                     "error": {"code": INVALID_REQUEST,
                               "message": "origin not allowed"}}
-        status, extra, payload = mcp.handle_http_request(
-            body, session_id=headers.get("mcp-session-id"))
+        try:
+            status, extra, payload = mcp.handle_http_request(
+                body, session_id=headers.get("mcp-session-id"),
+                headers=headers)
+        except _ListenStream:
+            # The buffered router cannot stream; the real SSE path is
+            # serve_mcp_http. Say so plainly instead of hanging.
+            return {"jsonrpc": "2.0", "id": None,
+                    "error": {"code": INTERNAL_ERROR,
+                              "message": "subscriptions/listen needs a "
+                                         "streaming transport (POST /mcp "
+                                         "with Accept: text/event-stream "
+                                         "on the live HTTP server)"}}
         if payload is None:
             return {"jsonrpc": "2.0", "id": None, "result": {}}
         if extra:
@@ -1636,15 +2374,39 @@ def serve_mcp_http(handler: Any, api_server: Any, mcp: MCPServer,
                                    "message": "origin not allowed"}})
         return
     protocol = headers.get("mcp-protocol-version")
-    if protocol and protocol not in _MCP_VERSIONS:
+    if protocol and protocol not in _ACCEPTED_HEADER_VERSIONS:
         _send_json(400, {"jsonrpc": "2.0", "id": None,
-                         "error": {"code": INVALID_REQUEST,
-                                   "message": f"unsupported MCP-Protocol-"
-                                              f"Version {protocol!r}"}})
+                         "error": {"code": UNSUPPORTED_VERSION,
+                                   "message": "unsupported "
+                                              "MCP-Protocol-Version "
+                                              f"{protocol!r}",
+                                   "data": {
+                                       "supported": list(
+                                           _ACCEPTED_HEADER_VERSIONS),
+                                       "requested": protocol}}})
         return
     session_id = headers.get("mcp-session-id")
 
+    def _send_405(message: str) -> None:
+        raw = json.dumps({"jsonrpc": "2.0", "id": None,
+                          "error": {"code": METHOD_NOT_FOUND,
+                                    "message": message}},
+                         ensure_ascii=False).encode("utf-8")
+        handler.send_response(405)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("Allow", "POST")
+        handler.end_headers()
+        handler.wfile.write(raw)
+
     if method == "DELETE":
+        # Stateless era: no sessions, so no DELETE. Legacy: terminate.
+        if not session_id:
+            _send_405("DELETE /mcp is not supported in the stateless "
+                      "protocol (2026-07-28); legacy DELETE needs a "
+                      "Mcp-Session-Id")
+            return
         if session_id and mcp.terminate_session(session_id):
             handler.send_response(204)
             handler.end_headers()
@@ -1655,6 +2417,14 @@ def serve_mcp_http(handler: Any, api_server: Any, mcp: MCPServer,
         return
 
     if method == "GET":
+        # Stateless era: GET is gone (405). Legacy: the notification
+        # stream needs a live session.
+        if not session_id:
+            _send_405("GET /mcp is not supported in the stateless "
+                      "protocol (2026-07-28); use subscriptions/listen "
+                      "over POST instead. Legacy GET needs a live "
+                      "Mcp-Session-Id (initialize first)")
+            return
         session = mcp._get_session(session_id) if session_id else None  # noqa: SLF001
         if session is None:
             _send_json(404, {"jsonrpc": "2.0", "id": None,
@@ -1703,8 +2473,20 @@ def serve_mcp_http(handler: Any, api_server: Any, mcp: MCPServer,
         return
     wants_sse = "text/event-stream" in headers.get("accept", "").lower()
     if not wants_sse:
-        status, extra, payload = mcp.handle_http_request(
-            body, principal=principal, session_id=session_id)
+        try:
+            status, extra, payload = mcp.handle_http_request(
+                body, principal=principal, session_id=session_id,
+                headers=headers)
+        except _ListenStream:
+            # subscriptions/listen is a long-lived stream; a plain
+            # JSON POST cannot carry it.
+            _send_json(400, {"jsonrpc": "2.0", "id": None,
+                             "error": {"code": INTERNAL_ERROR,
+                                       "message": "subscriptions/listen "
+                                                  "requires an SSE "
+                                                  "response (Accept: "
+                                                  "text/event-stream)"}})
+            return
         if payload is None:
             handler.send_response(202)
             for key, value in extra.items():
@@ -1717,9 +2499,54 @@ def serve_mcp_http(handler: Any, api_server: Any, mcp: MCPServer,
     # before headers so initialize can put Mcp-Session-Id on the
     # wire (spec: session id rides the initialize response header).
     buffered: list[dict[str, Any]] = []
-    status, extra, payload = mcp.handle_http_request(
-        body, principal=principal, session_id=session_id,
-        emit=buffered.append)
+    try:
+        status, extra, payload = mcp.handle_http_request(
+            body, principal=principal, session_id=session_id,
+            emit=buffered.append, headers=headers)
+    except _ListenStream as exc:
+        # subscriptions/listen: the acknowledgement already sits in
+        # buffered; stream queued notifications until the client
+        # disconnects or the server tears the subscription down
+        # gracefully (then the result frame ends the stream).
+        sub = exc.subscription
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Cache-Control", "no-store")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        try:
+            for frame in buffered:
+                raw = ("data: " + json.dumps(frame, ensure_ascii=False)
+                       + "\n\n").encode("utf-8")
+                handler.wfile.write(raw)
+                handler.wfile.flush()
+            while not sub.closed.is_set():
+                try:
+                    frame = sub.queue.get(timeout=15)
+                except queue.Empty:
+                    handler.wfile.write(b": keepalive\n\n")
+                    handler.wfile.flush()
+                    continue
+                raw = ("data: " + json.dumps(frame, ensure_ascii=False)
+                       + "\n\n").encode("utf-8")
+                handler.wfile.write(raw)
+                handler.wfile.flush()
+            result = {"jsonrpc": "2.0", "id": sub.id,
+                      "result": {"resultType": "complete",
+                                 "_meta": {
+                                     _META_SUBSCRIPTION_ID: sub.id,
+                                     **mcp._server_info_meta(),  # noqa: SLF001
+                                 }}}
+            raw = ("data: " + json.dumps(result, ensure_ascii=False)
+                   + "\n\n").encode("utf-8")
+            handler.wfile.write(raw)
+            handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with mcp._lock:  # noqa: SLF001
+                mcp._subscriptions.pop(sub.id, None)  # noqa: SLF001
+        return
     handler.send_response(status if payload is not None else 202)
     handler.send_header("Content-Type", "text/event-stream")
     handler.send_header("Cache-Control", "no-store")
@@ -1753,7 +2580,9 @@ def server_info(context: Any = None, *,
     return {
         "name": SERVER_NAME,
         "version": SERVER_VERSION,
+        "protocol_version": MCP_PROTOCOL_VERSION,
         "protocol_versions": list(_MCP_VERSIONS),
+        "stateless_protocol_version": MCP_PROTOCOL_VERSION,
         "stdio_command": stdio_command,
         "http_endpoint": f"http://{host}:{port}/mcp",
         "http_mounted": bool(getattr(context, "_mcp_mounted", False)),

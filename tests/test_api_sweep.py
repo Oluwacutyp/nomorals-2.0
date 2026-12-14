@@ -22,7 +22,7 @@ from nomorals.api.acp import (
     register_acp,
 )
 from nomorals.api.mcp_server import (
-    MCP_PROTOCOL_VERSION,
+    LEGACY_PROTOCOL_VERSION,
     MCPServer,
     RESOURCE_NOT_FOUND,
     register_mcp,
@@ -577,9 +577,9 @@ def test_version_negotiation(mcp_server) -> None:
     assert older["protocolVersion"] == "2025-03-26"
     newer = _call(mcp_server, 2, "initialize",
                   {"protocolVersion": "2026-07-28"})["result"]
-    assert newer["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert newer["protocolVersion"] == LEGACY_PROTOCOL_VERSION
     missing = _call(mcp_server, 3, "initialize", {})["result"]
-    assert missing["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert missing["protocolVersion"] == LEGACY_PROTOCOL_VERSION
 
 
 # ── ACP: tool kinds / locations ──────────────────────────────────────────

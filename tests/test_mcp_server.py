@@ -6,7 +6,7 @@ import tempfile
 import pytest
 
 from nomorals.api.mcp_server import (
-    MCPServer, register_mcp, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
+    MCPServer, register_mcp, LEGACY_PROTOCOL_VERSION, METHOD_NOT_FOUND,
 )
 from nomorals.api.server import APIServer, DEFAULT_PRINCIPAL
 
@@ -38,7 +38,7 @@ def _call(srv, mid, method, params=None):
 def test_initialize_handshake(server):
     r = _call(server, 1, "initialize",
               {"protocolVersion": "2025-11-25", "clientInfo": {"name": "t"}})
-    assert r["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert r["result"]["protocolVersion"] == LEGACY_PROTOCOL_VERSION
     assert r["result"]["serverInfo"]["name"] == "devon"
     assert "tools" in r["result"]["capabilities"]
     assert "resources" in r["result"]["capabilities"]

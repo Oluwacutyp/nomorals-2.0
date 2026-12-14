@@ -561,6 +561,22 @@ class ToolSettings:
     user_agent: str = "NoMoralsCore/0.1 (+https://github.com/Oluwacutyp/No-morals-ai)"
     robots_txt: bool = True
     http_timeout: float = 30.0
+    #: Fetch response bounds (MCP reference-servers v2.8.0, Dec 11
+    #: 2026: GHSA-hv7x-73r7-c6pf — the old fetch server counted its
+    #: 5 MiB limit only after decompression, so a gzip bomb sailed
+    #: through). Encoded (wire) bytes are bounded separately from
+    #: decoded bytes; 0 = unlimited for that bound. These are
+    #: security bounds, not product caps: set them to 0 only if you
+    #: accept unbounded responses from arbitrary URLs.
+    fetch_max_body_bytes: int = 5_308_416  # 5 MiB + 64 KiB (encoded)
+    fetch_max_decompressed_bytes: int = 5_242_880  # 5 MiB (decoded)
+    #: One deadline (seconds) for a whole page fetch + simplification,
+    #: so a slow fetch plus a slow extraction cannot add up past it.
+    #: 0 = no deadline (the HTTP timeout still applies per request).
+    fetch_page_deadline_s: float = 60.0
+    #: Max concurrent page extractions in one research job; 0 = no cap
+    #: (the profile's research_workers value applies instead).
+    fetch_max_concurrent_extractions: int = 4
     #: Pump desk: hard per-source time budget (seconds) for one
     #: watch/study cycle.  Every feed source (each RPC route, the
     #: frontend poll, the DexScreener reads) spends at most this
@@ -710,6 +726,25 @@ class MCPSettings:
     server_elicitation: str = "confirm"
     #: Expose internal __tick__ scheduler tools natively (default off).
     server_expose_internal: bool = False
+    #: Protocol era: "auto" (default: dispatch by request shape —
+    #: requests carrying 2026-07-28 _meta or the modern headers are
+    #: served statelessly, initialize/sessions are served legacy),
+    #: "modern" (stateless only; legacy initialize/ping/sessions are
+    #: refused with the supported versions in the error), or "legacy"
+    #: (2025-11-25 behaviour only; server/discover is not served).
+    server_legacy_mode: str = "auto"
+    #: Freshness hint (ms) on cacheable results (server/discover,
+    #: tools/list, prompts/list, resources/list, resources/read,
+    #: resources/templates/list). 0 = fresh for 0 ms.
+    server_list_ttl_ms: int = 60000
+    #: HMAC key for MRTR requestState (elicitation round-trips).
+    #: Empty = a random per-process key (single-instance only; set
+    #: this — or NM_MCP_REQUEST_STATE_KEY — for multi-instance
+    #: deployments so a retry can land on any instance).
+    server_request_state_key: str = ""
+    #: MRTR requestState lifetime (seconds). A retry presenting
+    #: expired state is asked again instead of trusted.
+    server_mrtr_ttl_s: float = 300.0
 
     def __post_init__(self) -> None:
         # _build passes the TOML table through as plain dicts; coerce

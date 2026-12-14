@@ -75,6 +75,43 @@ _ENTITIES = re.compile(r"&(?!#?\w+;)")
 #: slow it is usually about to be down, so fail soft and move on.
 SEARCH_TIMEOUT = 8.0
 
+#: Fetch response bounds (Dec 11 2026 reference-servers v2.8.0,
+#: GHSA-hv7x-73r7-c6pf). The old fetch server counted its 5 MiB limit
+#: only after decompression, so a gzip bomb sailed through: bound the
+#: encoded (wire) bytes separately from the decoded bytes. These are
+#: the defaults when no settings object is available; the live values
+#: come from ``tools.fetch_max_body_bytes`` /
+#: ``fetch_max_decompressed_bytes`` (0 = unlimited for that bound).
+FETCH_MAX_BODY_BYTES = 5_308_416  # 5 MiB + 64 KiB (encoded)
+FETCH_MAX_DECOMPRESSED_BYTES = 5_242_880  # 5 MiB (decoded)
+#: One deadline (seconds) for a whole page fetch + simplification, so
+#: a slow fetch plus a slow extraction cannot add up past it.
+#: Live value: ``tools.fetch_page_deadline_s`` (0 = no deadline).
+FETCH_PAGE_DEADLINE_S = 60.0
+
+
+def _check_deadline(started: float, deadline_s: float, what: str) -> None:
+    """Raise when a page fetch + simplification has run past its
+    single deadline. 0 disables the deadline."""
+    if deadline_s > 0 and time.monotonic() - started > deadline_s:
+        raise ToolError(
+            f"{what} exceeded the per-page deadline of {deadline_s:g}s "
+            "(fetch + simplification)")
+
+
+def _remaining_timeout(timeout: float, started: float,
+                       deadline_s: float) -> float:
+    """HTTP timeout capped at the deadline that is left. Raises when
+    the deadline is already spent, so a stalled fetch cannot start
+    a fresh 30 s wait after 59 s of work."""
+    if deadline_s <= 0:
+        return timeout
+    remaining = deadline_s - (time.monotonic() - started)
+    if remaining <= 0:
+        raise ToolError(
+            f"fetch exceeded the per-page deadline of {deadline_s:g}s")
+    return min(timeout, remaining)
+
 #: Boilerplate elements stripped before readability scoring. Never the
 #: article itself.
 _BOILERPLATE = re.compile(
@@ -140,21 +177,31 @@ def web_extract(
     client: HttpClient | None = None,
     user_agent: str = "NoMoralsCore/0.1",
     respect_robots: bool = True,
+    deadline_s: float = FETCH_PAGE_DEADLINE_S,
 ) -> dict[str, Any]:
     """Readability-style extraction: main content, not the chrome.
 
     Returns title + best content + word count. Raises ToolError when
-    robots.txt disallows the URL."""
+    robots.txt disallows the URL. The whole page fetch +
+    simplification runs under one deadline (``deadline_s`` seconds;
+    0 = no deadline), and a client created here is bounded on the
+    wire and after decompression (see FETCH_MAX_BODY_BYTES)."""
     # A click-tracking URL (Bing /ck/a, Google /url, …) is never the
     # destination — resolve it before the robots check so the tracker
     # host's robots.txt can't veto a page it doesn't own.
     url = unwrap_redirect_url(url)
-    client = client or HttpClient(timeout=30.0)
+    client = client or HttpClient(
+        timeout=30.0, max_body_bytes=FETCH_MAX_BODY_BYTES,
+        max_decompressed_bytes=FETCH_MAX_DECOMPRESSED_BYTES)
+    started = time.monotonic()
     if respect_robots and not _robots.allowed(url, user_agent, client):
         raise ToolError(f"robots.txt disallows {url}")
-    response = client.get(url)
+    response = client.get(
+        url, timeout=_remaining_timeout(30.0, started, deadline_s))
+    _check_deadline(started, deadline_s, f"fetch of {url}")
     markup = _decode_body(response.body, response.content_type)
     article = readability_extract(markup)
+    _check_deadline(started, deadline_s, f"fetch of {url}")
     text = article["text"]
     return {
         "url": response.url or url,
@@ -177,10 +224,29 @@ def register(registry: Any) -> None:
     user_agent = getattr(tools_settings, "user_agent", "NoMoralsCore/0.1") if tools_settings else "NoMoralsCore/0.1"
     timeout = getattr(tools_settings, "http_timeout", 30.0) if tools_settings else 30.0
     respect_robots = getattr(tools_settings, "robots_txt", True) if tools_settings else True
-    client = HttpClient(timeout=timeout, user_agent=user_agent)
+    # Dec-11 fetch bounds (GHSA-hv7x-73r7-c6pf): the response is
+    # bounded on the wire and after decompression, and each page
+    # fetch + simplification runs under one deadline. All three are
+    # configurable (0 = unlimited / no deadline).
+    max_body = int(getattr(tools_settings, "fetch_max_body_bytes",
+                           FETCH_MAX_BODY_BYTES) or 0) \
+        if tools_settings else FETCH_MAX_BODY_BYTES
+    max_decompressed = int(getattr(
+        tools_settings, "fetch_max_decompressed_bytes",
+        FETCH_MAX_DECOMPRESSED_BYTES) or 0) \
+        if tools_settings else FETCH_MAX_DECOMPRESSED_BYTES
+    deadline_s = float(getattr(tools_settings, "fetch_page_deadline_s",
+                               FETCH_PAGE_DEADLINE_S) or 0) \
+        if tools_settings else FETCH_PAGE_DEADLINE_S
+    client = HttpClient(timeout=timeout, user_agent=user_agent,
+                        max_body_bytes=max_body,
+                        max_decompressed_bytes=max_decompressed)
     # Search gets its own short-timeout client: one sluggish engine must not
-    # hold the whole search hostage.
-    search_client = HttpClient(timeout=SEARCH_TIMEOUT, user_agent=user_agent)
+    # hold the whole search hostage. Same response bounds: a search
+    # engine can serve a gzip bomb too.
+    search_client = HttpClient(timeout=SEARCH_TIMEOUT, user_agent=user_agent,
+                               max_body_bytes=max_body,
+                               max_decompressed_bytes=max_decompressed)
 
     @registry.register(
         "web_fetch",
@@ -191,9 +257,12 @@ def register(registry: Any) -> None:
         """Fetch a URL; charset-detected, robots-checked. ``extract=True``
         returns the readability-style article body instead of full-page text."""
         url = unwrap_redirect_url(url)  # trackers resolve before robots
+        started = time.monotonic()
         if respect_robots and not _robots.allowed(url, user_agent, client):
             raise ToolError(f"robots.txt disallows {url}")
-        response = client.get(url)
+        response = client.get(
+            url, timeout=_remaining_timeout(timeout, started, deadline_s))
+        _check_deadline(started, deadline_s, f"fetch of {url}")
         markup = _decode_body(response.body, response.content_type)
         title = _extract_title(markup)
         if extract:
@@ -202,6 +271,7 @@ def register(registry: Any) -> None:
             title = article["title"] or title
         else:
             text = markup if raw else html_to_text(markup)
+        _check_deadline(started, deadline_s, f"fetch of {url}")
         return {
             "url": response.url or url,
             "status": response.status,
@@ -223,6 +293,7 @@ def register(registry: Any) -> None:
         return web_extract(
             url, max_chars=max_chars, client=client,
             user_agent=user_agent, respect_robots=respect_robots,
+            deadline_s=deadline_s,
         )
 
     @registry.register(

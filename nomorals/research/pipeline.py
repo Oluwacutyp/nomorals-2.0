@@ -388,11 +388,13 @@ def _browser_fetch_fallback(registry: Any, url: str, max_chars: int) -> str:
             pass
 
 
-def _research_workers(n_calls: int) -> int:
+def _research_workers(n_calls: int, cap: int = 4) -> int:
     """Profile-gated concurrency for research fan-out.
 
     ``research_workers`` profile key, default 3; termux never exceeds 2 —
-    a phone must not melt running parallel fetches.
+    a phone must not melt running parallel fetches. ``cap`` is the
+    Dec-11 fetch-reference bound (max 4 concurrent page extractions;
+    0 = no cap) and applies on top of the profile value.
     """
     from ..core.profiles import get_profile_kind, profile_value
     workers = int(profile_value("research_workers", 3))
@@ -401,6 +403,8 @@ def _research_workers(n_calls: int) -> int:
             workers = min(workers, 2)
     except Exception:  # noqa: BLE001 - profile detection never breaks research
         pass
+    if cap > 0:
+        workers = min(workers, cap)
     return max(1, min(max(0, n_calls), workers))
 
 
@@ -537,10 +541,23 @@ def _dispatch_calls(registry: Any, calls: list[tuple[str, dict[str, Any]]],
         return []
     from ..core.policy import Capability, CapabilitySet
     grant = CapabilitySet.of(Capability.NET_OUT)
+    # Dec-11 fetch bound, configurable (0 = no cap): at most N page
+    # extractions run at once.
+    cap = 4
+    try:
+        settings = getattr(getattr(registry, "context", None),
+                           "settings", None)
+        tools = getattr(settings, "tools", None) if settings else None
+        if tools is not None:
+            cap = int(getattr(tools, "fetch_max_concurrent_extractions",
+                              4) or 0)
+    except Exception:  # noqa: BLE001 - a bad setting never breaks research
+        cap = 4
     call_many = getattr(registry, "call_many", None)
     if callable(call_many):
         return list(call_many(calls,
-                              max_workers=_research_workers(len(calls)),
+                              max_workers=_research_workers(len(calls),
+                                                            cap=cap),
                               actor=actor, capabilities=grant))
     return [registry.call(name, actor=actor, capabilities=grant,
                           **kwargs)
