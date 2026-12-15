@@ -96,6 +96,12 @@ class RecipeStep:
     whose kind is in :data:`agent.CONSEQUENTIAL_KINDS`; ``approval``
     is the verdict the run that earned the step recorded for it
     (``{}`` when the step was compiled without one).
+    ``alternatives`` are fallback accessible names for the step's
+    control, tried in order when the primary label is not on the
+    page (learned recipes: a site renames its compose box across
+    rollouts — "Message" / "Message..." / "Type a message" — and a
+    recipe that only knows one name dies on the rename; the
+    decider tries these before giving up, and the first hit wins).
     """
 
     kind: str  # goto | click | fill | submit | select | check | wait | assert
@@ -107,13 +113,15 @@ class RecipeStep:
     consequential: bool = False
     approval: dict[str, Any] = field(default_factory=dict)
     slot: str = ""
+    alternatives: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "target": self.target,
                 "label": self.label, "payload": dict(self.payload),
                 "wait_ms": self.wait_ms, "assertion": dict(self.assertion),
                 "consequential": bool(self.consequential),
-                "approval": dict(self.approval), "slot": self.slot}
+                "approval": dict(self.approval), "slot": self.slot,
+                "alternatives": list(self.alternatives)}
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "RecipeStep":
@@ -125,7 +133,9 @@ class RecipeStep:
                    assertion=dict(raw.get("assertion", {}) or {}),
                    consequential=bool(raw.get("consequential", False)),
                    approval=dict(raw.get("approval", {}) or {}),
-                   slot=str(raw.get("slot", "") or ""))
+                   slot=str(raw.get("slot", "") or ""),
+                   alternatives=[str(a) for a in
+                                 (raw.get("alternatives", []) or [])])
 
 
 @dataclass

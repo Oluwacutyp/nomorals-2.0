@@ -48,6 +48,13 @@ from .render import (
     render_timeline,
     render_vertical,
 )
+from .beat_cut import (
+    beat_cut_segments,
+    beat_grid,
+    cut_to_beats,
+    plan_beat_cuts,
+    snap_to_beat,
+)
 from .spec import EditSpec, render, render_report
 from .text import (
     STTTranscriber,
@@ -257,6 +264,9 @@ __all__ = [
     "WIDTH", "HEIGHT", "apply_effect", "assemble_segments",
     "plan_from_cut_points", "render_timeline", "render_vertical",
     "render_document",
+    # beat-grid cutting (the T3 rung: measure → plan → assemble)
+    "beat_grid", "snap_to_beat", "plan_beat_cuts",
+    "beat_cut_segments", "cut_to_beats",
     # spec
     "EditSpec", "render", "render_report",
     # transcript → spec compiler (the one transcript-edit path)

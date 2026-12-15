@@ -90,9 +90,12 @@ def test_direct_import_surface_and_all_unchanged():
     # detect_onsets and the ten qa_measure exports — check_lighting_palette,
     # check_typography, check_word_sync, detect_duplicated_frames,
     # measure_beat_sync, measure_lighting_signalstats, measure_loudness,
-    # measure_motion_smoothness, ocr_engine_name, ocr_image).
+    # measure_motion_smoothness, ocr_engine_name, ocr_image), 211 after
+    # the feat/codevideo-beatsync slice (+ the 5 beat-cut names:
+    # beat_grid, snap_to_beat, plan_beat_cuts, beat_cut_segments,
+    # cut_to_beats).
     assert "failures" not in edit_engine_all
-    assert len(edit_engine_all) == 206
+    assert len(edit_engine_all) == 211
 
 
 # --- document.duration / timeline.duration --------------------------------

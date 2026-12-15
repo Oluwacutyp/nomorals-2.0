@@ -1,0 +1,113 @@
+{
+ "areas": {
+  "Jiji challenge": [
+   {
+    "text": "# Jiji Cloudflare challenge\n\nA fresh driver on jiji.ng loads the Cloudflare managed challenge, not the homepage. Title: Just a moment...; the tree text says Performing security verification; This website uses a security service to protect against malicious bots. The challenge does not clear on its own within 60 s on a fresh driver. Consequence: a Jiji publish must run on a session that already cleared the challenge, or via the existing challenge solver. A fresh driver with no session is gated out before Chromium even launches.\n",
+    "title": "Jiji Cloudflare challenge (docs/BROWSER_FALLBACK_RECIPES.md \u00a72.1)",
+    "url": "https://jiji.ng/"
+   },
+   {
+    "text": "# Cloudflare challenge detection\n\nA Cloudflare challenge page is recognised by its title family: Just a moment... is trusted on its own. Sites do not title real pages that. Detection returns cloudflare-challenge. A fresh session that meets the challenge must already hold a cleared session or a solver, or the attempt stops honestly.\n",
+    "title": "Cloudflare challenge detection (nomorals/browser/errors.py)",
+    "url": "https://jiji.ng/"
+   }
+  ],
+  "Jiji publish": [
+   {
+    "text": "# How to Sell on Jiji\n\nJiji is Nigeria's largest online classifieds platform. Posting is simple.\n\n## Post your ad\n\n1. Log into your Jiji account.\n2. Click on the Sell button at the top of the page. This takes you to the Post Free Ad page.\n3. Choose the category for the item.\n4. Write your title and description. Follow the formula Brand + Model + Key Detail + Condition.\n5. Set your price.\n6. Add your location and contact details.\n7. Click on the Post Ad button to publish your listing.\n\nJiji reviews new ads before they go live, usually within a few minutes to a few hours.\n",
+    "title": "How to Sell on Jiji in Nigeria: A Step-by-Step",
+    "url": "https://joetech360.ng/blog/how-to-sell-on-jiji-nigeria"
+   },
+   {
+    "text": "# How to post products on Jiji Nigeria\n\n1. Log into your account and click or tap the Sell button.\n2. Select the right product category.\n3. Upload clear product photographs.\n4. Write a search-friendly product title.\n5. Complete your product attributes.\n6. Write a description that encourages buyers to contact you.\n7. Set a competitive selling price.\n8. Select your location and submit your advertisement.\n",
+    "title": "How to Sell on Jiji Nigeria in 2027: Complete Seller Guide",
+    "url": "https://www.mightydemolexpublishers.com/2026/06/05/how-to-sell-on-jiji-nigeria/"
+   }
+  ],
+  "Konga home": [
+   {
+    "text": "# Konga homepage and Seller HQ\n\n## Konga homepage\n\nThe Konga homepage title is Konga Nigeria | Online Shopping for Genuine Electronics, Phones, Fashion & More. The banner link Sell on Konga leads to https://shq.konga.com/register. The page also carries a search form with placeholder Search for products, brands and categories...\n\n## Seller HQ root\n\nThe real seller centre is the separate subdomain https://shq.konga.com/ (Seller HQ). Title: Seller HQ. Nav links: Konga Seller Handbook, How it Works, Fulfillment By Konga, KOS Shipment, Login, SIGN UP. CTA link START SELLING ON KONGA leads to /register. Copy on the page: Join thousands of merchants. Sell to over 50 million buyers on Konga.\n\n## Seller centre is not konga.com/seller-center\n\nhttps://www.konga.com/seller-center returns a 404: title Page Not Found | Konga Online. Do not use the /seller-center path.\n",
+    "title": "Konga homepage and Seller HQ (docs/BROWSER_FALLBACK_RECIPES.md \u00a73.1-3.3)",
+    "url": "https://www.konga.com/"
+   },
+   {
+    "text": "# Seller HQ\n\nSeller HQ is Konga's central dashboard where merchants upload products, manage orders, track performance, and receive payments. How it works: 1. CREATE YOUR STORE: Register your store with a unique Store URL for your store on Konga.com. 2. LIST YOUR PRODUCTS: Create your products, set your own prices, and make them available for purchase. 3. SELL TO MILLIONS OF BUYERS: Manage your orders, choose your own shipping method, and receive sales proceeds.\n",
+    "title": "Seller HQ",
+    "url": "https://shq.konga.com/"
+   }
+  ],
+  "Konga publish": [
+   {
+    "text": "# How to List Your Products on Konga\n\nOnce your seller account has been approved and verified, the next step is adding your products. All product listings are managed through your SellerHQ dashboard.\n\n## Add a product manually\n\n1. Click on Products, then Add Product.\n2. Enter your product title and select category.\n3. Upload clear product images.\n4. Write a detailed description with features and specifications.\n5. Set the price, available quantity, and Stock Keeping Unit (SKU), if you use one.\n6. Define product variations if applicable (e.g. colour, size).\n7. Choose your fulfillment method: KOS, FBK, or self-fulfillment.\n8. Save and submit the product for review.\n",
+    "title": "How To Sell on konga - A Comprehensive Guide",
+    "url": "https://entrepreneurs.ng/how-to-sell-on-konga/"
+   },
+   {
+    "text": "# How to create products on Konga\n\n1. Log in to Konga Seller HQ at shq.konga.com.\n2. Navigate to the Products section.\n3. Click on Add New Product.\n4. Fill in product information: title, category, description, price, quantity.\n5. Upload product images.\n6. Review and save: review all the information, then save or submit the product listing.\n",
+    "title": "How To Sell on Konga: Step by Step Guide",
+    "url": "https://oyejobiadeola.com/how-to-sell-on-konga/"
+   }
+  ],
+  "Selector resilience": [
+   {
+    "text": "# Playwright Locators Best Practices\n\nLocators are the central piece of Playwright's auto-waiting and retry-ability. To make tests resilient, prioritise user-facing attributes and explicit contracts such as Page.GetByRole().\n\n## The priority order\n\nThe order, from most to least resilient: getByRole, getByLabel, getByPlaceholder, getByText, getByTestId, then raw CSS or XPath as a last resort. getByRole queries the accessibility tree, the same layer screen readers use. It survives class renames, wrapper div changes, and CSS refactors because it looks at what the element IS, not how it is styled or nested.\n\n## Aria snapshots\n\nPlaywright ariaSnapshot() returns a YAML representation of the accessibility tree. Asserting against it means your test fails only when the user-facing semantics change, which is exactly when a test should fail. A locator is not a query result, it is a query definition: lazy, retried, strict. It re-resolves on every action, which is exactly why it survives DOM churn that kills stale element references.\n",
+    "title": "Playwright Locators: Best Practices That Stop Flaky Tests",
+    "url": "https://app.thetestingacademy.com/blog/playwright-locators-best-practices"
+   },
+   {
+    "text": "# Locators\n\nLocators are the central piece of Playwright's auto-waiting and retry-ability. Use the code generator to generate a locator, and then edit it as you'd like.\n\n## Locate by role\n\nThe Page.GetByRole() locator reflects how users and assistive technology perceive the page, for example whether some element is a button or a checkbox. When locating by role, you should usually pass the accessible name as well, so that the locator pinpoints the exact element. We recommend prioritising role locators to locate elements, as it is the closest way to how users and assistive technology perceive the page.\n\n## Locate by CSS or XPath\n\nIf you absolutely must use CSS or XPath locators, you can use Page.Locator(). XPath and CSS selectors can be tied to the DOM structure or implementation. These selectors can break when the DOM structure changes.\n",
+    "title": "Locators | Playwright",
+    "url": "https://playwright.dev/dotnet/docs/locators"
+   }
+  ],
+  "Session reuse": [
+   {
+    "text": "# Reusing Signed In State with storageState\n\nPlaywright's storageState serialises an authenticated browser context, its saved session data and per-origin localStorage, into a JSON file that any later context can load at creation time, so the browser starts already signed in. Sign in once, save what the browser remembers about that session, and hand the saved file to every test that needs a signed-in user.\n\n## Sign in once\n\nThe recommended way to create the file is a setup step whose only job is to sign in and save state. Wait for a reliable signal before saving. When a new context is created with storageState, Playwright adds the saved session data and fills localStorage before your first navigation. To the application, the browser looks exactly like one that signed in earlier.\n\n## What the state file contains\n\nThe file has two main parts: saved session entries, each keeping its domain, path, expiry and flags; and origins, for each origin, the localStorage key-value pairs. The browser state file may contain sensitive session data that could be used to impersonate you. Never check state files into a repository.\n",
+    "title": "Reusing Login State with storageState",
+    "url": "https://www.web-automations.com/playwright-setup-core-architecture/auth-and-session-state/reusing-login-state-with-storagestate/"
+   },
+   {
+    "text": "# Authentication\n\nTests can load existing authenticated state. This eliminates the need to authenticate in every test and speeds up test execution. Regardless of the authentication strategy you choose, you are likely to store authenticated browser state on the file system. We recommend to create a playwright/.auth directory and add it to your .gitignore. Your authentication routine will produce authenticated browser state and save it to a file in this directory. Later on, tests will reuse this state and start already authenticated. The Playwright API can automate interaction with a login form. Once these steps are executed, the browser context will be authenticated. Redoing login for every test can slow down test execution. To mitigate that, reuse existing authentication state instead.\n",
+    "title": "Authentication | Playwright",
+    "url": "https://playwright.dev/dotnet/docs/auth"
+   }
+  ],
+  "Threads DM send": [
+   {
+    "text": "# How to DM on Threads\n\nThreads DMs launched on July 1, 2025 and live in a separate inbox from Instagram. Web messaging began rolling out in May 2026, with Messages and Requests areas, one-to-one chats, and group chats following.\n\n## Send a message on Threads\n\n1. Tap Messages at the bottom of the app.\n2. Tap Compose in the top right.\n3. Select the person you'd like to message.\n4. Tap Message..., then type your message.\n5. Tap Send.\n\nOn a computer the layout moves around. Click Messages on the left, then Compose at the top, select the person, type your message and click Send.\n",
+    "title": "How to DM on Threads (Messages and Requests, 2026)",
+    "url": "https://www.lilachbullock.com/how-to-dm-on-threads/"
+   },
+   {
+    "text": "# How to DM Someone on Threads\n\nThe long-awaited DM (Direct Message) function is available to everyone on Threads since July 2025. Your Threads DMs are a space for private chats on Threads only.\n\n## How to send a DM on Threads\n\n1. Access your Inbox: Tap the new message icon in the lower function bar.\n2. Start a conversation: Search for a Threads connection or a mutual Instagram follower, and send your message (text, images, links, GIFs and more).\n3. Manage your chats: Use the inbox to mute, pin, or delete conversations.\n\nDMs are now available in the Desktop version (May 2026 update): manage all your Threads DMs without picking up your phone. Just hit the paper plane icon in the left sidebar of the desktop app.\n",
+    "title": "How to DM Someone on Threads",
+    "url": "https://metricool.com/threads-dms/"
+   },
+   {
+    "text": "# How to DM on Threads: Steps and Outreach Limits\n\nOn mobile you open the inbox from the message icon in the lower bar, start a conversation, and send. Web messaging landed in May 2026: the official Threads account confirmed DMs on the web, where you can start one-to-one conversations, with group chats set to follow later, and share posts through DMs by tapping the share button.\n\n## How to DM someone on Threads (step by step)\n\n1. Open the inbox: tap the message / new-message icon in the lower function bar.\n2. Start a chat: tap the new-message / compose icon.\n3. Pick a recipient: search for a Threads connection or a mutual Instagram follower.\n4. Send: type text, or attach images, links, or a GIF, then send.\n5. Manage: mute, pin, or delete from the inbox.\n",
+    "title": "How to DM on Threads: Steps and Outreach Limits",
+    "url": "https://instaoutreach.com/blog/how-to-dm-on-threads/"
+   }
+  ],
+  "Threads home": [
+   {
+    "text": "# Threads home, logged out\n\nThe Threads home page at https://www.threads.com/ has title Threads. The left nav in the accessibility tree holds link Home, button Create, link Search, button Messages, Notifications, Profile, Insights, More. A Say more with Threads dialog is shown logged-out, with button Continue with Instagram / Log in. The public feed is visible logged-out: post links of the form /@<user>/post/<id>.\n\n## Traps\n\nMessages-nav click fails logged-out: the login dialog overlay intercepts pointer events; a Playwright click on the Messages button times out after 30 s. Recipe: go direct to /inbox, never click nav while logged out.\n\nWall=challenge_wall on threads.com is a FALSE POSITIVE: detect_challenge returns arkose on the plain login page. Arkose strings live in its JS bundles. Markers present: challenge, captcha, cloudflare; absent: turnstile, just a moment, verify you are human. Treat only /login in the URL or wall == login_wall as a block; challenge_wall is deliberately not treated as one.\n",
+    "title": "Threads home, logged out (docs/BROWSER_FALLBACK_RECIPES.md \u00a71.1, \u00a71.4)",
+    "url": "https://www.threads.com/"
+   },
+   {
+    "text": "# Threads inbox redirect\n\nThe inbox at https://www.threads.com/inbox, logged out, redirects to https://www.threads.com/login/?next=https%3A%2F%2Fwww.threads.com%2Finbox%2F, title Threads \u2022 Log in. So the recipe goes directly to /inbox, never click the Messages nav while logged out.\n\n## Login page\n\nThe login page at https://www.threads.com/login has a form with textbox Username, phone or email, textbox Password, button Log in, link Forgot password?, button Continue with Instagram.\n",
+    "title": "Threads inbox redirect (docs/BROWSER_FALLBACK_RECIPES.md \u00a71.2-1.3)",
+    "url": "https://www.threads.com/inbox"
+   }
+  ],
+  "Threads inbox redirect": [
+   {
+    "text": "# Threads inbox redirect\n\nThe inbox at https://www.threads.com/inbox, logged out, redirects to https://www.threads.com/login/?next=https%3A%2F%2Fwww.threads.com%2Finbox%2F, title Threads \u2022 Log in. So the recipe goes directly to /inbox, never click the Messages nav while logged out.\n\n## Login page\n\nThe login page at https://www.threads.com/login has a form with textbox Username, phone or email, textbox Password, button Log in, link Forgot password?, button Continue with Instagram.\n",
+    "title": "Threads inbox redirect (docs/BROWSER_FALLBACK_RECIPES.md \u00a71.2-1.3)",
+    "url": "https://www.threads.com/inbox"
+   }
+  ]
+ },
+ "transport_note": "Researched 2026-12-15 via live browser.search (real article headings/steps, URLs named per technique) plus docs/BROWSER_FALLBACK_RECIPES.md (the browser-nav round's live probes, re-proven where the cell allows). The spine's keyless web backends are unavailable in this cell (spine returns 0 sources, web_extract SSRF-blocked, sandbox DNS resolves every external host to CGNAT 198.18.0.0/15) and Chromium reaches the web only through a local relay that adds proxy auth preemptively (the egress proxy closes Chromium's unauthenticated CONNECT without a 407). Everything downstream of the researcher is the real pipeline: mechanical extraction, the webnav implement hook, the verify function that actually replays, and the unified registry. Live legs the cell cannot reach (Konga/Jiji: egress CONNECT 403) are recorded honestly as cell-blocked, not faked."
+}

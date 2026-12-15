@@ -1,0 +1,229 @@
+{
+ "areas": {
+  "Jiji challenge": {
+   "area": "Jiji challenge",
+   "error": "",
+   "extracted": 2,
+   "finished_at": 1797353344.089833,
+   "id": "015221021e65",
+   "learned": 0,
+   "module": "webnav",
+   "refused": [
+    {
+     "name": "Cloudflare challenge detection",
+     "reason": "no runnable webnav recipe for 'Cloudflare challenge detection' (kind 'recipe') \u2014 refusing to claim it"
+    },
+    {
+     "name": "Jiji Cloudflare challenge",
+     "reason": "live run of 'jiji_home_challenge' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    }
+   ],
+   "rejected": 2,
+   "researched": 2,
+   "skills": [],
+   "started_at": 1797353340.490887
+  },
+  "Jiji publish": {
+   "area": "Jiji publish",
+   "error": "",
+   "extracted": 3,
+   "finished_at": 1797353272.2835534,
+   "id": "03a2450758cd",
+   "learned": 3,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 2,
+   "skills": [
+    "How to post products on Jiji Nigeria",
+    "How to Sell on Jiji",
+    "Post your ad"
+   ],
+   "started_at": 1797353272.270348
+  },
+  "Konga home": {
+   "area": "Konga home",
+   "error": "",
+   "extracted": 5,
+   "finished_at": 1797353340.4904113,
+   "id": "64056366e190",
+   "learned": 0,
+   "module": "webnav",
+   "refused": [
+    {
+     "name": "Konga homepage",
+     "reason": "live run of 'konga_seller_hq' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    },
+    {
+     "name": "Konga homepage and Seller HQ",
+     "reason": "live run of 'konga_seller_hq' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    },
+    {
+     "name": "Seller centre is not konga.com/seller-center",
+     "reason": "live run of 'konga_seller_center_404' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    },
+    {
+     "name": "Seller HQ",
+     "reason": "live run of 'konga_seller_hq' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    },
+    {
+     "name": "Seller HQ root",
+     "reason": "live run of 'konga_seller_hq' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box"
+    }
+   ],
+   "rejected": 5,
+   "researched": 2,
+   "skills": [],
+   "started_at": 1797353325.0225952
+  },
+  "Konga publish": {
+   "area": "Konga publish",
+   "error": "",
+   "extracted": 3,
+   "finished_at": 1797353272.2959225,
+   "id": "99a7d9825fc7",
+   "learned": 2,
+   "module": "webnav",
+   "refused": [
+    {
+     "name": "Add a product manually",
+     "reason": "no runnable webnav recipe for 'Add a product manually' (kind 'recipe') \u2014 refusing to claim it"
+    }
+   ],
+   "rejected": 1,
+   "researched": 2,
+   "skills": [
+    "How to create products on Konga",
+    "How to List Your Products on Konga"
+   ],
+   "started_at": 1797353272.2863913
+  },
+  "Selector resilience": {
+   "area": "Selector resilience",
+   "error": "",
+   "extracted": 6,
+   "finished_at": 1797353272.3739412,
+   "id": "0f23eca26347",
+   "learned": 6,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 2,
+   "skills": [
+    "Aria snapshots",
+    "Locate by CSS or XPath",
+    "Locate by role",
+    "Locators",
+    "Playwright Locators Best Practices",
+    "The priority order"
+   ],
+   "started_at": 1797353272.3001814
+  },
+  "Session reuse": {
+   "area": "Session reuse",
+   "error": "",
+   "extracted": 4,
+   "finished_at": 1797353272.4755642,
+   "id": "b3593bfb46bd",
+   "learned": 4,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 2,
+   "skills": [
+    "Authentication",
+    "Reusing Signed In State with storageState",
+    "Sign in once",
+    "What the state file contains"
+   ],
+   "started_at": 1797353272.379783
+  },
+  "Threads DM send": {
+   "area": "Threads DM send",
+   "error": "",
+   "extracted": 6,
+   "finished_at": 1797353272.2172968,
+   "id": "6371870bb7ea",
+   "learned": 6,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 3,
+   "skills": [
+    "How to DM on Threads",
+    "How to DM on Threads: Steps and Outreach Limits",
+    "How to DM Someone on Threads",
+    "How to DM someone on Threads (step by step)",
+    "How to send a DM on Threads",
+    "Send a message on Threads"
+   ],
+   "started_at": 1797353272.1907997
+  },
+  "Threads home": {
+   "area": "Threads home",
+   "error": "",
+   "extracted": 4,
+   "finished_at": 1797353308.9035456,
+   "id": "b1ba0f4673e7",
+   "learned": 4,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 2,
+   "skills": [
+    "Login page",
+    "Threads home, logged out",
+    "Threads inbox redirect",
+    "Traps"
+   ],
+   "started_at": 1797353272.4785874
+  },
+  "Threads inbox redirect": {
+   "area": "Threads inbox redirect",
+   "error": "",
+   "extracted": 2,
+   "finished_at": 1797353325.0210803,
+   "id": "86211c259bd5",
+   "learned": 2,
+   "module": "webnav",
+   "refused": [],
+   "rejected": 0,
+   "researched": 1,
+   "skills": [
+    "Login page",
+    "Threads inbox redirect"
+   ],
+   "started_at": 1797353308.9062078
+  }
+ },
+ "published": [
+  "threads_dm_send",
+  "threads_dm_read",
+  "threads_dm_send",
+  "threads_dm_send",
+  "threads_dm_read",
+  "threads_dm_send",
+  "jiji_publish_listing",
+  "jiji_publish_listing",
+  "jiji_publish_listing",
+  "konga_publish_listing",
+  "konga_publish_listing",
+  "selector_fallbacks",
+  "selector_fallbacks",
+  "selector_fallbacks",
+  "selector_fallbacks",
+  "selector_fallbacks",
+  "selector_fallbacks",
+  "session_reuse",
+  "session_reuse",
+  "session_reuse",
+  "session_reuse",
+  "threads_inbox_redirect",
+  "threads_home",
+  "threads_inbox_redirect",
+  "threads_inbox_redirect",
+  "threads_inbox_redirect",
+  "threads_inbox_redirect"
+ ],
+ "transport_note": "Researched 2026-12-15 via live browser.search (real article headings/steps, URLs named per technique) plus docs/BROWSER_FALLBACK_RECIPES.md (the browser-nav round's live probes, re-proven where the cell allows). The spine's keyless web backends are unavailable in this cell (spine returns 0 sources, web_extract SSRF-blocked, sandbox DNS resolves every external host to CGNAT 198.18.0.0/15) and Chromium reaches the web only through a local relay that adds proxy auth preemptively (the egress proxy closes Chromium's unauthenticated CONNECT without a 407). Everything downstream of the researcher is the real pipeline: mechanical extraction, the webnav implement hook, the verify function that actually replays, and the unified registry. Live legs the cell cannot reach (Konga/Jiji: egress CONNECT 403) are recorded honestly as cell-blocked, not faked."
+}

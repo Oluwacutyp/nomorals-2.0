@@ -100,7 +100,7 @@ class Page:
 class Action:
     """A concrete thing to do on a page."""
 
-    kind: str  # goto | click | fill | submit | select | check | wait | back
+    kind: str  # goto | click | fill | submit | select | check | wait | back | press
     target: str = ""  # element id / mark, or URL for goto
     label: str = ""
     payload: dict[str, str] = field(default_factory=dict)
@@ -204,12 +204,19 @@ class CdpDriver:
     ``args`` is a list of extra Chromium launch flags, passed
     through unchanged (e.g. ``--disable-http2`` where an egress
     proxy refuses HTTP/2 streams). Empty by default.
+
+    ``executable_path`` points the launch at a specific Chromium
+    binary instead of the Playwright-managed build — the host
+    whose managed build is out of sync with its installed
+    Playwright (or whose download is blocked) can still drive
+    the browser it already has. None means the managed build.
     """
 
     def __init__(self, *, headless: bool = True,
                  proxy: dict[str, Any] | None = None,
                  ignore_https_errors: bool = False,
                  args: list[str] | None = None,
+                 executable_path: str | None = None,
                  **_kwargs: Any) -> None:
         try:
             from playwright.sync_api import sync_playwright  # type: ignore
@@ -240,6 +247,8 @@ class CdpDriver:
                     launch_kwargs["proxy"] = dict(proxy)
                 if args:
                     launch_kwargs["args"] = list(args)
+                if executable_path:
+                    launch_kwargs["executable_path"] = str(executable_path)
                 self._browser = self._playwright.chromium.launch(
                     **launch_kwargs)
                 self._context = self._browser.new_context(
@@ -316,6 +325,9 @@ class CdpDriver:
         elif action.kind == "fill" and action.target:
             self._page.fill(self._selector(action.target),
                             action.payload.get("value", ""))
+        elif action.kind == "press":
+            self._page.keyboard.press(
+                action.payload.get("key", "Enter") or "Enter")
         elif action.kind == "back":
             self._page.go_back()
         return self._state()

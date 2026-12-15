@@ -456,3 +456,15 @@ __all__ = [
     "run_text_plan",
     "settle_kind",
 ]
+
+
+# Universal learner plug-in (slice D): importing the browser organ
+# registers "webnav" with the learner — interests + verify +
+# implement — so the hourly tick sees it with no extra wiring.
+# Same bootstrap-issues discipline as the music/video organs: a
+# learn import failure is recorded here, never fatal, never silent.
+BROWSER_LEARN_BOOTSTRAP_ISSUES: list[str] = []
+try:
+    from . import learn as _learn  # noqa: F401
+except Exception as _learn_exc:  # noqa: BLE001 — recorded, not raised
+    BROWSER_LEARN_BOOTSTRAP_ISSUES.append(f"learn: {_learn_exc}")

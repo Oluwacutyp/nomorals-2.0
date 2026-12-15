@@ -140,11 +140,10 @@ def test_task_specs_and_gaps():
         assert spec["duration_s"] == 6.0
     assert TASKS["T1"]["needs_audio"] is True
     assert TASKS["T4"]["needs_audio"] is False
-    # T3 is the only GAP-OPEN task: beat-sync cutting has no rung.
-    assert TASKS["T3"]["gaps"], "T3 must name its beat-sync gap"
-    assert "beat" in TASKS["T3"]["gaps"][0]
-    for task_id in ("T1", "T2", "T4", "T5"):
-        assert TASKS[task_id]["gaps"] == []
+    # No GAP-OPEN task remains: the T3 beat-sync gap closed with
+    # edit_engine.beat_cut (2026-12-15) — every task's gaps are [].
+    for task_id in list_tasks():
+        assert TASKS[task_id]["gaps"] == [], task_id
 
 
 def test_protocol_constants():
@@ -613,15 +612,27 @@ def test_run_task_t2_caption_burn_wiring(tmp_path):
 
 
 @NEEDS_FFMPEG
-def test_run_task_t3_gap_open_with_measured_beats_and_loudness(tmp_path):
+def test_run_task_t3_beat_sync_cuts_with_measured_beats(tmp_path):
     rows = run_task_ours("T3", tmp_path, fixtures_dir=FIXTURES, runs=1)
     assert len(rows) == 1
     row = rows[0]
     assert row["ok"] is True, row.get("error")
-    assert row["status"] == "GAP-OPEN"
-    assert row["gaps"], "T3 must carry its GAP-OPEN gap"
+    assert row["status"] == "pass", row["quality"]
+    assert row["gaps"] == [], "T3's beat-sync gap is closed"
     assert isinstance(row["beat_grid_s"], list)
     assert row["beat_grid_s"], "beat grid must be measured from the bed"
+    assert row["cut_beats_s"] == [0.975, 1.974, 2.972, 3.971, 4.969]
+    assert row["cut_points_s"][0] == 0.0
+    assert abs(row["cut_points_s"][-1] - (6.0 + 5 * 0.15)) <= 1 / 30
+    assert len(row["segments_plan"]) == 6
+    # The beat axis is measured on the finished render, not claimed.
+    sync = row["quality"]["checks"]["beat_sync"]
+    assert sync["measured"] is True, sync
+    assert sync["ok"] is True, sync
+    assert sync["status"] == "pass"
+    assert sync["median_abs_offset_s"] <= 0.15, sync
+    assert sync["matched_fraction"] >= 0.8, sync
+    assert row["quality"]["passed"] is True, row["quality"]
     loud = row["quality"]["checks"]["loudness"]
     assert loud["status"] in ("pass", "fail")
     assert "integrated_lufs" in loud

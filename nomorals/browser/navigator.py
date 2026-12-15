@@ -401,13 +401,16 @@ class TextDecider:
 
     ``plan`` is a list of steps — ``{kind, role, name, value,
     wait_ms, assert_title, assert_text}`` — usually converted from
-    a :class:`recipes.Recipe` by :func:`recipe_to_plan`. Each decide
-    call drains any leading ``assert`` steps against the current
-    page (a failed assertion stops the run with the reason named),
-    then matches the next action step's role + name against the
-    tree: exact name first, then substring, document order. A step
-    whose target is absent — or disabled — returns ``None``: the
-    loop stops, it never guesses. ``fallback`` (a brain decider) is
+    a :class:`recipes.Recipe` by :func:`recipe_to_plan`. A step may
+    also carry ``alternatives`` (fallback accessible names, tried
+    in order when the primary name is absent) and a ``press`` step
+    carries ``key`` (default ``Enter``). Each decide call drains
+    any leading ``assert`` steps against the current page (a failed
+    assertion stops the run with the reason named), then matches
+    the next action step's role + name against the tree: exact name
+    first, then substring, document order — then the same for each
+    alternative name, in order. A step whose target is absent — or
+    disabled — returns ``None``: the loop stops, it never guesses. ``fallback`` (a brain decider) is
     consulted only when the plan is exhausted; ``None`` means the
     plan is the whole decider. The same step number never advances
     the plan twice: the loop may re-decide one step (vision
@@ -498,7 +501,7 @@ class TextDecider:
                     ) -> Decision | None:
         kind = str(step.get("kind", "")).lower()
         if kind not in ("goto", "click", "fill", "submit", "select",
-                        "check", "wait", "back"):
+                        "check", "wait", "back", "press"):
             self.last_blocked = f"plan step kind {kind!r} is not drivable"
             return None
         if kind == "goto":
@@ -519,7 +522,23 @@ class TextDecider:
             self._next += 1
             return Decision(Action(kind="back"),
                             reason="plan: back", confidence=0.9)
-        # Targeted kinds: match role + name against the tree.
+        if kind == "press":
+            # A key press on the focused control (the recipe's
+            # fallback when there is no Send button: Enter submits
+            # the compose box). No target to resolve — the key
+            # rides the payload, defaulting to Enter.
+            self._next += 1
+            return Decision(
+                Action(kind="press",
+                       payload={"key": str(step.get("key", "") or "Enter")}),
+                reason="plan: press", confidence=0.9)
+        # Targeted kinds: match role + name against the tree. The
+        # primary name first, then the step's ``alternatives`` in
+        # order — a site renames a control across rollouts, and a
+        # recipe that only knows one name dies on the rename. Each
+        # name tries exact, then substring, before the next name is
+        # tried; the first hit wins and the reason names it, so a
+        # replay says which name the live page actually used.
         role = str(step.get("role", "") or "").lower()
         name = str(step.get("name", "") or step.get("label", "") or "")
         candidates = [n for n in nodes if n.ref]
@@ -537,25 +556,38 @@ class TextDecider:
                    "— the control may be past it)"
                    if pruned else ""))
             return None
-        exact = [n for n in candidates if _norm(n.name) == _norm(name)]
-        pool = exact or [n for n in candidates
-                         if _name_matches(name, n.name)]
-        if not pool:
+        tried = [name] + [str(a) for a in
+                         (step.get("alternatives", []) or [])]
+        node = None
+        matched_name = ""
+        for want in tried:
+            if not want:
+                continue
+            exact = [n for n in candidates
+                     if _norm(n.name) == _norm(want)]
+            pool = exact or [n for n in candidates
+                             if _name_matches(want, n.name)]
+            if pool:
+                node, matched_name = pool[0], want
+                break
+        if node is None:
             self.last_blocked = (
-                f"no {role or 'control'} named {name!r} in the tree")
+                f"no {role or 'control'} named {name!r} in the tree"
+                + (f" (also tried: "
+                   f"{', '.join(repr(a) for a in tried[1:])})"
+                   if len(tried) > 1 else ""))
             return None
-        node = pool[0]
         if node.disabled:
             self.last_blocked = (
-                f"{role or 'control'} {name!r} is disabled — not a "
-                "safe step")
+                f"{role or 'control'} {matched_name!r} is disabled "
+                "— not a safe step")
             return None
         payload: dict[str, str] = {}
         if kind in ("fill", "select"):
             value = str(step.get("value", "") or "")
             if not value and kind == "fill":
                 self.last_blocked = (
-                    f"fill step for {name!r} carries no value")
+                    f"fill step for {matched_name!r} carries no value")
                 return None
             payload["value"] = value
         if kind == "check":
@@ -564,7 +596,8 @@ class TextDecider:
         return Decision(
             Action(kind=kind, target=node.selector, label=node.name,
                    payload=payload),
-            reason=f"plan: {kind} {role} {name!r}", confidence=0.9)
+            reason=f"plan: {kind} {role} {matched_name!r}",
+            confidence=0.9)
 
 
 # ── recipes -> plans ────────────────────────────────────────────────────────
@@ -602,6 +635,10 @@ def recipe_to_plan(recipe: Recipe, *,
             out["name"] = step.label
             out["role"] = str(step.payload.get("role", "") or "")
             out["value"] = str(payload.get("value", "") or "")
+            if step.alternatives:
+                out["alternatives"] = list(step.alternatives)
+        if kind == "press":
+            out["key"] = str(step.payload.get("key", "") or "Enter")
         if kind == "assert":
             assertion = dict(step.assertion or {})
             if assertion.get("title_contains"):
@@ -719,7 +756,8 @@ def run_text_plan(driver: Any, plan: list[dict[str, Any]], start_url: str,
                   max_steps: int = 30,
                   fallback: Callable[[Observation], Decision | None] | None = None,
                   on_trace: Callable[[Any], None] | None = None,
-                  on_progress: Callable[[dict[str, Any]], None] | None = None
+                  on_progress: Callable[[dict[str, Any]], None] | None = None,
+                  on_blocked: Callable[[Observation, str], str] | None = None,
                   ) -> dict[str, Any]:
     """Run a plan through the existing loop, text-only.
 
@@ -730,7 +768,13 @@ def run_text_plan(driver: Any, plan: list[dict[str, Any]], start_url: str,
     decider's ``last_blocked`` reason, so a stop names its cause.
     The caller owns autonomy: the default (``propose``, no
     approver) stops at the first action; pass ``act_silent`` for
-    benign test runs, or an approver for real ones.
+    benign test runs, or an approver for real ones. ``on_blocked``
+    is the wall handler, passed through to the loop: a caller
+    that has PROVEN a detection is a false positive on this site
+    (Threads' Arkose strings in its JS bundles) may return
+    ``"continue"`` for exactly that detection — anything else
+    stops the loop honestly, and no handler means any wall stops
+    the run.
     """
     decider = TextDecider(plan, fallback=fallback)
     journal: list[dict[str, Any]] = []
@@ -745,7 +789,8 @@ def run_text_plan(driver: Any, plan: list[dict[str, Any]], start_url: str,
     loop = AgentLoop(
         driver, decide_llm=decider, autonomy=autonomy, approve=approve,
         verify=verify or tree_changed_verify, max_steps=max_steps,
-        on_trace=_trace, on_progress=on_progress)
+        on_trace=_trace, on_progress=on_progress,
+        on_blocked=on_blocked)
     result = loop.run(start_url, goal=goal)
     result["plan_done"] = decider.plan_done
     result["last_blocked"] = decider.last_blocked

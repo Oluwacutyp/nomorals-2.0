@@ -37,13 +37,18 @@ Protocol controls (§4.1): same brief verbatim, 3-iteration budget,
 median of 3 clean runs, setup time reported separately and never
 folded into wall time.
 
-**Known open gaps are reported, never scored as losses.** T3 exercises
-beat-sync cutting, which has no rung in the engine (the beat grid
-exists — :class:`TimingDept.beat_times` — but nothing cuts clips to
-it), so T3's beat axis reads ``GAP-OPEN`` and a T3 verdict reads
-``Incomplete`` until the gap closes. Loudness normalisation, by
-contrast, is available through :func:`media_edit.videos.loudnorm`
-and is *measured* on T3, not claimed.
+**Known open gaps are reported, never scored as losses.** T3 used to
+exercise beat-sync cutting, which had no rung in the engine (the beat
+grid existed — :class:`TimingDept.beat_times` — but nothing cut clips
+to it), so T3's beat axis read ``GAP-OPEN`` and a T3 verdict read
+``Incomplete``. That gap closed with
+:mod:`nomorals.media.edit_engine.beat_cut` (``cut_to_beats``:
+measure the grid, plan the cuts, assemble — dissolves ending on
+each beat, proven against :func:`qa_measure.measure_beat_sync`),
+so T3 now carries a measured ``beat_sync`` axis like any other
+quality gate. Loudness normalisation, by contrast, was available
+from the start through :func:`media_edit.videos.loudnorm` and is
+*measured* on T3, not claimed.
 
 **Fixtures are synthetic and labelled as such.** T2/T3/T4 fixtures are
 generated with ffmpeg lavfi (``testsrc``/``sine``) and PIL — honest
@@ -203,9 +208,10 @@ TASKS: dict[str, dict[str, Any]] = {
         "duration_s": 6.0, "needs_audio": True,
         "outputs": ["joined edit, loudness -16 LUFS ±1"],
         "fixture": "t3-clip-a/b/c.mp4 + t3-music.wav (synthetic)",
-        "gaps": ["beat-sync cutting: no engine rung cuts clips to a "
-                 "beat grid (beat grid itself exists via "
-                 "TimingDept.beat_times)"],
+        # Gap closed 2026-12-15: edit_engine.beat_cut.cut_to_beats
+        # cuts to the measured grid (dissolves ending on each beat);
+        # the beat_sync axis in measure_quality is the proof.
+        "gaps": [],
     },
     "T4": {
         "name": "Product clip",
@@ -1026,6 +1032,7 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
                     fg: str | None = None, bg: str | None = None,
                     document: Any = None,
                     expected_duration: float | None = None,
+                    beat_onsets: list[float] | None = None,
                     use_qa_dept: bool = False) -> dict[str, Any]:
     """All §4.3 quality gates over one finished render, same QA for
     both sides (blind by filename — this function never sees a side).
@@ -1035,7 +1042,10 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
     duration ±0.1 s, streams, zero-error decode, frames-vary (pHash),
     lighting, motion, loudness (T3 only), caption sync (when words
     are supplied and OCR can run), safe area / contrast (when geometry
-    is supplied). The lyric :class:`QaDept` and the edit-engine gate
+    is supplied), beat sync (when ``beat_onsets`` are supplied — the
+    onsets the cuts were planned from; unmeasured fails it, because
+    a render with no beat-aligned visual change has no beat sync to
+    show). The lyric :class:`QaDept` and the edit-engine gate
     ride along as evidence, never as the deciding vote.
     """
     task = TASKS[task_id]
@@ -1102,6 +1112,20 @@ def measure_quality(path: str | os.PathLike[str], task_id: str, *,
         checks["loudness"] = loud
         if task_id == "T3" and loud.get("status") == "fail":
             violations.append("loudness")
+    if beat_onsets is not None:
+        # Deciding axis, only when the caller supplies the grid the
+        # cuts were planned from: visual-change events must land on
+        # the beats (median ≤ 0.15 s, ≥ 80% matched — the
+        # qa_measure bar). Unmeasured fails it too: a render with no
+        # beat-aligned change has no beat sync to show.
+        from ..edit_engine.qa_measure import measure_beat_sync
+
+        bs = measure_beat_sync(p, [float(b) for b in beat_onsets])
+        checks["beat_sync"] = {
+            "status": "pass" if bs.get("ok") else "fail",
+            "passed": bool(bs.get("ok")), **bs}
+        if not bs.get("ok"):
+            violations.append("beat_sync")
     if words is not None:
         sync = measure_caption_sync(p, words=words)
         checks["caption_sync"] = sync
@@ -1499,30 +1523,35 @@ def _run_t3(out_dir: Path, fixtures: Path, *, runs: int,
             mode: str) -> list[dict[str, Any]]:
     """T3: join 3 clips with transitions, title card, loudnorm.
 
-    Beat grid is measured from the music bed (TimingDept) and
-    recorded — but cutting *to* the beat has no engine rung, so the
-    beat axis stays GAP-OPEN and the task verdict is Incomplete.
+    Beat-sync cutting is the rung now: :func:`cut_to_beats`
+    measures the grid from the music bed (fine spectral-flux
+    onsets), plans the cuts so each dissolve *ends* on its beat,
+    and assembles. The beat axis is measured, not claimed:
+    :func:`measure_quality` runs ``measure_beat_sync`` against the
+    cut beats, and a miss (or an unmeasured render) fails the task.
+    The onset at 0.012 s is in the measured grid but is not a cut
+    beat — it is < min_segment_s from the start, so no cut can land
+    on it; the axis measures the beats the cuts were planned from.
     """
     from ...media_edit.videos import loudnorm
-    from ...music.lyric_video.timing import TimingDept
-    from ..edit_engine.render import assemble_segments
+    from ..edit_engine.beat_cut import cut_to_beats
     from ..edit_engine.timeline import Clip
     from ..edit_engine.text import TextLayer, burn_text_layers
 
     clips = [Clip(path=str(fixtures / f"t3-clip-{c}.mp4"), duration=2.0)
              for c in ("a", "b", "c")]
     music = str(fixtures / "t3-music.wav")
-    envelope, _dur = TimingDept.amplitude_envelope(music)
-    beats = TimingDept.beat_times(envelope)
     attempts: list[dict[str, Any]] = []
     for _ in range(max(1, runs)):
         t0 = time.monotonic()
         try:
-            joined = assemble_segments(
-                clips, segments=[(0, 2.5), (1, 2.0), (2, 2.5)],
-                transitions="dissolve", out=out_dir / "t3-joined.mp4",
+            cut = cut_to_beats(
+                clips, music, duration_s=6.0,
+                out=out_dir / "t3-joined.mp4",
+                transition="dissolve", transition_duration_s=0.15,
                 fps=30, width=1080, height=1920)
-            joined_path = joined["output"] if isinstance(joined, dict) else str(joined)
+            joined_path = cut["output"]
+            cut_beats = cut["cut_beats_s"]
             titled = burn_text_layers(
                 joined_path,
                 [TextLayer(text="Three Clips, One Beat", start=0.0,
@@ -1542,23 +1571,33 @@ def _run_t3(out_dir: Path, fixtures: Path, *, runs: int,
                               out_dir=out_dir, suffix="loudnorm")
             wall = round(time.monotonic() - t0, 3)
             row: dict[str, Any] = {
-                "renderer": "edit_engine.assemble_segments/dissolve+"
+                "renderer": "edit_engine.cut_to_beats/dissolve-0.15s+"
                             "loudnorm",
                 "ok": True, "wall_s": wall, "render_s": wall, "qa_s": None,
                 "per_second_s": round(wall / 6.0, 2),
                 "backend": "edit_engine", "quality": "hd",
                 "resolution": [1080, 1920], "fps": 30,
                 "rework_attempts": 0,
-                "notes": [f"beat grid measured from music bed: {beats}",
-                          "beat-sync cutting is GAP-OPEN — segments are "
-                          "sized so the dissolves land on 6.0 s total, "
-                          "but the cuts are even, not beat cuts"],
+                "notes": [f"beat grid measured from music bed "
+                          f"(onsets): {cut['beat_grid_s']}",
+                          f"envelope grid (coarse, for the record): "
+                          f"{cut['envelope_beat_grid_s']}",
+                          f"cuts land on {cut_beats}; dissolves end "
+                          f"on each beat (0.15 s) — nominal cut points "
+                          f"{cut['cut_points_s']}",
+                          "onset at 0.012 s is in the measured grid "
+                          "but is not a cut beat (< min_segment_s "
+                          "from the start)"],
                 "probe": probe_file(normed["output"]),
                 "output": normed["output"],
-                "beat_grid_s": beats,
+                "beat_grid_s": cut["beat_grid_s"],
+                "envelope_beat_grid_s": cut["envelope_beat_grid_s"],
+                "cut_beats_s": cut_beats,
+                "cut_points_s": cut["cut_points_s"],
+                "segments_plan": cut["segments_plan"],
             }
         except Exception as exc:  # noqa: BLE001 - a failed row is data
-            row = {"renderer": "edit_engine.assemble_segments/dissolve+"
+            row = {"renderer": "edit_engine.cut_to_beats/dissolve-0.15s+"
                                "loudnorm",
                    "ok": False, "wall_s": round(time.monotonic() - t0, 3),
                    "error": str(exc)[:400]}
@@ -1566,14 +1605,21 @@ def _run_t3(out_dir: Path, fixtures: Path, *, runs: int,
         attempts.append(row)
     row = _median_rows(attempts)
     if row.get("ok"):
-        row["quality"] = measure_quality(row["output"], "T3")
+        row["quality"] = measure_quality(
+            row["output"], "T3",
+            beat_onsets=[float(b) for b in
+                         (row.get("cut_beats_s") or [])])
         row["reproducibility"] = reproducibility_manifest(
             [str(fixtures / f"t3-clip-{c}.mp4") for c in ("a", "b", "c")],
             {"clips": [{"path": str(fixtures / f"t3-clip-{c}.mp4")}
                        for c in ("a", "b", "c")],
              "title": "T3 transition+music edit",
-             "width": 1080, "height": 1920, "fps": 30})
-        row["status"] = "GAP-OPEN"
+             "width": 1080, "height": 1920, "fps": 30,
+             "cut_points": row.get("cut_points_s"),
+             "cut_beats_s": row.get("cut_beats_s"),
+             "transition": "dissolve",
+             "transition_duration_s": 0.15})
+        row["status"] = "pass" if row["quality"]["passed"] else "quality-fail"
     else:
         row["status"] = "failed"
     return [row]
@@ -1966,7 +2012,7 @@ def markdown_report(report: dict[str, Any]) -> str:
         bits = []
         for name in ("resolution", "fps", "duration", "streams", "decode",
                      "frames_vary", "lighting", "motion", "loudness",
-                     "caption_sync", "safe_area_contrast"):
+                     "beat_sync", "caption_sync", "safe_area_contrast"):
             check = checks.get(name)
             if isinstance(check, dict):
                 bits.append(f"{name}={check.get('status', '?')}")

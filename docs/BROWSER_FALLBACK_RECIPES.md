@@ -1,5 +1,31 @@
 # Browser Fallback Recipes
 
+> **Learner corpus (slice D, 2026-12-15).** This document is the webnav
+> learner's first corpus: its recipes are now executable skills in
+> `nomorals/browser/learn.py` (`corpus_recipe(...)`), verified by
+> `verify_webnav_skill` — scripted against these recorded surfaces, live
+> where the cell allows. Status of each recipe under the learner:
+>
+> | Recipe | Learner status |
+> |---|---|
+> | `threads_home` (§1.1) | **LEARNED, live** (re-proven 2026-12-15) |
+> | `threads_inbox_redirect` (§1.2) | **LEARNED, live probe** (re-proven 2026-12-15) |
+> | `threads_dm_read` (§1.5) | **LEARNED, scripted** — live leg needs the owner's session |
+> | `threads_dm_send` (§1.6) | **LEARNED, scripted** — live leg needs the owner's session |
+> | `jiji_publish_listing` (§2.2) | **LEARNED, scripted** — live leg needs the owner's session |
+> | `jiji_home_challenge` (§2.1) | **REJECTED, cell-blocked** — egress 403 to jiji.ng in this cell |
+> | `konga_publish_listing` (§3.5) | **LEARNED, scripted** — live leg needs the owner's session |
+> | `konga_home_sell_entry` (§3.1) | **REJECTED, cell-blocked** — egress 403 to konga.com in this cell |
+> | `konga_seller_hq` (§3.3) | **REJECTED, cell-blocked** — egress 403 to shq.konga.com in this cell |
+> | `konga_seller_center_404` (§3.2) | **REJECTED, cell-blocked** — egress 403 to konga.com in this cell |
+>
+> Two things the learner's research added since this doc was written:
+> Threads web DMs rolled out in May 2026 (Messages via the paper-plane icon,
+> Compose at the top, Requests section — see `examples/learned-webnav/`),
+> and Konga's product form is Products > Add Product (title, category,
+> images, description, price, quantity, SKU, variations, fulfillment
+> KOS/FBK/self, save for review). The doc below is otherwise unchanged.
+
 How Devon drives a website with the DOM driver (`nomorals/browser/dom_driver.py`)
 when no public API exists, and how the browser rung in
 `nomorals/core/endpoint_backends.py` reaches it.

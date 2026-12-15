@@ -1,0 +1,38 @@
+{
+ "jiji_home_challenge": {
+  "cell_blocked": true,
+  "evidence": "live run of 'jiji_home_challenge' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box",
+  "ok": false,
+  "seconds": 1.97
+ },
+ "konga_home_sell_entry": {
+  "cell_blocked": true,
+  "evidence": "live run of 'konga_home_sell_entry' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box",
+  "ok": false,
+  "seconds": 1.92
+ },
+ "konga_seller_center_404": {
+  "cell_blocked": true,
+  "evidence": "live run of 'konga_seller_center_404' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box",
+  "ok": false,
+  "seconds": 2.26
+ },
+ "konga_seller_hq": {
+  "cell_blocked": true,
+  "evidence": "live run of 'konga_seller_hq' died on the cell's network (ERR_TUNNEL_CONNECTION_FAILED) \u2014 unreachable from this cell; re-run on the user's box",
+  "ok": false,
+  "seconds": 2.05
+ },
+ "threads_home": {
+  "cell_blocked": false,
+  "evidence": "LIVE replay of 'threads_home' in 12.3s: plan complete, 1 step(s) all verified; final_url=https://www.threads.com/",
+  "ok": true,
+  "seconds": 13.45
+ },
+ "threads_inbox_redirect": {
+  "cell_blocked": false,
+  "evidence": "LIVE replay of 'threads_inbox_redirect' in 6.6s: probe stop as expected: blocked: arkose (no wall handler); final_url=https://www.threads.com/login/?next=https%3A%2F%2Fwww.threads.com%2Finbox%2F",
+  "ok": true,
+  "seconds": 6.92
+ }
+}

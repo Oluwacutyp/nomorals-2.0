@@ -183,6 +183,80 @@ health probe is honestly rejected in the build cell (SSRF guard
 blocks the discovery host) — the row is not claimed learned
 until a box with real DNS confirms it.
 
+## What slice D adds (webnav)
+
+Wire webnav in by copying `nomorals/music/learn.py` (slice C):
+
+1. In the browser organ (`nomorals/browser/learn.py`), define
+   `verify_webnav_skill(skill)` — it takes the skill's
+   implementation recipe and actually RUNS it: a `Recipe` replays
+   through `navigator.run_text_plan` (the real decider + loop +
+   `tree_changed_verify` read-back) against either a live
+   `agent.CdpDriver` or a `ScriptedDriver` replaying the page
+   surfaces the recipe was recorded from
+   (`docs/BROWSER_FALLBACK_RECIPES.md`). A run whose plan
+   completes with every step verified is learned; a probe recipe
+   passes on its expected stop instead (the loop halting on the
+   named wall, or the plan completing after the redirect the
+   probe exists to confirm). A login-gated recipe
+   (`needs_session=True`) refuses in either mode until a session
+   marker exists (the fallback gate: `$NM_HOME/browser-fallback/
+   <site>-session.json` or `NM_BROWSER_<SITE>_STATE`) — never a
+   fake login. A live run that dies on the cell's network is
+   rejected as cell-blocked, not as a bad recipe. Return
+   `{"ok": True, "evidence": "<mode + steps + final URL>"}` only
+   when the run passes; anything else is `ok: False` with the
+   reason. The evidence always names the mode, so a later reader
+   can tell a live proof from a scripted one at a glance.
+2. Define `implement_webnav_technique(technique)` mapping
+   extracted technique words to corpus recipes (`{"kind":
+   "webnav_recipe", "recipe": <Recipe dict>, "mode":
+   "scripted"|"live", "slots": {...}, "needs_session": bool,
+   "pages": [...]}`), plus `corpus_recipe(name)` for the twelve
+   first recipes. Keyword rules match whole words for the short
+   disambiguators — substring matching lies (`threads` contains
+   `read`, `variations` contains `aria`).
+3. Two mechanism skills ride along: **selector resilience** —
+   role + accessible name first, CSS/XPath last, and a step's
+   `alternatives` (fallback names, tried in order by the
+   decider; `RecipeStep.alternatives`, round-tripped in
+   `to_dict`/`from_dict`, passed through by `recipe_to_plan`) —
+   and **session reuse** — the gate itself, proven by refusing
+   without a marker and proceeding with one. The decider also
+   gained a `press` step kind (Enter submits when there is no
+   Send button — the doc's Threads fallback), and `CdpDriver`
+   gained `executable_path` (drive a specific Chromium build
+   when the Playwright-managed download is unavailable) and a
+   `press` branch. `run_text_plan` gained an `on_blocked`
+   passthrough, so a recipe may tolerate exactly the walls it
+   has proven are false positives on its site (Threads' Arkose
+   strings in its JS bundles) and no other.
+4. Call `register_module("webnav", interests=[...],
+   verify=verify_webnav_skill, implement=...)` at import of the
+   browser organ (`nomorals/browser/__init__.py` imports
+   `.learn`, guarded like the music/video organs), so the tick
+   sees the interests without extra wiring.
+5. Then the tick learns webnav recipes on its own, and `/learn
+   system teach <area> webnav` learns one on demand. Learned
+   recipes publish into the durable recipe store
+   (`browser_recipes`, via `publish_recipe`) so `/browser recipe
+   list|replay` and the next drive can use them. Freshness is
+   `NM_LEARN_WEBNAV_FRESH_DAYS` (0 = unlimited, never stale by
+   age — the no-caps rule); `stale_by_age()` is the check the
+   re-verify path reads.
+
+Slice D proof (2026-12-15, `examples/learned-webnav/`): 27
+learned / 8 rejected over 9 areas. Live: Threads home and the
+inbox redirect re-proven in a real Chromium (the Arkose false
+positive tolerated by name). Scripted: Threads DM send/read,
+Jiji publish, Konga publish, selector fallbacks, session reuse.
+Cell-blocked (egress 403 to konga.com / shq.konga.com / jiji.ng
+in this cell): the three Konga live legs and the Jiji challenge
+probe — rejected honestly, flipping to learned on the user's box
+with no code change. Unmapped: generic gate detection and a
+section that never names its site — the next step is a
+site-parameterized probe recipe.
+
 ## Files
 
 * `nomorals/learning/__init__.py` — public exports
@@ -197,6 +271,19 @@ until a box with real DNS confirms it.
 * `nomorals/learning/tick.py` — area picker + tick + durable job
 * `nomorals/learning/demo.py` — reference plug-in (hello skill)
 * `nomorals/learning/surface.py` — `/learn system ...` text
+* `nomorals/browser/learn.py` — webnav plug-in (slice D):
+  corpus recipes, `ScriptedDriver`, `verify_webnav_skill`,
+  `implement_webnav_technique`, `publish_recipe`, session gate,
+  freshness
+* `nomorals/browser/recipes.py` — `Recipe` / `RecipeStep`
+  (`alternatives` on a step) + `DurableRecipeStore`
+* `nomorals/browser/navigator.py` — `TextDecider` (alternatives,
+  `press`), `recipe_to_plan`, `run_text_plan` (`on_blocked`),
+  `tree_changed_verify`
+* `nomorals/browser/agent.py` — `CdpDriver`
+  (`executable_path`, `press`), `AgentLoop`
+* `docs/BROWSER_FALLBACK_RECIPES.md` — the webnav corpus
+  (documented recipes + learner status per recipe)
 * `nomorals/cognition/strategies.py` — ported from
   feat/agi-groundwork (promote/match/record/export/import; the
   slice-16 `strategy` brain tool was not ported — `learn` is the
