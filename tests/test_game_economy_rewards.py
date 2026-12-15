@@ -17,8 +17,19 @@ class CoinBreakdownTest(unittest.TestCase):
         self.assertEqual(total, 80)  # 40 + 20*2
 
     def test_score_bonus_capped(self) -> None:
+        # slice 1: the score bonus is uncapped by default (no hard
+        # caps) — the old +80 max is now an opt-in knob, not the law.
         total, _ = GameEconomy.coin_breakdown(True, score=100)
-        self.assertEqual(total, 120)  # 40 + min(100,40)*2
+        self.assertEqual(total, 240)  # 40 + 100*2
+
+    def test_score_bonus_cap_knob(self) -> None:
+        old = GameEconomy.SCORE_BONUS_CAP
+        try:
+            GameEconomy.SCORE_BONUS_CAP = 40
+            total, _ = GameEconomy.coin_breakdown(True, score=100)
+            self.assertEqual(total, 120)  # 40 + min(100,40)*2
+        finally:
+            GameEconomy.SCORE_BONUS_CAP = old
 
     def test_negative_score_ignored(self) -> None:
         total, _ = GameEconomy.coin_breakdown(True, score=-5)

@@ -559,11 +559,18 @@ def plan_transition(out_trk: TrackAnalysis, in_trk: TrackAnalysis) -> Transition
 
 #: Named energy-curve presets: target energy at each set position (0..1).
 #: ``late_peak`` is the classic club arc (warm-up → peak at ~70% → cool-down).
+#: Slice 11 adds ``double_peak`` (two peaks with a breather between —
+#: festival main-stage shape) and ``sunrise`` (a slow build that ends
+#: at the peak, no cool-down — closing-set / sunrise-set shape). All
+#: curves are options on the same ``curve=`` knob; ``plan_energy_arc``
+#: and ``MediaHub.harmonic_journey`` pass the name straight through.
 ENERGY_CURVES: dict[str, tuple[float, ...]] = {
     "late_peak": (0.25, 0.35, 0.45, 0.55, 0.68, 0.8, 0.92, 1.0, 0.85, 0.6),
     "linear": (0.3, 0.38, 0.46, 0.54, 0.62, 0.7, 0.78, 0.86, 0.94, 1.0),
     "wave": (0.4, 0.6, 0.45, 0.7, 0.5, 0.85, 0.6, 1.0, 0.7, 0.45),
     "flat": (0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6),
+    "double_peak": (0.3, 0.45, 0.6, 0.85, 1.0, 0.65, 0.55, 0.8, 0.95, 0.7),
+    "sunrise": (0.2, 0.28, 0.36, 0.45, 0.54, 0.64, 0.74, 0.84, 0.93, 1.0),
 }
 
 
@@ -591,7 +598,7 @@ def plan_energy_arc(tracks: list[TrackAnalysis],
     """Order tracks along an energy curve with harmonic sanity.
 
     * Positions follow the named ``curve`` (``late_peak``/``linear``/
-      ``wave``/``flat``): each slot gets the remaining track whose
+      ``wave``/``flat``/``double_peak``/``sunrise``): each slot gets the remaining track whose
       energy best matches the slot's target.
     * Consecutive tracks are checked with the taste model (harmonic +
       tempo compatibility); a track that would force a transition below

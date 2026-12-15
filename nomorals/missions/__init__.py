@@ -61,6 +61,7 @@ from .mission import (
     ACCEPTANCE_STATE_KEY,
     MISSION_TEMPLATES,
     Checkpoint,
+    MissionCheckpoint,
     Mission,
     MissionStatus,
     MissionStore,
@@ -123,6 +124,7 @@ from .wiring import mission_acceptance, preview_mission, set_acceptance, wired_r
 __all__ = [
     "ACCEPTANCE_STATE_KEY",
     "Checkpoint",
+    "MissionCheckpoint",
     "CompensateFn",
     "DedupResult",
     "DedupeTimeout",

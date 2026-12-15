@@ -1,4 +1,4 @@
-"""Subscription auditor — renewals, cost, unused detection, reminders.
+"""DetectedSubscription auditor — renewals, cost, unused detection, reminders.
 
 MORE_TO_ADD gap 9. NEW file in ``nomorals/finance/``; no existing finance
 file is modified. (``ledger.py`` / ``insights.py`` / ``commands.py`` /
@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
 __all__ = [
-    "Subscription",
+    "DetectedSubscription", "Subscription",
     "RenewalReminder",
     "UsageStore",
     "ChannelStore",
@@ -74,7 +74,7 @@ DEFAULT_CURRENCY = "₦"
 
 
 @dataclass
-class Subscription:
+class DetectedSubscription:
     """One detected recurring subscription (from supplied transactions)."""
 
     merchant: str
@@ -95,6 +95,11 @@ class Subscription:
         if self.period_days <= 0:
             return self.cost_minor
         return round(self.cost_minor * (365.0 / self.period_days))
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses DetectedSubscription; the old name stays importable.
+Subscription = DetectedSubscription
 
 
 @dataclass(frozen=True)
@@ -157,7 +162,7 @@ def detect_subscriptions(
     usage_records: Mapping[str, date | None] | None = None,
     unused_after_days: int = 60,
     as_of: date | None = None,
-) -> list[Subscription]:
+) -> list[DetectedSubscription]:
     """Detect recurring subscriptions from SUPPLIED transactions only.
 
     Groups by normalised merchant; a merchant qualifies when it appears
@@ -178,7 +183,7 @@ def detect_subscriptions(
         display.setdefault(key, merchant.strip())
     usage_norm = {(_norm_merchant(k)): v for k, v in (usage_records or {}).items()}
 
-    out: list[Subscription] = []
+    out: list[DetectedSubscription] = []
     for key, rows in groups.items():
         if len(rows) < min_occurrences:
             continue
@@ -218,7 +223,7 @@ def detect_subscriptions(
             suspected = True
             reason = f"no usage in {(as_of - last_used).days} days (last used {last_used})"
         out.append(
-            Subscription(
+            DetectedSubscription(
                 merchant=display[key],
                 occurrences=len(rows),
                 first_seen=rows[0][1],
@@ -235,14 +240,14 @@ def detect_subscriptions(
     return sorted(out, key=lambda s: s.estimated_next_renewal or date.max)
 
 
-def monthly_equivalent(sub: Subscription) -> int:
+def monthly_equivalent(sub: DetectedSubscription) -> int:
     """Monthly-equivalent minor-unit cost for one subscription."""
     if sub.period_days <= 0:
         return sub.cost_minor
     return round(sub.cost_minor * (30.0 / sub.period_days))
 
 
-def draft_cancel_message(sub: Subscription) -> str:
+def draft_cancel_message(sub: DetectedSubscription) -> str:
     """Draft cancel text for the owner to send THEMSELVES.
 
     Text only — this function performs no cancellation, makes no API
@@ -257,7 +262,7 @@ def draft_cancel_message(sub: Subscription) -> str:
 
 
 def renewal_reminders(
-    subscriptions: Iterable[Subscription],
+    subscriptions: Iterable[DetectedSubscription],
     *,
     as_of: date | None = None,
     days_ahead: int = 7,
@@ -350,7 +355,7 @@ def audit(
     usage_records: Mapping[str, date | None] | None = None,
     as_of: date | None = None,
     days_ahead: int = 7,
-) -> tuple[list[Subscription], list[RenewalReminder]]:
+) -> tuple[list[DetectedSubscription], list[RenewalReminder]]:
     """One shared path for the chat command and the tool: detect + remind.
 
     Detection runs on the supplied transactions only — never invented.
@@ -369,7 +374,7 @@ def _money(minor: int, currency: str) -> str:
 
 
 def render_audit(
-    subscriptions: list[Subscription],
+    subscriptions: list[DetectedSubscription],
     *,
     as_of: date | None = None,
     window_days: int = 365,
@@ -665,7 +670,7 @@ KNOWN_MERCHANT_ROUTES: dict[str, str] = {
 }
 
 
-def _generic_website_route(sub: Subscription, url: str) -> CancelRoute:
+def _generic_website_route(sub: DetectedSubscription, url: str) -> CancelRoute:
     """A merchant site with a stored cancel URL: try the cancel controls
     a typical account page carries, in order. Every step is optional —
     the page state afterwards is the only arbiter."""
@@ -692,7 +697,7 @@ def _generic_website_route(sub: Subscription, url: str) -> CancelRoute:
     )
 
 
-def route_for(sub: Subscription, channel: str,
+def route_for(sub: DetectedSubscription, channel: str,
               store: ChannelStore | None = None) -> CancelRoute | None:
     """The cancel route for a subscription's channel, or None.
 
@@ -841,7 +846,7 @@ def verify_cancelled(page_text: str, route: CancelRoute) -> tuple[str, date | No
     return "unverified", None
 
 
-def run_cancel_flow(driver: Any, sub: Subscription, route: CancelRoute,
+def run_cancel_flow(driver: Any, sub: DetectedSubscription, route: CancelRoute,
                     *, settle_s: float = 2.0) -> CancelOutcome:
     """Drive one cancel flow on a tab and verify the page afterwards.
 
@@ -911,7 +916,7 @@ def _fmt_day(day: date) -> str:
     return f"{day:%b} {day.day}, {day:%Y}"
 
 
-def render_cancel_outcome(outcome: CancelOutcome, sub: Subscription) -> str:
+def render_cancel_outcome(outcome: CancelOutcome, sub: DetectedSubscription) -> str:
     """The plain-words reply for one cancel attempt.
 
     Success states carry no draft; every other state names what

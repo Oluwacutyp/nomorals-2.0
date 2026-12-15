@@ -85,5 +85,6 @@ def test_sceneintel_tools_register():
                         and dec.func.attr == "register"):
                     n += 1
     # 8 since Pass #93 (the film_sources registry surface joined
-    # film_search / film_download)
-    assert n == 8, f"expected 8 tools, found {n}"
+    # film_search / film_download) + highlight_reel (slice 11 — the
+    # MediaHub one-call finally has a brain tool).
+    assert n == 9, f"expected 9 tools, found {n}"

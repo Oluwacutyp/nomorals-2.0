@@ -41,6 +41,8 @@ import os
 import shutil
 import string
 import subprocess
+
+from .caps import trellis_simplify_limit
 import sys
 import tempfile
 from pathlib import Path
@@ -60,7 +62,7 @@ TRELLIS_PIPELINE_TYPES: tuple[str, ...] = (
 #: Default resolution (upstream default_pipeline_type).
 TRELLIS_DEFAULT_PIPELINE = "1024_cascade"
 #: nvdiffrast mesh-simplify cap (upstream example.py).
-TRELLIS_SIMPLIFY_LIMIT = 16777216
+TRELLIS_SIMPLIFY_LIMIT = 16777216  # legacy default; NM_MEDIA_TRELLIS_SIMPLIFY_LIMIT
 
 #: Licence/terms note — carried into the /models report verbatim.
 TRELLIS_TERMS_NOTE = (
@@ -281,8 +283,16 @@ def _runner_source() -> str:
     needs no HDRI. Everything else (from_pretrained, .cuda(), run,
     simplify, to_glb, export) is upstream's own flow.
     """
-    return _RUNNER_TEMPLATE.substitute(
-        hf_repo=TRELLIS_HF_REPO, simplify_limit=TRELLIS_SIMPLIFY_LIMIT)
+    limit = trellis_simplify_limit()
+    source = _RUNNER_TEMPLATE.substitute(
+        hf_repo=TRELLIS_HF_REPO, simplify_limit=limit)
+    if not limit:
+        # 0 = unlimited: skip simplification, keep the full mesh.
+        source = source.replace(
+            "    mesh.simplify(0)\n",
+            "    # simplify skipped: "
+            "NM_MEDIA_TRELLIS_SIMPLIFY_LIMIT=0 (unlimited)\n")
+    return source
 
 
 def _trellis_python() -> list[str] | None:

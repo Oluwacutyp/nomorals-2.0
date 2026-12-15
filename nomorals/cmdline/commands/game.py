@@ -185,6 +185,68 @@ def _cmd_game(args: argparse.Namespace, context: Any) -> int:
             _emit(args, {"game": gname}, text)
             return 0
 
+        if action == "onboarding":
+            # The same onboarding status /game onboarding renders
+            # (B4) — boost, tutorial, earn paths, ledger totals.
+            from ...games.onboarding import (
+                complete_tutorial_step, normalize_step_id,
+                onboarding_status, onboarding_status_text, start_boost,
+            )
+            from ...games.progression import award_xp
+            sub = (getattr(args, "onboarding_action", "") or "status"
+                   ).strip().lower()
+            me = _player()
+            if sub == "status":
+                text = onboarding_status_text(eng.db, me.key)
+                status = onboarding_status(eng.db, me.key)
+                _emit(args, {"player": me.key, "onboarding": status}, text)
+                return 0
+            if sub == "start":
+                res = start_boost(eng.db, me.key)
+                if not res.get("ok"):
+                    print(f"couldn't start your boost "
+                          f"({res.get('reason', 'unknown')})",
+                          file=sys.stderr)
+                    return 1
+                text = onboarding_status_text(eng.db, me.key)
+                _emit(args, {"player": me.key, "already": bool(res.get("already")),
+                             "boost": res.get("boost")}, text)
+                return 0
+            if sub == "done":
+                step = normalize_step_id(
+                    getattr(args, "onboarding_step", "") or "")
+                if step is None:
+                    print("nm game onboarding done needs a step — e.g. "
+                          "nm game onboarding done math",
+                          file=sys.stderr)
+                    return 2
+
+                def _reward(_key: str, _xp: int, _coins: int,
+                            _reason: str) -> None:
+                    try:
+                        award_xp(eng.store, me, int(_xp), reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        eng.store.add_coins(me, int(_coins), reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                res = complete_tutorial_step(eng.db, me.key, step, _reward)
+                if not res.get("ok"):
+                    print(f"couldn't complete {step} "
+                          f"({res.get('reason', 'unknown')})",
+                          file=sys.stderr)
+                    return 1
+                _emit(args, {"player": me.key, "step": step,
+                             "xp": res["xp"], "coins": res["coins"]},
+                      f"📖 tutorial: {step} done — +{res['xp']} XP, "
+                      f"+{res['coins']} 🪙")
+                return 0
+            print(f"game onboarding: unknown action {sub} — "
+                  f"status | start | done <step>", file=sys.stderr)
+            return 2
+
         print(f"game: unknown action {action}", file=sys.stderr)
         return 2
     finally:

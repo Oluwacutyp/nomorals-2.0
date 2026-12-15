@@ -719,7 +719,16 @@ def daily_seed(date_iso: str) -> int:
 #: Seconds an open (coded) duel waits for its second seat before
 #: the invite dies. The play clock (FORMAT_CONFIG duel seconds)
 #: starts when the seat fills, not when the code is minted.
+#: The live value is env-driven (``NM_GAMES_OPEN_DUEL_TTL_S``,
+#: 0 = an open duel never expires).
 OPEN_DUEL_TTL = 3600.0
+
+
+def _open_duel_ttl() -> float:
+    """Effective open-duel TTL (``NM_GAMES_OPEN_DUEL_TTL_S``; 0 = never)."""
+    from .limits import open_duel_ttl_s
+
+    return open_duel_ttl_s()
 
 
 @dataclass
@@ -1123,11 +1132,12 @@ class MathClass:
                                                 now, salt=salt)
         taken = [d.join_code for d in self.store["duels"].values()
                  if d.status == "waiting" and d.join_code]
+        _ttl = _open_duel_ttl()
         duel = Duel(duel_id=duel_id, players=[player_a],
                     problems=problems, answers={player_a: {}},
                     status="waiting", created_at=now,
                     join_code=new_join_code(taken),
-                    expires_at=now + OPEN_DUEL_TTL)
+                    expires_at=now + _ttl if _ttl else 0.0)
         self.store["duels"][duel.duel_id] = duel
         return duel
 
@@ -1142,7 +1152,7 @@ class MathClass:
                      and d.status == "waiting"), None)
         if duel is None:
             return {"ok": False, "error": "bad_code"}
-        if now > duel.expires_at:
+        if duel.expires_at and now > duel.expires_at:
             duel.status = "finished"
             duel.join_code = ""
             return {"ok": False, "error": "code_expired"}

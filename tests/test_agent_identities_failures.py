@@ -3,6 +3,7 @@ fallback in the task-identity store, with fallbacks themselves intact.
 """
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,11 +39,17 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(failure_count(), 2)
 
     def test_bound_keeps_newest_200(self):
-        for i in range(250):
-            record_failure(f"site-{i}", ValueError(str(i)))
-        self.assertEqual(len(recent_failures(1000)), 200)
-        self.assertEqual(failure_count(), 250)
-        self.assertEqual(recent_failures(1)[0].site, "site-249")
+        # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+        # (unittest-style case: no pytest fixtures here, so the env var
+        # is set directly and restored.)
+        from unittest import mock
+        with mock.patch.dict(os.environ,
+                             {"NM_CORE_FAILURES_MAX_ENTRIES": "200"}):
+            for i in range(250):
+                record_failure(f"site-{i}", ValueError(str(i)))
+            self.assertEqual(len(recent_failures(1000)), 200)
+            self.assertEqual(failure_count(), 250)
+            self.assertEqual(recent_failures(1)[0].site, "site-249")
 
     def test_unprintable_exception_never_raises(self):
         class BadStr(Exception):

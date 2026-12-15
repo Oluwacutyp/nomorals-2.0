@@ -1,7 +1,7 @@
 """Bridge: agentic loop → MasterOrchestrator for complex tasks.
 
 When the loop's think step emits ``{"action": "plan", ...}``, this module
-translates the goal into a MasterOrchestrator Plan, runs it with
+translates the goal into a MasterOrchestrator OrchestratorPlan, runs it with
 tool-backed handlers, and feeds the result back as an observation the
 loop can use to continue.
 
@@ -27,7 +27,12 @@ from typing import Any
 
 from ...core.tasks import Task, TaskKind
 from ..blackboard import Blackboard
-from ..orchestrator import MasterOrchestrator, OrchestrationResult, Plan, PlanStep
+from ..orchestrator import (
+    MasterOrchestrator,
+    OrchestrationResult,
+    OrchestratorPlan,
+    OrchestratorPlanStep,
+)
 from ..runtime import HybridExecutor
 from ...llm.base import Message, SamplingParams
 from .tools import ToolAdapter
@@ -198,7 +203,7 @@ class PlannerBridge:
 
     def _decompose_and_map(
         self, goal: str, context_hint: str
-    ) -> Plan | None:
+    ) -> OrchestratorPlan | None:
         """Fallback: decompose via orchestrator, then map steps to tools."""
         orchestrator = self._get_orchestrator()
         try:
@@ -224,7 +229,7 @@ class PlannerBridge:
         return plan
 
     def _map_steps_to_tools(
-        self, plan: Plan
+        self, plan: OrchestratorPlan
     ) -> list[dict[str, Any]] | None:
         """One model call: map every plan step to the best tool + args."""
         step_descs = "\n".join(
@@ -321,8 +326,8 @@ def model_steps_to_plan(
     goal: str,
     model_steps: list[dict[str, Any]],
     tools: ToolAdapter,
-) -> Plan | None:
-    """Validate model-provided steps and convert to a Plan.
+) -> OrchestratorPlan | None:
+    """Validate model-provided steps and convert to a OrchestratorPlan.
 
     Returns None if the steps are invalid: duplicate names, unknown
     tools, dependencies on undefined steps, or empty. The caller should
@@ -332,7 +337,7 @@ def model_steps_to_plan(
         return None
 
     seen: set[str] = set()
-    steps: list[PlanStep] = []
+    steps: list[OrchestratorPlanStep] = []
     for i, raw in enumerate(model_steps):
         if not isinstance(raw, dict):
             _log.debug("plan step %d is not an object", i)
@@ -377,7 +382,7 @@ def model_steps_to_plan(
         if raw.get("consequential") is True:
             payload["consequential"] = True
         steps.append(
-            PlanStep(
+            OrchestratorPlanStep(
                 name=name,
                 goal=step_goal,
                 role=role,
@@ -399,7 +404,7 @@ def model_steps_to_plan(
                 _log.debug("plan step %r depends on itself", step.name)
                 return None
 
-    return Plan(goal=goal, steps=steps, rationale="model-provided plan")
+    return OrchestratorPlan(goal=goal, steps=steps, rationale="model-provided plan")
 
 
 def observation_from_result(result: OrchestrationResult) -> str:

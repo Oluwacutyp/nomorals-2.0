@@ -38,8 +38,8 @@ _log = get_logger(__name__)
 __all__ = [
     "NodeType",
     "EdgeType",
-    "GraphNode",
-    "GraphEdge",
+    "PlanningGraphNode", "GraphNode",
+    "PlanningGraphEdge", "GraphEdge",
     "WorldGraph",
     "control_graph",
     "disruption_alerts",
@@ -64,7 +64,7 @@ class EdgeType(str):
 
 
 @dataclass
-class GraphNode:
+class PlanningGraphNode:
     node_id: str = ""
     type: str = ""          # person | project | commitment | asset | schedule | deadline
     label: str = ""
@@ -75,12 +75,22 @@ class GraphNode:
     updated_at: float = 0.0
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses PlanningGraphNode; the old name stays importable.
+GraphNode = PlanningGraphNode
+
+
 @dataclass
-class GraphEdge:
+class PlanningGraphEdge:
     from_id: str = ""
     to_id: str = ""
     type: str = ""          # depends_on | blocks | owned_by | due
     created_at: float = 0.0
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses PlanningGraphEdge; the old name stays importable.
+GraphEdge = PlanningGraphEdge
 
 
 def _default_db_path() -> str:
@@ -176,7 +186,7 @@ class WorldGraph:
 
     def add_node(self, type: str, label: str,
                  attrs: dict[str, Any] | None = None,
-                 external_ref: str = "") -> GraphNode | None:
+                 external_ref: str = "") -> PlanningGraphNode | None:
         """Add a node. Never raises; returns None on bad input/db."""
         try:
             type = (type or "").strip().lower()
@@ -192,7 +202,7 @@ class WorldGraph:
                     found = nodes.find_one({"external_ref": external_ref})
                     if found is not None:
                         return self._doc_to_node(found)
-                node = GraphNode(
+                node = PlanningGraphNode(
                     node_id="wg_" + uuid.uuid4().hex[:10],
                     type=type, label=label,
                     attrs=dict(attrs or {}),
@@ -215,7 +225,7 @@ class WorldGraph:
                     (external_ref,)).fetchone()
                 if row:
                     return self._row_to_node(row)
-            node = GraphNode(
+            node = PlanningGraphNode(
                 node_id="wg_" + uuid.uuid4().hex[:10],
                 type=type, label=label,
                 attrs=dict(attrs or {}),
@@ -234,7 +244,7 @@ class WorldGraph:
             _log.debug("add_node failed", exc_info=True)
             return None
 
-    def get(self, node_id: str) -> GraphNode | None:
+    def get(self, node_id: str) -> PlanningGraphNode | None:
         try:
             if self._port is not None:
                 row = self._port.tables["graph_nodes"].get(node_id)
@@ -249,7 +259,7 @@ class WorldGraph:
             record_failure("graph.get", exc)
             return None
 
-    def list_nodes(self, type: str = "") -> list[GraphNode]:
+    def list_nodes(self, type: str = "") -> list[PlanningGraphNode]:
         try:
             if self._port is not None:
                 table = self._port.tables["graph_nodes"]
@@ -329,7 +339,7 @@ class WorldGraph:
             record_failure("graph.add_edge", exc)
             return False
 
-    def edges(self, node_id: str = "") -> list[GraphEdge]:
+    def edges(self, node_id: str = "") -> list[PlanningGraphEdge]:
         try:
             if self._port is not None:
                 table = self._port.tables["graph_edges"]
@@ -342,7 +352,7 @@ class WorldGraph:
                     rows = [r for r in rows
                             if r["from_id"] == node_id
                             or r["to_id"] == node_id]
-                return [GraphEdge(from_id=r["from_id"], to_id=r["to_id"],
+                return [PlanningGraphEdge(from_id=r["from_id"], to_id=r["to_id"],
                                   type=r["type"],
                                   created_at=r["created_at"] or 0.0)
                         for r in rows]
@@ -354,7 +364,7 @@ class WorldGraph:
                     (node_id, node_id)).fetchall()
             else:
                 rows = self._db.execute("SELECT * FROM graph_edges").fetchall()
-            return [GraphEdge(from_id=r["from_id"], to_id=r["to_id"],
+            return [PlanningGraphEdge(from_id=r["from_id"], to_id=r["to_id"],
                               type=r["type"], created_at=r["created_at"] or 0.0)
                     for r in rows]
         except Exception as exc:  # noqa: BLE001
@@ -363,7 +373,7 @@ class WorldGraph:
 
     # ── queries ───────────────────────────────────────────────────────
 
-    def dependents(self, node_id: str) -> list[GraphNode]:
+    def dependents(self, node_id: str) -> list[PlanningGraphNode]:
         """Nodes that would be affected if this node is disrupted."""
         try:
             affected_ids = self._propagate({node_id}) - {node_id}
@@ -377,7 +387,7 @@ class WorldGraph:
             record_failure("graph.dependents", exc)
             return []
 
-    def dependencies(self, node_id: str) -> list[GraphNode]:
+    def dependencies(self, node_id: str) -> list[PlanningGraphNode]:
         """Nodes this node depends on (direct depends_on targets)."""
         try:
             ids = {e.to_id for e in self.edges(node_id)
@@ -406,7 +416,7 @@ class WorldGraph:
             record_failure("graph.what_breaks_if", exc)
             return {"ok": False, "reason": "query failed"}
 
-    def critical_path(self) -> list[GraphNode]:
+    def critical_path(self) -> list[PlanningGraphNode]:
         """Longest depends_on chain among deadline/schedule/commitment nodes.
 
         The commitments that hold everything else up.
@@ -476,7 +486,7 @@ class WorldGraph:
             return set(seeds)
 
     def mark_disrupted(self, node_id: str,
-                       *, note: str = "") -> list[GraphNode]:
+                       *, note: str = "") -> list[PlanningGraphNode]:
         """Mark a node disrupted and propagate. Returns affected nodes.
 
         "Flight cancelled → all dependent meetings/events flagged."
@@ -661,7 +671,7 @@ class WorldGraph:
             _log.debug("find_cycles failed", exc_info=True)
             return []
 
-    def path_between(self, from_id: str, to_id: str) -> list[GraphNode]:
+    def path_between(self, from_id: str, to_id: str) -> list[PlanningGraphNode]:
         """Shortest dependency path between two nodes ("how is X connected
         to Y"). BFS over the undirected dependency projection. Never raises.
         """
@@ -698,7 +708,7 @@ class WorldGraph:
             record_failure("graph.path_between", exc)
             return []
 
-    def neighborhood(self, node_id: str, depth: int = 2) -> list[GraphNode]:
+    def neighborhood(self, node_id: str, depth: int = 2) -> list[PlanningGraphNode]:
         """k-hop subgraph around a node (dependency edges, undirected).
         Focused views without dumping the whole graph. Never raises."""
         try:
@@ -721,7 +731,7 @@ class WorldGraph:
             record_failure("graph.neighborhood", exc)
             return []
 
-    def schedule_waves(self) -> list[list[GraphNode]]:
+    def schedule_waves(self) -> list[list[PlanningGraphNode]]:
         """Topological *layers*: tasks at the same depth have no dependencies
         between them and can run in parallel (the Neo4j maximal-distance
         insight). Cyclic leftovers go in a final "cyclic" wave, reported
@@ -738,14 +748,14 @@ class WorldGraph:
                     before[e.to_id].append(e.from_id)
                     indeg[e.from_id] += 1
 
-            def due_key(n: GraphNode) -> float:
+            def due_key(n: PlanningGraphNode) -> float:
                 due = n.attrs.get("due_ts") or n.attrs.get("due")
                 try:
                     return float(due) if due else float("inf")
                 except (TypeError, ValueError):
                     return float("inf")
 
-            waves: list[list[GraphNode]] = []
+            waves: list[list[PlanningGraphNode]] = []
             ready = sorted((nid for nid, d in indeg.items() if d == 0),
                            key=lambda nid: due_key(by_id[nid]))
             while ready:
@@ -829,7 +839,7 @@ class WorldGraph:
             def esc(label: str) -> str:
                 return (label or "").replace('"', "'").replace("\n", " ")[:60]
 
-            def nid(n: GraphNode) -> str:
+            def nid(n: PlanningGraphNode) -> str:
                 return "n_" + n.node_id.replace("-", "_")[:14]
 
             lines = ["graph LR"]
@@ -870,7 +880,7 @@ class WorldGraph:
             record_failure("graph.clear_disruption", exc)
             return False
 
-    def disrupted(self) -> list[GraphNode]:
+    def disrupted(self) -> list[PlanningGraphNode]:
         """All currently disrupted nodes."""
         try:
             return [n for n in self.list_nodes() if n.disrupted]
@@ -880,7 +890,7 @@ class WorldGraph:
 
     # ── projection (read-only from memory/scheduler) ──────────────────
 
-    def schedule_order(self) -> list[GraphNode]:
+    def schedule_order(self) -> list[PlanningGraphNode]:
         """Topological order honoring ``depends_on`` edges, with due-date
         urgency breaking ties: among the ready nodes, the one due soonest
         goes first.  "What should I do first?"
@@ -900,7 +910,7 @@ class WorldGraph:
                     before[e.to_id].append(e.from_id)
                     indeg[e.from_id] += 1
 
-            def due_key(n: GraphNode) -> float:
+            def due_key(n: PlanningGraphNode) -> float:
                 due = n.attrs.get("due_ts") or n.attrs.get("due")
                 try:
                     return float(due) if due else float("inf")
@@ -909,7 +919,7 @@ class WorldGraph:
 
             ready = sorted((nid for nid, d in indeg.items() if d == 0),
                            key=lambda nid: due_key(by_id[nid]))
-            out: list[GraphNode] = []
+            out: list[PlanningGraphNode] = []
             while ready:
                 nid = ready.pop(0)
                 out.append(by_id[nid])
@@ -950,7 +960,7 @@ class WorldGraph:
             ids = {n.node_id for n in nodes}
             by_id = {n.node_id: n for n in nodes}
 
-            def te_sigma(n: GraphNode) -> tuple[float, float]:
+            def te_sigma(n: PlanningGraphNode) -> tuple[float, float]:
                 a = n.attrs
                 if all(k in a for k in ("optimistic", "most_likely",
                                        "pessimistic")):
@@ -1099,7 +1109,7 @@ class WorldGraph:
             _log.debug("sync_from_memory failed", exc_info=True)
             return 0
 
-    def _record_to_node(self, rec: Any) -> GraphNode | None:
+    def _record_to_node(self, rec: Any) -> PlanningGraphNode | None:
         """Map one memory record → a graph node (or None to skip)."""
         try:
             text = str(getattr(rec, "text", "") or getattr(rec, "content", "") or "")
@@ -1167,12 +1177,12 @@ class WorldGraph:
 
     # ── helpers ───────────────────────────────────────────────────────
 
-    def _row_to_node(self, row: sqlite3.Row) -> GraphNode:
+    def _row_to_node(self, row: sqlite3.Row) -> PlanningGraphNode:
         try:
             attrs = json.loads(row["attrs"] or "{}")
         except (TypeError, ValueError):
             attrs = {}
-        return GraphNode(
+        return PlanningGraphNode(
             node_id=row["node_id"], type=row["type"] or "",
             label=row["label"] or "", attrs=attrs,
             disrupted=bool(row["disrupted"]),
@@ -1180,13 +1190,13 @@ class WorldGraph:
             created_at=row["created_at"] or 0.0,
             updated_at=row["updated_at"] or 0.0)
 
-    def _doc_to_node(self, row: dict[str, Any]) -> GraphNode:
-        """A restored seam row → GraphNode (the _row_to_node twin)."""
+    def _doc_to_node(self, row: dict[str, Any]) -> PlanningGraphNode:
+        """A restored seam row → PlanningGraphNode (the _row_to_node twin)."""
         try:
             attrs = json.loads(row.get("attrs") or "{}")
         except (TypeError, ValueError):
             attrs = {}
-        return GraphNode(
+        return PlanningGraphNode(
             node_id=row["node_id"], type=row.get("type") or "",
             label=row.get("label") or "", attrs=attrs,
             disrupted=bool(row.get("disrupted")),

@@ -59,7 +59,7 @@ __all__ = [
     "DeadLetter",
     "Event",
     "EventBus",
-    "Subscription",
+    "EventSubscription", "Subscription",
     "global_bus",
 ]
 
@@ -151,7 +151,7 @@ class DeadLetter:
 
 
 @dataclass
-class Subscription:
+class EventSubscription:
     """A registered handler."""
 
     pattern: str
@@ -186,6 +186,11 @@ class Subscription:
             return False
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses EventSubscription; the old name stays importable.
+Subscription = EventSubscription
+
+
 class EventBus:
     """Publish/subscribe hub.
 
@@ -216,9 +221,9 @@ class EventBus:
         # dead_letter_limit and journal_max_bytes (no rotation).
         if on_full not in ("drop", "block", "raise"):
             raise ValueError("on_full must be 'drop', 'block' or 'raise'")
-        self._subs: list[Subscription] = []
+        self._subs: list[EventSubscription] = []
         self._lock = threading.RLock()
-        self._queue: queue.Queue[tuple[Subscription, Event] | None] = queue.Queue(
+        self._queue: queue.Queue[tuple[EventSubscription, Event] | None] = queue.Queue(
             maxsize=max_queue)
         self._history: list[Event] = []
         self._history_limit = history
@@ -326,7 +331,7 @@ class EventBus:
         """
         from .ids import new_short_id
 
-        sub = Subscription(
+        sub = EventSubscription(
             pattern=pattern,
             handler=handler,
             sync=sync,
@@ -478,10 +483,10 @@ class EventBus:
             count += 1
         return count
 
-    def _dispatch(self, event: Event, targets: list[Subscription]) -> None:
+    def _dispatch(self, event: Event, targets: list[EventSubscription]) -> None:
         targets = [s for s in targets if s.accepts(event)]
-        consumed_once: list[Subscription] = []
-        async_targets: list[Subscription] = []
+        consumed_once: list[EventSubscription] = []
+        async_targets: list[EventSubscription] = []
         for sub in targets:
             if sub.sync:
                 self._deliver_sync(sub, event)
@@ -506,7 +511,7 @@ class EventBus:
                 ids = {s.sub_id for s in consumed_once}
                 self._subs = [s for s in self._subs if s.sub_id not in ids]
 
-    def _enqueue(self, sub: Subscription, event: Event) -> None:
+    def _enqueue(self, sub: EventSubscription, event: Event) -> None:
         if self._on_full == "block":
             try:
                 self._queue.put((sub, event), timeout=self._publish_timeout)
@@ -531,10 +536,10 @@ class EventBus:
             _log.warning("eventbus queue full; dropped handler for %s", event.topic)
 
     # -- delivery ------------------------------------------------------------
-    def _handler_name(self, sub: Subscription) -> str:
+    def _handler_name(self, sub: EventSubscription) -> str:
         return getattr(sub.handler, "__name__", repr(sub.handler))
 
-    def _invoke(self, sub: Subscription, event: Event) -> str | None:
+    def _invoke(self, sub: EventSubscription, event: Event) -> str | None:
         """Run one handler. Returns the error string on failure, else None.
 
         Failures never propagate: they are captured on the event, counted,
@@ -579,7 +584,7 @@ class EventBus:
                     _log.debug("failed to publish eventbus.error", exc_info=True)
             return detail
 
-    def _dead_letter(self, sub: Subscription, event: Event,
+    def _dead_letter(self, sub: EventSubscription, event: Event,
                      error: str, attempts: int) -> None:
         now = time.time()
         with self._lock:
@@ -597,7 +602,7 @@ class EventBus:
         _log.warning("eventbus: %s parked on DLQ after %d attempts (%s)",
                      event.topic, attempts, error)
 
-    def _deliver_sync(self, sub: Subscription, event: Event) -> bool:
+    def _deliver_sync(self, sub: EventSubscription, event: Event) -> bool:
         """Deliver on the caller's thread, with retries. Returns success."""
         attempts = 0
         while True:
@@ -610,7 +615,7 @@ class EventBus:
                 return False
             time.sleep(sub.retry_backoff * (2.0 ** (attempts - 1)))
 
-    def _deliver_async(self, sub: Subscription, event: Event,
+    def _deliver_async(self, sub: EventSubscription, event: Event,
                        attempts_done: int = 0, final: bool = False) -> None:
         """Deliver on the dispatcher thread; schedule retries on the heap."""
         error = self._invoke(sub, event)

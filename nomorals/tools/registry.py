@@ -3569,6 +3569,7 @@ class ToolRegistry:
             "skill_compiler",
             "proxy", "proxy_rotation", "proxylab", "pytest_runner", "robot",
             "kinect",  # Azure Kinect probe — first-class hardware surface
+            "hardware",  # the whole box: Kinect + robots + serial + host (slice 5)
             "mesh",  # device mesh nodes + task queue
             "hub_server",  # device hub server (not the MediaHub)
             "native_kernels",  # C++ kernels + fallback (tool name "native")
@@ -3613,6 +3614,7 @@ class ToolRegistry:
             "watchtower",  # outward outage watch — baseline deviation over probes + feeds (Downdetector core)
             "watch_offers",  # streaming availability — title → offers, reconciled (JustWatch core)
             "pagewise",  # page surgery over PDFs — merge/select/rotate/stamp/compress/repair/protect/unlock/archive/scan/sign (Smallpdf + ILovePDF core)
+            "documents",  # universal document engine — read/convert/summarize/compare/citations/contract/versions (slice 12)
             "learning",  # free-learning collection — vetted courses/textbooks/audiobooks/ebooks/movies/lessons, live search second (OpenCulture core)
             "optimize",  # image optimisation — codec ladder with measured trials + recommendation (Squoosh core)
             "price_history",  # retail price history — watches, journalled points, drop/stock alerts, chart (CamelCamelCamel core)
@@ -3629,6 +3631,7 @@ class ToolRegistry:
             "core_surfaces",  # core config truth + context engine + organs meta (read-only)
             "representation",  # "what did you tell X for me?" over the representation ledger
             "group_health",  # churn / growth / topic clusters for WhatsApp group health
+            "fedban",  # federation ban status: per-group enforcement state, auto-fed state (slice 3)
             "group_cleanup",  # Telegram member cleanup: scan / rmdeleted / rminactive
             "group_heist",  # crew heists, solo bank robbery, bunkers (§5b heists)
             "photo_editor",  # Studio photo editor — PSD documents, ladder edits, Studio page (PhotoCraft port)
@@ -3833,6 +3836,9 @@ class ToolRegistry:
                 "nomorals.media.deliverables",
                 "nomorals.media.model_license",
                 "nomorals.media.taste_model",
+                # Slice 11: motion_studio's direct brain tool (the
+                # media-standalone round left the studio unwired).
+                "nomorals.media.motion_studio",
         ):
             try:
                 _mod = _importlib.import_module(_mod_name)

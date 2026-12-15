@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable
+from .caps import max_watch_frames
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ DEFAULT_FRAMES = 6
 
 #: Hard cap on sampled frames — a watch is a skim, not a frame-by-frame
 #: read; longer videos still get evenly spaced frames, not more of them.
-MAX_FRAMES = 12
+MAX_FRAMES = 12  # legacy default; NM_MEDIA_WATCH_MAX_FRAMES
 
 #: Width frames are downscaled to before the vision call (extract_frames
 #: default is 640; named here so the watch's cost is visible in one place).
@@ -100,7 +101,10 @@ def watch_video(
     with ``status`` ``"unavailable"`` and the reason in ``notes``.
     """
     source = str(path)
-    count = max(1, min(int(frames or DEFAULT_FRAMES), MAX_FRAMES))
+    _frames_cap = max_watch_frames()
+    count = (max(1, int(frames or DEFAULT_FRAMES))
+             if not _frames_cap
+             else max(1, min(int(frames or DEFAULT_FRAMES), _frames_cap)))
     question = (question or "").strip()
     limits: list[str] = []
     try:

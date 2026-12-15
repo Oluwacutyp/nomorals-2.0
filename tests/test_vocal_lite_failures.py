@@ -95,7 +95,9 @@ def test_ledger_record_recent_count_clear_format():
     assert recent_failures() == []
 
 
-def test_ledger_bound_keeps_newest_200():
+def test_ledger_bound_keeps_newest_200(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         record_failure("vocal_lite._phrases", ValueError(f"e{i}"))
     assert failure_count() == 250

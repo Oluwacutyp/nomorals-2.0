@@ -150,6 +150,7 @@ class SudokuGame(MultiGame):
     min_players = 1
     max_players = 1
     ai_seats = 1
+    supports_daily = True       # daily board: same puzzle for all
     move_timeout = 0            # a puzzle, not a race — no per-turn clock
     idle_ttl = 4 * 3600.0       # …but the table waits four hours
     difficulties = DIFFICULTY_LEVELS
@@ -229,6 +230,21 @@ class SudokuGame(MultiGame):
                      f"hints: {s['hints_used']} · {s['difficulty']}")
         return "\n".join(lines)
 
+    def load_shared(self, db, room):
+        # daily streak: the host's current streak, shown at setup so
+        # the daily board carries its history.
+        if not room.state.get("daily"):
+            return
+        try:
+            from ..deepening import daily_streak
+            host = room.players[0] if room.players else None
+            if host is not None:
+                info = daily_streak(db, host.key, "sudoku")
+                if info.get("streak"):
+                    room.state["daily_streak"] = int(info["streak"])
+        except Exception:  # noqa: BLE001
+            pass
+
     def setup(self, room: Room, mind: GameMind) -> str:
         s = room.state
         n = sum(s["givens"])
@@ -237,6 +253,8 @@ class SudokuGame(MultiGame):
             tags.append("⏱️ timed (speed bonus)")
         if s.get("daily"):
             tags.append("📅 daily — same board for everyone today")
+            if s.get("daily_streak"):
+                tags.append(f"🔥 daily streak: {s['daily_streak']}")
         tagline = f" [{', '.join(tags)}]" if tags else ""
         out = (f"sudoku ({s['difficulty']}, {n} givens){tagline} — fill it in.\n"
                + self._render(room)
@@ -437,13 +455,57 @@ class SudokuGame(MultiGame):
 
 _ANAGRAM_ROUNDS = 6
 _ANAGRAM_LENGTHS = (5, 5, 6, 6, 7, 8)
+#: blitz: 4 rounds of 8-letter words, double points.
+_ANAGRAM_BLITZ_LENGTHS = (8, 8, 8, 8)
 #: house answer probability per difficulty
 _ANAGRAM_HOUSE_P = {"easy": 0.25, "normal": 0.45, "hard": 0.65,
                     "expert": 0.80}
 
+#: themed word lists, by length — music, lore, sport decks.
+_ANAGRAM_THEMES: dict[str, dict[int, list[str]]] = {
+    "music": {
+        5: ["piano", "tempo", "drums", "album", "banjo", "flute",
+            "verse", "organ"],
+        6: ["melody", "rhythm", "guitar", "violin", "chorus",
+            "treble", "octave", "lyrics", "ballad", "sonata",
+            "encore"],
+        7: ["concert", "harmony", "trumpet", "stadium", "refrain"],
+        8: ["keyboard", "playlist"],
+    },
+    "lore": {
+        5: ["sword", "magic", "quest", "runes", "dwarf", "troll",
+            "crown", "arrow", "rogue"],
+        6: ["dragon", "wizard", "knight", "castle", "legend",
+            "mythic", "portal", "scroll", "goblin", "empire",
+            "throne", "shield", "bowman", "archer", "cleric",
+            "ranger"],
+        7: ["phoenix", "griffin", "warlock", "sorcery", "kingdom",
+            "paladin", "dungeon"],
+        8: ["sorcerer", "darkness", "fireball", "icebound"],
+    },
+    "sport": {
+        5: ["medal", "score", "pitch", "court", "arena", "coach"],
+        6: ["soccer", "tennis", "hockey", "boxing", "runner",
+            "sprint", "trophy", "league", "season", "player",
+            "umpire", "tackle", "header", "keeper"],
+        7: ["cricket", "stadium", "referee", "victory", "penalty",
+            "offside", "dribble", "striker"],
+        8: ["marathon", "champion", "knockout", "defender",
+            "midfield"],
+    },
+}
 
-def _anagram_words(rng: random.Random) -> list[str]:
-    """Six lexicon words, escalating lengths, shuffled per match."""
+
+def _anagram_words(rng: random.Random,
+                   theme: str = "") -> list[str]:
+    """Six lexicon words, escalating lengths, shuffled per match —
+    or from a themed deck when a theme is named."""
+    themed = _ANAGRAM_THEMES.get(theme or "")
+    if themed:
+        words = []
+        for ln in _ANAGRAM_LENGTHS:
+            words.append(rng.choice(themed[ln]))
+        return words
     pool: dict[int, list[str]] = {}
     for w in WORDSET():
         if 5 <= len(w) <= 8 and w.isalpha() and "'" not in w:
@@ -472,6 +534,14 @@ class AnagramGame(MultiGame):
     ai_seats = 1
     move_timeout = 45
     difficulties = DIFFICULTY_LEVELS
+    #: themed decks + blitz (4 rounds of 8-letter words, double
+    #: points).
+    variants = {
+        "music": "music words only",
+        "lore": "fantasy & legend words only",
+        "sport": "sport words only",
+        "blitz": "4 rounds of 8-letter words, double points",
+    }
     rules = ("Six rounds of scrambled words, escalating length. Just say "
              "the word — first correct answer takes the round "
              "(longer words and faster solves score more). In a DM you "
@@ -479,18 +549,32 @@ class AnagramGame(MultiGame):
              "/game anagram [easy|normal|hard|expert]. A Letter Reveal "
              "gives away one letter ('reveal'); a Word Bank lists four "
              "candidates, one of them the answer ('bank'). Both are in "
-             "/shop.")
+             "/shop. Themed decks: /game anagram music|lore|sport. "
+             "/game anagram blitz: 4 rounds of 8-letter words, double "
+             "points.")
 
     def new_state(self, rng: random.Random,
-                  difficulty: str = "normal") -> dict[str, Any]:
-        words = _anagram_words(rng)
+                  difficulty: str = "normal",
+                  variant: str = "") -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        blitz = variant == "blitz"
+        if blitz:
+            # blitz words come from the open lexicon at length 8.
+            pool = [w for w in WORDSET()
+                    if len(w) == 8 and w.isalpha() and "'" not in w]
+            words = [rng.choice(pool) for _ in range(4)]
+            rounds = 4
+        else:
+            words = _anagram_words(rng, variant)
+            rounds = _ANAGRAM_ROUNDS
         return {
             "words": words,
             "scrambles": [_scramble(rng, w) for w in words],
-            "round": 0, "rounds": _ANAGRAM_ROUNDS,
+            "round": 0, "rounds": rounds,
             "attempts": 0, "scores": {}, "round_wins": {},
             "difficulty": normalize_difficulty(difficulty),
             "over": False, "revealed": {},
+            "variant": variant, "blitz": blitz,
         }
 
     def describe_options(self, room: Room) -> list[str]:
@@ -499,7 +583,12 @@ class AnagramGame(MultiGame):
     def setup(self, room: Room, mind: GameMind) -> str:
         s = room.state
         names = ", ".join(p.name for p in room.players)
-        return (f"anagram — {s['rounds']} rounds, racers: {names}.\n"
+        tag = ""
+        if s.get("blitz"):
+            tag = " — ⚡ blitz: 8-letter words, double points"
+        elif s.get("variant"):
+            tag = f" — {s['variant']} deck"
+        return (f"anagram — {s['rounds']} rounds, racers: {names}.{tag}\n"
                 f"round 1/{s['rounds']} ({len(s['words'][0])} letters): "
                 f"**{s['scrambles'][0]}**")
 
@@ -507,7 +596,10 @@ class AnagramGame(MultiGame):
         s = room.state
         word = s["words"][s["round"]]
         speed = max(0, 6 - s["attempts"])
-        return len(word) * 10 + speed * 10
+        pts = len(word) * 10 + speed * 10
+        if s.get("blitz"):
+            pts *= 2
+        return pts
 
     def _next_round(self, room: Room) -> str | None:
         s = room.state
@@ -741,10 +833,39 @@ class CryptogramGame(MultiGame):
              "same way, and 'crack' spends a Code Crack to reveal the "
              "most frequent hidden letter. 3 quotes; most points wins. "
              "The house does real frequency analysis — set it with "
-             "/game cryptogram [easy|normal|hard|expert].")
+             "/game cryptogram [easy|normal|hard|expert]. "
+             "'submit <your quote>' adds it to the group's quote pool — "
+             "submitted quotes get dealt in later games.")
 
     def describe_options(self, room: Room) -> list[str]:
         return ["hint", "reveal", "crack"]
+
+    def load_shared(self, db, room):
+        # the group's submitted quotes: one of them replaces a
+        # bank quote in this match, so the table cracks its own
+        # lines.
+        try:
+            from ..deepening import submitted_pool
+            pool = submitted_pool(db, "quote", room.chat_key, limit=20)
+            if not pool:
+                return
+            rng = self.rng(room)
+            pick = rng.choice(pool)
+            quote = str(pick.get("quote") or "").strip()
+            if len(quote) < 10 or len(quote) > 200:
+                return
+            rounds = room.state.get("rounds") or []
+            if not rounds:
+                return
+            idx = rng.randrange(len(rounds))
+            rounds[idx]["quote"] = quote
+            rounds[idx]["cipher"] = _derangement(rng)
+            rounds[idx]["enciphered"] = _encipher(
+                quote, rounds[idx]["cipher"])
+            rounds[idx]["revealed"] = {}
+            room.state["submitted_quote"] = True
+        except Exception:  # noqa: BLE001
+            pass
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
@@ -788,8 +909,11 @@ class CryptogramGame(MultiGame):
 
     def setup(self, room: Room, mind: GameMind) -> str:
         names = ", ".join(p.name for p in room.players)
+        tag = ""
+        if room.state.get("submitted_quote"):
+            tag = " — ✍️ one quote in this match was written by the group."
         return (f"cryptogram — {_CIPHER_ROUNDS} quotes, codebreakers: "
-                f"{names}.\n" + self._board(room))
+                f"{names}.{tag}\n" + self._board(room))
 
     # ── rounds ───────────────────────────────────────────────────────
     def _next_round(self, room: Room) -> str | None:
@@ -843,6 +967,19 @@ class CryptogramGame(MultiGame):
         t = (text or "").strip().lower()
         rnd = s["rounds"][s["round"]]
 
+        if t.startswith("submit "):
+            # authoring: the quote joins the group's pool and gets
+            # dealt in later matches (see load_shared).
+            quote = (text or "").strip()[7:].strip()
+            if len(quote) < 10 or len(quote) > 200:
+                return ["a submitted quote is 10–200 characters."]
+            if not any(ch.isalpha() for ch in quote):
+                return ["a submitted quote needs letters in it."]
+            s.setdefault("submitted", []).append(
+                {"kind": "quote", "payload": {"quote": quote},
+                 "author_key": player.key, "author_name": player.name})
+            return [f"✍️ {player.name}'s quote joins the group's pool — "
+                    "it may be dealt in a later match."]
         if t == "hint":
             return self._use_hint(room, player)
         if t in {"reveal", "letter"}:

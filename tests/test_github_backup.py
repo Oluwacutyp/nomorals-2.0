@@ -508,29 +508,39 @@ class TestCoordinatorEndToEnd(unittest.TestCase):
             register_jobs,
             schedule_specs,
         )
-        from nomorals.scheduler.unified_scheduler import UnifiedJob
 
         specs = schedule_specs()
         self.assertEqual(
             [s["job_id"] for s in specs],
             ["github-backup-daily", "github-backup-drill-monthly"])
-        for spec in specs:  # recurrence format validates eagerly
-            UnifiedJob(job_id=spec["job_id"], kind="cron",
-                       recurrence=spec["recurrence"],
-                       payload=spec["payload"], name=spec["name"])
 
-        class FakeFacade:
+        class FakeScheduler:
+            """Stand-in for the canonical agent scheduler."""
+
             def __init__(self) -> None:
                 self.jobs: list = []
 
-            def add_job(self, job):
+            def list_jobs(self):
+                return list(self.jobs)
+
+            def add(self, name, spec, payload_kind, payload, **kwargs):
+                job = {"id": f"job-{len(self.jobs) + 1}", "name": name,
+                       "spec": spec, "payload_kind": payload_kind,
+                       "payload": payload, "kwargs": kwargs}
                 self.jobs.append(job)
                 return job
 
-        facade = FakeFacade()
-        installed = register_jobs(facade)
+        class FakeFacade:
+            def __init__(self, agent_scheduler) -> None:
+                self.agent_scheduler = agent_scheduler
+
+        sched = FakeScheduler()
+        installed = register_jobs(FakeFacade(sched))
         self.assertTrue(all(i["installed"] for i in installed))
-        self.assertEqual(len(facade.jobs), 2)
+        self.assertEqual(len(sched.jobs), 2)
+        self.assertEqual(
+            {j["name"] for j in sched.jobs},
+            {"GitHub backup (daily)", "Restore drill (monthly)"})
 
 
 if __name__ == "__main__":

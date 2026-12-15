@@ -10,6 +10,7 @@ All state is pure dicts in ``room.state``, all moves are scripted-testable.
 from __future__ import annotations
 
 import random
+import re
 import time
 from typing import Any
 
@@ -35,13 +36,16 @@ class TwentyFortyEightGame(MultiGame):
     #: room to build, longer road to glory.
     variants = {
         "big": "marathon 5×5 board (Master mastery+)",
+        "endless": "start endless — chase 4096 and 8192",
     }
     rules = ("Swipe u/d/l/r to slide all tiles. Equal tiles merge. "
              "Reach 2048 and choose: 'finish' banks the win, or "
              "'continue' keeps sliding for a high score (the win "
              "still counts when the board finally fills). "
              "The board is full and no moves left? Game over. "
-             "/game 2048 big plays the 5×5 marathon (Master mastery+).")
+             "/game 2048 big plays the 5×5 marathon (Master mastery+). "
+             "/game 2048 endless starts endless — chase 4096 (+1000) "
+             "and 8192 (+3000).")
 
     def new_state(self, rng: random.Random,
                   variant: str = "",
@@ -58,8 +62,9 @@ class TwentyFortyEightGame(MultiGame):
         self._spawn(grid, rng)
         return {"grid": grid, "score": 0, "won": False, "lost": False,
                 "size": size, "locked": locked, "variant": variant,
-                "start": time.time(), "done": False, "endless": False,
-                "won_announced": False}
+                "start": time.time(), "done": False,
+                "endless": variant == "endless",
+                "won_announced": False, "tier_bonus": 0}
 
     def _spawn(self, grid: list[list[int]], rng: random.Random) -> None:
         n = len(grid)
@@ -155,6 +160,9 @@ class TwentyFortyEightGame(MultiGame):
                     "(tier 3) — playing 4×4. (/mastery)")
         elif s.get("size", 4) == 5:
             out = "⬛ marathon 5×5 — more room, longer road.\n" + out
+        elif s.get("endless"):
+            out = ("♾️ endless mode — 2048 is just the start: 4096 "
+                   "pays +1000, 8192 pays +3000.\n" + out)
         return out
 
     def describe_options(self, room) -> list[str]:
@@ -187,6 +195,25 @@ class TwentyFortyEightGame(MultiGame):
         s["score"] += points
         self._spawn(s["grid"], room.rng())
         n = len(s["grid"])
+        hi = max(max(r) for r in s["grid"])
+        # endless tiers: 4096 pays +1000, 8192 pays +3000 — each
+        # tier pays once, when first reached.
+        if hi >= 4096 and not s.get("tier_4096"):
+            s["tier_4096"] = True
+            s["tier_bonus"] = int(s.get("tier_bonus", 0)) + 1000
+            out = [self._render(s["grid"], s["score"])]
+            out.append("🎉 4096! +1000 tier bonus.")
+            if hi >= 8192 and not s.get("tier_8192"):
+                s["tier_8192"] = True
+                s["tier_bonus"] = int(s.get("tier_bonus", 0)) + 3000
+                out.append("🎉 8192! +3000 tier bonus.")
+            if not self._can_move(s["grid"]):
+                s["lost"] = True
+                out.append(f"game over — final score {self.score(room, player)}.")
+            return out
+        if hi >= 8192 and not s.get("tier_8192"):
+            s["tier_8192"] = True
+            s["tier_bonus"] = int(s.get("tier_bonus", 0)) + 3000
         if any(s["grid"][r][c] >= 2048 for r in range(n) for c in range(n)):
             s["won"] = True
         if not self._can_move(s["grid"]):
@@ -197,7 +224,7 @@ class TwentyFortyEightGame(MultiGame):
                        "'continue' to keep sliding for a high score.")
             s["won_announced"] = True
         if s["lost"]:
-            out.append(f"game over — final score {s['score']}.")
+            out.append(f"game over — final score {self.score(room, player)}.")
         return out
 
     def ai_turn(self, room, mind):
@@ -226,14 +253,22 @@ class TwentyFortyEightGame(MultiGame):
         size = s.get("size", 4)
         board = f" on the {size}×{size}" if size != 4 else ""
         hi = max(max(r) for r in s["grid"])
+        # the final score is the tier-inclusive score — the same
+        # number the leaderboard records, never the raw slide total.
+        human = next((p for p in room.players if not p.is_ai), None)
+        final = self.score(room, human) if human is not None \
+            else int(s.get("score", 0)) + int(s.get("tier_bonus", 0))
         if s.get("won"):
             return (f"🏆 2048 reached{board} in {mm}:{ss:02d} — final "
-                    f"score {s['score']}, highest tile {hi}.")
-        return (f"board's full{board} — final score {s['score']}, "
+                    f"score {final}, highest tile {hi}.")
+        return (f"board's full{board} — final score {final}, "
                 f"highest tile {hi}, {mm}:{ss:02d} played.")
 
     def score(self, room, player):
-        return room.state.get("score", 0)
+        # in-game score plus endless tier bonuses (4096 +1000,
+        # 8192 +3000).
+        return int(room.state.get("score", 0)) + \
+            int(room.state.get("tier_bonus", 0))
 
     def describe_state(self, room):
         return f"score {room.state['score']}, highest tile {max(max(r) for r in room.state['grid'])}"
@@ -250,13 +285,68 @@ class SnakeGame(MultiGame):
     move_timeout = 0
     rules = ("Move u/d/l/r. Eat food (+10 pts, +1 length). Don't hit "
              "the wall or yourself. The board is 10×10. Score 50+ "
-             "before you crash and the run is a win.")
+             "before you crash and the run is a win. /game snake fast: "
+             "food pays +20 and grows 2 (win line 100). /game snake "
+             "insane: food pays +30, grows 3, on an 8×8 board (win "
+             "line 150). /game snake daily is today's run — the daily "
+             "streak is on the line.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
-        snake = [(5, 5)]
-        food = self._place_food(snake, rng, 10, 10)
+    #: fast/insane variants + the daily run.
+    variants = {
+        "fast": "food +20, grow 2 — win line 100",
+        "insane": "food +30, grow 3, 8×8 board — win line 150",
+    }
+    supports_daily = True
+
+    def new_state(self, rng: random.Random, variant: str = "",
+                  daily: bool = False) -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        if variant == "insane":
+            size, food_pts, grow, win_line = 8, 30, 3, 150
+        elif variant == "fast":
+            size, food_pts, grow, win_line = 10, 20, 2, 100
+        else:
+            size, food_pts, grow, win_line = 10, 10, 1, 50
+        snake = [(size // 2, size // 2)]
+        food = self._place_food(snake, rng, size, size)
         return {"snake": snake, "food": food, "dir": "r",
-                "score": 0, "alive": True, "size": 10}
+                "score": 0, "alive": True, "size": size,
+                "variant": variant, "food_pts": food_pts,
+                "grow": grow, "win_line": win_line,
+                "daily": bool(daily)}
+
+    def _place_food(self, snake: list[tuple[int, int]], rng: random.Random,
+                    w: int, h: int) -> tuple[int, int]:
+        occupied = set(snake)
+        while True:
+            pos = (rng.randint(0, h - 1), rng.randint(0, w - 1))
+            if pos not in occupied:
+                return pos
+
+    def _render(self, snake: list[tuple[int, int]], food: tuple[int, int],
+                score: int, size: int) -> str:
+        grid = [["·" for _ in range(size)] for _ in range(size)]
+        for r, c in snake[1:]:
+            grid[r][c] = "o"
+        grid[snake[0][0]][snake[0][1]] = "@"
+        grid[food[0]][food[1]] = "*"
+        lines = [f"score: {score}"]
+        for row in grid:
+            lines.append(" ".join(row))
+        lines.append("move: u / d / l / r")
+        return "\n".join(lines)
+
+    def setup(self, room, mind):
+        s = room.state
+        tag = ""
+        if s.get("variant") == "fast":
+            tag = " — fast: food +20, grow 2 (win line 100)"
+        elif s.get("variant") == "insane":
+            tag = " — insane: food +30, grow 3, 8×8 (win line 150)"
+        if s.get("daily"):
+            tag += " — today's daily run"
+        out = self._render(s["snake"], s["food"], s["score"], s["size"])
+        return out + (f"\n{tag.strip(' — ')}" if tag else "")
 
     def _place_food(self, snake: list[tuple[int, int]], rng: random.Random,
                     w: int, h: int) -> tuple[int, int]:
@@ -310,7 +400,12 @@ class SnakeGame(MultiGame):
                     self._render(s["snake"], s["food"], s["score"], size)]
         s["snake"].insert(0, new_head)
         if new_head == s["food"]:
-            s["score"] += 10
+            # food pays the variant rate and grows by the variant
+            # amount: fast grows 2, insane grows 3.
+            s["score"] += int(s.get("food_pts", 10))
+            grow = int(s.get("grow", 1))
+            for _ in range(grow - 1):
+                s["snake"].append(s["snake"][-1])
             s["food"] = self._place_food(s["snake"], room.rng(), size, size)
         else:
             s["snake"].pop()
@@ -326,12 +421,12 @@ class SnakeGame(MultiGame):
         return not room.state.get("alive", True)
 
     def winner(self, room):
-        # solo score-attack: 50+ is a win line the player can see
-        # and aim for — below it, the walls win (same shape as the
+        # solo score-attack: the win line is the variant's (50 /
+        # 100 / 150) — below it, the walls win (same shape as the
         # other solo house games: a real loser, not a silent draw).
         s = room.state
         humans = [p for p in room.players if not p.is_ai]
-        if s.get("score", 0) >= 50:
+        if s.get("score", 0) >= int(s.get("win_line", 50)):
             return humans[0] if humans else "draw"
         return Player(key="ai:snake", platform="ai",
                       name="The Walls", is_ai=True)
@@ -364,14 +459,31 @@ class ConnectFourGame(MultiGame):
              "sometimes. Pick its strength with "
              "/game connect4 [easy|normal|hard|expert]. "
              "An Oracle (/game shop) suggests a column; a Second "
-             "Chance undoes your last move ('undo').")
+             "Chance undoes your last move ('undo'). Power discs: "
+             "each seat has one 💣 bomb and one 🧱 blocker — 'bomb "
+             "<col>' removes the bottom disc of a column, 'block "
+             "<col>' drops a blocker no line can use. The house "
+             "bombs your winning threats.")
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
         return {"board": [[0] * 7 for _ in range(6)], "turn": 1,
                 "winner": 0, "moves": 0,
                 "difficulty": normalize_difficulty(difficulty),
-                "history": []}
+                "history": [],
+                # power discs: one bomb + one blocker per seat.
+                "power": {1: {"bomb": 1, "block": 1},
+                          2: {"bomb": 1, "block": 1}}}
+
+    def _power_for(self, s: dict, seat: int) -> dict:
+        """A seat's power discs. Keys survive a JSON round-trip
+        as strings (\"1\"/\"2\") but are ints in memory — read both."""
+        power = s.get("power") or {}
+        if seat in power:
+            return power[seat]
+        if str(seat) in power:
+            return power[str(seat)]
+        return {}
 
     def _snapshot(self, room) -> None:
         """Board snapshot before a drop — the take-back record for
@@ -379,12 +491,20 @@ class ConnectFourGame(MultiGame):
         s = room.state
         s.setdefault("history", []).append({
             "board": [row[:] for row in s["board"]],
-            "turn": s["turn"], "moves": s["moves"]})
+            "turn": s["turn"], "moves": s["moves"],
+            "power": {k: dict(v) for k, v in
+                      (s.get("power") or {}).items()}})
 
     def describe_options(self, room) -> list[str]:
         s = room.state
-        return [str(c + 1) for c in range(7)
+        opts = [str(c + 1) for c in range(7)
                 if s["board"][0][c] == 0]
+        power = self._power_for(s, s.get("turn", 1))
+        if power.get("bomb"):
+            opts.append("bomb 4")
+        if power.get("block"):
+            opts.append("block 4")
+        return opts
 
     def _drop(self, board: list[list[int]], col: int, player: int) -> int:
         """Drop a disc into col. Returns the row it landed on, or -1 if full."""
@@ -412,6 +532,14 @@ class ConnectFourGame(MultiGame):
         return False
 
     def _render(self, board: list[list[int]]) -> str:
+        # a blocker (9) renders as 🧱 — the shared renderer would
+        # show it as an empty cell, which would be a lie.
+        if any(v == 9 for row in board for v in row):
+            symbols = {0: "·", 1: "🔴", 2: "🟡", 9: "🧱"}
+            lines = ["  1 2 3 4 5 6 7"]
+            for row in board:
+                lines.append(" ".join(symbols.get(x, "·") for x in row))
+            return "\n".join(lines)
         from ..boards import render_board
 
         text = render_board("connect4", {"board": board})
@@ -422,6 +550,52 @@ class ConnectFourGame(MultiGame):
         for row in board:
             lines.append(" ".join(symbols[x] for x in row))
         return "\n".join(lines)
+
+    def _bomb(self, board: list[list[int]], col: int) -> bool:
+        # remove the bottom disc of the column; gravity re-applies
+        # to everything above it.
+        for r in range(5, -1, -1):
+            if board[r][col] != 0:
+                for rr in range(r, 0, -1):
+                    board[rr][col] = board[rr - 1][col]
+                board[0][col] = 0
+                return True
+        return False
+
+    def _block(self, board: list[list[int]], col: int) -> bool:
+        # drop a blocker (9) — it occupies a cell, belongs to
+        # nobody, and no line can use it.
+        for r in range(5, -1, -1):
+            if board[r][col] == 0:
+                board[r][col] = 9
+                return True
+        return False
+
+    def _power_move(self, room: Room, player: Player, kind: str,
+                    col: int) -> list[str]:
+        s = room.state
+        seat = s["turn"]
+        power = self._power_for(s, seat)
+        if power.get(kind, 0) <= 0:
+            return [f"no {kind} left — each seat gets one."]
+        if not 0 <= col < 7:
+            return [f"{kind} a column 1–7."]
+        self._snapshot(room)
+        if kind == "bomb":
+            ok = self._bomb(s["board"], col)
+        else:
+            ok = self._block(s["board"], col)
+        if not ok:
+            s["history"].pop()
+            return [f"nothing to {kind} in column {col + 1}."]
+        power[kind] -= 1
+        s["moves"] += 1
+        s["turn"] = 3 - seat
+        verb = ("💣 bombs column" if kind == "bomb"
+                else "🧱 blocks column")
+        return [self._render(s["board"]),
+                f"{player.name} {verb} {col + 1}. "
+                f"{room.players[s['turn'] - 1].name}'s turn."]
 
     def setup(self, room, mind):
         return f"{self._render(room.state['board'])}\n{room.players[0].name} (🔴) vs {room.players[1].name if len(room.players) > 1 else 'AI'} (🟡)\n{room.players[0].name}'s turn — drop in column 1–7."
@@ -463,12 +637,20 @@ class ConnectFourGame(MultiGame):
             s["board"] = [row[:] for row in snap["board"]]
             s["moves"] = snap["moves"]
             s["winner"] = 0
+            s["power"] = {k: dict(v) for k, v in
+                          (snap.get("power") or {}).items()}
             s["turn"] = 3 - me
             return [self._render(s["board"]),
                     "↩️ your last move is undone — the other side "
                     "moves again."]
         if not t.isdigit() or not (1 <= int(t) <= 7):
-            return ["pick a column 1–7"]
+            # power discs: 'bomb <col>' / 'block <col>'.
+            m = re.match(r"^(bomb|block)\s+(\d)$", t)
+            if m:
+                return self._power_move(room, player, m.group(1),
+                                        int(m.group(2)) - 1)
+            return ["pick a column 1–7 — or 'bomb <col>' / "
+                    "'block <col>'."]
         col = int(t) - 1
         self._snapshot(room)
         row = self._drop(s["board"], col, s["turn"])
@@ -490,6 +672,28 @@ class ConnectFourGame(MultiGame):
     def ai_turn(self, room, mind):
         s = room.state
         me = s["turn"]
+        # the house bombs a winning threat: if the human can win
+        # by dropping in a column, the bomb takes the bottom disc
+        # out of that column instead of playing a disc.
+        power = self._power_for(s, me)
+        if power.get("bomb"):
+            human = 3 - me
+            for col in range(7):
+                trial = [row[:] for row in s["board"]]
+                r = self._drop(trial, col, human)
+                if r >= 0 and self._check_win(trial, human):
+                    self._snapshot(room)
+                    if self._bomb(s["board"], col):
+                        power["bomb"] -= 1
+                        s["moves"] += 1
+                        s["turn"] = 3 - me
+                        name = room.current.name \
+                            if room.current else "the house"
+                        return [f"💣 {name} bombs column {col + 1} — "
+                                "your winning threat is gone.",
+                                self._render(s["board"])]
+                    s["history"].pop()
+                    break
         col = connect4_move(s["board"], me,
                             difficulty=self.difficulty(room),
                             rng=self.rng(room))
@@ -543,19 +747,63 @@ class BattleshipGame(MultiGame):
              "difficulty — easy guesses the checkerboard, normal "
              "finishes damaged ships, hard hunts with probability "
              "maps, expert never wastes a shot. Set its strength with "
-             "/game battleship [easy|normal|hard|expert].")
+             "/game battleship [easy|normal|hard|expert]. "
+             "/game battleship preset:harbor|wall|cross plays a named "
+             "AI fleet layout. /game battleship fog: your hits are "
+             "only revealed after every 3rd turn — you shoot blind "
+             "between fog lifts.")
+
+    #: named AI fleet layouts + the fog variant.
+    variants = {
+        "preset:harbor": "the harbor fleet — ships hug the edges",
+        "preset:wall": "the wall fleet — horizontal rows",
+        "preset:cross": "the cross fleet — one long cross",
+        "fog": "hits revealed only after every 3rd turn",
+    }
+    PRESETS: dict[str, tuple[tuple[int, int, int, bool], ...]] = {
+        # (row, col, size, horizontal) — five ships each.
+        "harbor": ((0, 0, 5, True), (9, 5, 4, True), (2, 8, 3, False),
+                   (5, 0, 3, False), (7, 9, 2, False)),
+        "wall": ((2, 0, 5, True), (4, 3, 4, True), (6, 0, 3, True),
+                 (8, 5, 3, True), (0, 7, 2, True)),
+        "cross": ((4, 2, 5, True), (0, 5, 4, False), (7, 1, 3, False),
+                  (1, 8, 3, False), (8, 7, 2, True)),
+    }
 
     SHIP_SIZES = (5, 4, 3, 3, 2)
 
     def new_state(self, rng: random.Random,
-                  difficulty: str = "normal") -> dict[str, Any]:
+                  difficulty: str = "normal",
+                  variant: str = "") -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
         player_board = self._place_ships(rng)
-        ai_board = self._place_ships(rng)
+        if variant.startswith("preset:"):
+            name = variant[7:]
+            ai_board = self._place_preset(name)
+            if ai_board is None:
+                ai_board = self._place_ships(rng)
+        else:
+            ai_board = self._place_ships(rng)
         return {"player": player_board, "ai": ai_board,
                 "player_shots": [[0] * 10 for _ in range(10)],
                 "ai_shots": [[0] * 10 for _ in range(10)],
                 "turn": "player", "winner": "",
-                "difficulty": normalize_difficulty(difficulty)}
+                "difficulty": normalize_difficulty(difficulty),
+                "variant": variant, "preset": variant[7:]
+                if variant.startswith("preset:") else "",
+                "fog": variant == "fog", "fog_queue": [],
+                "fog_turns": 0}
+
+    @classmethod
+    def _place_preset(cls, name: str) -> list[list[int]] | None:
+        layout = cls.PRESETS.get(name)
+        if not layout:
+            return None
+        board = [[0] * 10 for _ in range(10)]
+        for r, c, size, horiz in layout:
+            for i in range(size):
+                board[r + (0 if horiz else i)][c + (i if horiz else 0)] = 1
+        return board
 
     def _place_ships(self, rng: random.Random) -> list[list[int]]:
         board = [[0] * 10 for _ in range(10)]
@@ -625,21 +873,34 @@ class BattleshipGame(MultiGame):
                     cells.append("x")
                 elif shots[r][c] == 2:
                     cells.append("o")
+                elif shots[r][c] == 3:
+                    # fogged hit — known to have been fired, result
+                    # hidden until the fog lifts.
+                    cells.append("?")
                 else:
                     cells.append("·")
             lines.append(f"{r + 1:<2}" + " ".join(cells))
         return "\n".join(lines)
 
     def _count_hits(self, shots: list[list[int]]) -> int:
-        return sum(shots[r][c] == 1 for r in range(10) for c in range(10))
+        # fogged hits (3) count — the ship is hit even while the
+        # fog hides the report.
+        return sum(shots[r][c] in (1, 3)
+                   for r in range(10) for c in range(10))
 
     def setup(self, room, mind):
         s = room.state
+        tag = ""
+        if s.get("preset"):
+            tag = f" — preset fleet: {s['preset']}"
+        elif s.get("fog"):
+            tag = (" — 🌫️ fog: your hits are revealed only after "
+                   "every 3rd turn")
         return ("battleship — your fleet:\n"
                 f"{self._render_own(s['player'], s['player_shots'])}\n\n"
                 "enemy waters:\n"
                 f"{self._render_enemy(s['ai_shots'])}\n\n"
-                "fire at a coordinate (e.g. B5).")
+                f"fire at a coordinate (e.g. B5).{tag}")
 
     def on_move(self, room, player, text, mind):
         s = room.state
@@ -649,13 +910,30 @@ class BattleshipGame(MultiGame):
         r, c = coord
         if s["ai_shots"][r][c]:
             return ["you already fired there"]
+        s["fog_turns"] = int(s.get("fog_turns", 0)) + 1
         if s["ai"][r][c]:
-            s["ai_shots"][r][c] = 1
-            result = "HIT!"
+            if s.get("fog"):
+                # fog: the hit is recorded but hidden — the report
+                # comes when the fog lifts (every 3rd turn).
+                s["ai_shots"][r][c] = 3
+                s.setdefault("fog_queue", []).append((r, c))
+                result = "fired — 🌫️ the fog hides the result."
+            else:
+                s["ai_shots"][r][c] = 1
+                result = "HIT!"
         else:
             s["ai_shots"][r][c] = 2
             result = "miss."
         out = [f"you fire at {text.upper()}: {result}"]
+        # fog lifts every 3rd turn: all hidden hits are revealed.
+        if s.get("fog") and s["fog_turns"] % 3 == 0 and s.get("fog_queue"):
+            revealed = []
+            for fr, fc in s["fog_queue"]:
+                s["ai_shots"][fr][fc] = 1
+                revealed.append(f"{chr(ord('A') + fc)}{fr + 1}")
+            s["fog_queue"] = []
+            out.append(f"🌫️ the fog lifts — hits at "
+                       f"{', '.join(revealed)}.")
         if self._count_hits(s["ai_shots"]) >= sum(self.SHIP_SIZES):
             s["winner"] = "player"
             out.append("🏆 you sank all their ships!")
@@ -681,6 +959,9 @@ class BattleshipGame(MultiGame):
         # real moves: unfired coordinates on the enemy board, in
         # the checkerboard pattern the house itself hunts with —
         # a button IS a shot (``B5`` style, the move the rules name).
+        # Once the checkerboard is exhausted the buttons fall back
+        # to the remaining squares — a table must never run out of
+        # buttons while ships are still afloat.
         s = room.state
         shots = s.get("ai_shots") or [[0] * 10 for _ in range(10)]
         opts = []
@@ -688,6 +969,11 @@ class BattleshipGame(MultiGame):
             for c in range(10):
                 if (r + c) % 2 == 0 and not shots[r][c]:
                     opts.append(f"{chr(ord('A') + c)}{r + 1}")
+        if not opts:
+            for r in range(10):
+                for c in range(10):
+                    if not shots[r][c]:
+                        opts.append(f"{chr(ord('A') + c)}{r + 1}")
         return opts[:6]
 
     def _ai_fire(self, room: Room) -> tuple[int, int]:

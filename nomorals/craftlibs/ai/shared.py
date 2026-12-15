@@ -49,6 +49,12 @@ __all__ = [
 KNOWN_FIELDS = ("schema_version", "connections", "defaults", "apps",
                 "custom_tools", "model_folders")
 
+#: Legacy defaults — the live values are env-driven
+#: (``NM_CRAFTLIBS_MAX_DEFAULT_BYTES``,
+#: ``NM_CRAFTLIBS_MAX_LINE_BYTES``; 0 = unlimited; see
+#: :mod:`nomorals.craftlibs.limits`). MAX_STORE_BYTES is imported
+#: from :mod:`.store` (legacy default there); the live store cap is
+#: ``NM_CRAFTLIBS_MAX_STORE_BYTES``.
 DEFAULT_MAX_BYTES = 1024 * 1024
 MAX_LINE_BYTES = 64 * 1024
 _LOCK_STALE_SECS = 30.0
@@ -152,10 +158,13 @@ class SharedStore:
             return None
         except OSError as exc:
             raise SharedError.io(str(exc)) from exc
-        if len(raw) > MAX_STORE_BYTES:
+        from ..limits import max_store_bytes as _max_store_bytes
+
+        _store_cap = _max_store_bytes()
+        if _store_cap and len(raw) > _store_cap:
             raise SharedError.store(StoreError(
                 "too_large",
-                f"store file is {len(raw)} bytes (max {MAX_STORE_BYTES})"))
+                f"store file is {len(raw)} bytes (max {_store_cap})"))
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -235,11 +244,14 @@ class SharedStore:
         for key, value in extras.items():
             data.setdefault(key, value)
         text = json.dumps(data, indent=2, ensure_ascii=False)
-        if len(text.encode("utf-8")) > MAX_STORE_BYTES:
+        from ..limits import max_store_bytes as _max_store_bytes
+
+        _store_cap = _max_store_bytes()
+        if _store_cap and len(text.encode("utf-8")) > _store_cap:
             raise SharedError.store(StoreError(
                 "too_large",
                 f"store file is {len(text.encode('utf-8'))} bytes "
-                f"(max {MAX_STORE_BYTES})"))
+                f"(max {_store_cap})"))
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
             dir=str(self._path.parent), prefix=self._path.name + ".",
@@ -267,16 +279,23 @@ class HistoryRead:
 class HistoryFile:
     """One JSON line per run record, oldest first."""
 
-    def __init__(self, path, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
+    def __init__(self, path, max_bytes: int | None = None) -> None:
+        """``max_bytes`` defaults to the live
+        ``NM_CRAFTLIBS_MAX_DEFAULT_BYTES`` knob (1 MiB); 0 = unlimited
+        (the file is never rotated)."""
+        from ..limits import max_default_bytes as _max_default_bytes
+
+        if max_bytes is None:
+            max_bytes = _max_default_bytes()
         self._path = Path(path)
-        self._max_bytes = max(max_bytes, 1024)
+        self._max_bytes = None if max_bytes == 0 else max(max_bytes, 1024)
 
     @property
     def path(self) -> Path:
         return self._path
 
     def with_max_bytes(self, max_bytes: int) -> HistoryFile:
-        return HistoryFile(self._path, max(max_bytes, 1024))
+        return HistoryFile(self._path, max_bytes)
 
     def _rotated_path(self) -> Path:
         stem = self._path.stem or "jobs"
@@ -287,15 +306,19 @@ class HistoryFile:
         """Append one record. Safe to call from several processes at
         once. When the file would grow past the cap, the old file is
         rotated aside first."""
+        from ..limits import max_line_bytes as _max_line_bytes
+
         line = json.dumps(record, ensure_ascii=False).encode("utf-8")
-        if len(line) > MAX_LINE_BYTES:
+        _line_cap = _max_line_bytes()
+        if _line_cap and len(line) > _line_cap:
             raise ValueError("history record is too large")
         line += b"\n"
 
         def _run():
             size = (self._path.stat().st_size
                     if self._path.exists() else 0)
-            if size > 0 and size + len(line) > self._max_bytes:
+            if (self._max_bytes is not None and size > 0
+                    and size + len(line) > self._max_bytes):
                 rotated = self._rotated_path()
                 with contextlib.suppress(OSError):
                     rotated.unlink()

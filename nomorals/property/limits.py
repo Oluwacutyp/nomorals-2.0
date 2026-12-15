@@ -8,14 +8,9 @@ or user data. Setting a knob to ``0`` / ``unlimited`` / ``none``
 also means unlimited; a positive integer caps at that value; garbage
 falls back to the default rather than crashing a tenant flow.
 
-Two defaults are deliberately NOT unlimited, and are flagged in
+One default is deliberately NOT unlimited, and is flagged in
 ``standalone.status()``:
 
-- ``NM_PROPERTY_FAILURE_LEDGER_MAX`` defaults to 200 — the diagnostic
-  ring's size is asserted by the pre-existing failure-ledger tests
-  (total failure count is never capped). ``0`` makes it unlimited.
-  Read at import time (the ring is a ``deque(maxlen=...)``), so
-  changing it needs a restart.
 - ``NM_PROPERTY_ADDRESS_WINDOW_CHARS`` defaults to 80 — it is the
   address-extraction window in scamcheck, not a cap on work; an
   unbounded window would swallow the rest of a one-line listing into
@@ -85,8 +80,8 @@ KNOBS: dict[str, tuple[int | None, str]] = {
     "NM_PROPERTY_MAX_SIGNAL_REASONS": (
         None, "general scam-signal reasons shown (was 4)"),
     "NM_PROPERTY_FAILURE_LEDGER_MAX": (
-        200, "failure-ledger ring size; total count uncapped; "
-             "0 = unlimited; read at import"),
+        0, "failure-ledger ring size; total count uncapped; "
+             "0 = unlimited"),
     "NM_PROPERTY_ADDRESS_WINDOW_CHARS": (
         80, "scamcheck address-extraction window; "
             "0 = line-bounded unlimited"),

@@ -28,6 +28,7 @@ from ..core.logging_setup import get_logger
 from ..core.pdf import PdfError, read_pdf_text
 from ..tools.browser import node_to_markdown, parse_html
 from .errors import DocumentError
+from .limits import max_json_depth, max_xml_parse_depth
 from .model import Document, Section, Table, full_text, new_document
 from .pdf_tables import extract_text_tables
 
@@ -935,13 +936,16 @@ def _parse_txt(data: bytes, doc: Document) -> Document:
 
 # ── JSON / XML (stdlib) ───────────────────────────────────────────────────
 
-_JSON_MAX_DEPTH = 6
-
-
 def _json_walk(value: Any, heading: str, level: int, doc: Document,
                depth: int) -> None:
-    """Recursively lower a JSON value into sections/tables."""
-    if depth > _JSON_MAX_DEPTH:
+    """Recursively lower a JSON value into sections/tables.
+
+    The depth bound is read live from :mod:`nomorals.documents.limits`
+    (``0`` = unlimited, the default — the old hard cut at 6 silently
+    replaced deeper values with a truncation marker).
+    """
+    json_limit = max_json_depth()
+    if json_limit and depth > json_limit:
         doc.sections.append(Section(level=min(level, 6), heading=heading,
                                     text="[nested too deep — truncated]"))
         return
@@ -1013,16 +1017,19 @@ def _parse_json(data: bytes, doc: Document) -> Document:
     return doc
 
 
-_XML_MAX_DEPTH = 6
-
-
 def _xml_text(elem: Any) -> str:
     return "".join(elem.itertext()).strip()
 
 
 def _xml_walk(elem: Any, level: int, doc: Document, depth: int) -> None:
-    """One top-level XML element → section; nested elements → subsections."""
-    if depth > _XML_MAX_DEPTH:
+    """One top-level XML element → section; nested elements → subsections.
+
+    The depth bound is read live from :mod:`nomorals.documents.limits`
+    (``0`` = unlimited, the default — the old hard cut at 6 silently
+    dropped deeper elements with no marker at all).
+    """
+    xml_limit = max_xml_parse_depth()
+    if xml_limit and depth > xml_limit:
         return
     level = min(max(level, 1), 6)
     tag = _localname(elem.tag)

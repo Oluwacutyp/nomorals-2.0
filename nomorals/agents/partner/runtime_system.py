@@ -3352,7 +3352,12 @@ class RuntimeSystemMixin:
         seam, same shape as the recruitment lane's injected client);
         otherwise the durable store under the process home, the same
         file the ticket_relay brain tool reads."""
-        injected = getattr(self, "_ticket_relay_store", None)
+        # Instance-dict only: getattr(self, ...) would return
+        # this very method (the bound method is callable),
+        # so an un-injected call recursed forever — bare
+        # /ticket, /triage, /wiki and /datasci all died with
+        # RecursionError and no reply (slice 16 probe).
+        injected = self.__dict__.get("_ticket_relay_store")
         if injected is not None:
             return injected() if callable(injected) else injected
         from ...core.config import get_settings
@@ -3422,7 +3427,12 @@ class RuntimeSystemMixin:
         same shape as the ticket relay's); otherwise the durable store
         under the process home, the same file the triage brain tool
         reads."""
-        injected = getattr(self, "_triage_store", None)
+        # Instance-dict only: getattr(self, ...) would return
+        # this very method (the bound method is callable),
+        # so an un-injected call recursed forever — bare
+        # /ticket, /triage, /wiki and /datasci all died with
+        # RecursionError and no reply (slice 16 probe).
+        injected = self.__dict__.get("_triage_store")
         if injected is not None:
             return injected() if callable(injected) else injected
         from ...core.config import get_settings
@@ -3436,7 +3446,12 @@ class RuntimeSystemMixin:
         The injected suggest wins (the test seam); otherwise the
         brain, wrapped the way the ladder wraps it.
         """
-        injected = getattr(self, "_triage_suggest", None)
+        # Instance-dict only: getattr(self, ...) would return
+        # this very method (the bound method is callable),
+        # so an un-injected call recursed forever — bare
+        # /ticket, /triage, /wiki and /datasci all died with
+        # RecursionError and no reply (slice 16 probe).
+        injected = self.__dict__.get("_triage_suggest")
         if injected is not None:
             return injected() if callable(injected) else injected
         try:
@@ -3619,7 +3634,12 @@ class RuntimeSystemMixin:
         same shape as the triage relay's); otherwise the durable
         store under the process home, the same file the wiki brain
         tool reads."""
-        injected = getattr(self, "_wiki_store", None)
+        # Instance-dict only: getattr(self, ...) would return
+        # this very method (the bound method is callable),
+        # so an un-injected call recursed forever — bare
+        # /ticket, /triage, /wiki and /datasci all died with
+        # RecursionError and no reply (slice 16 probe).
+        injected = self.__dict__.get("_wiki_store")
         if injected is not None:
             return injected() if callable(injected) else injected
         from ...core.config import get_settings
@@ -3899,7 +3919,12 @@ class RuntimeSystemMixin:
         test seam, same shape as the wiki store's); otherwise the
         durable workspace under the process home, the same dir the
         datasci brain tool and ``nm datasci`` read."""
-        injected = getattr(self, "_datasci_workspace", None)
+        # Instance-dict only: getattr(self, ...) would return
+        # this very method (the bound method is callable),
+        # so an un-injected call recursed forever — bare
+        # /ticket, /triage, /wiki and /datasci all died with
+        # RecursionError and no reply (slice 16 probe).
+        injected = self.__dict__.get("_datasci_workspace")
         if injected is not None:
             return injected() if callable(injected) else injected
         from ...datasci import DataWorkspace

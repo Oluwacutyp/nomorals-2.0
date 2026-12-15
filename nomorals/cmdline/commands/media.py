@@ -43,8 +43,65 @@ def _cmd_media(args: argparse.Namespace, context: Any) -> int:
         return _cmd_media_status(args, context)
     if action == "craft":
         return _cmd_media_craft(args, context)
+    if action == "scene-intel":
+        return _cmd_media_scene_intel(args, context)
+    if action == "motion":
+        return _cmd_media_motion(args, context)
     print(f"unknown media action: {action}", file=sys.stderr)
     return 2
+
+
+def _cmd_media_scene_intel(args: argparse.Namespace, context: Any) -> int:
+    """`nm media scene-intel highlight <src> [--target S]` — slice 11:
+    the scene-intel brain tools existed but had no CLI surface."""
+    act = (getattr(args, "scene_action", "") or "highlight").strip().lower()
+    if act != "highlight":
+        print(f"unknown scene-intel action: {act} (highlight)", file=sys.stderr)
+        return 2
+    src = (getattr(args, "src", "") or "").strip()
+    if not src:
+        print("nm media scene-intel highlight <video> [--target S]",
+              file=sys.stderr)
+        return 2
+    try:
+        value = _media_call(context, "highlight_reel", path=src,
+                            target_s=float(getattr(args, "target", 60.0)
+                                           or 60.0))
+    except RuntimeError as exc:
+        print(f"scene-intel: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(value, indent=2, default=str))
+    else:
+        print(value.get("report") or value)
+    return 0 if value.get("ok") else 1
+
+
+def _cmd_media_motion(args: argparse.Namespace, context: Any) -> int:
+    """`nm media motion <action> ...` — thin CLI over the
+    motion_studio brain tool (slice 11)."""
+    act = (getattr(args, "motion_action", "") or "status").strip().lower()
+    try:
+        value = _media_call(
+            context, "motion_studio", action=act,
+            clips=getattr(args, "clips", "") or "",
+            images=getattr(args, "images", "") or "",
+            scenes=getattr(args, "scenes", "") or "",
+            audio=getattr(args, "audio", "") or "",
+            lyrics=getattr(args, "lyrics", "") or "",
+            out=getattr(args, "out", "") or "",
+            preset=getattr(args, "preset", "") or "",
+            format=getattr(args, "format", "") or "",
+            title=getattr(args, "title", "") or "",
+            tagline=getattr(args, "tagline", "") or "")
+    except RuntimeError as exc:
+        print(f"motion: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(value, indent=2, default=str))
+    else:
+        print(value)
+    return 0 if value.get("ok", True) else 1
 
 
 def _cmd_media_status(args: argparse.Namespace, context: Any) -> int:

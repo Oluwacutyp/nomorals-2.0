@@ -29,6 +29,7 @@ import math
 import struct
 from dataclasses import dataclass
 
+from ..caps import max_points_per_packet
 from .errors import CloudCamError
 
 __all__ = [
@@ -51,10 +52,10 @@ COMMAND_APPEND = 1
 #: A single packet never carries more than this many points — a
 #: full Kinect NFOV frame is 368,640 points, so the cap sits above
 #: any real frame the sender can emit in one packet.
-MAX_POINTS_PER_PACKET = 500_000
+MAX_POINTS_PER_PACKET = 500_000  # legacy default; NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_PACKET
 
 #: A single frame never holds more than this many points.
-MAX_POINTS_PER_FRAME = 1_000_000
+MAX_POINTS_PER_FRAME = 1_000_000  # legacy default; NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_FRAME
 
 _POINT_STRUCT = struct.Struct("<fffBBBB")
 _HEADER_STRUCT = struct.Struct("<ii")
@@ -95,10 +96,12 @@ class CloudCamPoint:
 def encode_data_packet(points: list[CloudCamPoint], *,
                        command: int = COMMAND_BEGIN) -> bytes:
     """One data packet: 8-byte header + the points, packed."""
-    if len(points) > MAX_POINTS_PER_PACKET:
+    _packet_cap = max_points_per_packet()
+    if _packet_cap and len(points) > _packet_cap:
         raise CloudCamError(
             f"packet of {len(points)} points exceeds the "
-            f"{MAX_POINTS_PER_PACKET} cap",
+            f"{_packet_cap} cap (NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_PACKET; "
+            "0 = unlimited)",
             kind="packet_too_large")
     body = b"".join(_POINT_STRUCT.pack(
         float(p.x), float(p.y), float(p.z), p.r, p.g, p.b, p.a)
@@ -119,10 +122,12 @@ def decode_data_packet(data: bytes) -> tuple[int, list[CloudCamPoint]]:
         raise CloudCamError(
             f"data packet declares a negative length {length}",
             kind="bad_packet")
-    if length > MAX_POINTS_PER_PACKET:
+    _packet_cap = max_points_per_packet()
+    if _packet_cap and length > _packet_cap:
         raise CloudCamError(
             f"data packet declares {length} points, over the "
-            f"{MAX_POINTS_PER_PACKET} cap",
+            f"{_packet_cap} cap (NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_PACKET; "
+            "0 = unlimited)",
             kind="bad_packet")
     expected = _HEADER_STRUCT.size + length * _POINT_STRUCT.size
     if len(data) != expected:

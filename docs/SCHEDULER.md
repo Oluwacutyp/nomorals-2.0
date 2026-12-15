@@ -1,21 +1,78 @@
 # Scheduler
 
-## Architecture — three engines, one facade, one canonical executor
+## Architecture — one canonical engine, one job store
 
 | Engine | Module | Store | Role |
 |---|---|---|---|
 | **Agent scheduler (canonical executor)** | `nomorals/agents/scheduler.py` | `schedule_jobs` + `schedule_runs` (SQLite) | Owns the tick loop, atomic firing claim, minimal tool grants, dependencies, blackouts, missed-fire/overlap/retry policies. **All surfaces below drive this engine.** Boot registrars register here (~95 jobs). |
-| User scheduler | `nomorals/scheduler/scheduler.py` | `scheduled_tasks`/`reminders`/`cron_jobs` | Async cron/reminders/event-hooks backend (pause/resume/revive/preview native). Configurable backend, not the boot executor. |
-| Unified scheduler | `nomorals/scheduler/unified_scheduler.py` | JSON store | Cron/interval/mission/organ-tick timing views; consolidation target for views. |
+| User scheduler | `nomorals/scheduler/scheduler.py` | `scheduled_tasks`/`reminders`/`cron_jobs` | **RETIRED** (unification, games-classes slice 2): its own tables + tick loop, superseded by the canonical engine. Kept only for the context-less `TriggerEngine` fallback and its legacy tests, until both are removed. Live rows move via `nm schedule migrate` / boot migration (`nomorals/scheduler/migration.py`). |
+| Unified scheduler | `nomorals/scheduler/unified_scheduler.py` | JSON store | Timing-view library (cron / interval / mission / organ-tick views over one `next_run`), **not** a production job store — nothing in production ticks it. |
 
-`nomorals/scheduler/facade.py` (`SchedulerFacade`) fronts all three
-without re-implementing semantics: `add_job/list_jobs/due_jobs/…`
-delegate to the selected backend (`unified` default, `agent`, `user`),
-`add_agent_job/list_agent_jobs/explain_agent_job/preview_agent_job/
-update_agent_job/pause_agent_job/resume_agent_job/revive_agent_job/…`
-delegate to the canonical agent scheduler. `nomorals/missions/runner`
-(mission execution) and `nomorals/autonomy/idle` are adjacent systems
-the facade exposes, not schedulers.
+`nomorals/scheduler/facade.py` (`SchedulerFacade`) is the single access
+point over the canonical engine (`backend="agent"` — the only backend
+production uses). `backend="unified"` is a compatibility backend whose
+jobs never fire unless a caller drives `due_jobs` itself; `backend="user"`
+is the retired engine, injected only for compatibility.
+
+Not to be confused with `nomorals/autonomy/unified.py`
+(`UnifiedScheduler` there) — the autonomy loop's own scheduler
+(missions / organs / why-log), a different class with the same name,
+not a job store.
+
+## Unification (games-classes slice 2)
+
+Before this slice there were three live schedulers and two job stores:
+the canonical agent scheduler, the legacy user scheduler (still
+constructed by `TriggerEngine` for schedule triggers, and reachable
+through the dormant async branches of a dozen dual-path registrars),
+and the `UnifiedScheduler` JSON store (written only by
+`backup/coordinator.register_jobs`, which nothing ever fired). The
+census also mis-attributed two sites: `agents/partner/runtime.py`
+and `runtime_schedule.py` import `..scheduler` — that is
+`nomorals.agents.scheduler` (canonical), not the legacy one — and
+`autonomy/wiring.py:119` builds `autonomy.unified.UnifiedScheduler`,
+not the scheduler package's class.
+
+What changed:
+
+* **Triggers** — `TriggerEngine` wires schedule triggers as canonical
+  `tool` jobs (`__trigger_fire__`, a scheduler-internal brain tool)
+  named `trigger:<id>`, with the trigger's missed-fire / overlap /
+  timezone policies mapped onto the canonical ones. It never starts
+  or stops the shared canonical loop (the runtime owns it). A
+  context-less engine (tests, standalone scripts) still falls back
+  to the legacy engine — the only remaining legacy construction site.
+  `register_saved_search` no longer calls `register_action` on a
+  canonical scheduler. `CronParser` uses in `triggers/` moved to the
+  shared recurrence engine (`validate_cron` / `next_cron`).
+* **Backups** — `backup/coordinator.register_jobs` delegates to
+  `ensure_backup_jobs` on the canonical engine; the `UnifiedJob`
+  write path is gone.
+* **Migration** — `nomorals/scheduler/migration.py` moves live legacy
+  rows onto the canonical engine (cron → `cron <expr>`, one-time →
+  `at <ts>`, reminders → `reminder: …` message jobs), marks them
+  `migrated` in a `scheduler_migrations` ledger, and reports anything
+  it cannot move (unknown actions, event hooks) instead of dropping
+  it. Runs at boot (best-effort) and on demand: `nm schedule migrate`
+  / `/schedule migrate` (both take a dry-run flag).
+* **Status view** — `health()` (chat `/schedule health`, CLI
+  `nm schedule health`, brain tool `schedule_health`) now also reports
+  the retired store (`legacy_store.live_rows` + a note with the fix
+  command), so the one status view is honest about both stores.
+  Retry / overlap / missed policies were already configurable per
+  job (`/schedule add` options, `/schedule update`, `schedule_add` /
+  `schedule_update` tools) — no change needed there.
+
+Deliberately left for a later slice: physically deleting the retired
+`nomorals/scheduler/scheduler.py` engine and its dedicated test files
+(`test_scheduler_user_abandoned`, `test_scheduler_sweep`,
+`test_scheduler_section_b`, `test_scheduler_resources`,
+`test_scheduler_oom_bounds`, `test_scheduler_failures` legacy parts,
+`test_scheduler_facade_parity` user-backend parts), and removing the
+dormant legacy branches of the dual-path registrars (email triage,
+red-team, legal, events, watchers, saved search, evergreen, shorts,
+marketing, drafts, inbox) once no caller can hand them a legacy
+scheduler.
 
 Shared surface grammar/rendering lives in
 `nomorals/agents/scheduler_surfaces.py` so chat, CLI and brain tools
@@ -122,12 +179,14 @@ Set at `add`, editable later via `update`. Defaults in **bold**.
 /schedule rm <name>
 /schedule routine <name> <on|off>
 /schedule cron <expr> [tz <IANA>] [n <k>]
+/schedule migrate [dry-run]
 ```
 
 `list` shows matched/total and page x/y, prev/next commands+buttons,
 and one Explain button per displayed job. `health` names
 failing/overdue/dead jobs and stuck claims with a copyable fix
-command each. `explain` answers why a job isn't firing (disabled,
+command each, plus the retired legacy store's live-row count (with
+the `nm schedule migrate` fix) when it is non-zero. `explain` answers why a job isn't firing (disabled,
 dependency, blackout, claim, overdue, retrying, last failure).
 
 ### CLI — `nm schedule` (parity; `--json` on read verbs)
@@ -262,4 +321,6 @@ cognitive loop) removes the persisted job.
 /schedule revive dead
 nm schedule list all --json
 nm schedule explain goodnight
+nm schedule migrate --dry-run
+nm schedule migrate
 ```

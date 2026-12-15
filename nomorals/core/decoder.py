@@ -1528,9 +1528,10 @@ def min_free_disk_bytes() -> int:
 #: Returned for an explicit ``NM_DECODER_QUARANTINE_BUDGET_BYTES=0``
 #: (unlimited budget). A literal 0 would invert in the reclamation
 #: sweep (``total <= budget`` never true → evict everything), so the
-#: unlimited word is carried as an effectively-infinite budget until
-#: every consumer treats 0 as unlimited natively.
-_UNLIMITED_BUDGET_BYTES = 0
+#: unlimited word is carried as an effectively-infinite budget (the
+#: sweep also treats a literal 0 as unlimited when passed one
+#: directly, but the env path carries the infinite word).
+_UNLIMITED_BUDGET_BYTES = 1 << 62
 
 
 def quarantine_budget_bytes() -> int:

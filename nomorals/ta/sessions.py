@@ -16,8 +16,7 @@ from datetime import time as _time
 _log = logging.getLogger(__name__)
 
 
-class TAError(Exception):
-    """Raised when a TA operation cannot be completed."""
+from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 
 try:

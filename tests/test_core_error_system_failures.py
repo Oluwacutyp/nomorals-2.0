@@ -61,13 +61,25 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_cap_enforced_on_disk(monkeypatch):
+    # Slice 7: the default is unlimited (no hard cap, no silent drop);
+    # the cap applies only when NM_CORE_FAILURES_MAX_ENTRIES sets it.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     store = fs.Store("core")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("core").load()
     assert len(entries) == 200
     assert entries[0]["site"] == "site50"
     assert entries[-1]["site"] == "site249"
+    assert total == 250
+
+
+def test_store_unlimited_by_default():
+    store = fs.Store("core")
+    assert store.save(_entries(250), 250) is True
+    entries, total = fs.Store("core").load()
+    assert len(entries) == 250
+    assert entries[0]["site"] == "site0"
     assert total == 250
 
 
@@ -182,7 +194,9 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert [f.site for f in cf.recent_failures()] == ["core.mem"]
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice 7: the cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -205,7 +219,10 @@ def test_ledger_concurrent_records_no_loss_beyond_cap():
     assert total == 400
 
 
-def test_ledger_ring_cap_drops_oldest_silently():
+def test_ledger_ring_cap_drops_oldest_silently(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES;
+    # without it the ring is unlimited and nothing drops.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         cf.record_failure(f"core.ring{i}", ValueError("boom"))
     assert cf.failure_count() == 250

@@ -22,13 +22,16 @@ import json
 import zipfile
 from dataclasses import dataclass, field
 
+from ..caps import (max_json_depth_material, max_nodes_material,
+                    max_package_bytes_material,
+                    max_part_bytes_material)
 from .errors import MaterialError, MaterialErrorKind
 
 FORMAT_VERSION = 1
-MAX_PACKAGE_BYTES = 64 * 1024 * 1024
-MAX_PART_BYTES = 32 * 1024 * 1024
-MAX_JSON_DEPTH = 100
-MAX_NODES = 500_000
+MAX_PACKAGE_BYTES = 64 * 1024 * 1024  # legacy default; NM_MEDIA_MATERIAL_MAX_PACKAGE_BYTES
+MAX_PART_BYTES = 32 * 1024 * 1024  # legacy default; NM_MEDIA_MATERIAL_MAX_PART_BYTES
+MAX_JSON_DEPTH = 100  # legacy default; NM_MEDIA_MATERIAL_MAX_JSON_DEPTH
+MAX_NODES = 500_000  # legacy default; NM_MEDIA_MATERIAL_MAX_NODES
 
 CHANNELS = ("albedo", "roughness", "metallic", "normal", "height",
             "ao", "emissive")
@@ -37,7 +40,8 @@ _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
 
 def _json_depth(value: object, depth: int = 0) -> int:
-    if depth > MAX_JSON_DEPTH:
+    _depth_cap = max_json_depth_material()
+    if _depth_cap and depth > _depth_cap:
         raise MaterialError(MaterialErrorKind.bad_format,
                             "JSON nesting too deep")
     if isinstance(value, dict):
@@ -213,9 +217,13 @@ class Graph:
             exposed=dict(data.get("exposed", {})),
         )
         nodes = data.get("nodes", [])
-        if not isinstance(nodes, list) or len(nodes) > MAX_NODES:
+        _nodes_cap = max_nodes_material()
+        if not isinstance(nodes, list) or (
+                _nodes_cap and len(nodes) > _nodes_cap):
             raise MaterialError(MaterialErrorKind.bad_format,
-                                "graph nodes must be a list under the cap")
+                                "graph nodes must be a list under the cap "
+                                "(NM_MEDIA_MATERIAL_MAX_NODES; "
+                                "0 = unlimited)")
         for raw in nodes:
             node = Node.from_dict(raw)
             if node.id in graph.nodes:
@@ -277,9 +285,12 @@ class MaterialDocument:
     @classmethod
     def parse(cls, data: bytes) -> MaterialDocument:
         """Parse ``.mcraft`` bytes (zip: package.json + meta.json)."""
-        if len(data) > MAX_PACKAGE_BYTES:
+        _pkg_cap = max_package_bytes_material()
+        if _pkg_cap and len(data) > _pkg_cap:
             raise MaterialError(MaterialErrorKind.too_large,
-                                "package exceeds the 64MB cap")
+                                f"package exceeds the {_pkg_cap}-byte cap "
+                                "(NM_MEDIA_MATERIAL_MAX_PACKAGE_BYTES; "
+                                "0 = unlimited)")
         try:
             zf = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:
@@ -290,9 +301,12 @@ class MaterialDocument:
             raise MaterialError(MaterialErrorKind.bad_format,
                                 ".mcraft package needs package.json")
         raw = zf.read("package.json")
-        if len(raw) > MAX_PART_BYTES:
+        _part_cap = max_part_bytes_material()
+        if _part_cap and len(raw) > _part_cap:
             raise MaterialError(MaterialErrorKind.too_large,
-                                "package.json exceeds the 32MB cap")
+                                f"package.json exceeds the {_part_cap}-byte "
+                                "cap (NM_MEDIA_MATERIAL_MAX_PART_BYTES; "
+                                "0 = unlimited)")
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
@@ -399,9 +413,12 @@ class MaterialDocument:
         """Import a ``.mcmat``: rebuilds the source package, returns
         (document, manifest). Map PNGs are not re-cooked on import;
         the source package carries the graph."""
-        if len(data) > MAX_PACKAGE_BYTES:
+        _pkg_cap = max_package_bytes_material()
+        if _pkg_cap and len(data) > _pkg_cap:
             raise MaterialError(MaterialErrorKind.too_large,
-                                ".mcmat exceeds the 64MB cap")
+                                f".mcmat exceeds the {_pkg_cap}-byte cap "
+                                "(NM_MEDIA_MATERIAL_MAX_PACKAGE_BYTES; "
+                                "0 = unlimited)")
         try:
             zf = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:

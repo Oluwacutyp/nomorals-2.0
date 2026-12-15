@@ -568,10 +568,21 @@ class DescribeOptionsTests(_EngineCase):
         room, _ = self.engine.start(chat, game, ANA, kind="dm")
         return room, self.engine.games[game].describe_options(room)
 
-    def test_free_text_games_honestly_offer_no_buttons(self):
+    def test_free_text_games_offer_real_move_buttons(self):
+        # slice 1: a free-text answer is not buttonable, but every one
+        # of these games has a real move that is — skip for the
+        # answer games, plausible guesses for spy, sentence starters
+        # for story. An empty row is no longer the honest answer.
         for game in sorted(self.FREE_TEXT):
             _room, opts = self._options(game, f"local:opts-{game}")
-            self.assertEqual(opts, [], game)
+            self.assertTrue(opts, game)
+        for game in ("trivia", "king", "duel"):
+            _room, opts = self._options(game, f"local:skip-{game}")
+            self.assertIn("skip", opts, game)
+        _room, opts = self._options("spy", "local:skip-spy")
+        self.assertTrue(all(len(o.split()) == 1 for o in opts))
+        _room, opts = self._options("story", "local:skip-story")
+        self.assertTrue(all(len(o) >= 8 for o in opts))
 
     def test_wordchain_offers_words_starting_with_the_letter(self):
         _room, opts = self._options("wordchain")
@@ -706,15 +717,15 @@ class ListTests(_EngineCase):
         text = self.engine.list_games()
         self.assertIn("/game pvp", text)
         self.assertIn("/game raid", text)
-        self.assertIn("45 total", text)
+        self.assertIn("48 total", text)
         self.assertIn("/game roulette", text)
         self.assertIn("/game gomoku", text)
         self.assertIn("/game sudoku", text)
 
     def test_all_game_names_covers_the_whole_catalogue(self):
         names = _all_game_names(self.engine)
-        self.assertEqual(len(names), 45)
-        self.assertEqual(len(set(names)), 45)
+        self.assertEqual(len(names), 48)
+        self.assertEqual(len(set(names)), 48)
         for want in ("wordchain", "mafia", "arena", "poker", "laser",
                      "blackjack", "gomoku", "sudoku", "pvp", "raid"):
             self.assertIn(want, names)
@@ -728,7 +739,7 @@ class ListTests(_EngineCase):
             try:
                 names = _all_game_names(engine)
                 self.assertIn("test_quest", names)
-                self.assertEqual(len(names), 46)
+                self.assertEqual(len(names), 49)
             finally:
                 engine.shutdown()
                 _db.close()

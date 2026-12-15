@@ -24,6 +24,8 @@ __all__ = [
     "choose",
 ]
 
+#: Legacy default — live value: NM_CRAFTLIBS_MAX_CATALOG_BYTES
+#: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_CATALOG_BYTES = 256 * 1024
 
 _CLONE_CATALOG = (Path.home() / "workspace" / "echelon-mining" / "repos"
@@ -89,9 +91,12 @@ class Catalog:
 
     @classmethod
     def from_json(cls, text: str) -> Catalog:
-        if len(text.encode("utf-8")) > MAX_CATALOG_BYTES:
+        from ..limits import max_catalog_bytes as _max_catalog_bytes
+
+        _cap = _max_catalog_bytes()
+        if _cap and len(text.encode("utf-8")) > _cap:
             raise ValueError(
-                f"catalog is over {MAX_CATALOG_BYTES} bytes")
+                f"catalog is over {_cap} bytes")
         data = json.loads(text)
         version = int(data.get("version", 1))
         if version != 1:

@@ -43,6 +43,8 @@ from __future__ import annotations
 import contextlib
 import struct
 import zlib
+from ..caps import (max_psd_channels, max_psd_decoded_bytes,
+                    max_psd_dimension)
 from typing import Any
 
 __all__ = [
@@ -59,13 +61,13 @@ __all__ = [
 ]
 
 #: PSD v1 hard dimension cap (the spec's own limit for version 1).
-MAX_DIMENSION = 30000
+MAX_DIMENSION = 30000  # legacy default; NM_MEDIA_PSD_MAX_DIMENSION
 #: Spec limit: 1..=56 channels.
-MAX_CHANNELS = 56
+MAX_CHANNELS = 56  # legacy default; NM_MEDIA_PSD_MAX_CHANNELS
 #: Backstop against decompression bombs (PhotoCraft uses 8 GiB on
 #: 64-bit; Devon's documents are single-user files, 512 MiB is the
 #: honest bound here — the corpus max is 256x256).
-MAX_DECODED_BYTES = 512 * 1024 * 1024
+MAX_DECODED_BYTES = 512 * 1024 * 1024  # legacy default; NM_MEDIA_PSD_MAX_DECODED_BYTES
 
 _MAGIC = b"8BPS"
 _SIG_8BIM = b"8BIM"
@@ -208,10 +210,12 @@ def _row_bytes(width: int, depth: int) -> int:
 def _decoded_len(planes: int, width: int, height: int,
                  depth: int) -> int:
     total = planes * height * _row_bytes(width, depth)
-    if total > MAX_DECODED_BYTES:
+    _decoded_cap = max_psd_decoded_bytes()
+    if _decoded_cap and total > _decoded_cap:
         raise PsdError(
             f"decoded channel data would be {total} bytes — over "
-            f"the {MAX_DECODED_BYTES} byte budget")
+            f"the {_decoded_cap} byte budget "
+            "(NM_MEDIA_PSD_MAX_DECODED_BYTES; 0 = unlimited)")
     return total
 
 
@@ -600,10 +604,11 @@ def _parse_layer_record(reader: _Reader, depth: int,
     record.bottom = reader.i32()
     record.right = reader.i32()
     channel_count = reader.u16()
-    if channel_count > MAX_CHANNELS:
+    _ch_cap = max_psd_channels()
+    if _ch_cap and channel_count > _ch_cap:
         raise PsdError(
             f"layer claims {channel_count} channels (max "
-            f"{MAX_CHANNELS})")
+            f"{_ch_cap}) (NM_MEDIA_PSD_MAX_CHANNELS; 0 = unlimited)")
     channel_sizes: list[tuple[int, int]] = []
     for _ in range(channel_count):
         channel_id = reader.i16()
@@ -786,15 +791,20 @@ class PsdFile:
         psd.width = reader.u32()
         psd.depth = reader.u16()
         mode_value = reader.u16()
-        if psd.channels < 1 or psd.channels > MAX_CHANNELS:
+        _ch_cap = max_psd_channels()
+        if psd.channels < 1 or (_ch_cap and psd.channels > _ch_cap):
             raise PsdError(
                 f"channel count {psd.channels} outside 1.."
-                f"{MAX_CHANNELS}")
-        if psd.width < 1 or psd.width > MAX_DIMENSION \
-                or psd.height < 1 or psd.height > MAX_DIMENSION:
+                f"{_ch_cap or 'unlimited'} (NM_MEDIA_PSD_MAX_CHANNELS; "
+                "0 = unlimited)")
+        _dim_cap = max_psd_dimension()
+        if (psd.width < 1 or (_dim_cap and psd.width > _dim_cap)
+                or psd.height < 1
+                or (_dim_cap and psd.height > _dim_cap)):
             raise PsdError(
                 f"dimensions {psd.width}x{psd.height} outside "
-                f"1..{MAX_DIMENSION}")
+                f"1..{_dim_cap or 'unlimited'} "
+                "(NM_MEDIA_PSD_MAX_DIMENSION; 0 = unlimited)")
         if psd.depth not in (1, 8, 16, 32):
             raise PsdError(f"unsupported PSD depth {psd.depth}")
         mode = MODES.get(mode_value)
@@ -1556,11 +1566,12 @@ def encode_psd(document: Any) -> bytes:
     (FEid smart-filter cache included), global mask, colour-mode
     data and image resources ride along verbatim."""
     width, height = document.width, document.height
-    if width < 1 or width > MAX_DIMENSION \
-            or height < 1 or height > MAX_DIMENSION:
+    _dim_cap = max_psd_dimension()
+    if (width < 1 or (_dim_cap and width > _dim_cap)
+            or height < 1 or (_dim_cap and height > _dim_cap)):
         raise PsdError(
             f"cannot write a {width}x{height} PSD (limit "
-            f"{MAX_DIMENSION})")
+            f"{_dim_cap or 'unlimited'})")
     mode = getattr(document, "mode", "RGB")
     if mode not in ("RGB", "CMYK", "Lab", "L"):
         mode = "RGB"

@@ -37,15 +37,21 @@ import os
 
 __all__ = [
     "audd_max_file_bytes",
+    "audd_min_file_bytes",
     "aws_multipart_part_bytes",
     "aws_multipart_threshold_bytes",
     "dropbox_session_chunk_bytes",
     "dropbox_session_threshold_bytes",
     "env_int",
     "leonardo_max_dimension",
+    "leonardo_min_dimension",
     "limits_table",
     "max_pages",
     "mqtt_backoff_cap_s",
+    "slack_max_message_chars",
+    "twilio_max_sms_chars",
+    "webhooks_replay_window_s",
+    "x_max_tweet_chars",
     "youtube_multipart_max_bytes",
     "youtube_upload_chunk_bytes",
 ]
@@ -122,6 +128,61 @@ def mqtt_backoff_cap_s() -> float:
     return float(env_int("NM_MQTT_BACKOFF_CAP_S", 300))
 
 
+def audd_min_file_bytes() -> int:
+    """Smallest audio file worth fingerprinting (default 4 KiB).
+
+    Shorter clips rarely fingerprint; 0 = no minimum (send anything).
+    """
+    return env_int("NM_AUDD_MIN_FILE_BYTES", 4 * 1024)
+
+
+def leonardo_min_dimension() -> int:
+    """Leonardo image dimension floor (default 32, the provider minimum).
+
+    0 = no client-side floor (the API still rejects below 32);
+    a positive value only ever raises the floor.
+    """
+    return env_int("NM_LEONARDO_MIN_DIMENSION", 32)
+
+
+def slack_max_message_chars() -> int:
+    """Slack message ceiling, chars (default 40000, Slack's own maximum).
+
+    0 = no client-side ceiling (Slack's API still rejects over-long
+    messages); a positive value only ever lowers the ceiling.
+    """
+    return env_int("NM_SLACK_MAX_MESSAGE_CHARS", 40000)
+
+
+def twilio_max_sms_chars() -> int:
+    """SMS length refused above, chars (default 1600, a billing guard).
+
+    1600 chars is ten segments; 0 = unlimited (send regardless of
+    how many segments it bills as).
+    """
+    return env_int("NM_TWILIO_MAX_SMS_CHARS", 1600)
+
+
+def x_max_tweet_chars() -> int:
+    """Tweet ceiling, chars (default 280, X's own maximum).
+
+    0 = no client-side ceiling (X's API still rejects over-long
+    posts); a positive value only ever lowers the ceiling.
+    """
+    return env_int("NM_X_MAX_TWEET_CHARS", 280)
+
+
+def webhooks_replay_window_s() -> float:
+    """Webhook signature replay window, seconds (default 300).
+
+    Signatures older than the window are rejected as possible
+    replays; 0 = no age limit (owner opt-in, weakens replay
+    protection). Protective: the finite default guards the
+    verification path.
+    """
+    return float(env_int("NM_WEBHOOKS_REPLAY_WINDOW_S", 300))
+
+
 def limits_table() -> list[dict[str, str]]:
     """Every limit, its env var, and its current effective value."""
     def _fmt(value: int, unit: str = "") -> str:
@@ -162,4 +223,72 @@ def limits_table() -> list[dict[str, str]]:
         {"setting": "NM_MQTT_BACKOFF_CAP_S",
          "value": str(int(mqtt_backoff_cap_s())),
          "scope": "MQTT reconnect backoff ceiling (s)"},
+        {"setting": "NM_AUDD_MIN_FILE_BYTES",
+         "value": _fmt(audd_min_file_bytes(), "bytes"),
+         "scope": "AudD recognition file floor (0 = no minimum)"},
+        {"setting": "NM_LEONARDO_MIN_DIMENSION",
+         "value": str(leonardo_min_dimension()),
+         "scope": "Leonardo dimension floor (provider min 32)"},
+        {"setting": "NM_SLACK_MAX_MESSAGE_CHARS",
+         "value": str(slack_max_message_chars()),
+         "scope": "Slack message ceiling, chars (provider max 40000)"},
+        {"setting": "NM_TWILIO_MAX_SMS_CHARS",
+         "value": str(twilio_max_sms_chars()),
+         "scope": "SMS length refused above, chars (0 = unlimited)"},
+        {"setting": "NM_X_MAX_TWEET_CHARS",
+         "value": str(x_max_tweet_chars()),
+         "scope": "Tweet ceiling, chars (provider max 280)"},
+        {"setting": "NM_WEBHOOKS_REPLAY_WINDOW_S",
+         "value": str(int(webhooks_replay_window_s())),
+         "scope": "Webhook signature replay window (s)"},
     ]
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). Defaults are in the knob's own unit (MiB for the *_MB knobs,
+# bytes for NM_AUDD_MAX_FILE_BYTES, seconds for the backoff ceiling).
+# NM_LEONARDO_MAX_DIMENSION is a provider ceiling (2048): the setting
+# can only lower it, never lift it — registered as protective so the
+# view is honest about that.
+_CONNECTOR_CAP_SPECS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_CONNECTOR_MAX_PAGES", 0, "paginated list cap", False),
+    ("NM_AUDD_MAX_FILE_BYTES", 10 * 1024 * 1024,
+     "AudD recognition file cap, bytes", True),
+    ("NM_LEONARDO_MAX_DIMENSION", 2048,
+     "Leonardo image dimension ceiling (provider max)", True),
+    ("NM_YOUTUBE_MULTIPART_MAX_MB", 256,
+     "YouTube direct-upload threshold, MiB", False),
+    ("NM_YOUTUBE_UPLOAD_CHUNK_MB", 8,
+     "YouTube resumable-upload chunk size, MiB", False),
+    ("NM_AWS_MULTIPART_THRESHOLD_MB", 100,
+     "S3 multipart threshold, MiB", False),
+    ("NM_AWS_MULTIPART_PART_MB", 8,
+     "S3 multipart part size, MiB (S3 floor 5)", False),
+    ("NM_DROPBOX_SESSION_THRESHOLD_MB", 150,
+     "Dropbox upload-session threshold, MiB", False),
+    ("NM_DROPBOX_SESSION_CHUNK_MB", 8,
+     "Dropbox upload-session chunk size, MiB", False),
+    ("NM_MQTT_BACKOFF_CAP_S", 300,
+     "MQTT reconnect backoff ceiling, seconds", False),
+    ("NM_AUDD_MIN_FILE_BYTES", 4 * 1024,
+     "smallest audio file worth fingerprinting, bytes", False),
+    ("NM_LEONARDO_MIN_DIMENSION", 32,
+     "Leonardo image dimension floor (provider minimum)", True),
+    ("NM_SLACK_MAX_MESSAGE_CHARS", 40000,
+     "Slack message ceiling, chars (provider maximum)", True),
+    ("NM_TWILIO_MAX_SMS_CHARS", 1600,
+     "SMS length refused above, chars (billing guard)", False),
+    ("NM_X_MAX_TWEET_CHARS", 280,
+     "tweet ceiling, chars (provider maximum)", True),
+    ("NM_WEBHOOKS_REPLAY_WINDOW_S", 300,
+     "webhook signature replay window, seconds", True),
+)
+
+for _key, _default, _what, _protective in _CONNECTOR_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="connectors", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap

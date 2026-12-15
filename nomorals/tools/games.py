@@ -71,13 +71,31 @@ def _player(platform: str, sender: str, name: str) -> Any:
     return Player.from_sender(platform, sender, name or sender)
 
 
+def _onboarding_target(eng: Any, name: str) -> Any | None:
+    """Player for an onboarding action: ``name`` matches a player by
+    name or key (the way the profile action does); empty means the
+    caller themself (Devon). None when no player matches."""
+    want = (name or "").strip().lower()
+    if not want:
+        return _player("spine", "devon", "Devon")
+    for cand in eng.store.all():
+        if want in cand.key.lower() or want in cand.name.lower():
+            plat, _, sender = cand.key.partition(":")
+            return _player(plat or "spine", sender or cand.key,
+                           cand.name)
+    return None
+
+
 def register(registry: Any) -> None:
     @registry.register(
         "games",
         description=(
             "Play, host, and invent games. Actions: list (what's playable), "
             "start (open a game: game name, players; tournament=<id> "
-            "links the table to a bracket so its result advances it), "
+            "links the table to a bracket so its result advances it; "
+            "daily/timed/difficulty/variant flags are honoured only "
+            "where the game supports them — the rest are named, never "
+            "silently dropped), "
             "move (play a turn), "
             "state (current board/transcript), join (enter a live game), "
             "spectate (watch), invent (design a brand-new game from a theme), "
@@ -85,6 +103,10 @@ def register(registry: Any) -> None:
             "points board, game= narrows it), season (this quarter's "
             "group board, chat= the group), ratings (the ELO boards, "
             "game= narrows it), profile (a player's record, name=), "
+            "onboarding (a player's new-player boost + tutorial "
+            "status: sub=status|start|complete, step= the tutorial "
+            "step to complete — only the next step can complete, "
+            "name= picks the player, empty means the caller), "
             "trivia_bank (the "
             "verified Library question bank behind trivia: sub=status "
             "(stock by source + admission rate) | refill (run one "
@@ -109,6 +131,11 @@ def register(registry: Any) -> None:
         stake: int = 0,
         sub: str = "",
         tournament: str = "",
+        daily: bool = False,
+        timed: bool = False,
+        difficulty: str = "normal",
+        variant: str = "",
+        step: str = "",
     ) -> dict[str, Any]:
         """Run a game action and return the result."""
         action = (action or "").strip().lower()
@@ -249,11 +276,33 @@ def register(registry: Any) -> None:
                 # the finished game's result advances it, no
                 # hand-reporting. Joining a tournament table seats
                 # into the same bracket.
+                # daily/timed/difficulty/variant ride the same
+                # honesty rule as chat: only games that declare the
+                # flag get it (engine.game_modes), the rest are
+                # named in the reply instead of silently dropped.
                 room_obj, msgs = eng.start(
                     chat, game.lower(), host, kind="group",
+                    daily=bool(daily), timed=bool(timed),
+                    difficulty=(difficulty or "normal"),
+                    variant=(variant or "").strip(),
                     tournament_id=(tournament or "").strip())
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            from ..games.engine import game_modes
+            modes = game_modes(eng.games[game.lower()])
+            ignored = [f for f, on in
+                       (("daily", bool(daily)), ("timed", bool(timed)))
+                       if on and not modes[f]]
+            if (difficulty or "normal") != "normal" \
+                    and not modes["difficulty"]:
+                ignored.append("difficulty")
+            if (variant or "").strip() \
+                    and (variant or "").strip() not in modes["variants"]:
+                ignored.append(f"variant {variant!r}")
+            if ignored:
+                msgs = list(msgs) + [
+                    f"⚠️ {', '.join(ignored)} isn't a mode for "
+                    f"{game.lower()} — played standard."]
             # seat extra players (characters / humans)
             joined = []
             for pname in plist[1:]:
@@ -295,8 +344,76 @@ def register(registry: Any) -> None:
                     "watching": f"{rm.game} with " + ", ".join(p.name for p in rm.players),
                     "transcript": rm.transcript(limit=20)}
 
+        if action == "onboarding":
+            # New-player onboarding status: boost (day, multipliers,
+            # cap state — None = uncapped), tutorial progress, earn
+            # paths, ledger totals. sub=status (default) | start |
+            # complete. name= picks the player by name/key; empty
+            # means the caller themself. Completing a step pays out
+            # through the engine stores, in order only.
+            from ..games.onboarding import (
+                complete_tutorial_step, normalize_step_id,
+                onboarding_status, start_boost,
+            )
+            from ..games.progression import award_xp
+            target = _onboarding_target(eng, name)
+            if target is None:
+                return {"ok": False,
+                        "error": f"no player found matching {name!r}"}
+            sub_act = (sub or "status").strip().lower()
+            if sub_act == "start":
+                res = start_boost(eng.db, target.key)
+                if not res.get("ok"):
+                    return {"ok": False, "error": res.get("reason", "unknown"),
+                            "detail": res.get("detail", "")}
+                status = onboarding_status(eng.db, target.key)
+                return {"ok": True, "already": bool(res.get("already")),
+                        "boost": res.get("boost"), "onboarding": status,
+                        "note": status.get("status_text", "")}
+            if sub_act == "complete":
+                step = normalize_step_id(step)
+                if step is None:
+                    return {"ok": False,
+                            "error": "complete needs a tutorial step — "
+                                     "step=math|mix|duel|party|quest|"
+                                     "starter_coins|daily_quiz (or the "
+                                     "full tutorial_* id)"}
+
+                def _reward(_key: str, _xp: int, _coins: int,
+                            _reason: str) -> None:
+                    try:
+                        award_xp(eng.store, target, int(_xp),
+                                 reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        eng.store.add_coins(target, int(_coins),
+                                            reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                res = complete_tutorial_step(
+                    eng.db, target.key, step, _reward)
+                if not res.get("ok"):
+                    return {"ok": False, "error": res.get("reason", "unknown"),
+                            "expected": res.get("expected"),
+                            "step": step}
+                return {"ok": True, "step": step,
+                        "xp": res["xp"], "coins": res["coins"],
+                        "next": res.get("next"),
+                        "remaining": res.get("remaining"),
+                        "tutorial_done": res.get("tutorial_done")}
+            if sub_act != "status":
+                return {"ok": False,
+                        "error": f"unknown onboarding sub {sub_act!r} — "
+                                 "status|start|complete"}
+            status = onboarding_status(eng.db, target.key)
+            return {"ok": True, "player": target.key,
+                    "onboarding": status,
+                    "note": status.get("status_text", "")}
+
         return {"ok": False,
-                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament/leaderboard/season/ratings/profile"}
+                "error": f"unknown action {action!r} — list/start/move/state/join/spectate/invent/tournament/leaderboard/season/ratings/profile/onboarding"}
 
     @registry.register(
         "trivia_bank_purge",

@@ -22,7 +22,7 @@ Endpoints:
 from __future__ import annotations
 
 from .errors import StreamClosed, StreamError, SubscriberLimitExceeded
-from .hub import EventHub, Subscription
+from .hub import EventHub, StreamSubscription, Subscription
 from .server import StreamServer, emit_sse, serve
 from .sse import ServerSentEvent, format_sse
 
@@ -33,6 +33,7 @@ __all__ = [
     "StreamError",
     "StreamServer",
     "SubscriberLimitExceeded",
+    "StreamSubscription",
     "Subscription",
     "emit_sse",
     "format_sse",

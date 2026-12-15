@@ -43,6 +43,18 @@ DOCS_URL = "https://api.slack.com"
 MAX_MESSAGE_CHARS = 40000
 
 
+def _max_message_chars() -> int:
+    """Effective Slack message ceiling (``NM_SLACK_MAX_MESSAGE_CHARS``).
+
+    0 = no client-side ceiling (Slack's API still rejects over-long
+    messages); the constant above stays as the documented provider
+    default.
+    """
+    from .limits import slack_max_message_chars
+
+    return slack_max_message_chars()
+
+
 class SlackError(ConnectorError):
     """A Slack Web API call failed."""
 
@@ -215,10 +227,11 @@ class SlackConnector(Connector):
             raise ConnectorError("channel is required")
         if not (text or ""):
             raise ConnectorError("refusing to send an empty message")
-        if len(text) > MAX_MESSAGE_CHARS:
+        cap = _max_message_chars()
+        if cap and len(text) > cap:
             raise ConnectorError(
                 f"message is {len(text)} chars; slack caps messages at "
-                f"{MAX_MESSAGE_CHARS} — split it first"
+                f"{cap} — split it first"
             )
         confirm_or_checkpoint(
             self,

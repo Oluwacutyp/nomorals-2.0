@@ -113,6 +113,8 @@ __all__ = [
 #: cluster size, corroboration, velocity, distance, beat fit —
 #: the inputs are stored on every proposal, per the census rule
 #: that a score whose inputs aren't stored is not a score).
+#: Legacy defaults; NM_EXPLORE_MIN_MEMBERS / MIN_SIGHTINGS /
+#: MIN_SWEEPS override each bar (0 = no minimum).
 MIN_MEMBERS = 2
 MIN_SIGHTINGS = 3
 MIN_SWEEPS = 2
@@ -360,7 +362,13 @@ def discover_niches(store: ExploreStore, *,
                 claims, members, member_keys, member_beats)
             promoted = [m for m in members
                         if m.get("status") == CANDIDATE_PROMOTED]
-            evaluated = len(members) >= MIN_MEMBERS or promoted \
+            from ..caps import (min_explore_members, min_explore_sightings,
+                                min_explore_sweeps)
+
+            _min_members = min_explore_members()
+            _min_sightings = min_explore_sightings()
+            _min_sweeps = min_explore_sweeps()
+            evaluated = len(members) >= _min_members or promoted \
                 or backing
             if not evaluated:
                 continue
@@ -423,7 +431,7 @@ def discover_niches(store: ExploreStore, *,
                     proof_grade_for_branch(branch).to_dict()
                 store.record_eliminated_branch(branch)
 
-            if len(members) < MIN_MEMBERS:
+            if len(members) < _min_members:
                 decline(
                     "a single member — a niche needs a cluster, "
                     "not one source")
@@ -433,15 +441,17 @@ def discover_niches(store: ExploreStore, *,
                     "no promoted member and no trend claim — "
                     "watching evidence only")
                 continue
-            if sightings < MIN_SIGHTINGS:
+            if sightings < _min_sightings:
                 decline(
                     f"only {sightings} sighting(s) across members "
-                    f"(bar: {MIN_SIGHTINGS})")
+                    f"(bar: {_min_sightings})")
                 continue
-            if len(sweeps) < MIN_SWEEPS:
+            if len(sweeps) < _min_sweeps:
+                _sweep_word = ("a single sweep" if len(sweeps) == 1
+                               else f"{len(sweeps)} sweeps")
                 decline(
-                    "sighted in a single sweep — corroboration "
-                    "needs two")
+                    f"sighted in {_sweep_word} — corroboration needs "
+                    f"{_min_sweeps}")
                 continue
             nearest, distance = _nearest_existing(
                 slug, existing_effective)

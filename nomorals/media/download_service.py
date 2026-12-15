@@ -254,11 +254,16 @@ class DownloadRequest:
         if env_cap:
             return env_cap
         raw = _env("NM_DOWNLOAD_PLATFORM_MAX_MB")
-        try:
-            mb = float(raw) if raw else 0.0
-        except ValueError:
-            mb = 0.0
-        return int(mb * 1024 * 1024) if mb > 0 else PLATFORM_CAP_BYTES
+        if raw:
+            try:
+                mb = float(raw)
+            except ValueError:
+                mb = 0.0
+            if mb == 0:
+                return None  # explicit 0 = unlimited (house convention)
+            if mb > 0:
+                return int(mb * 1024 * 1024)
+        return PLATFORM_CAP_BYTES
 
     def summary(self) -> dict[str, Any]:
         label, spec, _err = normalize_quality(self.quality,

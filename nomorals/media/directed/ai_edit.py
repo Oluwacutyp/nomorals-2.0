@@ -51,8 +51,7 @@ def _require_pil() -> None:
 MODELS_DIR = Path.home() / ".devon-models"
 
 
-class ModelUnavailable(RuntimeError):
-    """Neural editing backend not installed. Carries the fix."""
+from ..errors import ModelUnavailable  # noqa: F401  (canonical: nomorals.media.errors)
 
 
 def _pipeline():

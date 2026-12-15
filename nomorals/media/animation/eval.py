@@ -17,11 +17,10 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..caps import max_layer_depth, max_symbol_depth
 from .errors import AnimationError
 from .geom import Affine, Path, Vec2
 from .model import (
-    MAX_LAYER_DEPTH,
-    MAX_SYMBOL_DEPTH,
     AnimationDocument,
     Element,
     Keyframe,
@@ -187,10 +186,11 @@ def _flatten_element(element: Element, transform: Affine,
                              clip, notes, doc, frame, depth, items)
         return
     if element.kind == "symbol":
-        if depth >= MAX_SYMBOL_DEPTH:
+        _symbol_cap = max_symbol_depth()
+        if _symbol_cap and depth >= _symbol_cap:
             notes.append(
                 f"symbol {element.symbol_id}: nested deeper than "
-                f"{MAX_SYMBOL_DEPTH}, not drawn")
+                f"{_symbol_cap}, not drawn")
             return
         try:
             symbol = doc.symbol_by_id(element.symbol_id)
@@ -282,7 +282,9 @@ def _evaluate_timeline(doc: AnimationDocument, timeline,
         op = 1.0
         parent = layer.parent
         seen = 0
-        while parent is not None and seen < MAX_LAYER_DEPTH:
+        _layer_cap = max_layer_depth()
+        while parent is not None and (
+                not _layer_cap or seen < _layer_cap):
             folder = by_id.get(parent)
             if folder is None:
                 break

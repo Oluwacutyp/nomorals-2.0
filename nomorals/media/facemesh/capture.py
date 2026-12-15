@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..facemcap.take import FaceTake
+from ..caps import max_detect_width
 from .errors import FaceMeshError
 from .provision import ensure_mediapipe, ensure_model
 from .take import Landmarks, landmarks_to_take
@@ -113,7 +114,7 @@ def probe_video(path: str | Path) -> VideoInfo:
             kind="bad_video") from exc
 
 
-def iter_video_frames(path: str | Path, *, max_width: int = MAX_DETECT_WIDTH):
+def iter_video_frames(path: str | Path, *, max_width: int | None = None):
     """Yield ``(index, time_s, rgb, width, height)`` — raw
     RGB frames through an ffmpeg pipe, scaled to at most
     ``max_width`` wide. The fps comes from ffprobe; the time
@@ -127,7 +128,9 @@ def iter_video_frames(path: str | Path, *, max_width: int = MAX_DETECT_WIDTH):
         raise FaceMeshError(_FFMPEG_INSTALL,
                             kind="missing_ffmpeg")
     info = probe_video(target)
-    scale = min(1.0, max_width / info.width) if info.width else 1.0
+    _width_cap = max_detect_width() if max_width is None else int(max_width)
+    scale = (1.0 if not _width_cap or not info.width
+             else min(1.0, _width_cap / info.width))
     w = max(1, round(info.width * scale))
     h = max(1, round(info.height * scale))
     size = w * h * 3
@@ -336,7 +339,7 @@ class FrameFaceDetector:
 
 def capture_video(path: str | Path, *, name: str | None = None,
                   max_frames: int | None = None,
-                  max_width: int = MAX_DETECT_WIDTH,
+                  max_width: int | None = None,
                   install: bool = True,
                   download: bool = True) -> CaptureResult:
     """A video file to a face take: decode, detect every

@@ -56,6 +56,8 @@ from .bvh import (
     skeleton_to_dict,
     write_bvh,
 )
+from ...core.limits import tail
+from ..caps import max_mocap_frames
 from .errors import MocapError
 from .state import MocapStateStore
 
@@ -65,7 +67,7 @@ __all__ = [
     "KinectProducer",
 ]
 
-DEFAULT_MAX_FRAMES = 600
+DEFAULT_MAX_FRAMES = 600  # legacy default; NM_MEDIA_MOCAP_MAX_FRAMES
 DEFAULT_STRIDE = 16
 
 
@@ -187,10 +189,12 @@ class BvhPlaybackProducer:
 
     def __init__(self, store: MocapStateStore, *,
                  engine: str = "bvh-playback",
-                 max_frames: int = DEFAULT_MAX_FRAMES) -> None:
+                 max_frames: int | None = None) -> None:
         self._store = store
         self._engine = engine
-        self._max_frames = max(1, int(max_frames))
+        self._max_frames = (max_mocap_frames()
+                          if max_frames is None
+                          else max(0, int(max_frames)))
         self._skeleton: Skeleton | None = None
         self._frames: list[SkeletonFrame] = []
         self._dropped = 0
@@ -204,9 +208,9 @@ class BvhPlaybackProducer:
         and publish it."""
         self._skeleton = skeleton
         self._frames = list(frames)
-        self._dropped = max(0, len(self._frames) - self._max_frames)
-        if self._dropped:
-            self._frames = self._frames[-self._max_frames:]
+        _before = len(self._frames)
+        self._frames = tail(self._frames, self._max_frames)
+        self._dropped = _before - len(self._frames)
         return self.publish()
 
     def load_bvh_text(self, text: str) -> dict[str, Any]:
@@ -221,7 +225,7 @@ class BvhPlaybackProducer:
                 "no take loaded — load_take first",
                 kind="no_take")
         self._frames.append(frame)
-        if len(self._frames) > self._max_frames:
+        if self._max_frames and len(self._frames) > self._max_frames:
             self._frames.pop(0)
             self._dropped += 1
         return self.publish()

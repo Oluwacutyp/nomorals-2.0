@@ -48,16 +48,11 @@ class FakeScheduler:
 
 
 class FakeFacade:
-    """Stand-in for a SchedulerFacade / UnifiedScheduler (add_job only)."""
+    """Stand-in for a SchedulerFacade (agent_scheduler only)."""
 
-    def __init__(self) -> None:
+    def __init__(self, agent_scheduler=None) -> None:
+        self.agent_scheduler = agent_scheduler
         self.jobs: list = []
-
-    def add_job(self, job):
-        if any(j.job_id == job.job_id for j in self.jobs):
-            raise ValueError(f"job_id {job.job_id!r} already exists")
-        self.jobs.append(job)
-        return job
 
 
 class FakeRegistry:
@@ -103,31 +98,48 @@ class FakeCoordinator:
 
 
 class RegisterJobsTests(unittest.TestCase):
-    def test_register_jobs_installs_both_specs(self) -> None:
+    def test_register_jobs_installs_both_specs_on_canonical(self) -> None:
+        # Unification: register_jobs lands the two jobs on the canonical
+        # agent scheduler as tool jobs — never on the UnifiedScheduler
+        # JSON store (which nothing ever fired).
+        sched = FakeScheduler()
+        facade = FakeFacade(agent_scheduler=sched)
+        out = register_jobs(facade)
+        self.assertEqual(len(out), 2)
+        self.assertEqual([r["job_id"] for r in out],
+                         ["github-backup-daily",
+                          "github-backup-drill-monthly"])
+        self.assertTrue(all(r["installed"] for r in out))
+        by_name = {j["name"]: j for j in sched.jobs}
+        self.assertEqual(set(by_name), {BACKUP_DAILY_JOB, BACKUP_DRILL_JOB})
+        daily = by_name[BACKUP_DAILY_JOB]
+        self.assertEqual(daily["spec"], "cron " + DAILY_CRON)
+        self.assertEqual(daily["payload_kind"], "tool")
+        self.assertEqual(daily["payload"],
+                         {"tool": "__backup_tick__", "args": {}})
+        drill = by_name[BACKUP_DRILL_JOB]
+        self.assertEqual(drill["spec"], "cron " + MONTHLY_DRILL_CRON)
+        self.assertEqual(drill["payload"],
+                         {"tool": "__backup_drill__", "args": {}})
+
+    def test_register_jobs_idempotent(self) -> None:
+        sched = FakeScheduler()
+        facade = FakeFacade(agent_scheduler=sched)
+        register_jobs(facade)
+        out = register_jobs(facade)
+        self.assertEqual(len(sched.jobs), 2)
+        self.assertTrue(all(not r["installed"] for r in out))
+        self.assertTrue(all(r["already_scheduled"] for r in out))
+
+    def test_register_jobs_without_agent_scheduler_refuses(self) -> None:
+        # A facade with no agent scheduler cannot install anything
+        # that fires: the refusal is honest, not a dead row.
         facade = FakeFacade()
         out = register_jobs(facade)
         self.assertEqual(len(out), 2)
-        self.assertEqual([j.job_id for j in facade.jobs],
-                         ["github-backup-daily", "github-backup-drill-monthly"])
-        by_id = {j.job_id: j for j in facade.jobs}
-        self.assertEqual(by_id["github-backup-daily"].recurrence,
-                         {"type": "cron", "spec": DAILY_CRON})
-        self.assertEqual(by_id["github-backup-drill-monthly"].recurrence,
-                         {"type": "cron", "spec": MONTHLY_DRILL_CRON})
-        self.assertEqual(
-            by_id["github-backup-daily"].payload,
-            {"handler": "nomorals.backup.coordinator:run_scheduled_backup"})
-        self.assertEqual(
-            by_id["github-backup-drill-monthly"].payload,
-            {"handler": "nomorals.backup.coordinator:run_scheduled_drill"})
-        self.assertTrue(all(r["installed"] for r in out))
-
-    def test_register_jobs_idempotent(self) -> None:
-        facade = FakeFacade()
-        register_jobs(facade)
-        out = register_jobs(facade)
-        self.assertEqual(len(facade.jobs), 2)
         self.assertTrue(all(not r["installed"] for r in out))
+        self.assertTrue(all("agent scheduler" in (r.get("reason") or "")
+                            for r in out))
 
     def test_schedule_specs_are_the_single_source_of_truth(self) -> None:
         specs = schedule_specs()

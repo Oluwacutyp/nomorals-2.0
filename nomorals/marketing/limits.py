@@ -124,3 +124,41 @@ def knob_status() -> dict[str, dict[str, str]]:
                "default": default}
         for name, default in KNOBS
     }
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The numeric knobs above were already env-driven; registering the
+# specs here makes them visible in the caps-status view (/core caps,
+# nm core caps). Deliberately not registered: NM_MARKETING_AEO_BRAND
+# and NM_MARKETING_AEO_PROMPTS (content, not caps), the three *_SPEC
+# scheduler specs (cron strings, not numeric caps), and
+# NM_MARKETING_SEND_BATCH (its default is a profile-dependent
+# envelope — termux 10 … workstation 1000 — not a single number, so
+# the registry's numeric default cannot describe it).
+_MARKETING_CAP_SPECS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_MARKETING_SEND_MAX_ATTEMPTS", 0,
+     "send attempts before a message is dead (0 = retry forever)",
+     False),
+    ("NM_MARKETING_SEND_RATE_PER_MINUTE", 30,
+     "per-provider send rate for a newly registered provider, /min",
+     True),
+    ("NM_MARKETING_SEND_BACKOFF_BASE_S", 60,
+     "retry backoff base, seconds", False),
+    ("NM_MARKETING_WARMUP_DAYS", 21,
+     "warmup ramp length, days", False),
+    ("NM_MARKETING_SMS_MAX_CHARS", 0,
+     "Twilio body truncation, chars", False),
+    ("NM_MARKETING_FAILURE_LEDGER", 200,
+     "failure-ledger ring size", True),
+    ("NM_MARKETING_GUARDRAIL_COOLDOWN_S", 86400,
+     "default guardrail rule cooldown, seconds", True),
+    ("NM_MARKETING_METRIC_HISTORY_DAYS", 0,
+     "guardrail metric snapshot retention, days", False),
+)
+
+for _key, _default, _what, _protective in _MARKETING_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="marketing", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap

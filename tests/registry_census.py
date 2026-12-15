@@ -42,6 +42,9 @@ Image-edit lane 2026-12-12: tools 1059 (unchanged — media_edit already covers 
 OCR + QR lane 2026-12-12: tools 1059 (unchanged — vision_read_text covers OCR, vision_analyze covers QR read; no new brain tool), control 763 → 764 (+ /ocr; /qr already existed), public 332 → 333, dispatch branches 536 (unchanged — /ocr joins the existing makers set literal).
 System-profile access lane (slice C) 2026-12-13: tools 1059 → 1064 (+ host_access, run_code — the latter revived by registering execbox; the pin was already 3 behind the live 1062 on main, unaccounted by earlier lanes), control 767 → 768 (+ /host), public 333 (unchanged — /host is owner-only), dispatch branches 539 → 540 (+ /host kind branch).
 Browser-nav surfaces lane (slice C) 2026-12-14: tools 1071 → 1072 (+ webnav, the DomDriver brain tool), control 774 → 775 (+ /webnav, owner-only), public 335 (unchanged), dispatch branches 546 → 547 (+ /webnav kind branch). Provisioning: + playwright-chromium (ALL_IDS 110 → 111, EXTRA_ENTRIES 88 → 89, default working set 82 → 83).
+Federation-ban slice 3 (``feat/games-classes-improve-slice3``): tools 1059 → 1061 (+ ``fedban``; the second +1 absorbs a stale pin — the base pin was already one behind live: base ``bf09edd`` held 765 control commands live, ``/bingo`` unlisted, against a 764 pin, and the tool pin shows the same one-stale drift), control 764 → 766 (+ ``/fedauto``), public 333 → 335, listed 764 → 765 (unlisted: ``/bingo``), dispatch branches 536 → 537 (+ ``nm fed``).
+Devon-can-invoke slice 5 (``feat/games-classes-improve-slice5``): tools 1061 → 1063 (+ ``hardware``, + ``accounts``), needs-brain 80 (unchanged — neither new tool makes a model call or invokes a needs-brain tool), control 766 → 768 (+ ``/hardware``, + ``/account``), public 335 (unchanged — both owner-only), listed 765 → 767 (unlisted: ``/bingo``), dispatch branches 537 → 539 (+ the two handler branches).
+Documents slice 12 (``feat/games-classes-improve-slice12``): tools 1063 → 1067. The +3 before this slice is pre-existing drift slices 6–11 never re-pinned (baseline ``b670042`` already holds 1066 live — name-diff vs slice 5: ``failure_status`` (slice 7, error-system unification), ``motion_studio`` + ``highlight_reel`` (slice 11)); this slice adds +1 (``documents`` — universal document engine: read/convert/summarize/compare/citations/contract/versions). Needs-brain 80 (unchanged — the new tool makes no model call; measured live with the pre-existing ``voice_status`` derivation error excluded — see the slice-12 report). Control 768 (unchanged — ``nm doc`` gains versions/citations/contract verbs inside the existing doc handler, no new dispatch branch).
 
 * tools: ``ToolRegistry().register_builtins()`` — 1063 names, 1063
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 80 of them
@@ -61,17 +64,17 @@ from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
 #: 1066 at six-branch merge 2026-12-13, recomputed.
-TOOL_CENSUS = 1072
+TOOL_CENSUS = 1080
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 82
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
-CONTROL_COMMAND_CENSUS = 775
+CONTROL_COMMAND_CENSUS = 779
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 335
+PUBLIC_COMMAND_CENSUS = 337
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

@@ -7,7 +7,9 @@ and a gentle recovery plan is proposed — suggestions the user approves,
 never auto-executed.
 
 Safety rules, all test-enforced:
-- Conservative: needs 3 full days of data before any verdict (``MIN_DAYS``).
+- Conservative: needs 3 full days of data before any verdict (``MIN_DAYS``;
+  ``NM_HEALTH_DRIFT_MIN_DAYS`` retunes it, 0 = claim on whatever the
+  default 3-day lookback holds).
 - Suggestions, not actions: ``schedule_recovery`` only registers reminders
   the user approved.
 - Max one proactive ping per day — no nagging.
@@ -64,8 +66,17 @@ __all__ = [
 # ── thresholds (conservative by design; documented for tuning) ───────────────
 
 #: Minimum days of data before any drift verdict. Two days of bad sleep is
-#: a bad weekend; three is a trend.
+#: a bad weekend; three is a trend. The live value is env-driven
+#: (``NM_HEALTH_DRIFT_MIN_DAYS``; 0 = no minimum count — claim on
+#: whatever the default 3-day lookback holds).
 MIN_DAYS = 3
+
+
+def _drift_min_days() -> int:
+    """Effective drift minimum (``NM_HEALTH_DRIFT_MIN_DAYS``; 0 = any)."""
+    from .limits import drift_min_days
+
+    return drift_min_days()
 
 #: 3-day average sleep at or below this → sleep-debt signal.
 SLEEP_DEBT_H = 6.0
@@ -126,7 +137,7 @@ class DriftSignal:
     """One detected degradation signal."""
     kind: str  # sleep_debt | sleep_decline | mood_drop | hrv_decline | activity_drop
     detail: str
-    days: int = MIN_DAYS
+    days: int = field(default_factory=_drift_min_days)
     value: float | None = None  # the measured number behind the signal
 
 
@@ -394,28 +405,34 @@ class DriftMonitor:
         now = now if now is not None else time.time()
         signals: list[DriftSignal] = []
         crisis = False
+        # Live window: 0 = no minimum count — look back the default
+        # 3 days and claim on whatever that holds.
+        window = _drift_min_days()
+        lookback = window or MIN_DAYS
 
         # --- sleep ---
-        sleeps = self._series("sleep", MIN_DAYS, now)
-        if len(sleeps) >= MIN_DAYS:
+        sleeps = self._series("sleep", lookback, now)
+        if sleeps and len(sleeps) >= window:
             hours = [h for _, h in sleeps]
             avg = sum(hours) / len(hours)
             if avg <= SLEEP_SEVERE_H or avg <= SLEEP_DEBT_H:
                 signals.append(DriftSignal(
                     "sleep_debt",
-                    f"your last {MIN_DAYS} nights averaged {avg:.1f}h sleep "
+                    f"your last {len(sleeps)} nights averaged {avg:.1f}h sleep "
                     f"(target 7–9h)",
+                    days=len(sleeps),
                     value=avg))
             decline = hours[0] - hours[-1]
             if decline >= SLEEP_DECLINE_H:
                 signals.append(DriftSignal(
                     "sleep_decline",
                     f"sleep has dropped {decline:.1f}h across the last "
-                    f"{MIN_DAYS} nights ({hours[0]:.1f}h → {hours[-1]:.1f}h)"))
+                    f"{len(sleeps)} nights ({hours[0]:.1f}h → {hours[-1]:.1f}h)",
+                    days=len(sleeps)))
 
         # --- mood ---
-        moods = self._series("mood", MIN_DAYS, now)
-        if len(moods) >= MIN_DAYS:
+        moods = self._series("mood", lookback, now)
+        if moods and len(moods) >= window:
             vals = [v for _, v in moods]
             avg_mood = sum(vals) / len(vals)
             if any(v <= CRISIS_MOOD for v in vals):
@@ -424,12 +441,15 @@ class DriftMonitor:
                 signals.append(DriftSignal(
                     "mood_drop",
                     f"mood has averaged {avg_mood:.1f}/5 over the last "
-                    f"{MIN_DAYS} days"))
-            elif all(vals[i] > vals[i + 1] for i in range(len(vals) - 1)):
+                    f"{len(moods)} days",
+                    days=len(moods)))
+            elif len(vals) >= 2 and all(
+                    vals[i] > vals[i + 1] for i in range(len(vals) - 1)):
                 signals.append(DriftSignal(
                     "mood_drop",
-                    f"mood has slipped each day for {MIN_DAYS} days "
-                    f"({vals[0]:.0f} → {vals[-1]:.0f})"))
+                    f"mood has slipped each day for {len(moods)} days "
+                    f"({vals[0]:.0f} → {vals[-1]:.0f})",
+                    days=len(moods)))
 
         # --- HRV (optional series) ---
         hrv = self._hrv_3day(now)
@@ -542,7 +562,8 @@ class DriftMonitor:
                                      - sum(base) / len(base))
                 except Exception:  # noqa: BLE001
                     _log.debug("rhr series failed", exc_info=True)
-            sleeps = self._series("sleep", MIN_DAYS, now)
+            sleeps = self._series("sleep", _drift_min_days() or MIN_DAYS,
+                                  now)
             if len(sleeps) >= 2:
                 sleep_h = sleeps[-1][1]
                 base_sleep = sum(v for _, v in sleeps[:-1]
@@ -626,7 +647,9 @@ class DriftMonitor:
                 (s.detail for s in signals if s.kind == "sleep_debt"), "")
             m = re.search(r"averaged ([\d.]+h)", avg_txt)
             avg = m.group(1) if m else "less than usual"
-            return (f"Tonight will likely be rough — your last {MIN_DAYS} "
+            days = next((s.days for s in signals
+                         if s.kind == "sleep_debt"), _drift_min_days())
+            return (f"Tonight will likely be rough — your last {days} "
                     f"nights averaged {avg} sleep. An early night would "
                     f"change the trajectory.")
         if "mood_drop" in kinds:

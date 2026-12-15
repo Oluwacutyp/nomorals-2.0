@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from ..errors import DocumentError
+from ..limits import max_package_bytes, max_part_bytes
 from ..word.ooxml import (
     A_NS,
     CP_NS,
@@ -172,10 +173,12 @@ def read_package(data: bytes) -> PptxPackage:
     """
     if not data:
         raise DocumentError("empty .pptx file", kind="parse")
-    if len(data) > MAX_PACKAGE_BYTES:
+    package_limit = max_package_bytes()
+    part_limit = max_part_bytes()
+    if package_limit and len(data) > package_limit:
         raise DocumentError(
             f".pptx file of {len(data)} bytes exceeds the "
-            f"{MAX_PACKAGE_BYTES} byte cap", kind="parse")
+            f"{package_limit} byte cap", kind="parse")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -191,15 +194,15 @@ def read_package(data: bytes) -> PptxPackage:
     for info in infos:
         if info.is_dir():
             continue
-        if info.file_size > MAX_PART_BYTES:
+        if part_limit and info.file_size > part_limit:
             raise DocumentError(
                 f"part {info.filename!r} of {info.file_size} bytes "
-                f"exceeds the {MAX_PART_BYTES} byte cap", kind="parse")
+                f"exceeds the {part_limit} byte cap", kind="parse")
         total += info.file_size
-        if total > MAX_PACKAGE_BYTES:
+        if package_limit and total > package_limit:
             raise DocumentError(
                 "decompressed .pptx exceeds the "
-                f"{MAX_PACKAGE_BYTES} byte cap", kind="parse")
+                f"{package_limit} byte cap", kind="parse")
         try:
             parts[info.filename] = zf.read(info.filename)
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:

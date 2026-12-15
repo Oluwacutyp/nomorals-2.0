@@ -62,6 +62,27 @@ def _gomoku_parse(text: str, size: int = _GOMOKU_SIZE,
     return r, c
 
 
+def _gomoku_move_value(grid: list[list[str]], r: int, c: int,
+                       side: str) -> tuple[int, int]:
+    """How good was this placement: the longest run through it,
+    and how many directions hold a run of 3+ (a threat)."""
+    n = len(grid)
+    best, threats = 1, 0
+    for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        run = 1
+        for sgn in (1, -1):
+            rr, cc = r + dr * sgn, c + dc * sgn
+            while 0 <= rr < n and 0 <= cc < n \
+                    and grid[rr][cc] == side:
+                run += 1
+                rr += dr * sgn
+                cc += dc * sgn
+        best = max(best, run)
+        if run >= 3:
+            threats += 1
+    return best, threats
+
+
 def _gomoku_run(grid: list[list[str]], r: int, c: int,
                 side: str) -> int:
     """Longest line through (r, c) if it held ``side``."""
@@ -222,7 +243,9 @@ class GomokuGame(MultiGame):
              "reads one move ahead, expert two. "
              "/game gomoku [easy|normal|hard|expert]. Mastery unlocks "
              "bigger wars: /game gomoku big (13×13, Adept+) "
-             "and /game gomoku huge (19×19, Master+).")
+             "and /game gomoku huge (19×19, Master+). Every game "
+             "names its move of the game at the end — the best "
+             "stone you played, by the run it made.")
 
     def new_state(self, rng: random.Random,
                   difficulty: str = "normal",
@@ -243,6 +266,7 @@ class GomokuGame(MultiGame):
         return {"grid": [[""] * size for _ in range(size)],
                 "size": size, "locked": locked, "variant": variant,
                 "moves": 0, "over": False, "winner": "",
+                "move_values": [],
                 "difficulty": normalize_difficulty(difficulty)}
 
     def setup(self, room: Room, mind: GameMind) -> str:
@@ -275,6 +299,12 @@ class GomokuGame(MultiGame):
         n = len(s["grid"])
         s["grid"][r][c] = side
         s["moves"] += 1
+        # move of the game: every stone is valued by the run it
+        # made — the best human stone is named at the end.
+        run, threats = _gomoku_move_value(s["grid"], r, c, side)
+        s.setdefault("move_values", []).append(
+            {"sq": f"{chr(ord('a') + c)}{r + 1}", "run": run,
+             "threats": threats, "side": side})
         if _gomoku_run(s["grid"], r, c, side) >= 5:
             s["over"] = True
             s["winner"] = side
@@ -367,10 +397,27 @@ class GomokuGame(MultiGame):
         w = room.state.get("winner")
         if w == "B":
             h = _human(room)
-            return f"🏁 {(h.name if h else 'you')} take five — gomoku won."
-        if w == "W":
-            return "🏁 the house makes five — better luck next board."
-        return "🏁 a full board, no five — a draw."
+            msg = f"🏁 {(h.name if h else 'you')} take five — gomoku won."
+        elif w == "W":
+            msg = "🏁 the house makes five — better luck next board."
+        else:
+            msg = "🏁 a full board, no five — a draw."
+        # move of the game: the best human stone by run, then
+        # threats — the one stone the game will be remembered by.
+        best = None
+        for mv in room.state.get("move_values") or []:
+            if mv.get("side") != "B":
+                continue
+            key = (int(mv.get("run", 0)), int(mv.get("threats", 0)))
+            if best is None or key > best[0]:
+                best = (key, mv)
+        if best is not None and best[0][0] >= 3:
+            mv = best[1]
+            msg += (f"\n⭐ move of the game: {mv['sq']} — a run of "
+                    f"{mv['run']}"
+                    + (" + a threat" if mv.get("threats") else "")
+                    + ".")
+        return msg
 
     def describe_state(self, room: Room) -> str:
         return f"move {room.state['moves']} · you ●, house ○\n" + self._board(room)
@@ -437,21 +484,60 @@ class ReversiGame(MultiGame):
     move_timeout = 0
     idle_ttl = INBOX_IDLE_TTL
     difficulties = DIFFICULTY_LEVELS
+    #: puzzle variant: a set mid-game position — take the lead in
+    #: 3 moves or fewer, scored by moves used.
+    variants = {
+        "puzzle": "a set mid-game position — take the lead in 3 moves",
+    }
+    #: (grid rows, target lead) — two set positions; the puzzle is
+    #: yours alone, no house replies, three moves to get ahead.
+    REVERSI_PUZZLES: tuple[tuple[tuple[str, ...], int], ...] = (
+        (("........",
+          "..W.....",
+          ".WBW....",
+          ".WBBW...",
+          "..BWW...",
+          "........",
+          "........",
+          "........"), 2),
+        (("........",
+          "....W...",
+          "...WB...",
+          "..WBBW..",
+          "...BWW..",
+          "....W...",
+          "........",
+          "........"), 1),
+    )
     rules = ("8×8 othello. You're ⚫ (black, first), the house is ⚪. Say a "
              "square like d3 — it must outflank at least one white disc in "
              "a straight line (every line you close flips to your colour). "
              "No legal move? You pass automatically. Most discs when nobody "
              "can move wins. No clock — the table waits a week. Set the "
-             "house's strength: /game reversi [easy|normal|hard|expert].")
+             "house's strength: /game reversi [easy|normal|hard|expert]. "
+             "/game reversi puzzle: a set mid-game position — take the "
+             "lead in 3 moves or fewer, alone, no house replies; fewer "
+             "moves pays more.")
 
     def new_state(self, rng: random.Random,
-                  difficulty: str = "normal") -> dict[str, Any]:
+                  difficulty: str = "normal",
+                  variant: str = "") -> dict[str, Any]:
+        if variant == "puzzle":
+            rows, target = rng.choice(self.REVERSI_PUZZLES)
+            grid = [[ch if ch in "BW" else ""
+                     for ch in row] for row in rows]
+            return {"grid": grid, "moves": 0, "over": False,
+                    "winner": "", "variant": variant,
+                    "puzzle": True, "puzzle_moves": 0,
+                    "puzzle_target": target,
+                    "difficulty": normalize_difficulty(difficulty)}
         grid = [[""] * _REVERSI_SIZE for _ in range(_REVERSI_SIZE)]
         grid[3][3] = "W"
         grid[4][4] = "W"
         grid[3][4] = "B"
         grid[4][3] = "B"
         return {"grid": grid, "moves": 0, "over": False, "winner": "",
+                "variant": variant,
                 "difficulty": normalize_difficulty(difficulty)}
 
     @staticmethod
@@ -464,6 +550,11 @@ class ReversiGame(MultiGame):
             grid[fr][fc] = side
 
     def setup(self, room: Room, mind: GameMind) -> str:
+        if room.state.get("puzzle"):
+            return (f"🧩 reversi puzzle — take the lead by "
+                    f"{room.state['puzzle_target']} disc(s) in 3 moves "
+                    "or fewer. No house replies — it's just you and "
+                    "the board. Fewer moves pays more.")
         return ("reversi — you're ⚫ (black, first). say a square like d3 "
                 "that flips at least one ⚪. no clock — play whenever.")
 
@@ -535,6 +626,31 @@ class ReversiGame(MultiGame):
             return [f"{t} flips nothing — illegal.{hint}"]
         n = self._apply(room, r, c, "B")
         out = [f"⚫ {t} flips {n}."]
+        if s.get("puzzle"):
+            # puzzle mode: no house replies — three moves to take
+            # the lead, and reaching the target early ends it with
+            # a bonus for the moves you saved.
+            s["puzzle_moves"] = int(s.get("puzzle_moves", 0)) + 1
+            b, w = _reversi_count(s["grid"])
+            lead = b - w
+            target = int(s.get("puzzle_target", 1))
+            if lead >= target:
+                s["over"] = True
+                s["winner"] = "B"
+                s["final"] = (b, w)
+                out.append(f"🧩 puzzle solved in "
+                           f"{s['puzzle_moves']} move(s) — lead {lead}.")
+            elif s["puzzle_moves"] >= 3:
+                s["over"] = True
+                s["winner"] = "B" if lead >= target else "W"
+                s["final"] = (b, w)
+                out.append(f"🧩 out of moves — lead {lead}, needed "
+                           f"{target}.")
+            else:
+                out.append(f"lead {lead} / {target} — "
+                           f"{3 - s['puzzle_moves']} move(s) left.")
+            out.append(self._board(room))
+            return out
         if self._close(room):
             out.append(self._board(room))
             return out
@@ -590,6 +706,10 @@ class ReversiGame(MultiGame):
         if (s.get("over") and s.get("winner") == "B"
                 and not player.is_ai):
             b, w = s.get("final", (0, 0))
+            if s.get("puzzle"):
+                # scored by moves used: fewer moves pays more.
+                used = int(s.get("puzzle_moves", 3))
+                return 30 + 20 * max(0, 3 - used) + 5 * max(0, b - w)
             return max(1, b - w)
         return 0
 
@@ -632,8 +752,34 @@ def _ck_dirs(piece: str, capture: bool) -> tuple:
     return ((1, -1), (1, 1)) if piece == "b" else ((-1, -1), (-1, 1))
 
 
+def _ck_captured(grid: list[list[str]], r: int, c: int,
+                 lr: int, lc: int) -> tuple[int, int] | None:
+    """The piece a jump from (r, c) to (lr, lc) takes: the first
+    occupied square along the diagonal. For a normal 2-step jump
+    that is the midpoint; for a flying king it can be further out."""
+    dr = 1 if lr > r else -1
+    dc = 1 if lc > c else -1
+    rr, cc = r + dr, c + dc
+    while (rr, lc) != (lr, lc) and (rr, cc) != (lr, lc):
+        if grid[rr][cc]:
+            return rr, cc
+        rr += dr
+        cc += dc
+    return None
+
+
 def _ck_steps(grid: list[list[str]], r: int,
-              c: int) -> list[tuple[int, int]]:
+              c: int, variant: str = "") -> list[tuple[int, int]]:
+    # pool: a flying king slides any distance along a diagonal.
+    if variant == "pool" and grid[r][c] in ("B", "W"):
+        out = []
+        for dr, dc in _CK_DIAG:
+            rr, cc = r + dr, c + dc
+            while 0 <= rr < 8 and 0 <= cc < 8 and not grid[rr][cc]:
+                out.append((rr, cc))
+                rr += dr
+                cc += dc
+        return out
     out = []
     for dr, dc in _ck_dirs(grid[r][c], False):
         lr, lc = r + dr, c + dc
@@ -643,9 +789,27 @@ def _ck_steps(grid: list[list[str]], r: int,
 
 
 def _ck_jumps(grid: list[list[str]], r: int,
-              c: int) -> list[tuple[int, int]]:
+              c: int, variant: str = "") -> list[tuple[int, int]]:
     piece, side = grid[r][c], _ck_side(grid[r][c])
     out = []
+    if variant == "pool" and piece in ("B", "W"):
+        # flying king: slide to an enemy piece, then land on any
+        # empty square beyond it.
+        for dr, dc in _CK_DIAG:
+            rr, cc = r + dr, c + dc
+            while 0 <= rr < 8 and 0 <= cc < 8 and not grid[rr][cc]:
+                rr += dr
+                cc += dc
+            if not (0 <= rr < 8 and 0 <= cc < 8):
+                continue
+            if _ck_side(grid[rr][cc]) == side:
+                continue
+            lr, lc = rr + dr, cc + dc
+            while 0 <= lr < 8 and 0 <= lc < 8 and not grid[lr][lc]:
+                out.append((lr, lc))
+                lr += dr
+                lc += dc
+        return out
     for dr, dc in _ck_dirs(piece, True):
         mr, mc, lr, lc = r + dr, c + dc, r + 2 * dr, c + 2 * dc
         if not (0 <= lr < 8 and 0 <= lc < 8):
@@ -665,7 +829,7 @@ def _ck_crown(piece: str, r: int) -> str:
 
 
 def _ck_chains(grid: list[list[str]], r: int,
-               c: int) -> list[list[tuple[int, int]]]:
+               c: int, variant: str = "") -> list[list[tuple[int, int]]]:
     """Every complete capture chain starting at (r, c).
 
     A chain ends when no further jump exists — or the moment a man is
@@ -674,7 +838,7 @@ def _ck_chains(grid: list[list[str]], r: int,
 
     def dfs(g: list[list[str]], rr: int, cc: int,
             path: list[tuple[int, int]]) -> None:
-        jumps = _ck_jumps(g, rr, cc)
+        jumps = _ck_jumps(g, rr, cc, variant)
         if not jumps:
             if len(path) > 1:
                 results.append(path)
@@ -682,7 +846,9 @@ def _ck_chains(grid: list[list[str]], r: int,
         for lr, lc in jumps:
             ng = [row[:] for row in g]
             piece = ng[rr][cc]
-            ng[(rr + lr) // 2][(cc + lc) // 2] = ""
+            cap = _ck_captured(ng, rr, cc, lr, lc)
+            if cap is not None:
+                ng[cap[0]][cap[1]] = ""
             ng[rr][cc] = ""
             crowned = _ck_crown(piece, lr) != piece
             ng[lr][lc] = _ck_crown(piece, lr)
@@ -696,21 +862,25 @@ def _ck_chains(grid: list[list[str]], r: int,
 
 
 def _ck_all_moves(grid: list[list[str]],
-                  side: str) -> list[list[tuple[int, int]]]:
+                  side: str, variant: str = "") -> list[list[tuple[int, int]]]:
     """All legal moves for ``side``. Captures are forced: when any
-    capture exists, only capture chains are returned."""
+    capture exists, only capture chains are returned. Killer mode
+    goes further: only the LONGEST capture chains are legal."""
     caps: list[list[tuple[int, int]]] = []
     for r in range(8):
         for c in range(8):
             if grid[r][c] and _ck_side(grid[r][c]) == side:
-                caps.extend(_ck_chains(grid, r, c))
+                caps.extend(_ck_chains(grid, r, c, variant))
     if caps:
+        if variant == "killer":
+            best = max(len(p) for p in caps)
+            caps = [p for p in caps if len(p) == best]
         return caps
     steps: list[list[tuple[int, int]]] = []
     for r in range(8):
         for c in range(8):
             if grid[r][c] and _ck_side(grid[r][c]) == side:
-                for landing in _ck_steps(grid, r, c):
+                for landing in _ck_steps(grid, r, c, variant):
                     steps.append([(r, c), landing])
     return steps
 
@@ -744,6 +914,13 @@ class CheckersGame(MultiGame):
     move_timeout = 0
     idle_ttl = INBOX_IDLE_TTL
     difficulties = DIFFICULTY_LEVELS
+    #: mastery-gated variants, mirroring gomoku's big/huge: pool
+    #: (flying kings) at tier 2, killer (longest chain only) at
+    #: tier 3.
+    variants = {
+        "pool": "flying kings — kings slide any distance (Adept mastery+)",
+        "killer": "only the longest capture chain is legal (Master mastery+)",
+    }
     rules = ("English draughts. You're black (b, bottom, moving up), the "
              "house is white (w). Say a move like c3-d4 — captures are "
              "c3-e5, chains c3-e5-g7. Jumps are FORCED: if you can take, "
@@ -751,10 +928,15 @@ class CheckersGame(MultiGame):
              "moment they reach the far rank, ending the move). Kings "
              "(B/W) step any diagonal way. Take every enemy piece — or "
              "leave it with no legal move — to win. No clock. Set the "
-             "house's strength: /game checkers [easy|normal|hard|expert].")
+             "house's strength: /game checkers [easy|normal|hard|expert]. "
+             "/game checkers pool: flying kings slide any distance "
+             "(Adept+). /game checkers killer: only the longest capture "
+             "chain is legal (Master+).")
 
     def new_state(self, rng: random.Random,
-                  difficulty: str = "normal") -> dict[str, Any]:
+                  difficulty: str = "normal",
+                  variant: str = "",
+                  mastery: int = 0) -> dict[str, Any]:
         grid = [[""] * 8 for _ in range(8)]
         for r in range(3):
             for c in range(8):
@@ -764,8 +946,16 @@ class CheckersGame(MultiGame):
             for c in range(8):
                 if (r + c) % 2 == 1:
                     grid[r][c] = "w"
+        locked = ""
+        if variant == "pool" and mastery < 2:
+            locked = "pool"
+        elif variant == "killer" and mastery < 3:
+            locked = "killer"
+        if locked:
+            variant = ""
         return {"grid": grid, "moves": 0, "over": False, "winner": "",
-                "caps_b": 0, "caps_w": 0,
+                "caps_b": 0, "caps_w": 0, "variant": variant,
+                "locked": locked,
                 "difficulty": normalize_difficulty(difficulty)}
 
     def _house_pick(self, room: Room,
@@ -776,7 +966,10 @@ class CheckersGame(MultiGame):
         crowning."""
         rng = self.rng(room)
         diff = self.difficulty(room)
-        caps = [p for p in moves if abs(p[1][0] - p[0][0]) == 2]
+        g = room.state["grid"]
+        caps = [p for p in moves
+                if _ck_captured(g, p[0][0], p[0][1], p[1][0], p[1][1])
+                is not None]
         pool = caps or moves
         if diff == "easy":
             return rng.choice(pool)
@@ -800,9 +993,20 @@ class CheckersGame(MultiGame):
         return rng.choice([p for p in tied if value(p) == top])
 
     def setup(self, room: Room, mind: GameMind) -> str:
-        return ("checkers — you're black (b), bottom, moving up. say "
-                "c3-d4, captures c3-e5, chains c3-e5-g7. jumps are "
-                "forced. no clock — play whenever.")
+        s = room.state
+        out = ("checkers — you're black (b), bottom, moving up. say "
+               "c3-d4, captures c3-e5, chains c3-e5-g7. jumps are "
+               "forced. no clock — play whenever.")
+        if s.get("variant") == "pool":
+            out += "\n🕊️ pool: flying kings slide any distance."
+        elif s.get("variant") == "killer":
+            out += "\n💀 killer: only the longest capture chain is legal."
+        if s.get("locked"):
+            need = "Adept (tier 2)" if s["locked"] == "pool" \
+                else "Master (tier 3)"
+            out += (f"\n🔒 the {s['locked']} variant needs {need} "
+                    f"mastery — playing standard. (/mastery)")
+        return out
 
     def _board(self, room: Room) -> str:
         from ..boards import render_board
@@ -839,8 +1043,9 @@ class CheckersGame(MultiGame):
         g[r][c] = ""
         taken = 0
         for lr, lc in path[1:]:
-            if abs(lr - r) == 2:  # a jump
-                g[(r + lr) // 2][(c + lc) // 2] = ""
+            cap = _ck_captured(g, r, c, lr, lc)
+            if cap is not None:  # a jump (2-step or flying king)
+                g[cap[0]][cap[1]] = ""
                 taken += 1
             r, c = lr, lc
         g[r][c] = _ck_crown(piece, r)
@@ -853,7 +1058,8 @@ class CheckersGame(MultiGame):
         s = room.state
         foe = "W" if just_moved == "B" else "B"
         if not _ck_has_pieces(s["grid"], foe) \
-                or not _ck_all_moves(s["grid"], foe):
+                or not _ck_all_moves(s["grid"], foe,
+                                     s.get("variant", "")):
             s["over"] = True
             s["winner"] = just_moved
             return True
@@ -867,22 +1073,26 @@ class CheckersGame(MultiGame):
         grid = (room.state or {}).get("grid") or []
         if not grid:
             return []
+        variant = (room.state or {}).get("variant", "")
         return ["-".join(_ck_sq(r, c) for r, c in path)
-                for path in _ck_all_moves(grid, "B")][:6]
+                for path in _ck_all_moves(grid, "B", variant)][:6]
 
     def on_move(self, room: Room, player: Player, text: str,
                 mind: GameMind) -> list[str]:
         s = room.state
         if s["over"]:
             return ["the board is done — /game rematch for another."]
+        variant = s.get("variant", "")
         path = _ck_parse(text)
-        legal = _ck_all_moves(s["grid"], "B")
+        legal = _ck_all_moves(s["grid"], "B", variant)
         if path is None or not legal:
             return ["a move like c3-d4 (captures c3-e5, chains c3-e5-g7)."]
         if path not in legal:
             # explain WHY, with the forced-capture rule first
-            must_jump = any(len(p) > 2 or abs(p[1][0] - p[0][0]) == 2
-                            for p in legal)
+            must_jump = any(
+                _ck_captured(s["grid"], p[0][0], p[0][1],
+                             p[1][0], p[1][1]) is not None
+                for p in legal)
             if must_jump:
                 eg = "-".join(_ck_sq(r, c) for r, c in legal[0])
                 return [f"you have a jump — captures are forced. e.g. {eg}"]
@@ -895,7 +1105,7 @@ class CheckersGame(MultiGame):
             out.append(self._board(room))
             return out
         # the house replies (captures forced for it too)
-        w_moves = _ck_all_moves(s["grid"], "W")
+        w_moves = _ck_all_moves(s["grid"], "W", variant)
         if w_moves:
             pick = self._house_pick(room, w_moves)
             taken = self._apply(room, pick, "W")

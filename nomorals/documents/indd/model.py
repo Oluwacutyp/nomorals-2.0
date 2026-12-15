@@ -19,6 +19,7 @@ from datetime import UTC
 from decimal import Decimal
 from typing import ClassVar
 
+from ..limits import max_group_depth, max_item_depth
 from . import ids as _ids
 from .attrs import Attrs
 from .database import Database
@@ -1219,6 +1220,7 @@ def prune_style_groups(groups: dict, warn) -> None:
     warning."""
     roots = [uid for uid, g in groups.items() if g.root is not None]
     seen = set(roots)
+    group_limit = max_group_depth()
     stack = [(r, 0) for r in roots]
     while stack:
         uid, depth = stack.pop()
@@ -1233,9 +1235,9 @@ def prune_style_groups(groups: dict, warn) -> None:
                     warn(f"style group {child} is listed twice; "
                          f"left out of group {uid}")
                     continue
-                if depth + 1 > MAX_GROUP_DEPTH:
+                if group_limit and depth + 1 > group_limit:
                     warn(f"style group {child} is nested more than "
-                         f"{MAX_GROUP_DEPTH} deep; left out")
+                         f"{group_limit} deep; left out")
                     continue
                 stack.append((child, depth + 1))
             kept.append(child)
@@ -1971,19 +1973,6 @@ class DocumentPreferences:
     preserve_layout: bool = False
     allow_page_shuffle: bool = False
     create_primary_text_frame: bool = False
-
-
-@dataclass
-class SetupLayout:
-    """The setup layout (class 0xB3A8, chunk 0xB3F1)."""
-
-    page_size: tuple = (0.0, 0.0)
-    facing_pages: int = 0
-    columns: int = 1
-    column_gutter: float = 0.0
-    column_direction: int = 0
-    bleed: tuple = (0.0, 0.0, 0.0, 0.0)
-    slug: tuple = (0.0, 0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -3932,11 +3921,6 @@ def _parse_animation(c: Cursor) -> Animation:
 # ---------------------------------------------------------------------------
 # Behaviours (src/model/behavior.rs)
 # ---------------------------------------------------------------------------
-
-class BehaviorClass:
-    FORM_BEHAVIORS = 0x15601
-    BEHAVIOR_LABEL = 0x156E1
-
 
 _BEHAVIOR_CLASSES = [
     (0x15613, 0x15614),
@@ -7814,9 +7798,10 @@ class Reader:
         if uid in self.item_path:
             self.warn(f"item {uid} contains itself; left out")
             return None
-        if len(self.item_path) >= MAX_ITEM_DEPTH:
+        item_limit = max_item_depth()
+        if item_limit and len(self.item_path) >= item_limit:
             self.warn(f"item {uid} is nested more than "
-                      f"{MAX_ITEM_DEPTH} deep; left out")
+                      f"{item_limit} deep; left out")
             return None
         self.item_path.append(uid)
         try:
@@ -9343,7 +9328,7 @@ class Reader:
             if data is None:
                 return None
             c = self.cursor(data)
-            return ("word", [c.u32() for _ in range(19)])
+            return (ImportOptionsKind.WORD, [c.u32() for _ in range(19)])
         if cls == Class.EXCEL_IMPORT_OPTIONS:
             data = self.chunk(options, Chunk.EXCEL_IMPORT_OPTIONS)
             if data is None:
@@ -9355,7 +9340,7 @@ class Reader:
             sheet = c.name().idml()
             range_text = c.name().idml()
             view = c.name().idml()
-            return ("excel", ExcelOptions(
+            return (ImportOptionsKind.EXCEL, ExcelOptions(
                 table=table, sheet=sheet, range=range_text, view=view))
         return None
 
@@ -10175,11 +10160,11 @@ class Reader:
             if ui is not None and ui != 0:
                 rgb = self.ui_color(ui)
                 if rgb is not None:
-                    baseline_frame_grid_color = ("rgb", rgb)
+                    baseline_frame_grid_color = (FrameGridColor.RGB, rgb)
             elif cjk is True:
-                baseline_frame_grid_color = ("charcoal", None)
+                baseline_frame_grid_color = (FrameGridColor.CHARCOAL, None)
             elif cjk is False:
-                baseline_frame_grid_color = ("light_blue", None)
+                baseline_frame_grid_color = (FrameGridColor.LIGHT_BLUE, None)
 
             def f(o):
                 return self.cursor(data[o:]).f64()
@@ -11172,7 +11157,8 @@ def _item_bounds(item, depth):
     around its paths (their curves, not only the anchor points) and,
     for a group or a form field, the boxes of the items it shows, with
     its corners through the item's transform."""
-    if depth > MAX_ITEM_DEPTH:
+    item_limit = max_item_depth()
+    if item_limit and depth > item_limit:
         return None
     bounds = None
 

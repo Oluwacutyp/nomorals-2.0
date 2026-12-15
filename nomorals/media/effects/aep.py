@@ -53,7 +53,7 @@ FORM_FFX = "FaFX"
 
 #: Hard bounds: no fixture in the corpus comes near these.
 MAX_FILE_SIZE = 64 * 1024 * 1024
-MAX_CHUNKS = 200_000
+MAX_CHUNKS = 200_000  # legacy default; NM_MEDIA_AEP_MAX_CHUNKS
 
 _XMP_HEAD = b'<?xpacket'
 _PRINTABLE = re.compile(rb"[\x20-\x7e]{3,}")
@@ -190,8 +190,11 @@ def _walk_tree(data: bytes, *, what: str) -> tuple[list[Chunk], int, int]:
         except _Opaque:
             continue
         total += len(kids)
-        if total > MAX_CHUNKS:
-            raise AepError(f"{what}: more than {MAX_CHUNKS} chunks")
+        from ..caps import max_aep_chunks
+        _chunks_cap = max_aep_chunks()
+        if _chunks_cap and total > _chunks_cap:
+            raise AepError(f"{what}: more than {_chunks_cap} chunks "
+                           "(NM_MEDIA_AEP_MAX_CHUNKS; 0 = unlimited)")
         max_depth = max(max_depth, depth + 1)
         stack.extend(
             (kid, depth + 1) for kid in kids if kid.id == "LIST"

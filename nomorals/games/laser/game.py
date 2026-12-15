@@ -138,6 +138,10 @@ class LaserGame:
         self.game_over = False
         self._last_fire_tick = -FIRE_COOLDOWN_TICKS
         self._color_index = 0
+        # upgrades (see the engine wrapper's `upgrade` move): laser
+        # damage per hit and ship speed multiplier.
+        self._damage_bonus = 0
+        self._speed_mult = 1.0
 
     # ── input ────────────────────────────────────────────────────────────
     @property
@@ -157,8 +161,9 @@ class LaserGame:
     def translate(self, dx: int, dy: int) -> None:
         """Move the ship directly, clamped to the galvo field (the
         original's right-stick translation)."""
-        x = self.ship.x + dx * SIMPLE_TRANSLATION_SPD
-        y = self.ship.y + dy * SIMPLE_TRANSLATION_SPD
+        spd = SIMPLE_TRANSLATION_SPD * float(getattr(self, "_speed_mult", 1.0))
+        x = self.ship.x + dx * spd
+        y = self.ship.y + dy * spd
         self.ship.x = max(MIN_X, min(MAX_X, x))
         self.ship.y = max(MIN_Y, min(MAX_Y, y))
 
@@ -321,7 +326,8 @@ class LaserGame:
                     continue
                 if enemy.checkCollide(bullet):
                     bullet.destroy = True
-                    enemy.subtract(ASTEROID_HEALTH_BULLET_HIT)
+                    enemy.subtract(ASTEROID_HEALTH_BULLET_HIT
+                                   + int(getattr(self, "_damage_bonus", 0)))
                     if enemy.health <= 0:
                         enemy.destroy = True
                         self.kills += 1
@@ -493,6 +499,8 @@ class LaserGame:
             "game_over": self.game_over,
             "last_fire_tick": self._last_fire_tick,
             "color_index": self._color_index,
+            "damage_bonus": int(getattr(self, "_damage_bonus", 0)),
+            "speed_mult": float(getattr(self, "_speed_mult", 1.0)),
             "ship": self.ship.to_dict(),
             "healthbar": self.healthbar.to_dict(),
             "bullets": [b.to_dict() for b in self.bullets],
@@ -517,6 +525,8 @@ class LaserGame:
         game.game_over = bool(data["game_over"])
         game._last_fire_tick = int(data["last_fire_tick"])
         game._color_index = int(data["color_index"])
+        game._damage_bonus = int(data.get("damage_bonus", 0))
+        game._speed_mult = float(data.get("speed_mult", 1.0))
         # Keep entity ids unique across the rehydrated game.
         ids = [e.entityId for e in game.objects]
         if ids:

@@ -81,7 +81,7 @@ DEFAULT_RESOLVER_BUDGET_S = 60.0
 #: order preserved within a kind): per-source copies of the same
 #: song still survive for the fall-through, the list just spans
 #: sources instead of one.
-SWEEP_PER_SOURCE_CAP = 3
+SWEEP_PER_SOURCE_CAP = 3  # legacy default; NM_MEDIA_RESOLVER_SWEEP_PER_SOURCE_CAP
 
 
 def resolver_budget() -> float:
@@ -835,7 +835,9 @@ class SourceResolver:
         per_kind: dict[str, int] = {}
         for r in deduped:
             kind = str(r.kind or "").lower()
-            if per_kind.get(kind, 0) >= SWEEP_PER_SOURCE_CAP:
+            from .caps import sweep_per_source_cap
+            _sweep_cap = sweep_per_source_cap()
+            if _sweep_cap and per_kind.get(kind, 0) >= _sweep_cap:
                 continue
             per_kind[kind] = per_kind.get(kind, 0) + 1
             capped.append(r)

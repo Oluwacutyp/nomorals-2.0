@@ -27,13 +27,9 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Protective finite default ring size (named in limits.py):
-#: enough to see a failing site's history, small enough to never
-#: grow. Owner-configurable via NM_LEGAL_MAX_FAILURES — 0 means
-#: unlimited. Oldest entries drop off only at the configured cap.
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: Owner-configurable via NM_LEGAL_MAX_FAILURES — 0 means unlimited.
+#: Oldest entries drop off only at the configured cap.
 _MAX_FAILURES = 0
 
 
@@ -110,7 +106,8 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger (oldest drops off only when the
+    ring is capped)."""
     with _lock:
         _ensure_loaded()
         items = list(_ledger)
@@ -118,7 +115,7 @@ def recent_failures(limit: int = 20) -> list[Failure]:
 
 
 def failure_count() -> int:
-    """Total failures ever recorded (ledger length is capped; this is not)."""
+    """Total failures ever recorded (may exceed the kept ledger)."""
     with _lock:
         _ensure_loaded()
         return _total

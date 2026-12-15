@@ -19,6 +19,8 @@ from .payload import Limits, Payload
 
 __all__ = ["MAX_PARAMS_BYTES", "Request"]
 
+#: Legacy default — live value: NM_CRAFTLIBS_MAX_PARAMS_BYTES
+#: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_PARAMS_BYTES = 64 * 1024
 
 
@@ -90,9 +92,12 @@ class Request:
         params_len = len(json.dumps(self.params,
                                     separators=(",", ":"),
                                     ensure_ascii=False).encode("utf-8"))
-        if params_len > MAX_PARAMS_BYTES:
+        from ..limits import max_params_bytes as _max_params_bytes
+
+        _cap = _max_params_bytes()
+        if _cap and params_len > _cap:
             raise AiError.invalid(
-                f"params are over {MAX_PARAMS_BYTES} bytes")
+                f"params are over {_cap} bytes")
 
     def to_dict(self) -> dict:
         return {"capability": self.capability.as_str(),

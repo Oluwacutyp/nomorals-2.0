@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ..caps import sample_fps_cap
 from ...media_edit.videos import MediaEditError, extract_frames, video_probe
 
 _log = get_logger(__name__)
@@ -82,7 +83,7 @@ MOTION_FLOOR = 0.001
 
 #: Sampling cap (frames/sec) and the width frames are downscaled to
 #: for differencing. Native fps below the cap is used as-is.
-SAMPLE_FPS_CAP = 30
+SAMPLE_FPS_CAP = 30  # legacy default; NM_MEDIA_DIRECTOR_SAMPLE_FPS_CAP
 SAMPLE_WIDTH = 160
 
 
@@ -135,7 +136,8 @@ def _sample_diffs(path: str) -> tuple[list[tuple[float, float, float]],
     if duration <= 0 or fps <= 0:
         raise MediaEditError(
             f"cannot watch {path}: no duration/fps to sample at")
-    rate = min(fps, float(SAMPLE_FPS_CAP))
+    _fps_cap = sample_fps_cap()
+    rate = fps if not _fps_cap else min(fps, float(_fps_cap))
     with tempfile.TemporaryDirectory(prefix="watchvideo-") as tmp:
         res = extract_frames(path, interval=1.0 / rate, out_dir=tmp,
                              width=SAMPLE_WIDTH)

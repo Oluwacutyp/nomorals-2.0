@@ -41,7 +41,7 @@ from ._poll import (
 from .errors import StreamClosed, SubscriberLimitExceeded
 from .sse import ServerSentEvent  # noqa: F401  (re-exported for convenience)
 
-__all__ = ["EventHub", "Subscription"]
+__all__ = ["EventHub", "StreamSubscription", "Subscription"]
 
 _log = get_logger(__name__)
 
@@ -66,7 +66,7 @@ def _normalize_topics(topic: str | None) -> list[str]:
     return patterns or ["*"]
 
 
-class Subscription:
+class StreamSubscription:
     """One subscriber's view of a hub: filter + cursor + bounded queue."""
 
     def __init__(
@@ -188,6 +188,11 @@ class Subscription:
             return self._cursor
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses StreamSubscription; the old name stays importable.
+Subscription = StreamSubscription
+
+
 class EventHub:
     """One shared poller fanning Timeline events out to subscribers.
 
@@ -224,7 +229,7 @@ class EventHub:
         self.epoch = uuid.uuid4().hex
         self._seq = 0
         self._ring: deque[tuple[int, dict[str, Any]]] = deque(maxlen=ring_size)
-        self._subs: dict[str, Subscription] = {}
+        self._subs: dict[str, StreamSubscription] = {}
         self._poll_cursor = 0.0
         self._poll_seen: set[str] = set()
         self._lock = threading.Lock()
@@ -268,7 +273,7 @@ class EventHub:
         since: float = 0.0,
         last_event_id: int | None = None,
         queue_size: int | None = None,
-    ) -> Subscription:
+    ) -> StreamSubscription:
         """Attach a subscriber.
 
         ``topic`` is a comma-separated list of fnmatch globs (``*`` =
@@ -287,7 +292,7 @@ class EventHub:
                 raise SubscriberLimitExceeded(
                     f"hub already has {len(self._subs)} subscribers "
                     f"(max {self.max_subscribers})")
-            sub = Subscription(
+            sub = StreamSubscription(
                 self, topics, since, set(),
                 maxsize=queue_size or self.default_queue_size)
             self._subs[sub.id] = sub
@@ -305,7 +310,7 @@ class EventHub:
 
     def _backfill(
         self,
-        sub: Subscription,
+        sub: StreamSubscription,
         *,
         since: float,
         last_event_id: int | None,
@@ -335,7 +340,7 @@ class EventHub:
 
     def _backfill_from_id(
         self,
-        sub: Subscription,
+        sub: StreamSubscription,
         ring: list[tuple[int, dict[str, Any]]],
         since: float,
         last_event_id: int,
@@ -378,7 +383,7 @@ class EventHub:
                 sub.offer(seq, event)
         self._drain_into(sub, floor=sub.cursor)
 
-    def _drain_into(self, sub: Subscription, floor: float) -> None:
+    def _drain_into(self, sub: StreamSubscription, floor: float) -> None:
         """Drain Timeline history at/after ``floor`` into one subscriber.
 
         Backfilled events get hub seqs (so the client can resume from
@@ -393,7 +398,7 @@ class EventHub:
 
     def _offer_to_sub(
         self,
-        sub: Subscription,
+        sub: StreamSubscription,
         event: dict[str, Any],
         *,
         retain: bool = True,
@@ -406,8 +411,8 @@ class EventHub:
         if sub.matches(event.get("topic")):
             sub.offer(seq, event)
 
-    def unsubscribe(self, sub: Subscription | str) -> None:
-        sub_id = sub.id if isinstance(sub, Subscription) else sub
+    def unsubscribe(self, sub: StreamSubscription | str) -> None:
+        sub_id = sub.id if isinstance(sub, StreamSubscription) else sub
         with self._lock:
             removed = self._subs.pop(sub_id, None)
         if removed is not None:
@@ -438,7 +443,7 @@ class EventHub:
     def _route_event(
         self,
         event: dict[str, Any],
-        subs: list[Subscription],
+        subs: list[StreamSubscription],
     ) -> None:
         with self._lock:
             self._seq += 1

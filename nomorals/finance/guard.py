@@ -43,8 +43,16 @@ UNUSUAL_HOURS = frozenset({23, 0, 1, 2, 3, 4})
 LARGE_MULTIPLIER = 3.0
 
 #: Minimum history before amount-based signals fire (avoid false alarms on
-#: a fresh ledger).
+#: a fresh ledger). The live value is env-driven
+#: (``NM_FINANCE_GUARD_MIN_HISTORY``, 0 = baseline on any sample).
 MIN_HISTORY_FOR_BASELINE = 3
+
+
+def _min_history_for_baseline() -> int:
+    """Effective guard minimum (``NM_FINANCE_GUARD_MIN_HISTORY``)."""
+    from .limits import guard_min_history
+
+    return guard_min_history()
 
 #: Score bands.
 WARN_SCORE = 60
@@ -96,7 +104,8 @@ def median_outgoing(ledger: Ledger, *, days: int | None = None,
     """Median outgoing amount in kobo, or None when history is too thin."""
     amounts = sorted(t.amount_kobo for t in _outgoing(ledger, days=days,
                                                       now=now))
-    if len(amounts) < MIN_HISTORY_FOR_BASELINE:
+    _min_hist = _min_history_for_baseline()
+    if _min_hist and len(amounts) < _min_hist:
         return None
     return int(statistics.median(amounts))
 
@@ -160,10 +169,11 @@ def _amount_zscore(amount_kobo: int, ledger: Ledger,
     """
     txns = [t for t in _outgoing(ledger, now=now)
             if not category or t.category == category]
-    if len(txns) < MIN_HISTORY_FOR_BASELINE:
+    _min_hist = _min_history_for_baseline()
+    if _min_hist and len(txns) < _min_hist:
         txns = _outgoing(ledger, now=now)
     amounts = [t.amount_kobo for t in txns]
-    if len(amounts) < MIN_HISTORY_FOR_BASELINE:
+    if _min_hist and len(amounts) < _min_hist:
         return None
     mean = statistics.fmean(amounts)
     try:

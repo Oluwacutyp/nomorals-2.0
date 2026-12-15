@@ -37,8 +37,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import tail
 from ...core.logging_setup import get_logger
 from ...scheduler.ensure import ensure_job
+from ..caps import max_journal_runs
 from .studio import StudioProject, StudioRunner
 
 _log = get_logger(__name__)
@@ -63,7 +65,7 @@ SWEEP_SPEC = "every 30m"
 
 #: How many journaled runs the state file keeps; older runs drop off
 #: the tail (the episodes themselves stay on the project manifest).
-MAX_JOURNAL_RUNS = 200
+MAX_JOURNAL_RUNS = 200  # legacy default; NM_MEDIA_AUTOPOST_MAX_JOURNAL_RUNS (0 = keep all)
 
 
 def _utcnow() -> str:
@@ -142,7 +144,7 @@ class AutopostStore:
     the mission — starting it is the authorization). ``projects``
     records the last attempt per project slug. ``runs`` is the
     journal: one entry per run, newest last, capped at
-    :data:`MAX_JOURNAL_RUNS`.
+    ``NM_MEDIA_AUTOPOST_MAX_JOURNAL_RUNS`` (0 = keep all).
     """
 
     def __init__(self, root: str | Path) -> None:
@@ -177,7 +179,7 @@ class AutopostStore:
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(
             {"enabled": self.enabled, "projects": self.projects,
-             "runs": self.runs[-MAX_JOURNAL_RUNS:]},
+             "runs": tail(self.runs, max_journal_runs())},
             indent=2), encoding="utf-8")
         tmp.replace(self.path)
 
@@ -195,7 +197,7 @@ class AutopostStore:
         """Journal one run and update the project's last attempt."""
         entry = {"at": _utcnow(), **run}
         self.runs.append(entry)
-        self.runs = self.runs[-MAX_JOURNAL_RUNS:]
+        self.runs = tail(self.runs, max_journal_runs())
         slug = str(run.get("project") or "")
         if slug:
             self.projects[slug] = {

@@ -67,6 +67,20 @@ def _cmd_commitments(args: argparse.Namespace, context: Any) -> int:
                 params["limit"] = int(argv[1])
             except ValueError:
                 pass
+        elif verb == "remind":
+            if len(argv) > 1:
+                try:
+                    params["hours"] = float(argv[1])
+                except ValueError:
+                    pass
+            if "--arm" in argv:
+                params["arm"] = True
+                from .schedule import _scheduler as _cli_scheduler
+
+                try:
+                    params["scheduler"] = _cli_scheduler(context)
+                except Exception:  # noqa: BLE001 — tool reports it
+                    pass
         try:
             obj = commitments_tool(verb, params)
         except (ValueError, KeyError, PermissionError, LookupError) as exc:

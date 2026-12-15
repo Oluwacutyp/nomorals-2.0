@@ -414,6 +414,54 @@ def _cmd_account(args: argparse.Namespace, context: Any) -> int:
                   "password-change page — the vault copy is updated.")
         return 0
 
+    if action == "status":
+        # Vault state + counts, over the accounts brain tool (same
+        # implementation Devon calls; never a secret in the output).
+        from ...tools.accounts import accounts_tool
+
+        out = accounts_tool("status", {}, context)
+        if getattr(args, "json", False):
+            print(_json.dumps(out, indent=2, default=str))
+        elif not out.get("unlocked"):
+            print("vault: locked — "
+                  f"{out.get('locked_reason', 'no credential opened it')}")
+        else:
+            stats = out.get("stats") or {}
+            print(f"vault: unlocked — {stats.get('active_credentials', 0)} "
+                  f"active credential(s) across "
+                  f"{len(stats.get('services', {}))} service(s), "
+                  f"{stats.get('expired_credentials', 0)} expired, "
+                  f"{out.get('pending_checkpoints', 0)} checkpoint(s) "
+                  f"pending, {len(out.get('profiles', []))} profile(s)")
+        return 0
+
+    if action == "list":
+        from ...tools.accounts import accounts_tool
+
+        out = accounts_tool("list", {
+            "service": getattr(args, "service", None),
+            "tag": getattr(args, "tag", None),
+            "active_only": not getattr(args, "include_inactive", False),
+        }, context)
+        if not out.get("ok"):
+            print(f"list failed: {out.get('error')}", file=sys.stderr)
+            return 1
+        if getattr(args, "json", False):
+            print(_json.dumps(out, indent=2, default=str))
+            return 0
+        accounts = out.get("accounts") or []
+        if not accounts:
+            print("no accounts stored yet.")
+            return 0
+        for row in accounts:
+            print(f"  {row['service']}/{row['username']} "
+                  f"({row['credential_type']})"
+                  + (" [expired]" if row.get("is_expired") else "")
+                  + ("" if row.get("is_active") else " [inactive]"))
+        if out.get("truncated"):
+            print(f"… truncated — {out.get('note', '')}")
+        return 0
+
     if action == "health":
         # Account health: vault state + session health + optional
         # server-side probe. One account or the full sweep.

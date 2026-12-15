@@ -387,6 +387,7 @@ class EasyGamesTests(unittest.TestCase):
         expected = {
             "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
             "spy", "auction", "trivia", "20q", "rps", "digits",
+            "party", "predict",
             "mafia", "king", "story", "rpg", "market", "duel", "case",
             "world", "arena", "escape", "political",
         }

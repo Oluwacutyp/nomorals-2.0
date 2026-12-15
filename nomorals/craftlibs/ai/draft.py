@@ -43,6 +43,10 @@ __all__ = [
     "preset_models",
 ]
 
+#: Legacy defaults — the live values are env-driven
+#: (``NM_CRAFTLIBS_MAX_LABEL_CHARS``,
+#: ``NM_CRAFTLIBS_MAX_ENDPOINT_BYTES``, ``NM_CRAFTLIBS_MAX_KEY_BYTES``;
+#: 0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_LABEL_CHARS = 80
 MAX_ENDPOINT_BYTES = 2048
 MAX_KEY_BYTES = 4096
@@ -195,7 +199,10 @@ def preset_models(preset: Preset) -> list:
 def check_key(text: str) -> None:
     """One line of visible ASCII with no spaces: what an HTTP bearer
     token can be."""
-    if len(text) > MAX_KEY_BYTES:
+    from ..limits import max_key_bytes as _max_key_bytes
+
+    _cap = _max_key_bytes()
+    if _cap and len(text) > _cap:
         raise DraftError(Field.KEY, "That key is far too long to be a key.")
     if not all(0x21 <= ord(c) <= 0x7E for c in text):
         raise DraftError(
@@ -340,15 +347,19 @@ class ConnectionDraft:
         """Check everything and build the connection. ``existing`` is
         every saved connection, so new ids stay unique and an edit
         finds its original."""
+        from ..limits import max_label_chars as _max_label_chars
+
         label = self.label.strip()
         if not label:
             raise DraftError(Field.LABEL, "Give the connection a name.")
-        if (len(label) > MAX_LABEL_CHARS
+        _label_cap = _max_label_chars()
+        if ((_label_cap and len(label) > _label_cap)
                 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in label)):
             raise DraftError(
                 Field.LABEL,
-                f"The name must be one line of at most {MAX_LABEL_CHARS} "
-                "characters.")
+                f"The name must be one line of at most {_label_cap} "
+                "characters." if _label_cap else
+                "The name must be one line.")
         provider = self.provider.strip()
         try:
             validate_id(provider)
@@ -356,11 +367,14 @@ class ConnectionDraft:
             raise DraftError(
                 Field.PROVIDER,
                 f"The service type is not valid ({exc}).") from None
+        from ..limits import max_endpoint_bytes as _max_endpoint_bytes
+
         address = self.endpoint.strip()
         if not address:
             raise DraftError(Field.ADDRESS,
                              "Enter the address of the server.")
-        if len(address.encode("utf-8")) > MAX_ENDPOINT_BYTES:
+        _endpoint_cap = _max_endpoint_bytes()
+        if _endpoint_cap and len(address.encode("utf-8")) > _endpoint_cap:
             raise DraftError(Field.ADDRESS, "That address is too long.")
         try:
             parsed = Endpoint.parse(address)

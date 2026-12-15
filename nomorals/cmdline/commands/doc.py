@@ -9,7 +9,7 @@ from typing import Any
 
 
 def _cmd_doc(args: Any, context: Any) -> int:
-    """Route ``nm doc <parse|convert|search|show|diff|summarize|ocr|pagewise>``."""
+    """Route ``nm doc <parse|convert|search|show|diff|summarize|ocr|pagewise|versions|citations|contract>``."""
     words = list(getattr(args, "task", None) or [])
     if not words:
         print("usage: nm doc parse <file> [--json]\n"
@@ -19,7 +19,14 @@ def _cmd_doc(args: Any, context: Any) -> int:
               "       nm doc diff <file-a> <file-b> [--json]\n"
               "       nm doc summarize <file> [--sentences N] [--json]\n"
               "       nm doc ocr <scanned.pdf> [--lang eng] [--dpi 200] [--json]\n"
-              "       nm doc pagewise <merge|select|delete|reorder|rotate|crop|stamp|compress|repair|protect|unlock|archive|scan|sign|info> <files...> --out PATH [--ranges R] [--pages P] [--order 3,1,2] [--degrees 90] [--box x0,y0,x1,y1] [--text T] [--position POS] [--password PW] [--level 1b]",
+              "       nm doc pagewise <merge|select|delete|reorder|rotate|crop|stamp|compress|repair|protect|unlock|archive|scan|sign|info> <files...> --out PATH [--ranges R] [--pages P] [--order 3,1,2] [--degrees 90] [--box x0,y0,x1,y1] [--text T] [--position POS] [--password PW] [--level 1b]\n"
+              "       nm doc versions snapshot <file> [--label L] [--home DIR]\n"
+              "       nm doc versions list <source> [--home DIR] [--json]\n"
+              "       nm doc versions diff <source> <version-a> <version-b> [--home DIR] [--json]\n"
+              "       nm doc versions restore <source> <version> --out PATH [--home DIR]\n"
+              "       nm doc versions prune <source> [--keep N] [--home DIR]\n"
+              "       nm doc citations <file> [--json]\n"
+              "       nm doc contract <file> [--type auto|tenancy|employment|freelance|generic] [--style full|compact|triage] [--json]",
               file=sys.stderr)
         return 2
     verb = words[0]
@@ -39,6 +46,12 @@ def _cmd_doc(args: Any, context: Any) -> int:
         return _doc_ocr(args, words[1:])
     if verb == "pagewise":
         return _doc_pagewise(args, words[1:])
+    if verb == "versions":
+        return _doc_versions(args, words[1:])
+    if verb == "citations":
+        return _doc_citations(args, words[1:])
+    if verb == "contract":
+        return _doc_contract(args, words[1:])
     print(f"unknown doc verb: {verb}", file=sys.stderr)
     return 2
 
@@ -393,4 +406,143 @@ def _doc_pagewise(args: Any, rest: list[str]) -> int:
     Path(out_path).expanduser().write_bytes(result.data)
     print(format_pagewise_reply(result))
     print(f"wrote {len(result.data)} bytes -> {out_path}")
+    return 0
+
+
+def _doc_versions(args: Any, rest: list[str]) -> int:
+    from ...documents import render_markdown
+    from ...documents.versions import (
+        diff_versions,
+        format_versions_reply,
+        list_versions,
+        prune_versions,
+        restore_version,
+        snapshot_document,
+    )
+
+    home = getattr(args, "home", "") or None
+    if not rest:
+        print("usage: nm doc versions snapshot <file> [--label L] [--home DIR]\n"
+              "       nm doc versions list <source> [--home DIR] [--json]\n"
+              "       nm doc versions diff <source> <version-a> <version-b> [--home DIR] [--json]\n"
+              "       nm doc versions restore <source> <version> --out PATH [--home DIR]\n"
+              "       nm doc versions prune <source> [--keep N] [--home DIR]",
+              file=sys.stderr)
+        return 2
+    action = rest[0]
+    try:
+        if action == "snapshot":
+            if len(rest) < 2:
+                print("usage: nm doc versions snapshot <file> [--label L]",
+                      file=sys.stderr)
+                return 2
+            version = snapshot_document(
+                rest[1], home=home,
+                label=getattr(args, "label", "") or "")
+            print(f"snapshotted {version.id} ({version.size} bytes, "
+                  f"sha256 {version.sha256[:12]}…) for {version.source!r}")
+            return 0
+        if action == "list":
+            if len(rest) < 2:
+                print("usage: nm doc versions list <source> [--json]",
+                      file=sys.stderr)
+                return 2
+            versions = list_versions(rest[1], home=home)
+            if getattr(args, "json", False):
+                print(json.dumps([v.to_dict() for v in versions], indent=2))
+                return 0
+            print(format_versions_reply(rest[1], versions))
+            return 0
+        if action == "diff":
+            if len(rest) < 4:
+                print("usage: nm doc versions diff <source> <a> <b>",
+                      file=sys.stderr)
+                return 2
+            comparison = diff_versions(rest[1], rest[2], rest[3], home=home)
+            if getattr(args, "json", False):
+                print(json.dumps(comparison.to_dict(), indent=2,
+                                 default=str))
+                return 0
+            print(render_markdown(comparison, label_a=rest[2],
+                                  label_b=rest[3]))
+            return 0
+        if action == "restore":
+            if len(rest) < 3:
+                print("usage: nm doc versions restore <source> <version> "
+                      "--out PATH", file=sys.stderr)
+                return 2
+            out_path = getattr(args, "out", "") or ""
+            if not out_path:
+                print("error: --out PATH is required for restore",
+                      file=sys.stderr)
+                return 2
+            data = restore_version(rest[1], rest[2], home=home)
+            Path(out_path).expanduser().write_bytes(data)
+            print(f"wrote {len(data)} bytes -> {out_path}")
+            return 0
+        if action == "prune":
+            if len(rest) < 2:
+                print("usage: nm doc versions prune <source> [--keep N]",
+                      file=sys.stderr)
+                return 2
+            try:
+                keep = int(getattr(args, "keep", 0) or 0)
+            except (TypeError, ValueError):
+                print("error: --keep must be an integer", file=sys.stderr)
+                return 2
+            removed = prune_versions(rest[1], keep=keep, home=home)
+            print(f"pruned {removed} version(s) of {rest[1]!r} "
+                  f"(kept {keep if keep else 'all'})")
+            return 0
+        print(f"unknown versions action: {action}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - fail fast with the real error
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _doc_citations(args: Any, rest: list[str]) -> int:
+    from ...documents.citations import format_citation_reply
+    from ...documents.expose import verify_document_citations
+
+    if not rest:
+        print("usage: nm doc citations <file> [--json]", file=sys.stderr)
+        return 2
+    try:
+        report = verify_document_citations(rest[0])
+    except Exception as exc:  # noqa: BLE001 - fail fast with the real error
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0
+    print(format_citation_reply(report))
+    return 0 if report.ok else 1
+
+
+def _doc_contract(args: Any, rest: list[str]) -> int:
+    from dataclasses import asdict
+
+    from ...documents.contracts import (
+        format_contract_reply,
+        review_document_contract,
+    )
+
+    if not rest:
+        print("usage: nm doc contract <file> "
+              "[--type auto|tenancy|employment|freelance|generic] "
+              "[--style full|compact|triage] [--json]", file=sys.stderr)
+        return 2
+    try:
+        review = review_document_contract(
+            rest[0], contract_type=getattr(args, "type", "auto") or "auto")
+    except Exception as exc:  # noqa: BLE001 - fail fast with the real error
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(asdict(review), indent=2, default=str))
+        return 0
+    print(format_contract_reply(
+        review, style=getattr(args, "style", "full") or "full",
+        title=rest[0]))
     return 0

@@ -26,6 +26,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from .limits import min_fights_for_tuning as _min_fights_for_tuning
+from .limits import raise_max_avg_duration_s as _raise_max_avg_duration_s
+
 __all__ = [
     "FightTelemetry",
     "TelemetryStore",
@@ -34,11 +37,17 @@ __all__ = [
 ]
 
 #: Raise threshold: players win this often AND finish this fast.
+#: A tuning threshold, not a cap — the live value is env-driven
+#: (``NM_GAMES_RAISE_MAX_AVG_DURATION_S``, default 60s); 0 means
+#: never auto-raise (``avg_dur < 0`` is never true).
 RAISE_WIN_RATE = 0.75
 RAISE_MAX_AVG_DURATION_S = 60.0
+
 #: Lower threshold: players win this rarely.
 LOWER_WIN_RATE = 0.35
-#: Minimum fights before a raise/lower is trusted.
+#: Minimum fights before a raise/lower is trusted. Legacy
+#: default; NM_GAMES_MIN_FIGHTS_FOR_TUNING overrides it (0 = tune
+#: on any sample).
 MIN_FIGHTS_FOR_TUNING = 10
 
 
@@ -92,12 +101,13 @@ def difficulty_recommendation(stats: dict[str, Any]) -> dict[str, Any]:
     n = int(stats.get("fights", 0) or 0)
     if n == 0:
         return {"action": "hold", "reason": "no data — no fights recorded yet"}
-    if n < MIN_FIGHTS_FOR_TUNING:
+    _min_fights = _min_fights_for_tuning()
+    if n < _min_fights:
         return {"action": "hold",
-                "reason": f"only {n} fight(s) — need {MIN_FIGHTS_FOR_TUNING} before tuning"}
+                "reason": f"only {n} fight(s) — need {_min_fights} before tuning"}
     win_rate = float(stats.get("win_rate", 0.0) or 0.0)
     avg_dur = float(stats.get("avg_duration_s", 0.0) or 0.0)
-    if win_rate > RAISE_WIN_RATE and avg_dur < RAISE_MAX_AVG_DURATION_S:
+    if win_rate > RAISE_WIN_RATE and avg_dur < _raise_max_avg_duration_s():
         return {"action": "raise",
                 "reason": f"win rate {win_rate:.0%} with avg duration {avg_dur:.0f}s — players are stomping"}
     if win_rate < LOWER_WIN_RATE:

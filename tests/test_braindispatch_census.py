@@ -77,8 +77,15 @@ MODE_TO_CLASS = {
 #: Everything else is engine state / DB / relay reads. hub needs-brain:
 #: song (model-written lyrics) and unknown (the else tail is the
 #: podcast path).
+#: Slice-12 adjudication: quiz and reclaim join the needs-brain set —
+#: measured live, both reach the brain through the same engine
+#: construction (quiz via _control_quiz → _game_engine →
+#: _game_table_sink → register_with_engine's model-backed callback;
+#: reclaim via GameEngine.reclaim → _finish → _drain_dm_feed →
+#: GameMaster.narrate → _ask_narration → the constructor-injected
+#: narration/dm suggest callbacks → brain_for(...).chat(...)).
 GAME_NEEDS_BRAIN = {"accept", "invite", "move", "pvp", "quit",
-                    "relay", "resign", "table"}
+                    "quiz", "reclaim", "relay", "resign", "table"}
 GAME_NAMES = ("trivia", "hangman", "slots")
 UNKNOWN_VERB = "not_a_real_verb_xyz"
 HUB_NEEDS_BRAIN = {"song"}
@@ -259,9 +266,9 @@ def _router(*providers: str) -> SimpleNamespace:
 class CensusReproductionTests(unittest.TestCase):
     def test_kind_census_reproduces(self):
         rows = _census_rows(_shared_registry())
-        self.assertEqual(len(rows), 428)
+        self.assertEqual(len(rows), 432)
         matched, misses = _compare(rows)
-        self.assertEqual(matched, 387)
+        self.assertEqual(matched, 391)
         self.assertEqual(set(misses), set(PINNED_MISSES))
 
     def test_job_census_reproduces(self):
@@ -289,7 +296,7 @@ class CensusReproductionTests(unittest.TestCase):
                     else (label, want, got)
                     for label, want, got in rows]
         matched, misses = _compare(tampered)
-        self.assertEqual(matched, 386)
+        self.assertEqual(matched, 390)
         self.assertEqual(set(misses),
                          set(PINNED_MISSES)
                          | {("pulse", "STANDALONE", "NEEDS-BRAIN")})

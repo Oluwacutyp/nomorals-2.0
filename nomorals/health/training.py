@@ -3,7 +3,7 @@
 "Biometrics gate the plan; voice drives retention."
 
 - Text-to-structured-plan: "12-week strength block" → a periodized
-  :class:`Plan` (base → build → peak → deload), generated in seconds.
+  :class:`TrainingPlan` (base → build → peak → deload), generated in seconds.
 - Readiness gating: the workout you get *today* depends on recovery
   signals (HRV trend, sleep, resting HR, recent strain), not just the
   calendar. Score < 40 → recovery day; 40–70 → the planned day,
@@ -48,7 +48,7 @@ __all__ = [
     "ReadinessInfo",
     "Exercise",
     "Workout",
-    "Plan",
+    "TrainingPlan", "Plan",
     "Cue",
     "TrainingCoach",
     "compute_readiness",
@@ -430,7 +430,7 @@ class Workout:
 
 
 @dataclass
-class Plan:
+class TrainingPlan:
     id: str
     goal: str
     equipment: str
@@ -438,6 +438,11 @@ class Plan:
     schedule: dict[str, str]      # "w3d1" -> day-kind
     blurb: str
     created_at: float = 0.0
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses TrainingPlan; the old name stays importable.
+Plan = TrainingPlan
 
 
 def _resolve_name(key: str, base: str, equipment: str) -> str:
@@ -460,7 +465,7 @@ def _build_day(kind: str, equipment: str, phase: str,
 
 
 def generate_plan(goal: str, equipment: str = "full",
-                  weeks: int = 12) -> Plan:
+                  weeks: int = 12) -> TrainingPlan:
     """Text-to-structured-plan. Never raises; unknown goal → general."""
     goal = (goal or "general").lower().strip().replace(" ", "-")
     if goal not in _GOAL_WEEKS:
@@ -477,7 +482,7 @@ def generate_plan(goal: str, equipment: str = "full",
     for w in range(1, weeks + 1):
         for d, kind in enumerate(_GOAL_WEEKS[goal], start=1):
             sched[f"w{w}d{d}"] = kind
-    return Plan(id="plan_" + uuid.uuid4().hex[:8], goal=goal,
+    return TrainingPlan(id="plan_" + uuid.uuid4().hex[:8], goal=goal,
                 equipment=equipment, weeks=weeks, schedule=sched,
                 blurb=_GOAL_BLURBS[goal], created_at=time.time())
 
@@ -687,7 +692,7 @@ class TrainingCoach:
     # -- plans ------------------------------------------------------------
 
     def new_plan(self, goal: str, equipment: str = "full",
-                 weeks: int = 12) -> Plan:
+                 weeks: int = 12) -> TrainingPlan:
         """Generate + persist a periodized plan."""
         plan = generate_plan(goal, equipment, weeks)
         try:
@@ -709,14 +714,14 @@ class TrainingCoach:
         return plan
 
     @staticmethod
-    def _plan_from_row(row: Any) -> Plan:
-        return Plan(id=row["id"], goal=row["goal"],
+    def _plan_from_row(row: Any) -> TrainingPlan:
+        return TrainingPlan(id=row["id"], goal=row["goal"],
                     equipment=row["equipment"], weeks=row["weeks"],
                     schedule=json.loads(row["schedule_json"] or "{}"),
                     blurb=row["blurb"] or "",
                     created_at=row["created_at"] or 0.0)
 
-    def get_plan(self, plan_id: str) -> Plan | None:
+    def get_plan(self, plan_id: str) -> TrainingPlan | None:
         try:
             if self._port is not None:
                 row = self._port.tables["plans"].get(plan_id)
@@ -732,7 +737,7 @@ class TrainingCoach:
             record_failure("training.get_plan", exc)
             return None
 
-    def latest_plan(self) -> Plan | None:
+    def latest_plan(self) -> TrainingPlan | None:
         try:
             if self._port is not None:
                 rows = self._port.tables["plans"].find()
@@ -773,7 +778,7 @@ class TrainingCoach:
             record_failure("training.last_loads", exc)
             return {}
 
-    def today(self, plan: Plan | None = None,
+    def today(self, plan: TrainingPlan | None = None,
               day: date | None = None) -> Workout:
         """Today's workout, gated by readiness.
 
@@ -1260,7 +1265,7 @@ class TrainingCoach:
             record_failure("training.format_workout", exc)
             return "workout unavailable."
 
-    def format_plan(self, plan: Plan) -> str:
+    def format_plan(self, plan: TrainingPlan) -> str:
         try:
             lines = [f"📋 **{plan.goal.title()} plan** — {plan.weeks} weeks "
                      f"({plan.equipment})",

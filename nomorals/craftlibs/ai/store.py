@@ -21,6 +21,9 @@ __all__ = ["MAX_STORE_BYTES", "SCHEMA_VERSION", "StoreError",
            "StoreFile"]
 
 SCHEMA_VERSION = 1
+#: Legacy defaults — the live values are env-driven
+#: (``NM_CRAFTLIBS_MAX_STORE_BYTES``, ``NM_CRAFTLIBS_MAX_CUSTOM_TOOLS``;
+#: 0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_STORE_BYTES = 1024 * 1024
 MAX_CUSTOM_TOOLS = 64
 
@@ -89,11 +92,14 @@ class StoreFile:
     def parse(cls, text: str) -> StoreFile:
         """Parse and validate a store file. Never panics on bad
         input: every refusal is a :class:`StoreError`."""
-        if len(text.encode("utf-8")) > MAX_STORE_BYTES:
+        from ..limits import max_store_bytes as _max_store_bytes
+
+        _store_cap = _max_store_bytes()
+        if _store_cap and len(text.encode("utf-8")) > _store_cap:
             raise StoreError(
                 "too_large",
                 f"store file is {len(text.encode('utf-8'))} bytes "
-                f"(max {MAX_STORE_BYTES})")
+                f"(max {_store_cap})")
         try:
             head = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -168,11 +174,14 @@ class StoreFile:
             validate_folders(self.model_folders)
         except FolderError as exc:
             raise StoreError("folders", str(exc)) from exc
-        if len(self.custom_tools) > MAX_CUSTOM_TOOLS:
+        from ..limits import max_custom_tools as _max_custom_tools
+
+        _tools_cap = _max_custom_tools()
+        if _tools_cap and len(self.custom_tools) > _tools_cap:
             raise StoreError(
                 "too_many_tools",
                 f"{len(self.custom_tools)} custom tools "
-                f"(max {MAX_CUSTOM_TOOLS})")
+                f"(max {_tools_cap})")
         for i, tool in enumerate(self.custom_tools):
             if any(other.id == tool.id
                    for other in self.custom_tools[i + 1:]):

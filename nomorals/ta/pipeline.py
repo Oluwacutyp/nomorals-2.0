@@ -14,8 +14,7 @@ from __future__ import annotations
 
 
 # ── lazy optional deps ──────────────────────────────────────────────────
-class TAError(Exception):
-    """Raised when a TA operation cannot be completed."""
+from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 try:
     import numpy as _np

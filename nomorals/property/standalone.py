@@ -162,9 +162,9 @@ def status() -> dict[str, Any]:
             "±18% seed spread, not market dispersion — the "
             "render labels comps [seeded], but the % itself is "
             "only as real as the seed",
-            "NM_PROPERTY_FAILURE_LEDGER_MAX defaults to 200 "
-            "(pre-existing tests assert the ring size; total "
-            "count is uncapped; set 0 for unlimited)",
+            "NM_PROPERTY_FAILURE_LEDGER_MAX defaults to 0 = unlimited "
+            "(slice 7; total count is uncapped; set a positive N to "
+            "keep newest N)",
             "NM_PROPERTY_ADDRESS_WINDOW_CHARS defaults to 80 "
             "(extraction window, not a work cap; set 0 for "
             "line-bounded unlimited)",

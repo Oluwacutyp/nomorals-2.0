@@ -22,7 +22,7 @@ from typing import Any
 FEATURES = ("warmth", "shadow_warmth", "centeredness", "symmetry",
             "saturation", "contrast", "negative_space",
             "skin_tone_present", "text_present")
-MIN_EXAMPLES = 10
+MIN_EXAMPLES = 10  # legacy default; NM_MEDIA_TASTE_MIN_EXAMPLES (0 = no minimum)
 LEARNED_AT = 100
 
 
@@ -50,7 +50,9 @@ class TasteModel:
 
     def score(self, features: dict[str, float]) -> float:
         """Predicted keep-probability 0..1; 0.5 (neutral) when unlearned."""
-        if self.examples < MIN_EXAMPLES:
+        from ..caps import min_taste_examples
+
+        if self.examples < min_taste_examples():
             return 0.5
         logit = sum(self.weights.get(f, 0.0) * (float(features.get(f, 0.5)) - 0.5)
                     for f in FEATURES)
@@ -89,6 +91,8 @@ class TasteModel:
 def keep_or_discard(model: TasteModel, features: dict[str, float], *,
                     threshold: float = 0.55) -> str:
     """Taste verdict: 'keep' / 'discard' / 'undecided' (unlearned)."""
-    if model.examples < MIN_EXAMPLES:
+    from ..caps import min_taste_examples
+
+    if model.examples < min_taste_examples():
         return "undecided"
     return "keep" if model.score(features) >= threshold else "discard"

@@ -42,7 +42,7 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = [
     "CodeExecutor",
     "ExecutionMode",
-    "PlanStep",
+    "ExecutionPlanStep", "PlanStep",
     "ExecutionPlan",
     "ExecutionResult",
     "StepResult",
@@ -66,7 +66,7 @@ class ExecutionMode(str, Enum):
 
 
 @dataclass
-class PlanStep:
+class ExecutionPlanStep:
     """A single step in an execution plan."""
     
     step_id: str
@@ -96,6 +96,11 @@ class PlanStep:
         return f"{self.action}:{self.target}"
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses ExecutionPlanStep; the old name stays importable.
+PlanStep = ExecutionPlanStep
+
+
 @dataclass
 class ExecutionPlan:
     """A plan for executing a code change."""
@@ -103,9 +108,9 @@ class ExecutionPlan:
     plan_id: str
     goal: str
     summary: str
-    steps: list[PlanStep] = field(default_factory=list)
+    steps: list[ExecutionPlanStep] = field(default_factory=list)
     test_command: str = ""
-    rollback_steps: list[PlanStep] = field(default_factory=list)
+    rollback_steps: list[ExecutionPlanStep] = field(default_factory=list)
     estimated_time: str = ""
     risk_assessment: str = ""
     created_at: float = field(default_factory=time.time)
@@ -126,7 +131,7 @@ class ExecutionPlan:
         return len(self.steps)
     
     @property
-    def high_risk_steps(self) -> list[PlanStep]:
+    def high_risk_steps(self) -> list[ExecutionPlanStep]:
         return [s for s in self.steps if s.estimated_risk == "high"]
 
 
@@ -161,7 +166,7 @@ class ReplanDecision:
     """The replanner's verdict after a step: continue, replan, or finish."""
     
     action: str = "continue"  # continue | replan | finish
-    revised_steps: list["PlanStep"] = field(default_factory=list)
+    revised_steps: list["ExecutionPlanStep"] = field(default_factory=list)
     reasoning: str = ""
     final_answer: str = ""
     
@@ -302,7 +307,7 @@ Return your plan as JSON:
         
         steps = []
         for i, step_data in enumerate(plan_data.get("steps", [])):
-            steps.append(PlanStep(
+            steps.append(ExecutionPlanStep(
                 step_id=f"step_{i+1}",
                 action=step_data.get("action", "edit_file"),
                 target=step_data.get("target", ""),
@@ -356,7 +361,7 @@ Return your plan as JSON:
 
         _log.info(f"Executing plan: {plan.plan_id} ({plan.step_count} steps)")
 
-        remaining: list[PlanStep] = list(plan.steps)
+        remaining: list[ExecutionPlanStep] = list(plan.steps)
         fail_streak: dict[str, int] = {}
         replans_used = 0
 
@@ -473,7 +478,7 @@ Return your plan as JSON:
                   result.steps_completed, result.steps_total, result.replans)
         return result
 
-    async def _execute_step(self, step: PlanStep,
+    async def _execute_step(self, step: ExecutionPlanStep,
                             plan: ExecutionPlan) -> StepResult:
         """Run one plan step; never raises - failures become StepResult."""
         started = time.time()
@@ -524,7 +529,7 @@ Return your plan as JSON:
 
     async def replan(self, plan: ExecutionPlan,
                      completed: list[StepResult],
-                     remaining: list[PlanStep]) -> ReplanDecision:
+                     remaining: list[ExecutionPlanStep]) -> ReplanDecision:
         """Ask the agent whether to continue, revise, or finish.
 
         The replanner sees the goal, what each finished step produced,
@@ -580,9 +585,9 @@ Reply as JSON only:
         action = str(data.get("action", "continue")).lower()
         if action not in ("continue", "replan", "finish"):
             action = "continue"
-        revised: list[PlanStep] = []
+        revised: list[ExecutionPlanStep] = []
         for i, sd in enumerate(data.get("revised_steps") or []):
-            revised.append(PlanStep(
+            revised.append(ExecutionPlanStep(
                 step_id=f"replan_{i+1}",
                 action=sd.get("action", "edit_file"),
                 target=sd.get("target", ""),
@@ -799,7 +804,7 @@ Return the complete file contents in a code block:
             _log.info(f"Deleted file: {file_path}")
     
     @staticmethod
-    def _generate_rollback_steps(steps: list[PlanStep]) -> list[PlanStep]:
+    def _generate_rollback_steps(steps: list[ExecutionPlanStep]) -> list[ExecutionPlanStep]:
         """Generate rollback steps for a plan.
 
         File restores go through the git tool (``restore_file`` action,
@@ -809,14 +814,14 @@ Return the complete file contents in a code block:
 
         for i, step in enumerate(reversed(steps)):
             if step.action == "create_file":
-                rollback.append(PlanStep(
+                rollback.append(ExecutionPlanStep(
                     step_id=f"rollback_{i+1}",
                     action="delete_file",
                     target=step.target,
                     description=f"Delete created file: {step.target}",
                 ))
             elif step.action == "edit_file":
-                rollback.append(PlanStep(
+                rollback.append(ExecutionPlanStep(
                     step_id=f"rollback_{i+1}",
                     action="restore_file",
                     target=step.target,
@@ -848,7 +853,7 @@ def _run_async(coro: Any) -> Any:
 
 
 def _parse_plan(plan_json: str) -> ExecutionPlan:
-    """Parse and validate a JSON execution plan against the PlanStep schema."""
+    """Parse and validate a JSON execution plan against the ExecutionPlanStep schema."""
     import json as _json
 
     from ..core.errors import ValidationError
@@ -881,7 +886,7 @@ def _parse_plan(plan_json: str) -> ExecutionPlan:
         if risk not in ("low", "medium", "high"):
             raise ValidationError(f"step {i}: bad estimated_risk {risk!r}",
                                   field="plan_json")
-        steps.append(PlanStep(
+        steps.append(ExecutionPlanStep(
             step_id=raw.get("step_id", f"step_{i + 1}"),
             action=action,
             target=target.strip(),

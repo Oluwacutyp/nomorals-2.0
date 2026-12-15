@@ -86,6 +86,7 @@ from typing import Any
 
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
+from .specialists import NotEnoughData  # noqa: F401  (canonical: nomorals.llm.specialists)
 
 __all__ = [
     "PromptSignature", "GradedExample", "CompiledPrompt",
@@ -152,8 +153,9 @@ _TRAIT_NAMES = ("chars", "words", "lines", "question", "exclamation",
                 "ends_period")
 
 
-class NotEnoughData(Exception):
-    """Raised when a task's journal holds fewer rows than its floor."""
+#: ``NotEnoughData`` lives in :mod:`nomorals.llm.specialists` (slice 14
+#: unification: the specialists module is the one that raises it; the
+#: prompt compiler only re-exports it).
 
 
 def _words(text: str) -> list[str]:

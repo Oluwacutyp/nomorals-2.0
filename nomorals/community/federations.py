@@ -52,6 +52,23 @@ class Federation:
     groups: list[str] = field(default_factory=list)
     created_at: float = 0.0
     events: list[dict[str, Any]] = field(default_factory=list)
+    #: Slice 3 — the automatic federation.  One fed covers every
+    #: group/channel Devon knows, with no manual setup: that is
+    #: the user rule (2026-12-10) — a ban in one group where Devon
+    #: is admin must reach ALL the user's other groups/channels
+    #: where Devon is admin, and an unban spreads the same way.
+    #: An auto fed's ``groups`` list stays empty: its effective
+    #: groups are computed from the known groups (see
+    #: :meth:`FederationStore.effective_groups`), minus
+    #: ``excluded``.  ``enabled=False`` switches the whole auto
+    #: fed off (``/fedauto off``); ``spread_any_admin`` is the
+    #: literal reading of the rule — any group admin's ban
+    #: spreads — off by default, so only the owner and fed
+    #: admins spread until the owner says otherwise.
+    auto: bool = False
+    enabled: bool = True
+    excluded: list[str] = field(default_factory=list)
+    spread_any_admin: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -61,6 +78,14 @@ class Federation:
             or str(user_id) in [str(a) for a in self.admins]
 
     def subscribes(self, group_key: str) -> bool:
+        if self.auto:
+            # The auto fed subscribes every group/channel it
+            # knows, unless the group opted out (/fedleave) or
+            # the whole auto fed is switched off.  A group key
+            # Devon has never seen still counts: she is in it
+            # now, so a fed ban must reach it at the join gate.
+            return bool(self.enabled) and str(group_key) not in [
+                str(g) for g in self.excluded]
         return str(group_key) in [str(g) for g in self.groups]
 
 
@@ -74,11 +99,26 @@ class FederationStore:
     the file-backed store the runtime uses, or with no path for
     an in-memory store (bare rigs, tests)."""
 
-    _EVENT_CAP = 200
+    #: The automatic federation's stable id — one record, never
+    #: re-created, so the join gate and the ban records can name
+    #: it without chasing a sequence number.
+    AUTO_FED_ID = "fed-auto"
+    AUTO_FED_NAME = "All my groups (automatic)"
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    #: The fed event log's bound — slice 3: this was a hard
+    #: ``_EVENT_CAP = 200`` cap, and the honest per-group status
+    #: view (``fedban.latest_outcomes``) reads ONLY this log, so
+    #: a busy fed silently forgot its older bans' enforcement
+    #: state and reported them "unknown".  The user rule is no
+    #: hard caps: the bound is now a constructor option,
+    #: ``None`` (the default) keeps every event — unlimited —
+    #: and a number bounds the log to that many newest events.
+    #: ``0`` keeps none.
+    def __init__(self, path: str | Path | None = None, *,
+                 event_cap: int | None = None) -> None:
         self._feds: dict[str, Federation] = {}
         self._seq = 0
+        self.event_cap = event_cap
         self.path = Path(path) if path is not None else None
         if self.path is not None:
             self.load()
@@ -149,6 +189,55 @@ class FederationStore:
     def get(self, fed_id: str) -> Federation | None:
         return self._feds.get(str(fed_id or ""))
 
+    # ── the automatic federation (slice 3) ─────────────────────
+
+    def auto_fed(self) -> Federation | None:
+        """The automatic federation, or None when it was never
+        created (a store built before slice 3, or a bare rig
+        that never ensured it)."""
+        fed = self._feds.get(self.AUTO_FED_ID)
+        if fed is not None and not fed.auto:
+            return None
+        return fed
+
+    def ensure_auto_fed(self) -> Federation:
+        """Get-or-create the automatic federation: one fed that
+        covers every group/channel Devon knows, owner "the
+        owner" (no single sender id owns it — the runtime
+        treats the operator as its admin), so a plain /ban
+        spreads by default with no /newfed + /fedjoin setup.
+        Idempotent; an existing auto fed is returned untouched
+        (a disabled one stays disabled)."""
+        fed = self.auto_fed()
+        if fed is not None:
+            return fed
+        fed = Federation(
+            id=self.AUTO_FED_ID, name=self.AUTO_FED_NAME,
+            owner="", auto=True, enabled=True,
+            created_at=time.time())
+        self._feds[fed.id] = fed
+        self.log_event(fed.id, "created", by="",
+                       name=self.AUTO_FED_NAME)
+        self._persist()
+        return fed
+
+    def effective_groups(self, fed: Federation,
+                         known_keys: Any = ()) -> list[str]:
+        """The groups a fed actually covers: its explicit list,
+        or — for the automatic federation — every known group/
+        channel key minus the opted-out ones.  ``known_keys``
+        is the group store's keys (groups Devon has seen, plus
+        channels noted via note_channel_seen)."""
+        if fed is None:
+            return []
+        if not fed.auto:
+            return list(fed.groups)
+        if not fed.enabled:
+            return []
+        excluded = {str(g) for g in (fed.excluded or [])}
+        return sorted({str(k) for k in (known_keys or ())}
+                      - excluded)
+
     def all(self) -> list[Federation]:
         return sorted(self._feds.values(),
                       key=lambda f: f.created_at)
@@ -187,6 +276,16 @@ class FederationStore:
                   by: str = "") -> Federation:
         fed = self.require(fed_id)
         key = str(group_key)
+        if fed.auto:
+            # Joining the auto fed means re-including a group
+            # that opted out — it was never in an explicit list.
+            if key in [str(g) for g in fed.excluded]:
+                fed.excluded = [g for g in fed.excluded
+                                if str(g) != key]
+                self.log_event(fed.id, "subscribed", by=str(by),
+                               group=key)
+                self._persist()
+            return fed
         if key not in [str(g) for g in fed.groups]:
             fed.groups.append(key)
             self.log_event(fed.id, "subscribed", by=str(by),
@@ -198,6 +297,17 @@ class FederationStore:
                     by: str = "") -> Federation:
         fed = self.require(fed_id)
         key = str(group_key)
+        if fed.auto:
+            # Leaving the auto fed is an opt-out: the group
+            # stops receiving fed bans (and the join gate stops
+            # counting them), while bans already on members
+            # there stay until lifted — same as a manual fed.
+            if key not in [str(g) for g in fed.excluded]:
+                fed.excluded.append(key)
+                self.log_event(fed.id, "unsubscribed", by=str(by),
+                               group=key)
+                self._persist()
+            return fed
         before = len(fed.groups)
         fed.groups = [g for g in fed.groups if str(g) != key]
         if len(fed.groups) != before:
@@ -207,8 +317,12 @@ class FederationStore:
         return fed
 
     def add_admin(self, fed_id: str, user_id: str, *,
-                  by: str = "") -> Federation:
-        fed = self.require_owner(fed_id, by)
+                  by: str = "", force: bool = False) -> Federation:
+        # ``force`` is the runtime's operator bypass for the
+        # automatic federation (no sender id owns it): the
+        # caller already proved the actor is the operator.
+        fed = self.require(fed_id) if force \
+            else self.require_owner(fed_id, by)
         uid = str(user_id)
         if uid == str(fed.owner):
             raise ValueError("the owner already runs the fed")
@@ -220,8 +334,9 @@ class FederationStore:
         return fed
 
     def remove_admin(self, fed_id: str, user_id: str, *,
-                     by: str = "") -> Federation:
-        fed = self.require_owner(fed_id, by)
+                     by: str = "", force: bool = False) -> Federation:
+        fed = self.require(fed_id) if force \
+            else self.require_owner(fed_id, by)
         uid = str(user_id)
         before = len(fed.admins)
         fed.admins = [a for a in fed.admins if str(a) != uid]
@@ -232,6 +347,11 @@ class FederationStore:
         return fed
 
     def delete(self, fed_id: str, *, by: str = "") -> Federation:
+        fed = self.require(fed_id)
+        if fed.auto:
+            raise ValueError(
+                "the automatic federation can't be deleted — "
+                "switch it off with /fedauto off instead")
         fed = self.require_owner(fed_id, by)
         del self._feds[fed.id]
         self._persist()
@@ -246,4 +366,6 @@ class FederationStore:
             return
         fed.events.append({"ts": time.time(), "kind": kind,
                            **details})
-        fed.events = fed.events[-self._EVENT_CAP:]
+        if self.event_cap is not None:
+            cap = int(self.event_cap)
+            fed.events = fed.events[-cap:] if cap > 0 else []

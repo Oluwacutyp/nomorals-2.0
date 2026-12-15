@@ -1,5 +1,18 @@
 """Typed error hierarchy.
 
+Canonical map — this module is the error *taxonomy* (exception types,
+stable codes, classification helpers). It is not the whole error
+system; the other pieces own different jobs (see
+:mod:`nomorals.core.failure_registry` for the verified map):
+:mod:`nomorals.core.error_system` wires the runtime bundle (journal,
+budgets, ladders, self-heal), :mod:`nomorals.core.error_intelligence`
+classifies/diagnoses/learns, :mod:`nomorals.core.error_doctor`
+diagnoses tracebacks, the ``*failures.py`` ledgers record what
+degrade-instead-of-raise paths swallowed, and
+:mod:`nomorals.core.selfheal` (runtime recovery) vs
+:mod:`nomorals.core.self_heal` (source repair) are two live,
+deliberately scoped implementations — not a decoy pair.
+
 Design rule: exceptions signal *programmer error* or *unrecoverable state*.
 Expected failure modes (network down, model overloaded, file missing) travel as
 :class:`~nomorals.core.result.Err` values so callers cannot accidentally ignore them.

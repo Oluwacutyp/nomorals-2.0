@@ -3008,8 +3008,8 @@ def _serialize_plan(plan: Any, *, plan_error: str = "") -> list[dict[str, Any]]:
 
 
 def _rehydrate_plan(goal: str, raw: Iterable[dict[str, Any]]) -> list[Any]:
-    """Rebuild PlanStep objects from their persisted form."""
-    from ..agents.orchestrator import PlanStep
+    """Rebuild OrchestratorPlanStep objects from their persisted form."""
+    from ..agents.orchestrator import OrchestratorPlanStep
 
     steps = []
     for entry in raw:
@@ -3022,7 +3022,7 @@ def _rehydrate_plan(goal: str, raw: Iterable[dict[str, Any]]) -> list[Any]:
             kind = TaskKind.IO
         payload = dict(entry.get("policy") or {})
         steps.append(
-            PlanStep(
+            OrchestratorPlanStep(
                 name=str(entry.get("name") or "step"),
                 goal=str(entry.get("goal") or ""),
                 # No default: a legacy entry without a role stays

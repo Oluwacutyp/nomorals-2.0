@@ -33,6 +33,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .failures import record_failure
+from .limits import max_memories as _max_memories
 
 _log = get_logger(__name__)
 
@@ -55,8 +56,15 @@ TRAIT_NAMES = (
     "patience",
 )
 
-#: Hard cap on memories per NPC; the lowest-salience memories fall off.
-MAX_MEMORIES = 50
+#: Legacy default for memories per NPC (see :func:`_max_memories`).
+#: The live value is env-driven (``NM_GAMES_NPC_MAX_MEMORIES``) and
+#: defaults to unlimited (0): the old hard cut at 50 silently dropped
+#: the lowest-salience memories, which was the bug — a cap that
+#: silently truncates user-visible data defaults to unlimited.
+#: Set the knob to a finite number to opt back into a cap; when a cap
+#: is set, :meth:`NPCProfile.remember` reports how many fell off.
+MAX_MEMORIES = 0
+
 
 _WORD_RE = re.compile(r"[a-z0-9']+")
 
@@ -127,23 +135,35 @@ class NPCProfile:
             "arousal": _clamp01(self.mood.get("arousal", 0.3)),
             "trust": _clamp01(self.mood.get("trust", 0.5)),
         }
-        self.memory = [m for m in (self.memory or []) if isinstance(m, dict)][
-            : MAX_MEMORIES
-        ]
+        from ..core.limits import tail
+
+        self.memory = tail(
+            [m for m in (self.memory or []) if isinstance(m, dict)],
+            _max_memories())
 
     # ── memory ────────────────────────────────────────────────────────────
-    def remember(self, text: str, salience: float = 0.5) -> None:
-        """Store a memory. Lowest-salience memories fall off past the cap."""
+    def remember(self, text: str, salience: float = 0.5) -> int:
+        """Store a memory; return how many memories fell off the cap.
+
+        Past the cap (only when one is set — the default is unlimited)
+        the lowest-salience memories fall off, and the count is
+        returned so the caller can see the drop instead of it being
+        silent. Returns 0 when nothing fell off.
+        """
         text = (text or "").strip()
         if not text:
-            return
+            return 0
         self.memory.append(
             {"ts": time.time(), "text": text[:500],
              "salience": _clamp01(salience)}
         )
-        if len(self.memory) > MAX_MEMORIES:
+        cap = _max_memories()
+        if cap and len(self.memory) > cap:
             self.memory.sort(key=lambda m: float(m.get("salience", 0.0)))
-            self.memory = self.memory[-MAX_MEMORIES:]
+            dropped = len(self.memory) - cap
+            self.memory = self.memory[-cap:]
+            return dropped
+        return 0
 
     def recall(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         """Best memories for ``query``: keyword overlap weighted by salience.

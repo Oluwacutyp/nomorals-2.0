@@ -796,6 +796,7 @@ def _usage() -> str:
         "/cgroup health <group_id> · quiet <group_id> <text> · voice|say <group_id> <text>\n"
         "/cgroup translate <group_id> <src> <dst> <text> · explain <group_id> <topic>\n"
         "/cgroup sequence <group_id> start|list|cancel\n"
+        "/cgroup league [YYYY-QN] · league history — the cross-group liveliness board\n"
         "Also: /cgroup event … · /cgroup meetup … — see events.py / meetups.py."
     )
 
@@ -1858,7 +1859,16 @@ def _control_cgroup(tail: str, context, chat,
     from . import events as _events
     from . import meetups as _meetups
 
-    store = GroupStore()
+    # Rooted in the deployment's community dir when the context
+    # carries one (the _extras_store_for idiom below) — the default
+    # (``~/.devon/community/themed_groups``) is what a bare
+    # GroupStore() would use, so default deployments are unchanged.
+    # Without this, the league (which reads community_dir) and the
+    # verbs (which wrote the default) disagreed about home.
+    _root = getattr(getattr(context, "settings", None),
+                    "community_dir", None)
+    store = GroupStore(data_dir=Path(_root) / "themed_groups") \
+        if _root else GroupStore()
     who = (sender or sender_id or "anon").strip() or "anon"
     parts = (tail or "").strip().split(None, 1)
     if not parts:
@@ -1868,6 +1878,11 @@ def _control_cgroup(tail: str, context, chat,
     if cmd in ("event", "meetup"):
         module = _events if cmd == "event" else _meetups
         return module.control(tail, context, chat, sender, sender_id)
+
+    if cmd == "league":
+        from . import liveliness as _liveliness
+
+        return _liveliness.control(tail, context, chat, sender, sender_id)
 
     if cmd == "new":
         name, _, topic = rest.partition("|")

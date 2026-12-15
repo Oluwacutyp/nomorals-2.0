@@ -1,5 +1,19 @@
 """Scheduler implementation with cron, reminders, and event hooks.
 
+.. deprecated:: scheduler-unification (games-classes slice 2)
+   This is the RETIRED user scheduler — its own tables
+   (``scheduled_tasks`` / ``cron_jobs`` / ``reminders`` /
+   ``event_hooks``) and its own tick loop. The ONE scheduler is the
+   canonical agent scheduler (:mod:`nomorals.agents.scheduler`,
+   ``schedule_jobs`` / ``schedule_runs``), reached through
+   :class:`nomorals.scheduler.facade.SchedulerFacade`. New code must
+   not construct this class; :func:`nomorals.scheduler.migration.migrate_legacy_jobs`
+   moves its live rows onto the canonical engine (run at boot and via
+   ``nm schedule migrate``). This module stays only until its last
+   production caller — the context-less ``TriggerEngine`` fallback —
+   and its dedicated test files are removed; constructing
+   :class:`Scheduler` emits a ``DeprecationWarning`.
+
 Production-grade scheduler with:
 - Persistent SQLite storage (+ per-execution history with retention)
 - Calendar-grade cron (L/LW/nW/n#k/nL/?, day names, month names) and RFC 5545 RRULE
@@ -32,6 +46,7 @@ import sys
 import threading
 import time
 import traceback
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -689,6 +704,12 @@ def _is_plain_field(field: str) -> bool:
 class Scheduler:
     """Production-grade scheduler with cron, reminders, and event hooks.
 
+    .. deprecated:: scheduler-unification (games-classes slice 2)
+       Retired: use the canonical agent scheduler
+       (:mod:`nomorals.agents.scheduler`) via
+       :class:`nomorals.scheduler.facade.SchedulerFacade`. See the
+       module docstring.
+
     Resource-aware: pass a ``resources`` advisor (e.g. an injected
     ``nomorals.os.resources.ResourceManager``) and each tick consults it
     once.  While the advisory reports pressure (throttled or not ok),
@@ -709,6 +730,13 @@ class Scheduler:
         result_limit: int | None = None,
         due_batch_size: int | None = None,
     ) -> None:
+        warnings.warn(
+            "nomorals.scheduler.scheduler.Scheduler is deprecated: the "
+            "canonical scheduler is nomorals.agents.scheduler.Scheduler "
+            "(schedule_jobs), reached via SchedulerFacade; migrate live "
+            "rows with nomorals.scheduler.migration.migrate_legacy_jobs "
+            "(`nm schedule migrate`)",
+            DeprecationWarning, stacklevel=2)
         self.db = db
         # Injected advisor (L6 wiring happens at the entry point, never here).
         # None = ungated scheduling, fully backwards compatible.

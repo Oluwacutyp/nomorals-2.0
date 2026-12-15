@@ -78,12 +78,10 @@ from .limits import env_int
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures", "ledger_cap"]
 
-#: Legacy default ring size. Live size is ``ledger_cap()``:
-#: NM_MARKETING_FAILURE_LEDGER unset = 200 (protective), 0 = unlimited,
-#: N = keep newest N. Read at record time, so the knob is live.
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: Live size is ``ledger_cap()``: NM_MARKETING_FAILURE_LEDGER unset =
+#: unlimited, 0 = unlimited, N = keep newest N. Read at record time,
+#: so the knob is live.
 _MAX_FAILURES = 0
 
 

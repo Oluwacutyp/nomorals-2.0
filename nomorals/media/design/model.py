@@ -30,14 +30,16 @@ import zipfile
 from copy import deepcopy
 from typing import Any
 
+from ..caps import (max_json_depth_design, max_nodes_design,
+                    max_package_bytes_design, max_part_bytes_design)
 from .errors import DesignError
 
 __all__ = ["DesignDocument", "MAX_PACKAGE_BYTES", "MAX_PART_BYTES"]
 
-MAX_PACKAGE_BYTES = 64 * 1024 * 1024
-MAX_PART_BYTES = 32 * 1024 * 1024
-MAX_NODES = 500_000
-MAX_JSON_DEPTH = 100
+MAX_PACKAGE_BYTES = 64 * 1024 * 1024  # legacy default; NM_MEDIA_DESIGN_MAX_PACKAGE_BYTES
+MAX_PART_BYTES = 32 * 1024 * 1024  # legacy default; NM_MEDIA_DESIGN_MAX_PART_BYTES
+MAX_NODES = 500_000  # legacy default; NM_MEDIA_DESIGN_MAX_NODES
+MAX_JSON_DEPTH = 100  # legacy default; NM_MEDIA_DESIGN_MAX_JSON_DEPTH
 
 _DOCUMENT_JSON = "document.json"
 _THUMBNAIL = "thumbnail.png"
@@ -55,7 +57,8 @@ def _canonical(value: Any) -> bytes:
 
 
 def _check_depth(value: Any, depth: int = 0) -> None:
-    if depth > MAX_JSON_DEPTH:
+    _depth_cap = max_json_depth_design()
+    if _depth_cap and depth > _depth_cap:
         raise DesignError("document JSON is nested too deeply",
                           kind="bad_format")
     if isinstance(value, dict):
@@ -90,10 +93,12 @@ class DesignDocument:
     # -- construction -------------------------------------------------
     @classmethod
     def from_bytes(cls, raw: bytes) -> DesignDocument:
-        if len(raw) > MAX_PACKAGE_BYTES:
+        _pkg_cap = max_package_bytes_design()
+        if _pkg_cap and len(raw) > _pkg_cap:
             raise DesignError(
                 f"package is {len(raw)} bytes, over the "
-                f"{MAX_PACKAGE_BYTES} byte cap", kind="bad_file")
+                f"{_pkg_cap} byte cap (NM_MEDIA_DESIGN_MAX_PACKAGE_BYTES; "
+                "0 = unlimited)", kind="bad_file")
         try:
             archive = zipfile.ZipFile(io.BytesIO(raw))
         except zipfile.BadZipFile as exc:
@@ -112,9 +117,13 @@ class DesignDocument:
         except KeyError as exc:  # pragma: no cover - namelist said so
             raise DesignError("archive has no document.json",
                               kind="bad_format") from exc
-        if info.file_size > MAX_PART_BYTES:
-            raise DesignError("document.json is over the 32 MB part cap",
-                              kind="bad_format")
+        _part_cap = max_part_bytes_design()
+        if _part_cap and info.file_size > _part_cap:
+            raise DesignError(
+                f"document.json is {info.file_size} bytes, over the "
+                f"{_part_cap}-byte part cap "
+                "(NM_MEDIA_DESIGN_MAX_PART_BYTES; 0 = unlimited)",
+                kind="bad_format")
         try:
             text = archive.read(_DOCUMENT_JSON)
         except (zipfile.BadZipFile, OSError) as exc:
@@ -161,9 +170,12 @@ class DesignDocument:
         if not isinstance(nodes, dict):
             raise DesignError("document has no nodes object",
                               kind="bad_format")
-        if len(nodes) > MAX_NODES:
-            raise DesignError(f"document has {len(nodes)} nodes, over the "
-                              f"{MAX_NODES} cap", kind="bad_format")
+        _nodes_cap = max_nodes_design()
+        if _nodes_cap and len(nodes) > _nodes_cap:
+            raise DesignError(
+                f"document has {len(nodes)} nodes, over the "
+                f"{_nodes_cap} cap (NM_MEDIA_DESIGN_MAX_NODES; "
+                "0 = unlimited)", kind="bad_format")
         pages = data.get("pages")
         if not isinstance(pages, list) or not pages:
             raise DesignError("document has no pages", kind="bad_format")

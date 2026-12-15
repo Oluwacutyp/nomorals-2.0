@@ -33,8 +33,7 @@ class CharacterTrack:
     mean_embedding: list[float] = field(default_factory=list)
 
 
-class ModelUnavailable(Exception):
-    pass
+from ..errors import ModelUnavailable  # noqa: F401  (canonical: nomorals.media.errors)
 
 
 def _load_yolo():

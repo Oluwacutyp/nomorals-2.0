@@ -17,7 +17,7 @@ from typing import Any
 from ..agents.watchers import parse_condition
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
-from ..scheduler.scheduler import CronParser
+from ..scheduler.recurrence import validate_cron
 
 _log = get_logger(__name__)
 
@@ -171,6 +171,10 @@ _DAILY_RE = re.compile(r"^\s*(\d{2}):(\d{2})\s*$")
 _WEEKLY_RE = re.compile(
     r"^\s*([A-Za-z]{3,9})\s+(\d{2}):(\d{2})\s*$")
 
+#: 3-letter weekday names a weekly condition may name (the cron
+#: string itself carries the 3-letter form).
+_WEEKDAY_3 = frozenset({"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"})
+
 
 def _interval_to_cron(text: str) -> str:
     """Map a human interval (``30m``, ``2h``, ``1d``) onto a cron expression.
@@ -223,7 +227,7 @@ def _interval_to_cron(text: str) -> str:
                 f"bad interval {text!r}: day intervals must be 1d or 7d")
     # double-check the generated expression parses
     try:
-        CronParser.parse(cron)
+        validate_cron(cron)
     except ValueError as exc:  # pragma: no cover - generator bug guard
         raise TriggerError(f"internal: generated bad cron {cron!r}: {exc}")
     return cron
@@ -246,10 +250,10 @@ def _weekly_to_cron(text: str) -> str:
         raise TriggerError(
             f"bad weekly time {text!r}: expected 'DAY HH:MM', e.g. 'MON 09:30'")
     day = m.group(1).upper()[:3]
-    if day not in CronParser.DAY_NAMES:
+    if day not in _WEEKDAY_3:
         raise TriggerError(
             f"bad weekly day {m.group(1)!r}: expected one of "
-            f"{sorted(CronParser.DAY_NAMES)}")
+            f"{sorted(_WEEKDAY_3)}")
     hour, minute = int(m.group(2)), int(m.group(3))
     if hour > 23 or minute > 59:
         raise TriggerError(f"bad weekly time {text!r}: out of range")
@@ -278,8 +282,8 @@ def _once_to_ts(value: Any) -> float:
 def normalize_schedule_condition(condition: dict[str, Any]) -> dict[str, Any]:
     """Validate a schedule condition and normalize it to ``cron`` or ``once``.
 
-    Accepted forms (exactly one): ``cron`` (validated by the scheduler's
-    own ``CronParser``), ``interval`` (``30m``/``2h``/``1d`` …), ``daily``
+    Accepted forms (exactly one): ``cron`` (validated by the shared
+    recurrence engine), ``interval`` (``30m``/``2h``/``1d`` …), ``daily``
     (``HH:MM``), ``weekly`` (``DAY HH:MM``), ``once`` (epoch/ISO future).
     """
     keys = [k for k in ("cron", "interval", "daily", "weekly", "once")
@@ -295,7 +299,7 @@ def normalize_schedule_condition(condition: dict[str, Any]) -> dict[str, Any]:
     if kind == "cron":
         expr = str(condition["cron"]).strip()
         try:
-            CronParser.parse(expr)
+            validate_cron(expr)
         except ValueError as exc:
             raise TriggerError(f"bad cron {expr!r}: {exc}")
         return {"cron": expr}

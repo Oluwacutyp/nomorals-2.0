@@ -80,15 +80,18 @@ __all__ = [
 #: single-stream kit is cheaper (connection setup dominates).
 DEFAULT_MIN_SWARM_BYTES = 8 << 20
 #: The smallest range one worker fetches — smaller segments would
-#: spend more time handshaking than transferring.
+#: spend more time handshaking than transferring.  Legacy default;
+#: ``NM_DOWNLOAD_SWARM_MIN_SEGMENT_BYTES`` overrides it (0 = no
+#: floor — segments may be as small as 1 byte).
 MIN_SEGMENT_BYTES = 1 << 20
 #: Extra fetches of one segment after a transport failure.
 SEGMENT_RETRIES = 2
-#: Worker-count bounds.  The top is the workstation profile's
-#: ``max_concurrent_downloads`` (runtune); the floor is one worker,
-#: which is the single-stream shape with swarm bookkeeping.
+#: Worker-count bounds.  The floor is one worker, which is the
+#: single-stream shape with swarm bookkeeping.  The ceiling is the
+#: ``NM_DOWNLOAD_SWARM_MAX_WORKERS`` knob (protective default 8,
+#: 0 = no ceiling); ``MAX_WORKERS`` stays as that legacy default.
 MIN_WORKERS = 1
-MAX_WORKERS = 8
+MAX_WORKERS = 8  # legacy default; NM_DOWNLOAD_SWARM_MAX_WORKERS
 #: config.py:305's default when no tune is reachable.
 DEFAULT_WORKERS = 4
 
@@ -133,7 +136,7 @@ def _call_tracker(tracker: Any, fn: str, *args: Any) -> None:
 
 
 def plan_segments(total: int, workers: int, *,
-                  min_segment_bytes: int = MIN_SEGMENT_BYTES
+                  min_segment_bytes: int | None = None
                   ) -> list[tuple[int, int]]:
     """Split *total* bytes into contiguous inclusive ranges.
 
@@ -142,16 +145,23 @@ def plan_segments(total: int, workers: int, *,
     fewer.  Ranges tile the file exactly: first starts at 0, last
     ends at ``total - 1``, no gaps, no overlap.  Unknown or empty
     totals plan nothing.
+
+    Worker ceiling is ``NM_DOWNLOAD_SWARM_MAX_WORKERS`` (protective
+    default 8; 0 = no ceiling); the segment floor is
+    ``NM_DOWNLOAD_SWARM_MIN_SEGMENT_BYTES`` (default 1 MiB; 0 = no
+    floor).  An explicit ``min_segment_bytes`` still wins.
     """
     total = int(total or 0)
     if total <= 0:
         return []
-    from .caps import env_cap
+    from .caps import max_swarm_workers, min_swarm_segment_bytes
 
-    _max_workers = env_cap("NM_DOWNLOAD_SWARM_MAX_WORKERS", 0)
+    _max_workers = max_swarm_workers()
     workers = max(MIN_WORKERS, int(workers or 1))
     if _max_workers:
         workers = min(_max_workers, workers)
+    if min_segment_bytes is None:
+        min_segment_bytes = min_swarm_segment_bytes()
     workers = min(workers,
                   max(MIN_WORKERS, total // max(1, int(min_segment_bytes))))
     if workers <= 1:
@@ -172,22 +182,29 @@ def resolve_workers(context: Any = None,
 
     Explicit wins; then the runtime tune bound to the context's
     extras (the same ``max_concurrent_downloads`` the profile
-    status line prints); then the config default.  Always clamped
-    to 1..8.  Never raises — a missing tune is a default, not a
-    failure.
+    status line prints); then the config default.  Always at least
+    1; the ceiling is ``NM_DOWNLOAD_SWARM_MAX_WORKERS`` (protective
+    default 8; 0 = no ceiling).  Never raises — a missing tune is
+    a default, not a failure.
     """
+    from .caps import max_swarm_workers
+
+    _cap = max_swarm_workers()
+
+    def _clamp(n: int) -> int:
+        n = max(MIN_WORKERS, int(n))
+        return n if not _cap else min(_cap, n)
+
     if explicit is not None:
         try:
-            return int(max(MIN_WORKERS,
-                           min(MAX_WORKERS, int(explicit))))
+            return _clamp(explicit)
         except (TypeError, ValueError):
             pass
     try:
         extras = getattr(context, "extras", None) or {}
         tune = extras.get("tune") if hasattr(extras, "get") else None
         if tune is not None:
-            return int(max(MIN_WORKERS, min(
-                MAX_WORKERS, int(tune.max_concurrent_downloads))))
+            return _clamp(tune.max_concurrent_downloads)
     except Exception as e:  # noqa: BLE001 — a tune problem is a default
         record_failure("SwarmDownloader.resolve_workers", e)
     return DEFAULT_WORKERS
@@ -480,9 +497,14 @@ class SwarmDownloader:
                 "is cheaper")
             return report
 
-        n_workers = max(MIN_WORKERS, min(
-            MAX_WORKERS, int(workers) if workers is not None
-            else DEFAULT_WORKERS))
+        from .caps import max_swarm_workers
+
+        _swarm_cap = max_swarm_workers()
+        n_workers = (int(workers) if workers is not None
+                     else DEFAULT_WORKERS)
+        n_workers = max(MIN_WORKERS, n_workers)
+        if _swarm_cap:
+            n_workers = min(_swarm_cap, n_workers)
         ranges = plan_segments(total, n_workers)
         report.segments_total = len(ranges)
 

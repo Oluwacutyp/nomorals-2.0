@@ -109,6 +109,7 @@ from .proxy_guard import (
     webrtc_launch_args,
 )
 from .spoof_overrides import spoof_scripts
+from .profiles import ProfileError  # noqa: F401  (canonical: nomorals.browser.profiles)
 
 _log = get_logger(__name__)
 
@@ -149,8 +150,9 @@ INPUT_MODES = ("auto", "fast", "human")
 WEBRTC_POLICIES = ("block", "tcp_only", "auto")
 
 
-class ProfileError(ValueError):
-    """A Devon profile could not be created, found, or driven."""
+#: ``ProfileError`` lives in :mod:`nomorals.browser.profiles` (slice 14
+#: unification: one profile-store error, not two same-name ones); this
+#: module re-exports it.
 
 
 class CanvasNoiseError(RuntimeError):

@@ -20,8 +20,7 @@ from ..core.logging_setup import get_logger
 _log = get_logger(__name__)
 
 
-class TAError(Exception):
-    """Raised when a TA operation cannot be completed."""
+from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 
 try:

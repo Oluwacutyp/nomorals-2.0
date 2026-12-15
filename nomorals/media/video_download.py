@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .caps import telegram_video_cap_bytes
 from .cookies import YTDLP_INSTALL_HELP
 from .resolver import ensure_ytdlp, ytdlp_available
 
@@ -68,7 +69,7 @@ __all__ = [
 #: Bot API ``sendVideo`` cap — the organ enforces it on every path,
 #: including the MTProto path whose own cap is higher, because the
 #: bot path is the one the cap bites on and the rule must be one rule.
-TELEGRAM_VIDEO_CAP_BYTES = 50 * 1024 * 1024
+TELEGRAM_VIDEO_CAP_BYTES = 50 * 1024 * 1024  # legacy default; NM_MEDIA_TELEGRAM_VIDEO_CAP_BYTES
 
 _VIDEO_EXTS = frozenset({".mp4", ".webm", ".mkv", ".mov", ".m4v"})
 _AUDIO_EXTS = frozenset({".mp3", ".m4a", ".ogg", ".opus", ".flac",
@@ -210,7 +211,7 @@ def classify_url(url: str, *, probe_fn: Callable | None = None,
 
 
 def pick_start_height(info: dict | None,
-                      cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES
+                      cap_bytes: int | None = None
                       ) -> int | None:
     """The tallest rung whose best known combo fits the cap, from a
     probe summary — or None when no format carries a filesize (the
@@ -224,6 +225,8 @@ def pick_start_height(info: dict | None,
     for fmt in formats:
         if _fmt_is_audio(fmt) and isinstance(fmt.get("filesize"), int):
             audio_size = max(audio_size, int(fmt["filesize"]))
+    cap = (telegram_video_cap_bytes()
+           if cap_bytes is None else int(cap_bytes))
     best: int | None = None
     for fmt in formats:
         if not _fmt_is_video(fmt):
@@ -232,7 +235,7 @@ def pick_start_height(info: dict | None,
         size = fmt.get("filesize")
         if height is None or not isinstance(size, int):
             continue
-        if int(size) + audio_size <= cap_bytes and (
+        if (not cap or int(size) + audio_size <= cap) and (
                 best is None or height > best):
             best = height
     return best
@@ -267,7 +270,7 @@ def _unlink(path: str) -> None:
         Path(path).unlink(missing_ok=True)
 
 
-def downscale_to_fit(path: str, cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
+def downscale_to_fit(path: str, cap_bytes: int | None = None,
                      *, compress_fn: Callable | None = None
                      ) -> tuple[str | None, str]:
     """Shrink *path* with the shared ffmpeg compress tool until it
@@ -275,6 +278,8 @@ def downscale_to_fit(path: str, cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
     when shrinking failed or still does not fit (the compressed copy
     is deleted then; the original stays for the caller's honest
     note).  Never raises."""
+    cap = (telegram_video_cap_bytes()
+           if cap_bytes is None else int(cap_bytes))
     try:
         from ..tools.compress import compress_file
 
@@ -292,7 +297,7 @@ def downscale_to_fit(path: str, cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
         new_bytes = int(report.get("new_bytes") or 0)
         if not new_path or not Path(new_path).is_file() or new_bytes <= 0:
             return None, "shrinking produced no file"
-        if new_bytes > cap_bytes:
+        if cap and new_bytes > cap:
             _unlink(new_path)
             return None, (f"still {new_bytes / 1048576:.1f} MB after "
                           "shrinking — over the cap")
@@ -308,7 +313,7 @@ def download_video(url: str, dest_dir: str | Path, *,
                    progress: Callable[[str], None] | None = None,
                    download_fn: Callable | None = None,
                    compress_fn: Callable | None = None,
-                   cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
+                   cap_bytes: int | None = None,
                    quality: str = "best"
                    ) -> VideoResult:
     """Download *url* as a video that fits the send cap.  Never raises.
@@ -322,6 +327,8 @@ def download_video(url: str, dest_dir: str | Path, *,
     tried.  ``download_fn`` / ``compress_fn`` are the injection seams
     the tests drive (same call shapes as the real functions).
     """
+    cap = (telegram_video_cap_bytes()
+           if cap_bytes is None else int(cap_bytes))
     result = VideoResult()
     u = (url or "").strip()
     if not u.lower().startswith(("http://", "https://")):
@@ -356,7 +363,7 @@ def download_video(url: str, dest_dir: str | Path, *,
             result.duration_s = 0.0
     else:
         result.title = u
-    start = pick_start_height(info, cap_bytes)
+    start = pick_start_height(info, cap)
     # Unified quality vocabulary: a named height caps the ladder's
     # start rung (stepping down from there still applies); "best"
     # keeps the probe-picked start.
@@ -387,7 +394,7 @@ def download_video(url: str, dest_dir: str | Path, *,
             result.attempts.append(f"{label} — no file produced")
             result.errors.append(f"{label}: no file produced")
             continue
-        if size <= cap_bytes:
+        if not cap or size <= cap:
             if candidate is not None and candidate != path:
                 _unlink(candidate)
             result.ok = True
@@ -399,12 +406,12 @@ def download_video(url: str, dest_dir: str | Path, *,
             return result
         result.attempts.append(
             f"{label} — {size / 1048576:.1f} MB, over the "
-            f"{cap_bytes / 1048576:.0f} MB cap")
+            f"{cap / 1048576:.0f} MB cap")
         if candidate is not None and candidate != path:
             _unlink(candidate)
         candidate = path
     if candidate is not None:
-        shrunk, note = downscale_to_fit(candidate, cap_bytes,
+        shrunk, note = downscale_to_fit(candidate, cap,
                                          compress_fn=compress_fn)
         if shrunk is not None:
             size = Path(shrunk).stat().st_size
@@ -486,7 +493,7 @@ def deliver_video(url: str, *, base_dir: str | Path, user_id: str,
                   progress: Callable[[str], None] | None = None,
                   download_fn: Callable | None = None,
                   compress_fn: Callable | None = None,
-                  cap_bytes: int = TELEGRAM_VIDEO_CAP_BYTES,
+                  cap_bytes: int | None = None,
                   quality: str = "best",
                   size_policy: str = "step_down"
                   ) -> VideoDelivery:
@@ -495,6 +502,8 @@ def deliver_video(url: str, *, base_dir: str | Path, user_id: str,
     title)`` returns ``(ok, error)``; the file is deleted only after
     a send that actually landed.  The receipt is the reply text.
     Never raises."""
+    cap = (telegram_video_cap_bytes()
+           if cap_bytes is None else int(cap_bytes))
     delivery = VideoDelivery()
     try:
         dest = user_video_dir(base_dir, user_id)
@@ -519,7 +528,8 @@ def deliver_video(url: str, *, base_dir: str | Path, user_id: str,
         DownloadRequest(
             url=url, want="video", quality=quality, dest_dir=dest,
             delivery="send" if send is not None else "save",
-            size_policy=size_policy, max_bytes=cap_bytes,
+            size_policy=("none" if cap == 0 else size_policy),
+            max_bytes=(None if cap == 0 else cap),
             info=info, progress_event=progress_event,
             progress=progress, route="video",
             source_door="video_organ"),

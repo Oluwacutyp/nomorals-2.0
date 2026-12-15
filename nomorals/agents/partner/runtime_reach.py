@@ -4689,7 +4689,7 @@ class RuntimeReachMixin:
 
     # ── commitment ledger: /commitments ────────────────────────────────
     def _control_commitments(self, tail: str, *, chat_key: str = "") -> str:
-        """The obligation layer: /commitments list|add|kept|broken|cancel|overdue|due|reliability|verify|household|extract|audit.
+        """The obligation layer: /commitments list|add|kept|broken|cancel|overdue|due|remind|reliability|verify|household|extract|audit.
 
         Census #20: delegates to commitments.service (the one
         implementation chat / CLI / brain share); the reply is the
@@ -4721,6 +4721,11 @@ class RuntimeReachMixin:
             elif verb == "due":
                 rows = [{"id": c.id, "what": c.what, "status": c.status,
                          "source": "personal"} for c in svc.ledger.due_soon()]
+                view = "due"
+            elif verb == "remind":
+                rows = [{"id": r["id"], "what": r["what"],
+                         "status": r["status"], "source": "personal"}
+                        for r in svc.reminders()]
                 view = "due"
             elif verb == "household":
                 rows = svc.household_commitments()
@@ -6509,7 +6514,7 @@ class RuntimeReachMixin:
         return matches[0] if len(matches) == 1 else None
 
     def _control_publicface(self, tail: str, *, chat_key: str = "") -> str:
-        """Public face: /publicface list|draft|approve|unpublish|remove|show.
+        """Public face: /publicface status|list|draft|approve|publish|unpublish|remove|show|scan|public.
 
         The MORE_TO_ADD gap 10 organ (nomorals/publicface/publish.py)
         had no durable surface at all — its only production importer,
@@ -6519,17 +6524,35 @@ class RuntimeReachMixin:
         so caller_may_run denies non-owners before this runs.
         Approving IS the approval — drafting never publishes, and the
         gate still refuses content carrying private-data markers. The
-        link a published page gets (/p/<slug>) is live: the API
-        server's /p/ route serves it from this same store.
+        link a published page gets (/p/<slug>) resolves only while
+        the API server runs — ``status`` probes it and says so, and
+        an approve while the server is down says the page is stored
+        public, not live. ``status``/``publish`` delegate to the same
+        ``run_publicface`` the brain tool and ``nm publicface`` run.
         """
         from ...publicface.publish import PublicPage, publish, unpublish
+        from ...tools.publicface import (
+            _probe_public_page,
+            run_publicface,
+        )
 
-        usage = ("usage: /publicface list | draft <pack> | <title> | "
-                 "<content> | approve <id> | unpublish <id> | remove <id> "
-                 "| show <id>")
+        usage = ("usage: /publicface status | list | draft <pack> | <title> | "
+                 "<content> | approve <id> | publish <id> | unpublish <id> | remove <id> "
+                 "| show <id> | scan <text> | public")
         parts = (tail or "").strip().split(None, 1)
         verb = parts[0].lower() if parts else "list"
         rest = parts[1] if len(parts) > 1 else ""
+        if verb == "status":
+            return run_publicface(self.context, action="status")
+        if verb == "publish":
+            # Same gate as approve, same wording as the tool.
+            return run_publicface(self.context, action="publish",
+                                  target=rest, approve=True)
+        if verb == "public":
+            return run_publicface(self.context, action="public")
+        if verb == "scan":
+            return run_publicface(self.context, action="scan",
+                                  target=rest)
         store = self._publicface_store()
         if verb in ("list", ""):
             if not store.pages:
@@ -6585,7 +6608,14 @@ class RuntimeReachMixin:
             store.put(page)
             if not result.published:
                 return (f"left as draft: {page.title} — {result.reason}")
-            return (f"published: {page.title} — live at /p/{page.slug}.")
+            reachable, where = _probe_public_page(self.context, page.slug)
+            if reachable:
+                return (f"published: {page.title} — live at /p/{page.slug} "
+                        f"(verified reachable on {where}).")
+            return (f"published: {page.title} — stored as public at "
+                    f"/p/{page.slug}, but the API server is NOT reachable "
+                    f"right now — start it with `nm serve` for the link "
+                    f"to resolve.")
         if verb == "unpublish":
             page = self._resolve_publicface(store, rest)
             if page is None:
@@ -6604,6 +6634,149 @@ class RuntimeReachMixin:
                         f"/publicface unpublish {page.id} first.")
             store.remove(page.id)
             return f"removed draft: {page.title}"
+        return usage
+
+    def _control_account(self, tail: str, *, chat_key: str = "") -> str:
+        """Accounts in chat — the vault/creator/manager, read surface.
+
+        Slice 5 (census #4): the vault, creator and manager had a
+        CLI but no chat surface and no brain tool. Chat gets the read
+        verbs — status / list / health / pending / default / profiles
+        / profile / identity — over the same ``accounts_tool`` Devon
+        calls. Mutations (create / rotate / resume / cancel /
+        deactivate / delete) are refused here with the exact tool/CLI
+        call: chat never takes a password and never mutates an
+        account. Owner-only: the kind is absent from PUBLIC_COMMANDS,
+        so caller_may_run denies non-owners before this runs. No
+        secret is ever rendered.
+        """
+        from ...tools.accounts import accounts_tool
+
+        usage = ("usage: /account status | list [service] | health | "
+                 "pending [service] | default <service> | profiles | "
+                 "profile <name> | identity")
+        parts = (tail or "").strip().split(None, 1)
+        verb = parts[0].lower() if parts else "status"
+        rest = parts[1] if len(parts) > 1 else ""
+        if verb in ("create", "rotate", "resume", "cancel",
+                    "deactivate", "delete", "store", "login"):
+            return (f"/account {verb} is not a chat verb — mutations "
+                    "stay on the `accounts` brain tool or `nm account` "
+                    f"(e.g. accounts {verb} confirm=true). Chat never "
+                    "takes a password and never mutates an account.")
+        if verb == "status":
+            out = accounts_tool("status", {}, self.context)
+            if not out.get("unlocked"):
+                return ("account vault: locked — "
+                        f"{out.get('locked_reason', 'no credential opened it')}")
+            stats = out.get("stats") or {}
+            return (f"account vault: unlocked — "
+                    f"{stats.get('active_credentials', 0)} active "
+                    f"credential(s) across "
+                    f"{len(stats.get('services', {}))} service(s), "
+                    f"{stats.get('expired_credentials', 0)} expired, "
+                    f"{out.get('pending_checkpoints', 0)} checkpoint(s) "
+                    f"pending, {len(out.get('profiles', []))} profile(s)")
+        if verb == "list":
+            out = accounts_tool(
+                "list", {"service": rest.strip() or None}, self.context)
+            if not out.get("ok"):
+                return f"account list failed: {out.get('error')}"
+            rows = out.get("accounts") or []
+            if not rows:
+                return "no accounts stored yet."
+            lines = [f"accounts ({len(rows)}):"]
+            for row in rows:
+                lines.append(
+                    f"  {row['service']}/{row['username']} "
+                    f"({row['credential_type']})"
+                    + (" [expired]" if row.get("is_expired") else "")
+                    + ("" if row.get("is_active") else " [inactive]"))
+            if out.get("truncated"):
+                lines.append(f"… truncated — {out.get('note', '')}")
+            return "\n".join(lines)
+        if verb == "health":
+            out = accounts_tool("health", {}, self.context)
+            if not out.get("ok"):
+                return f"account health failed: {out.get('error')}"
+            issues = out.get("issues") or []
+            if not issues:
+                return "account health: no issues (local checks)."
+            lines = [f"account health: {len(issues)} issue(s):"]
+            for issue in issues:
+                if isinstance(issue, dict):
+                    lines.append(
+                        f"  - {issue.get('service', '')}/"
+                        f"{issue.get('username', '')}: "
+                        f"{issue.get('message', issue.get('type', ''))}"
+                        f" [{issue.get('severity', '')}]")
+                else:
+                    lines.append(f"  - {issue}")
+            return "\n".join(lines)
+        if verb == "pending":
+            out = accounts_tool(
+                "pending",
+                {"service": rest.strip() or None}, self.context)
+            if not out.get("ok"):
+                return f"account pending failed: {out.get('error')}"
+            rows = out.get("pending") or []
+            if not rows:
+                return "no checkpoints pending."
+            lines = [f"pending checkpoints ({len(rows)}):"]
+            for row in rows:
+                lines.append(f"  {row.get('id')}: {row.get('title', '')} "
+                             f"({row.get('kind', '')})")
+            return "\n".join(lines)
+        if verb == "default":
+            service = rest.strip()
+            if not service:
+                return "usage: /account default <service>"
+            out = accounts_tool("default", {"service": service},
+                                self.context)
+            if not out.get("ok"):
+                return f"account default failed: {out.get('error')}"
+            current = out.get("default")
+            return (f"default for {service}: {current or '(not set)'}")
+        if verb == "profiles":
+            out = accounts_tool("profiles", {}, self.context)
+            if not out.get("ok"):
+                return f"account profiles failed: {out.get('error')}"
+            rows = out.get("profiles") or []
+            if not rows:
+                return "no account profiles yet."
+            lines = [f"profiles ({len(rows)}):"]
+            for row in rows:
+                creds = ", ".join(
+                    f"{c['service']}/{c['username']}"
+                    for c in row.get("credentials") or [])
+                lines.append(f"  {row['name']}"
+                             + (f" — {creds}" if creds else ""))
+            return "\n".join(lines)
+        if verb == "profile":
+            name = rest.strip()
+            if not name:
+                return "usage: /account profile <name>"
+            out = accounts_tool("profile", {"name": name}, self.context)
+            if not out.get("ok"):
+                return f"account profile failed: {out.get('error')}"
+            creds = out.get("credentials") or []
+            lines = [f"profile {out.get('name')}:"]
+            for c in creds:
+                lines.append(f"  {c['service']}/{c['username']}")
+            if not creds:
+                lines.append("  (no credentials)")
+            return "\n".join(lines)
+        if verb == "identity":
+            out = accounts_tool("identity", {}, self.context)
+            if not out.get("ok"):
+                return f"account identity failed: {out.get('error')}"
+            ident = out.get("identity") or {}
+            if not ident:
+                return ("no owner identity recorded yet — account "
+                        "creation needs one (accounts identity "
+                        "name=… email=…).")
+            return (f"owner identity: {ident.get('name', '')} "
+                    f"<{ident.get('email', '')}>")
         return usage
 
     def _control_decisions(self, tail: str, *, chat_key: str = "") -> str:

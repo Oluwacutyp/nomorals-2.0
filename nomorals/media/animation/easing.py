@@ -27,6 +27,7 @@ import itertools
 import math
 from typing import Any
 
+from ..caps import max_ease_points, max_ease_y
 from .errors import AnimationError
 
 __all__ = [
@@ -40,8 +41,8 @@ __all__ = [
 ]
 
 BACK = 1.70158
-MAX_EASE_POINTS = 64
-MAX_EASE_Y = 10.0
+MAX_EASE_POINTS = 64  # legacy default; NM_MEDIA_EASE_MAX_POINTS
+MAX_EASE_Y = 10.0  # legacy default; NM_MEDIA_EASE_MAX_Y
 
 FAMILIES = ("quad", "cubic", "quart", "quint", "sine", "back",
             "circ", "bounce", "elastic")
@@ -157,18 +158,22 @@ class CustomEase:
     def __init__(self, points: list[tuple[float, float]]) -> None:
         if len(points) < 2:
             raise AnimationError("a custom ease needs at least 2 points")
-        if len(points) > MAX_EASE_POINTS:
+        _points_cap = max_ease_points()
+        if _points_cap and len(points) > _points_cap:
             raise AnimationError(
-                f"a custom ease keeps at most {MAX_EASE_POINTS} points")
+                f"a custom ease keeps at most {_points_cap} points "
+                f"(NM_MEDIA_EASE_MAX_POINTS; 0 = unlimited)")
         xs = [p[0] for p in points]
         if xs[0] != 0.0 or xs[-1] != 1.0:
             raise AnimationError(
                 "a custom ease must run from x=0 to x=1")
         if any(b <= a for a, b in itertools.pairwise(xs)):
             raise AnimationError("a custom ease's x must be monotonic")
-        if any(abs(y) > MAX_EASE_Y for _, y in points):
+        _y_cap = max_ease_y()
+        if _y_cap and any(abs(y) > _y_cap for _, y in points):
             raise AnimationError(
-                f"a custom ease's y must stay within +/-{MAX_EASE_Y}")
+                f"a custom ease's y must stay within +/-{_y_cap} "
+                "(NM_MEDIA_EASE_MAX_Y; 0 = unlimited)")
         self.points = [(float(x), float(y)) for x, y in points]
 
     def apply(self, t: float) -> float:

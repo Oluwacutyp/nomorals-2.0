@@ -61,6 +61,7 @@ from ..core.logging_setup import get_logger
 from ..storage.kv import KVStore
 from .extra_content import RIDDLES, TRIVIA_PACKS
 from .failures import record_failure
+from .limits import bank_cap as _bank_cap
 
 _log = get_logger(__name__)
 
@@ -107,7 +108,13 @@ def _hash_q(question: str) -> str:
 
 #: the refiller's stock goal, and the hard cap above it.
 BANK_TARGET = 200
+#: Legacy default for the bank cap (see :func:`_bank_cap`). Drops past
+#: the cap are counted in the persisted ``expired`` tally and surfaced
+#: by :meth:`TriviaForge.stats`, so the cap is not a silent truncation
+#: and its default (260) is preserved; set
+#: ``NM_GAMES_TRIVIA_BANK_CAP=0`` for an unbounded bank.
 BANK_CAP = 260
+
 #: opportunistic deal-time top-up fires below this fresh-stock level.
 BANK_LOW_WATER = 24
 #: share of a dealt set the bank takes when it has fresh stock.
@@ -1079,7 +1086,10 @@ class TriviaBank:
 
     def _save_bank(self, items: list[dict[str, Any]], ring: list[str],
                    expired: int) -> None:
-        blob = {"items": items[-BANK_CAP:], "ring": ring[-BANK_HASH_RING:],
+        from ..core.limits import tail
+
+        blob = {"items": tail(items, _bank_cap()),
+                "ring": ring[-BANK_HASH_RING:],
                 "expired": expired}
         kv = self._forge._kv
         if kv is not None:
@@ -1176,7 +1186,8 @@ class TriviaBank:
         h = _hash_q(q)
         if h in {_hash_q(e["q"]) for e in items} or h in ring:
             return False, "duplicate"
-        while len(items) >= BANK_CAP:
+        _cap = _bank_cap()
+        while _cap and len(items) >= _cap:
             items.pop(0)
             expired += 1
         entry = dict(entry)

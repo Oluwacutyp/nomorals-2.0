@@ -139,8 +139,9 @@ def history_detail_max_chars() -> int:
 # ── legacy-default safety bounds (env 0 = unlimited / no floor) ──────
 
 def failure_ledger_max() -> int:
-    """Failure ring size. Default 200; 0 = unlimited."""
-    return _int("NM_TRIGGER_FAILURE_LEDGER_MAX", 200)
+    """Failure ring size. Default 0 = unlimited (slice 7: no silent drop);
+    set NM_TRIGGER_FAILURE_LEDGER_MAX to a positive N to keep newest N."""
+    return _int("NM_TRIGGER_FAILURE_LEDGER_MAX", 0)
 
 
 def bus_max_depth() -> int:

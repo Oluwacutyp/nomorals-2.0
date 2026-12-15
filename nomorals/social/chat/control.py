@@ -133,6 +133,7 @@ GAME_COMMANDS = (
     "world", "escape", "political",
     # wild (wave 95)
     "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
+    "bingo",
     # arcade (wave 97)
     "2048", "snake", "connect4", "battleship",
     # arcade (§3C.5 laser-asteroids)
@@ -210,6 +211,8 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     "world", "escape", "political",
     # wild, wave 95 (7)
     "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
+    # wild, slice 1: group bingo (the scheduled-ritual game)
+    "bingo",
     # arcade, wave 97 (5)
     "2048", "snake", "connect4", "battleship", "laser",
     # casino (3)
@@ -284,7 +287,7 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "unpin", "purge", "slowmode", "report", "appeal", "massreport",
     "tban", "resetwarns",
     "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
-    "fedjoin", "fedleave", "fedadmin", "fedsync",
+    "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
     "cleanup", "rmdeleted", "rminactive",
     "tag", "bansender", "unbansender", "reactwipe", "boosters",
     "party", "ajo", "cgroup", "room", "challenge", "match",
@@ -526,7 +529,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "takeover": (0, None),   # /takeover [url|<session>] — top-level alias of /browser takeover (owner-only; 2026-12-02: /takeover itself did not exist, so the owner typing it got silence)
     "paper": (0, None),      # /paper start|status|stop|list — simulated trading, never real money
     "people": (0, None),     # /people list|show|add|note — the people spine
-    "commitments": (0, None),  # /commitments status|list|add|kept|broken|cancel|overdue|due|reliability|verify|household|extract|audit
+    "commitments": (0, None),  # /commitments status|list|add|kept|broken|cancel|overdue|due|remind [hours]|reliability|verify|household|extract|audit
     "decisions": (0, None),  # /decisions status|list|add <decision> [| chosen | prediction | conf%]|resolve <id> [good|bad] <outcome>|show|review|calibration|whatif|rfc
     "iddocs": (0, None),     # /iddocs list|add <type> <expiry YYYY-MM-DD> <vault:ref> [country]|expiring [days]|overdue|renew <id> (owner-only)
     "focus": (0, None),      # /focus start|pause|resume|stop|interrupt|status|today|week|month|mix
@@ -541,7 +544,8 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "prefs": (0, None),      # /prefs list|show <domain>|like <domain> | axis:value ...|dislike <domain> | axis:value ...|rank <domain> | <label>=axis:value,... | ...|signals [domain] [n]|learn (owner-only, learned taste — audit gap R1-18)
     "profile": (0, None),   # /profile (bare = env tune) | list|show [id]|switch <id>|create <name> [kind=custom|member] [person_id=<id>] [locale=..] [timezone=..] [provider=..] [verbosity=..] [fallback=a,b]|delete <id> (owner-only, switchable per-person profile — profile-runtime Track B)
     "presence": (0, None),   # /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status (owner-only, presence watch — census §6 #4)
-    "publicface": (0, None),  # /publicface list|draft <pack> | <title> | <content>|approve <id>|unpublish <id>|remove <id>|show <id> (owner-only, publishing gate)
+    "publicface": (0, None),  # /publicface status|list|draft <pack> | <title> | <content>|approve|publish <id>|unpublish <id>|remove <id>|show <id>|scan <text>|public (owner-only, publishing gate)
+    "account": (0, None),    # /account status|list|health|pending|default|profiles|profile|identity — the vault/creator/manager, read surface (owner-only; mutations stay on the accounts brain tool / nm account)
     "backup": (0, 3),        # /backup status | list [local|coordinator] | run [local|coordinator] | ship | drill [id] | verify [local|coordinator] [id] | key [show] — BOTH backup systems, labelled (owner-only via caller_may_run)
     # expansion wave
     "game": (0, 12),         # /game [list|<name>|quit|leaderboard|stats|shop|balance]
@@ -587,6 +591,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     # wild (wave 95)
     "poker": (0, 0), "ttt": (0, 0), "bulls": (0, 0), "craps": (0, 0),
     "memory": (0, 0), "mines": (0, 0), "wordle": (0, 0),
+    "bingo": (0, 0),
     # arcade (wave 97)
     "2048": (0, 0), "snake": (0, 0), "connect4": (0, 0), "battleship": (0, 0),
     "laser": (0, 0),
@@ -972,6 +977,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "fedleave": (0, 1),       # /fedleave <fed-id> — admin: unsubscribe this group from a fed (Rose build 3)
     "fedadmin": (0, None),    # /fedadmin <fed-id> add|remove @member — fed owner: manage a fed's admins (Rose build 3)
     "fedsync": (0, 1),        # /fedsync <fed-id> — fed admin: re-apply every live fed ban to every subscribed group (fed-ban build)
+    "fedauto": (0, None),      # /fedauto [on|off|spread any|admin] — owner: the automatic federation's switch (slice 3)
     "pin": (0, 0),            # /pin — admin: pin the message you reply to
     "unpin": (0, 0),          # /unpin — admin: unpin the current pin
     "purge": (0, 0),          # /purge — admin: delete the message you reply to
@@ -1043,6 +1049,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "env": (0, None),        # /env … — environment variables, read-only inspection (owner-only)
     "robot": (0, None),      # /robot … — robot daemon: drive, map, localize (owner-only)
     "kinect": (0, None),    # /kinect … — Azure Kinect probe: SDK, devices, frames (owner-only)
+    "hardware": (0, None),  # /hardware status|probe|kinect|robot — the whole box, present vs missing (owner-only)
     "mesh": (0, None),      # /mesh … — device mesh: nodes, dispatch, poll (owner-only)
     "hubserver": (0, None), # /hubserver … — device hub server (NOT the MediaHub) (owner-only)
     "native": (0, None),    # /native … — C++ kernels: status, build, benchmark (owner-only)
@@ -1351,7 +1358,7 @@ _HELP_TEXT = "\n".join(
         "   paper trading — simulated, never real money",
         "  /people list [n] | show <name> | add <name> | note <name> <text>",
         "  /commitments list | add <what> [by <deadline>] | kept|broken|cancel <id> [evidence]",
-        "   /commitments overdue | due | reliability [promisee] | verify | household | extract <text> | audit",
+        "   /commitments overdue | due | remind [hours] | reliability [promisee] | verify | household | extract <text> | audit",
         "  /focus start [label] | pause | resume | stop [note] | interrupt [note] | status | today | week",
         "  /planning status | alerts | graph | route | eta | congestion | whatif | logistics | montecarlo | pert",
         "  /assets add <name> [| kind | interval_km | interval_days | odometer_km] | service <id> <description> [| cost | odometer_km | vendor] | due | costs | show <id> | list",
@@ -1364,7 +1371,7 @@ _HELP_TEXT = "\n".join(
         "  /backup status | list | run [local] | drill | verify [local] | key [show]  both backup systems labelled: coordinator = encrypted offsite generations, local = snapshots; key generates the vault backup key (shown once, keep the offline copy)",
         "  /storage [check [full]|vacuum|optimize|migrations|backups|prune]  storage dashboard: DB/WAL/freelist, migrations, both backups, blobs, disk (owner-only)",
         "  — expansion —",
-        "  /game [list|<name>|quit]                45 games (DM + group): /game list",
+        "  /game [list|<name>|quit]                48 games (DM + group): /game list",
         "  /hangman /mafia /rpg /trivia /spy /wordchain /duel\n"
         "   /king /story /case /world /escape /political /auction\n"
         "   /shop /wyrr /two_truths /numberguess   start any of the 45 (every chat)",
@@ -3039,7 +3046,7 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "identity": {"what": "the profile bank for signups: your name/email/phone stored once, used by account creation flows.",
               "usage": "/identity [show|set <name|email|phone> <value>|clear]",
               "example": "/identity set name Death", "related": "/trial"},
-    "game": {"what": "the social game engine — 45 games across DM, group and "
+    "game": {"what": "the social game engine — 48 games across DM, group and "
                      "channel, with a shared economy, items and leaderboards. "
                      "Works for every participant in every chat; in a group a "
                      "new player is seated the moment they speak.",
@@ -4161,6 +4168,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
            "usage": "/backup [status|list [local|coordinator]|run [local|coordinator]|ship|drill [id]|verify [local|coordinator] [id]|key [show]]",
            "example": "/backup status   ·   /backup run   ·   /backup run local   ·   /backup verify local",
            "related": "/storage /doctor"},
+    "account": {"what": "The owner's accounts — credential vault, account creator, account manager — read surface in chat: vault locked/unlocked with counts, the stored accounts (service/username/type, never a secret), health issues, pending checkpoints, defaults, profiles and the recorded owner identity. Creating, rotating, resuming or deleting an account stays on the `accounts` brain tool or `nm account` — chat never takes a password and never mutates an account. Owner only.",
+           "usage": "/account status | list [service] | health | pending [service] | default <service> | profiles | profile <name> | identity",
+           "example": "/account status",
+           "related": "/identity /provision /tempmail"},
     "artifact": {"what": "saved artifacts — agent outputs kept in the artifact store: list them, inspect one, full-text search their bodies, send one's actual file to this chat (optionally converted to another document format at send time — the stored original never changes), or export one or a filtered set as a bundle.",
                  "usage": "/artifact list | info <id|alias|uri> | search <words> | send <id|alias|uri> [as <format>] | export <id|alias|uri> | export type:<t> | creator:<c> | mission:<id> | task:<id>",
                  "example": "/artifact send latest-report as pdf",
@@ -4747,6 +4758,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/fedsync <fed-id>",
             "example": "/fedsync fed-000001",
             "related": "/fban /fedinfo /fedjoin"},
+    "fedauto": {"what": "the automatic federation's switch (owner only; works in DM too): bare /fedauto shows its status; /fedauto on|off switches the whole spread — off means a /ban stays local everywhere; /fedauto spread any|admin picks who may spread a ban across it — fed admins + owner (default), or any group admin.",
+            "usage": "/fedauto [on|off|spread any|admin]",
+            "example": "/fedauto off",
+            "related": "/fedinfo /myfeds /fedsync"},
     "pin": {"what": "pin a message (admins): reply to the message with /pin.",
             "usage": "/pin as a reply",
             "example": "/pin",
@@ -5179,6 +5194,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/kinect status | probe [frames N] | info | parity",
               "example": "/kinect probe frames 5",
               "related": "/mocap /robot /cloudcam"},
+    "hardware": {"what": "The whole box Devon is running on — Kinect probe, robot daemons, serial ports and host, present vs missing in one call. A missing SDK, device or bus is a report with the install step named, never a fake reading. (The `hardware` brain tool and `nm hardware` CLI drive the same probe.) Owner only.",
+              "usage": "/hardware status | probe [frames N] | kinect | robot",
+              "example": "/hardware status",
+              "related": "/kinect /robot /mocap"},
     "mesh": {"what": "Device mesh — phone/cloud node presence (ready → suspect → gone) and the durable leased task queue with heartbeats, retry policies and capability routing. Local database by default; NM_HUB_URL talks to a remote hub. (The `mesh` brain tool and `nm mesh` CLI drive the same mesh.) Owner only.",
               "usage": "/mesh nodes | register [name] | heartbeat <node-id> | dispatch <type> [target] [-- <json-payload>] | poll <node-id> | pending [node] | prune | stats",
               "example": "/mesh nodes",
@@ -5821,7 +5840,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "resetwarns",
                             "newfed", "delfed", "fban", "funban",
                             "myfeds", "fedinfo", "fedjoin", "fedleave",
-                            "fedadmin", "fedsync",
+                            "fedadmin", "fedsync", "fedauto",
                             "pin", "unpin", "purge", "slowmode",
                             "report", "appeal", "massreport",
                             "cleanup", "rmdeleted", "rminactive",
@@ -5944,6 +5963,7 @@ _GAME_HELP: dict[str, str] = {
     "memory": "memory match — flip pairs, fewest moves wins.",
     "mines": "minesweeper cashout — step on a mine and the pot is gone.",
     "wordle": "wordle — five letters, six guesses, shared daily word.",
+    "bingo": "bingo — group bingo: cards dealt, numbers drawn, first full line shouts bingo.",
     "2048": "2048 — slide and merge to 2048 on a 4×4 board.",
     "snake": "snake — eat, grow, don\'t bite yourself.",
     "connect4": "connect four — drop discs, line four up.",
@@ -6060,7 +6080,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("media system — music · playback · video · podcast",
      ["media", "music", "play", "mylist", "save", "video", "videocall", "map-route", "headline", "teardown", "movie", "explore", "director", "hub", "podcast", "zip", "audio", "overview", "character", "audiobook",
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
-      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot", "kinect",
+      "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot", "kinect", "hardware",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
       "emojiart", "react", "create",
       "awoo", "baka", "bite", "blush", "bonk", "bored",
@@ -6102,6 +6122,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "pollres", "tagall", "hidetag", "antitag", "viewonce", "vv",
       "joinlink", "newgroup", "newchannel", "leave",
       "myprofile", "privacy", "makepoll", "vcf", "addcontact",
+      "account",
       "sendloc", "sendcontact", "find", "findall", "searchall",
       "sendlater", "deletechat", "clearhistory", "radar", "contact",
       "botprofile", "invoice",
@@ -6159,7 +6180,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "unpin", "purge", "slowmode", "report", "appeal", "massreport",
       "tban", "resetwarns",
       "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
-      "fedjoin", "fedleave", "fedadmin", "fedsync",
+      "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
       "cleanup", "rmdeleted", "rminactive",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo", "addbot", "directory", "modsync", "motw", "referral", "welcomequests"]),
@@ -6530,7 +6551,7 @@ LIST_ONELINERS: dict[str, str] = {
     "party": "group parties: /party new <title> | start | request | vote | trivia | wall | end (+ quick)",
     "ajo": "rotating savings circles: /ajo new <amount> <name> | join | pay | payout | balance",
     "panel": "persistent live-data panels: track fitness, finance, … and ask questions",
-    "game": "the social game engine — 45 games, DM + group + channel, with economy and leaderboards",
+    "game": "the social game engine — 48 games, DM + group + channel, with economy and leaderboards",
     "math": "math class — adaptive maths problems, duels, streaks, leaderboard",
     "skill": "learnable battle skills — martial arts for the arena (/skill learn <name>, /skill combos)",
     "title": "earnable titles — flair with battle buffs (/title set <name>)",
@@ -6590,6 +6611,7 @@ LIST_ONELINERS: dict[str, str] = {
     "env": "environment variables, read-only — /env get | list | check | status | dotenv",
     "robot": "robot daemon — drive, map, localize — /robot drive 100 100 2 | scan | map | localize",
     "kinect": "Azure Kinect probe — SDK, devices, frames — /kinect status | probe [frames N] | info | parity",
+    "hardware": "the whole box — Kinect, robots, serial ports, host — /hardware status | probe [frames N] | kinect | robot",
     "mesh": "device mesh — nodes + task queue — /mesh nodes | dispatch <type> | poll <node-id> | pending",
     "hubserver": "device hub server (not the MediaHub) — /hubserver status | config | serve | stop",
     "native": "C++ kernels vs fallback — /native status | build | benchmark",
@@ -6774,7 +6796,8 @@ LIST_ONELINERS: dict[str, str] = {
     "presence": "presence watch (owner-only): /presence watch <contact> [status|online|join ...] | unwatch <contact> [status|online|join ...] | list | status — alert when a named contact posts a status, comes online, or joins a channel",
     "ghealth": "WhatsApp group health (admins): /ghealth [name] [refresh] — churn, growth, topics, activity rhythm and silent members from the records already kept",
     "digest": "WhatsApp group digests (admins): /digest [group] [policy <always|only-when-mentioned|never>] — what needs you: mentions, decisions, resolved threads from the recorded log",
-    "publicface": "public face — owner-approved publishing gate: /publicface list | draft <pack> | <title> | <content> | approve <id> | unpublish <id> | remove <id> | show <id>",
+    "publicface": "public face — owner-approved publishing gate: /publicface status | list | draft <pack> | <title> | <content> | approve|publish <id> | unpublish <id> | remove <id> | show <id> | scan <text> | public (status probes whether /p/ actually resolves)",
+    "account": "your accounts — vault, creator, manager (owner-only): /account status | list [service] | health | pending | default <service> | profiles | profile <name> | identity — read-only in chat, never a secret",
     "backup": "both backup systems, labelled: /backup status | list | run [local|coordinator] | drill | verify [local|coordinator] | key [show] — coordinator = encrypted offsite, local = snapshots",
     "alert": "price/money alerts: /alert add|list|remove|check|snooze|sync-bills",
     "balances": "unified money view across rails: /balances [rail…]",

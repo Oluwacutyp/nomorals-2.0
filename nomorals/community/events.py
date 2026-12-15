@@ -282,6 +282,15 @@ class CommunityEvent:
     guests: dict[str, int] = field(default_factory=dict)  # member → +N guests
     proxy: dict[str, str] = field(default_factory=dict)  # member → host who added them
     exdates: list[float] = field(default_factory=list)  # cancelled dates (recurring)
+    # Attendance payout (slice 16): the earn table's event_host /
+    # event_attend rows were only ever paid by parties — a real
+    # event's host and yes-RSVPs earned nothing, so the welcome
+    # chain's "Show Up" step could never complete via an event.
+    # ``pay_attendance`` pays each member once and records them
+    # here, so a retry after a partial failure pays only the
+    # members it missed, never double-pays the ones it paid.
+    attendance_paid: bool = False
+    attendance_paid_members: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -319,6 +328,9 @@ class CommunityEvent:
             guests={str(k): max(0, int(v)) for k, v in (data.get("guests") or {}).items()},
             proxy={str(k): str(v) for k, v in (data.get("proxy") or {}).items()},
             exdates=[float(x) for x in (data.get("exdates") or [])],
+            attendance_paid=bool(data.get("attendance_paid")),
+            attendance_paid_members=[
+                str(m) for m in (data.get("attendance_paid_members") or [])],
         )
 
     def attendees(self) -> list[str]:
@@ -357,12 +369,22 @@ class EventStore:
     ``calendar_provider``: ``Callable[[dict], str | None]`` — receives
     an event dict, returns a calendar ref (link/id), or None when the
     provider can't / isn't connected. Injected by the chat layer.
+
+    ``activity_hook``: ``Callable[[group_id, member, kind], bool]`` —
+    the group-economy activity seam (the same shape
+    :func:`parties.party_activity_hook` returns): ``pay_attendance``
+    calls it with ``event_host`` for the host and ``event_attend``
+    for every yes-RSVP member, so a real event pays the earn table
+    exactly like a party does. None = no economy wired: the payout
+    reports that honestly instead of pretending it paid.
     """
 
     def __init__(self, data_dir: Path | str | None = None,
-                 calendar_provider: Callable[[dict[str, Any]], str | None] | None = None) -> None:
+                 calendar_provider: Callable[[dict[str, Any]], str | None] | None = None,
+                 activity_hook: Callable[[str, str, str], bool] | None = None) -> None:
         self.data_dir = Path(data_dir) if data_dir else _DATA_DIR
         self._calendar = calendar_provider
+        self._activity = activity_hook
 
     def _path(self) -> Path:
         return self.data_dir / "events.json"
@@ -644,6 +666,69 @@ class EventStore:
         ev = self._mutate(event_id, _sum)
         return ev if ev and ev.summary else None
 
+    def pay_attendance(self, event_id: str) -> dict[str, Any] | None:
+        """Pay the event out through the economy activity seam.
+
+        The host earns the earn table's ``event_host`` (+40) and
+        every yes-RSVP member earns ``event_attend`` (+10) — the
+        rows parties already paid, now paid for real events too,
+        which is what lets the welcome chain's "Show Up" step
+        complete via an event instead of only via a party.
+
+        Idempotent per member: members already in
+        ``attendance_paid_members`` are never paid twice, so a
+        retry after a partial failure pays only the members it
+        missed. Returns ``None`` for an unknown event, else a
+        report: ``host_paid`` / ``attendees_paid`` (member lists),
+        ``failed`` (members whose hook call returned False, with
+        the hook's absence named as ``reason`` when no hook is
+        wired — never a silent non-payment).
+        """
+        ev = self.get(event_id)
+        if ev is None:
+            return None
+        already = set(ev.attendance_paid_members)
+        if self._activity is None:
+            return {"host_paid": [], "attendees_paid": [],
+                    "failed": [], "reason": "no economy hook wired"}
+        owed: list[tuple[str, str]] = []
+        host = (ev.created_by or "").strip()
+        if host and host not in already:
+            owed.append((host, "event_host"))
+        for member in ev.attendees():
+            if member not in already:
+                owed.append((member, "event_attend"))
+        paid: list[tuple[str, str]] = []
+        failed: list[str] = []
+        for member, kind in owed:
+            try:
+                ok = bool(self._activity(ev.group_id, member, kind))
+            except Exception as exc:  # noqa: BLE001 - one member's failure is reported, not raised
+                _log.warning("event attendance pay failed for %s: %s",
+                             member, exc)
+                ok = False
+            if ok:
+                paid.append((member, kind))
+            else:
+                failed.append(member)
+        if paid:
+            paid_members = sorted({m for m, _ in paid})
+
+            def _mark(event: CommunityEvent) -> None:
+                seen = set(event.attendance_paid_members)
+                seen.update(paid_members)
+                event.attendance_paid_members = sorted(seen)
+                if host in seen and all(
+                        m in seen for m in event.attendees()):
+                    event.attendance_paid = True
+
+            self._mutate(event_id, _mark)
+        return {"host_paid": sorted({m for m, k in paid
+                                     if k == "event_host"}),
+                "attendees_paid": sorted({m for m, k in paid
+                                          if k == "event_attend"}),
+                "failed": failed, "reason": ""}
+
     def cancel_event(self, event_id: str) -> bool:
         events = self._load()
         kept = [e for e in events if e.id != event_id]
@@ -881,6 +966,26 @@ def _parse_when(text: str) -> float:
         return 0.0
 
 
+def _activity_hook(context: Any) -> Callable[[str, str, str], bool] | None:
+    """The group-economy activity hook for this deployment, or None.
+
+    Reuses :func:`parties.party_activity_hook` — one seam for both
+    surfaces, so a real event and a party pay the same earn table
+    through the same code. None when there is no context (or the
+    hook cannot be built): ``pay_attendance`` then reports the
+    missing hook honestly instead of pretending it paid.
+    """
+    if context is None:
+        return None
+    try:
+        from .parties import party_activity_hook
+
+        return party_activity_hook(context)
+    except Exception as exc:  # noqa: BLE001 - no hook is an honest report, not a crash
+        _log.warning("event activity hook unavailable: %s", exc)
+        return None
+
+
 def control(tail: str, context=None, chat=None,
             sender: str = "", sender_id: str = "") -> str:
     """``/cgroup event …`` subcommand handler. Never raises."""
@@ -891,11 +996,56 @@ def control(tail: str, context=None, chat=None,
         return "Event handling hit a snag — try again."
 
 
+def _payout_line(payout: dict[str, Any] | None) -> str:
+    """One honest line about what the attendance payout did."""
+    if payout is None:
+        return " (no such event to pay out)"
+    if payout.get("reason"):
+        return " (economy not connected — no sparks paid)"
+    host = payout.get("host_paid") or []
+    attendees = payout.get("attendees_paid") or []
+    failed = payout.get("failed") or []
+    if not host and not attendees and not failed:
+        return " (already paid out — nothing new to pay)"
+    try:
+        from .group_economy import EARN_TABLE
+
+        host_amt = int(EARN_TABLE.get("event_host", 40))
+        attend_amt = int(EARN_TABLE.get("event_attend", 10))
+    except Exception:  # noqa: BLE001 - the table is data; fall back to its shipped amounts
+        host_amt, attend_amt = 40, 10
+    parts = []
+    if host:
+        parts.append(f"+{host_amt} sparks to {', '.join(host)} "
+                     "for hosting")
+    if attendees:
+        parts.append(f"+{attend_amt} sparks × {len(attendees)} "
+                     "who showed up")
+    if failed:
+        parts.append("⚠️ no sparks for "
+                     + ", ".join(failed)
+                     + " — retry with /cgroup event close <id> "
+                     "once they're verified (unverified members "
+                     "can't earn)")
+    return " — " + " · ".join(parts)
+
+
 def _control(tail: str, context, chat, sender: str, sender_id: str) -> str:
     provider = None
     if context is not None:
         provider = getattr(context, "community_calendar", None)
-    store = EventStore(calendar_provider=provider)
+    # Rooted in the deployment's community dir when the context
+    # carries one (the groups.py _extras_store_for idiom) — the
+    # default (``~/.devon/community/events``) is what a bare
+    # EventStore() would use, so default deployments are unchanged.
+    # Without this, the store and the activity hook disagreed about
+    # home: the hook pays into <community_dir>/group_economy while
+    # the store read <default>/events.
+    root = getattr(getattr(context, "settings", None),
+                   "community_dir", None)
+    store = EventStore(data_dir=Path(root) / "events" if root else None,
+                       calendar_provider=provider,
+                       activity_hook=_activity_hook(context))
     who = (sender or sender_id or "anon").strip() or "anon"
     rest = (tail or "").strip()
     # strip the leading "event" the parent dispatcher matched on
@@ -907,6 +1057,7 @@ def _control(tail: str, context, chat, sender: str, sender_id: str) -> str:
                 "[desc:…] | [cap:20] | [link:…] | [recur:daily[:2]] | [weekly]\n"
                 "/cgroup event rsvp <event_id> <yes|no|maybe> [+N guests] · "
                 "list [group_id] · show <event_id> · summary <event_id> <text> · "
+                "close <event_id> [summary] (pays host + attendees their sparks) · "
                 "ritual <event_id> <n> · cancel <event_id> · nudge <event_id> · "
                 "my · waitlist <event_id> · edit <event_id> <field:value> …")
     cmd, arg = parts[0].lower(), (parts[1] if len(parts) > 1 else "")
@@ -1019,7 +1170,23 @@ def _control(tail: str, context, chat, sender: str, sender_id: str) -> str:
         ev = store.post_event_summary(eid.strip(), text)
         if ev is None:
             return "Couldn't save the summary (event must exist and be past)."
-        return f"📝 Summary saved for **{ev.title}**."
+        payout = store.pay_attendance(ev.id)
+        return (f"📝 Summary saved for **{ev.title}**."
+                + _payout_line(payout))
+
+    if cmd == "close":
+        eid, _, text = arg.partition(" ")
+        eid = eid.strip()
+        ev = store.get(eid)
+        if ev is None:
+            return "No such event."
+        if not ev.is_past():
+            return "The event hasn't happened yet — close it after it ends."
+        if text.strip():
+            ev = store.post_event_summary(eid, text) or ev
+        payout = store.pay_attendance(eid)
+        return (f"🏁 **{ev.title}** closed."
+                + _payout_line(payout))
 
     if cmd == "ritual":
         segs = arg.split()
@@ -1079,4 +1246,4 @@ def _control(tail: str, context, chat, sender: str, sender_id: str) -> str:
         return "\n".join(lines)
 
     return ("Unknown event command. Try: new · rsvp · unrsvp · add · list · my · "
-            "show · summary · ritual · skip · edit · cancel · waitlist · nudge")
+            "show · summary · close · ritual · skip · edit · cancel · waitlist · nudge")

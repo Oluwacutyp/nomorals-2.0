@@ -31,15 +31,11 @@ __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures",
            "refresh_cap"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design. Census #20:
-#: the live bound is ``nomorals.planning.config.max_failures``
+#: Ring size: unlimited by default (slice 7 — no silent drop). The
+#: live bound is ``nomorals.planning.config.max_failures``
 #: (env ``NM_PLANNING_MAX_FAILURES``, 0 = unlimited, the default);
 #: this constant is only the pre-config fallback for the module-level
 #: deque, re-read (and re-sized) on first load.
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
 _MAX_FAILURES = 0
 
 

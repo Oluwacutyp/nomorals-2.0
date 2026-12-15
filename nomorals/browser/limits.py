@@ -138,6 +138,9 @@ LIMITS: dict[str, tuple[str, float, str, str]] = {
     "recipe_wait_s": (
         "NM_BROWSER_RECIPE_MAX_WAIT_S", 30.0, "attempt",
         "max wait seconds for one recipe step"),
+    "proxy_stale_after_s": (
+        "NM_BROWSER_PROXY_STALE_AFTER_S", 1800.0, "cap",
+        "seconds before a proxy check is stale (0 = never stale)"),
 }
 
 
@@ -218,3 +221,17 @@ def format_caps(report: dict[str, Any] | None = None) -> str:
             note = f"  (set via {row['env']})"
         lines.append(f"• {name}: {eff} — {row['blurb']}{note}")
     return "\n".join(lines)
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). ``cap`` kind defaults to unlimited (0); ``attempt`` and
+# ``protective`` kinds keep their finite defaults and register as
+# protective — still settable to 0 = unlimited.
+for _name, (_env, _default, _kind, _blurb) in LIMITS.items():
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_env, _default, area="browser", what=_blurb,
+                  protective=_kind in ("attempt", "protective"))
+del _name, _env, _default, _kind, _blurb, _register_cap

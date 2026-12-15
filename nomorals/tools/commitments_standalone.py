@@ -27,7 +27,78 @@ __all__ = ["register", "commitments_tool", "ACTIONS"]
 
 ACTIONS = ("status", "list", "add", "kept", "broken", "cancel",
            "overdue", "due", "reliability", "verify", "household",
-           "extract", "audit", "help")
+           "extract", "audit", "remind", "help")
+
+
+def _scheduler_for(params: dict, context: Any,
+                   registry: Any) -> Any | None:
+    """The canonical scheduler, for arming reminder jobs.
+
+    Same resolution as the ``scheduling`` tool (registry cache →
+    context facade → context extras); None when no scheduler is
+    reachable — arming then fails honestly instead of pretending.
+    """
+    sched = params.get("scheduler")
+    if sched is not None:
+        return sched
+    if registry is not None:
+        try:
+            from .scheduling import _scheduler as _sched_from_registry
+
+            return _sched_from_registry(registry)
+        except Exception:  # noqa: BLE001 — fall through to context
+            pass
+    facade = getattr(context, "scheduler_facade", None) if context else None
+    if facade is not None and getattr(facade, "agent_scheduler", None):
+        return facade.agent_scheduler
+    extras = getattr(context, "extras", None) if context else None
+    if isinstance(extras, dict) and extras.get("scheduler") is not None:
+        return extras["scheduler"]
+    return None
+
+
+def _arm_reminders(svc: CommitmentService, rows: list[dict],
+                   scheduler: Any) -> tuple[list[dict], list[dict]]:
+    """Arm one-shot message jobs for due items with a deadline.
+
+    Overdue → ``in 15 minutes``; future deadline → ``at <deadline>``.
+    No-deadline items cannot be armed to a time and are reported, not
+    guessed. Jobs are named ``reminder: commitment <id>`` and deduped
+    by that name, so arming twice never double-nags. Returns
+    (armed, already_armed).
+    """
+    from datetime import datetime
+
+    armed: list[dict] = []
+    already: list[dict] = []
+    try:
+        existing = scheduler.list_page(
+            page=1, per_page=0, filter_text="commitment",
+            state="all").get("jobs", [])
+    except Exception:  # noqa: BLE001 — dedupe is best-effort
+        existing = []
+    have = {str(j.get("name", "")) for j in existing}
+    for row in rows:
+        name = f"reminder: commitment {row['id']}"
+        if name in have:
+            already.append({"id": row["id"], "job": name})
+            continue
+        deadline = row.get("deadline")
+        if deadline is None:
+            continue
+        if row.get("overdue"):
+            spec = "in 15 minutes"
+            when = "in 15 minutes"
+        else:
+            when = datetime.fromtimestamp(float(deadline)).strftime(
+                "%Y-%m-%d %H:%M")
+            spec = f"at {when}"
+        job = scheduler.add(name, spec, "message",
+                            {"text": f"⏰ reminder: {row['nudge']}"})
+        armed.append({"id": row["id"], "job": name, "when": when,
+                      "job_id": job.get("id") if isinstance(job, dict)
+                      else None})
+    return armed, already
 
 
 def _home_of(context: Any, params: dict) -> Path | None:
@@ -58,12 +129,15 @@ def _service(params: dict, context: Any = None) -> CommitmentService:
 def commitments_tool(action: str = "status",
                      params: dict | None = None,
                      context: Any = None,
+                     registry: Any = None,
                      **kw: Any) -> dict[str, Any]:
     """Direct-callable handler (the registered tool wraps this).
 
     params: home/root (state location), what, deadline (ISO date,
     epoch, or free text like "by Friday"), promisee, id, text
-    (extract), limit.
+    (extract), limit, hours (remind window, 0 = every open item),
+    arm (remind: arm one-shot reminder jobs — needs a scheduler,
+    from the registry or the context).
     """
     p = dict(params or {})
     p.update({k: v for k, v in kw.items() if v not in (None, "")})
@@ -75,6 +149,31 @@ def commitments_tool(action: str = "status",
     ledger = svc.ledger
     if action == "status":
         return {"ok": True, **svc.status()}
+    if action == "remind":
+        try:
+            hours = float(p.get("hours", 24))
+        except (TypeError, ValueError):
+            hours = 24.0
+        window = 0.0 if hours == 0 else max(0.0, hours) * 3600.0
+        rows = svc.reminders(window)
+        out: dict[str, Any] = {"ok": True, "reminders": rows,
+                               "count": len(rows),
+                               "reply": handle_commitments_command(
+                                   f"remind {hours:g}", svc)}
+        if p.get("arm"):
+            scheduler = _scheduler_for(p, context, registry)
+            if scheduler is None:
+                return {"ok": False,
+                        "error": "cannot arm reminders: no scheduler "
+                                 "reachable from this call — arm from "
+                                 "the brain tool (registry) or pass a "
+                                 "scheduler"}
+            armed, already = _arm_reminders(svc, rows, scheduler)
+            out["armed"] = armed
+            out["already_armed"] = already
+            out["unarmed_no_deadline"] = [
+                r["id"] for r in rows if r.get("deadline") is None]
+        return out
     if action in ("list", "overdue", "due", "reliability", "verify",
                   "household", "audit"):
         tail = action
@@ -139,7 +238,11 @@ def register(registry: Any) -> None:
             "personal + household-shared once merged); add "
             "(params.what, deadline ISO/epoch/free-text, promisee); "
             "kept|broken|cancel (params.id, evidence); overdue; due "
-            "(next 24h); reliability (params.promisee); verify "
+            "(next 24h); remind (params.hours, default 24, 0 = every "
+            "open item — due-soon + overdue with nudge text; "
+            "arm=true arms one-shot reminder jobs for items with a "
+            "deadline, deduped by name, overdue in 15 minutes); "
+            "reliability (params.promisee); verify "
             "(append-only replay proof); household (shared "
             "commitments, read-only here); extract (params.text — "
             "records only explicit promises, hedges record nothing); "
@@ -156,10 +259,13 @@ def register(registry: Any) -> None:
             "evidence": "str — evidence for kept/broken/cancel",
             "text": "str — text to extract promises from",
             "limit": "int — audit rows (0 = all)",
+            "hours": "number — remind window in hours (0 = all open)",
+            "arm": "bool — remind: arm one-shot reminder jobs",
             "home": "str — home dir (state location override)",
         },
     )
     def commitments(action: str = "status",
                     params: dict | None = None,
                     **kw: Any) -> dict[str, Any]:
-        return commitments_tool(action, params, context, **kw)
+        return commitments_tool(action, params, context,
+                                registry=registry, **kw)

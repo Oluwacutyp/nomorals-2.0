@@ -4604,21 +4604,22 @@ class RuntimeMetaMixin:
         elif verb == "explain":
             data = core_data("explain", parts[1] if len(parts) > 1 else "",
                              settings=settings)
-        elif verb in ("truth", "status", "dashboard", "env"):
+        elif verb in ("truth", "status", "dashboard", "env", "caps"):
             data = core_data(verb, settings=settings)
         else:
             data = {"ok": False,
                     "error": f"unknown /core verb {verb!r} "
-                             "(truth|explain <key>|env|audit)",
+                             "(truth|explain <key>|env|audit|caps)",
                     "commands": ["/core", "/core explain llm.provider",
-                                 "/core audit"]}
+                                 "/core audit", "/core caps"]}
         text = format_core_reply(data, title=f"core {verb}")
         return actionable(text, [[("🧬 Truth", "core truth"),
                                   ("🔍 Explain provider",
                                    "core explain llm.provider")],
                                  [("🌍 Env", "core env"),
                                   ("🧪 Audit", "core audit")],
-                                 [("🏠 Home", "menu")]])
+                                 [("🎛 Caps", "core caps"),
+                                  ("🏠 Home", "menu")]])
 
     def _control_context(self, tail: str):
         """``/context`` — context assembly inspection (owner-only)."""

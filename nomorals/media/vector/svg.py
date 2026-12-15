@@ -21,6 +21,7 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from ..caps import max_svg_bytes, max_svg_depth, max_svg_elements
 from .errors import VectorError
 from .geom import Affine, format_float, parse_path_data, parse_transform
 from .model import (
@@ -50,9 +51,9 @@ XLINK_NS = "http://www.w3.org/1999/xlink"
 INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
 NS = {"svg": SVG_NS, "xlink": XLINK_NS, "inkscape": INKSCAPE_NS}
 
-MAX_SVG_BYTES = 32 * 1024 * 1024
-MAX_ELEMENTS = 100_000
-MAX_DEPTH = 200
+MAX_SVG_BYTES = 32 * 1024 * 1024  # legacy default; NM_MEDIA_SVG_MAX_BYTES
+MAX_ELEMENTS = 100_000  # legacy default; NM_MEDIA_SVG_MAX_ELEMENTS
+MAX_DEPTH = 200  # legacy default; NM_MEDIA_SVG_MAX_DEPTH
 
 NAMED_COLORS = {
     "black": "#000000", "white": "#ffffff", "red": "#ff0000",
@@ -651,9 +652,11 @@ class _Parser:
 
 def parse_svg(data: bytes) -> VectorDocument:
     """Parse SVG bytes into a :class:`VectorDocument`."""
-    if len(data) > MAX_SVG_BYTES:
+    _bytes_cap = max_svg_bytes()
+    if _bytes_cap and len(data) > _bytes_cap:
         raise VectorError(
-            f"SVG is {len(data)} bytes (limit {MAX_SVG_BYTES})",
+            f"SVG is {len(data)} bytes (limit {_bytes_cap}) "
+            "(NM_MEDIA_SVG_MAX_BYTES; 0 = unlimited)",
             kind="unsupported")
     try:
         root = ET.fromstring(data)
@@ -661,18 +664,22 @@ def parse_svg(data: bytes) -> VectorDocument:
         raise VectorError(f"malformed SVG XML: {exc}",
                           kind="parse") from exc
     for count, _ in enumerate(root.iter(), start=1):
-        if count > MAX_ELEMENTS:
+        _elements_cap = max_svg_elements()
+        if _elements_cap and count > _elements_cap:
             raise VectorError(
-                f"SVG has over {MAX_ELEMENTS} elements",
+                f"SVG has over {_elements_cap} elements "
+                "(NM_MEDIA_SVG_MAX_ELEMENTS; 0 = unlimited)",
                 kind="unsupported")
     depth = 0
     stack = [(root, 1)]
     while stack:
         element, level = stack.pop()
         depth = max(depth, level)
-        if depth > MAX_DEPTH:
+        _depth_cap = max_svg_depth()
+        if _depth_cap and depth > _depth_cap:
             raise VectorError(
-                f"SVG nests deeper than {MAX_DEPTH}",
+                f"SVG nests deeper than {_depth_cap} "
+                "(NM_MEDIA_SVG_MAX_DEPTH; 0 = unlimited)",
                 kind="unsupported")
         stack.extend((child, level + 1) for child in element)
     # Register namespaces so serialization keeps the prefixes.

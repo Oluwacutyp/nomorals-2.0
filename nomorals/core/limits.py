@@ -19,6 +19,8 @@ any core module without an import cycle.
 from __future__ import annotations
 
 import os
+import sys
+from dataclasses import dataclass
 from typing import Any, MutableSequence, Sequence, TypeVar
 
 __all__ = [
@@ -29,6 +31,11 @@ __all__ = [
     "trim_inplace",
     "display_max_chars",
     "clip_display",
+    "CapSpec",
+    "register_cap",
+    "cap_value",
+    "caps_status",
+    "registered_caps",
 ]
 
 T = TypeVar("T")
@@ -115,3 +122,125 @@ def clip_display(text: str, default: int = 0) -> str:
     if is_unlimited(limit) or len(text) <= limit:
         return text
     return text[:limit] + f"… (+{len(text) - limit} more chars)"
+
+
+# ── cap registry (hard-cap sweep) ──────────────────────────────────────
+
+@dataclass(frozen=True)
+class CapSpec:
+    """One user-configurable cap.
+
+    ``env_key`` is the ``NM_<AREA>_*`` knob; ``default`` is today's
+    behaviour (the value the code shipped with before the sweep);
+    ``protective`` marks a bound that genuinely guards against
+    unbounded resource exhaustion (decode/parse bytes, element
+    counts, solver work) — it keeps its finite default but is still
+    configurable and settable to ``0`` = unlimited. ``module`` is
+    the module that owns the cap, filled in from the caller's frame.
+    """
+
+    env_key: str
+    default: int | float
+    area: str
+    what: str
+    protective: bool = False
+    module: str = ""
+
+
+#: env_key → CapSpec, in first-registration order. Populated by
+#: :func:`register_cap` calls at the definition site of each converted
+#: cap; a cap only shows up in :func:`caps_status` once its owning
+#: module has been imported.
+_CAP_REGISTRY: dict[str, CapSpec] = {}
+
+
+def _caller_module() -> str:
+    try:
+        frame = sys._getframe(2)
+        return str(frame.f_globals.get("__name__", ""))
+    except Exception:  # noqa: BLE001 - best-effort introspection
+        return ""
+
+
+def register_cap(env_key: str, default: int | float, *, area: str,
+                 what: str, protective: bool = False) -> int | float:
+    """Resolve a cap from the environment and register it.
+
+    Returns the live value: the env knob when set, else ``default``.
+    ``0`` (or negative) in the env means unlimited — the return is
+    ``0`` / ``0.0`` and enforcement sites must treat that as "no
+    bound" (see :func:`tail`, :func:`trim_inplace`, or an explicit
+    ``if cap and ...`` guard). Float defaults resolve via
+    :func:`env_float`, int defaults via :func:`env_limit`.
+
+    Registering the same ``env_key`` twice with a different default,
+    area or description is a programming error and raises — the
+    registry is the single source of truth for the caps-status view,
+    so two owners may not disagree about one knob.
+    """
+    spec = CapSpec(env_key=env_key, default=default, area=area, what=what,
+                   protective=protective, module=_caller_module())
+    existing = _CAP_REGISTRY.get(env_key)
+    if existing is not None:
+        if (existing.default != spec.default or existing.area != spec.area
+                or existing.what != spec.what
+                or existing.protective != spec.protective):
+            raise ValueError(
+                f"cap {env_key} registered twice with different specs: "
+                f"{existing!r} vs {spec!r}")
+        return cap_value(env_key, default)
+    _CAP_REGISTRY[env_key] = spec
+    return cap_value(env_key, default)
+
+
+def cap_value(env_key: str, default: int | float) -> int | float:
+    """Live value of a cap knob without registering it.
+
+    Same resolution as :func:`register_cap` (env wins, ``0`` =
+    unlimited, unparsable falls back to ``default``). Prefer
+    :func:`register_cap` at definition sites so the knob shows up in
+    the caps-status view; use this only where registration is handled
+    elsewhere (e.g. a config object that owns the knob).
+    """
+    if isinstance(default, float):
+        return env_float(env_key, default)
+    return env_limit(env_key, int(default))
+
+
+def registered_caps() -> list[CapSpec]:
+    """Registered caps, in first-registration order."""
+    return list(_CAP_REGISTRY.values())
+
+
+def caps_status() -> dict[str, Any]:
+    """Honest caps report for status surfaces.
+
+    Every registered cap with its live value (re-read from the
+    environment at call time, so a knob changed after import still
+    shows current), its default, whether it is currently unlimited,
+    and whether its finite default is protective. ``count`` /
+    ``unlimited_count`` / ``protective_count`` summarise the set;
+    a caller that wants the *whole* inventory (including caps whose
+    modules were never imported) must import the owner modules first
+    — see ``CAP_OWNER_MODULES`` in ``nomorals.tools.core_surfaces``.
+    """
+    entries: list[dict[str, Any]] = []
+    for spec in _CAP_REGISTRY.values():
+        current = cap_value(spec.env_key, spec.default)
+        entries.append({
+            "env_key": spec.env_key,
+            "area": spec.area,
+            "module": spec.module,
+            "what": spec.what,
+            "default": spec.default,
+            "current": current,
+            "unlimited": is_unlimited(current),
+            "at_default": current == spec.default,
+            "protective": spec.protective,
+        })
+    return {
+        "count": len(entries),
+        "unlimited_count": sum(1 for e in entries if e["unlimited"]),
+        "protective_count": sum(1 for e in entries if e["protective"]),
+        "caps": entries,
+    }

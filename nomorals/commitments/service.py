@@ -39,6 +39,7 @@ from .ledger import (
     CommitmentLedger,
     extract_commitments,
     format_deadline,
+    nudge_text,
     parse_deadline,
 )
 
@@ -53,7 +54,7 @@ __all__ = [
 
 COMMITMENT_VERBS = ("list", "add", "kept", "broken", "cancel", "overdue",
                     "due", "reliability", "verify", "household",
-                    "extract", "audit", "help")
+                    "extract", "audit", "remind", "help")
 
 
 def _env_cap(name: str) -> int:
@@ -332,6 +333,36 @@ class CommitmentService:
             self.sync_graph()
         return added
 
+    def reminders(self, within_seconds: float = 86400) -> list[dict[str, Any]]:
+        """Due-soon + overdue items with their nudge text, read-only.
+
+        Slice 5: the reminder surface Devon herself can call. Unlike
+        :meth:`CommitmentLedger.nudges` this does NOT append a
+        ``reminded`` audit entry — listing what is due is not a
+        reminder being sent. The sending paths (the hourly boot
+        producer, the brain tool's armed one-shot jobs) log their own
+        delivery, so the ledger never records a nag that never went
+        out. ``within_seconds=0`` means every open commitment,
+        including ones with no deadline.
+        """
+        import time as _time
+
+        now = _time.time()
+        if within_seconds == 0:
+            due = self._ledger.open_commitments()
+        else:
+            due = self._ledger.due_soon(within_seconds, now)
+        out: list[dict[str, Any]] = []
+        for c in due:
+            out.append({
+                "id": c.id, "what": c.what, "promisee": c.promisee,
+                "deadline": c.deadline, "status": c.status,
+                "source": "personal",
+                "overdue": c.is_overdue(now),
+                "nudge": nudge_text(c, now),
+            })
+        return out
+
     def status(self) -> dict[str, Any]:
         """Counts + reliability + household availability, one dict."""
         rel = self._ledger.reliability()
@@ -369,7 +400,8 @@ def handle_commitments_command(tail: str, svc: CommitmentService) -> str:
     The same verbs chat always had — list/add/kept/broken/cancel/
     overdue/due/reliability/verify — plus ``status`` (counts +
     reliability + household availability, the brain tool's default
-    action), ``household`` (the unified personal + shared view) and
+    action), ``household`` (the unified personal + shared view),
+    ``remind`` (due-soon + overdue with nudge text, read-only) and
     ``extract`` (record promises found in supplied text). Every reply
     is a framed block with each command in its own copyable span; the
     runtime wraps the reply with :func:`buttons_for_commitments` for
@@ -382,8 +414,8 @@ def handle_commitments_command(tail: str, svc: CommitmentService) -> str:
     usage = [
         "/commitments status · list · add <what> [by <deadline>]",
         "kept|broken|cancel <id> [evidence] · overdue · due",
-        "reliability [promisee] · verify · household · extract <text>",
-        "audit [n]",
+        "remind [hours] · reliability [promisee] · verify · household",
+        "extract <text> · audit [n]",
     ]
     if verb == "status":
         st = svc.status()
@@ -488,6 +520,40 @@ def handle_commitments_command(tail: str, svc: CommitmentService) -> str:
                                 commands=["/commitments list"])
         return render_frame("Due soon", _list_lines(svc, rows, "Due soon"),
                             commands=["/commitments list"])
+    if verb == "remind":
+        # Read-only: due-soon + overdue with their nudge text.
+        # `remind [hours]` widens the window (0 = every open item);
+        # nothing is armed and nothing is logged here — the hourly
+        # boot producer sends the nudges, the brain tool arms
+        # one-shot reminder jobs on request (remind arm=true).
+        hours = 24.0
+        if rest.strip():
+            try:
+                hours = float(rest.strip().split()[0])
+            except ValueError:
+                hours = 24.0
+        window = 0.0 if hours == 0 else max(0.0, hours) * 3600.0
+        rows = svc.reminders(window)
+        if not rows:
+            return render_frame(
+                "Reminders",
+                ["nothing due — no reminders to send.",
+                 "the hourly nudge producer reminds the owner when "
+                 "something comes due."],
+                commands=["/commitments list"])
+        cap = _env_cap("NM_COMMITMENTS_MAX_LIST")
+        shown, truncated = _capped(rows, cap)
+        lines = [f"{r['nudge']} [{r['id']}]" for r in shown]
+        if truncated:
+            lines.append(f"… {len(rows) - len(shown)} more — "
+                         "NM_COMMITMENTS_MAX_LIST is set; unset it (0) "
+                         "for the full list.")
+        lines.append("the hourly nudge producer sends these to the "
+                     "owner; the brain tool can also arm one-shot "
+                     "reminders (commitments remind arm=true).")
+        return render_frame(
+            "Reminders", lines,
+            commands=["/commitments list", "/commitments overdue"])
     if verb == "reliability":
         rel = ledger.reliability(rest.strip() or None)
         rate = rel.get("rate")

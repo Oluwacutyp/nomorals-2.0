@@ -27,6 +27,10 @@ __all__ = [
     "validate_media_type",
 ]
 
+#: Legacy defaults — the live values are env-driven
+#: (``NM_CRAFTLIBS_MAX_INLINE_BYTES``, ``NM_CRAFTLIBS_MAX_TEXT_BYTES``,
+#: ``NM_CRAFTLIBS_MAX_URI_LEN``; 0 = unlimited; see
+#: :mod:`nomorals.craftlibs.limits`).
 DEFAULT_MAX_INLINE_BYTES = 32 * 1024 * 1024
 DEFAULT_MAX_TEXT_BYTES = 4 * 1024 * 1024
 MAX_URI_LEN = 4096
@@ -91,12 +95,25 @@ def _kind_for(media_type: str) -> PayloadKind:
 
 
 class Limits:
-    """Caps on what one request may carry inline."""
+    """Caps on what one request may carry inline.
 
-    def __init__(self, max_inline_bytes: int = DEFAULT_MAX_INLINE_BYTES,
-                 max_text_bytes: int = DEFAULT_MAX_TEXT_BYTES) -> None:
-        self.max_inline_bytes = max_inline_bytes
-        self.max_text_bytes = max_text_bytes
+    An explicit argument wins; otherwise the live
+    ``NM_CRAFTLIBS_MAX_INLINE_BYTES`` / ``NM_CRAFTLIBS_MAX_TEXT_BYTES``
+    knob (defaults 32 MiB / 4 MiB, 0 = unlimited) supplies the cap.
+    A stored 0 means unlimited — :meth:`Payload.check` treats it so.
+    """
+
+    def __init__(self, max_inline_bytes: int | None = None,
+                 max_text_bytes: int | None = None) -> None:
+        from ..limits import max_inline_bytes as _max_inline_bytes
+        from ..limits import max_text_bytes as _max_text_bytes
+
+        self.max_inline_bytes = (
+            max_inline_bytes if max_inline_bytes is not None
+            else _max_inline_bytes())
+        self.max_text_bytes = (
+            max_text_bytes if max_text_bytes is not None
+            else _max_text_bytes())
 
 
 class Payload:
@@ -125,10 +142,15 @@ class Payload:
     @classmethod
     def handle(cls, uri: str, media_type: str,
                size_hint: int | None = None) -> Payload:
+        from ..limits import max_uri_len as _max_uri_len
+
         validate_media_type(media_type)
-        if not uri or len(uri) > MAX_URI_LEN:
+        _uri_cap = _max_uri_len()
+        if not uri or (_uri_cap and len(uri) > _uri_cap):
             raise AiError.invalid("a handle needs a URI of 1 to "
-                                  f"{MAX_URI_LEN} characters")
+                                  f"{_uri_cap} characters"
+                                  if _uri_cap else
+                                  "a handle needs a non-empty URI")
         if any(ord(c) < 0x20 or ord(c) == 0x7F for c in uri):
             raise AiError.invalid("a handle URI holds no control characters")
         return cls("handle", media_type=media_type, uri=uri,
@@ -157,14 +179,15 @@ class Payload:
 
     def check(self, limits: Limits) -> None:
         """Refuse an over-limit payload. An inline payload that is
-        too big names the handle as the way out."""
-        if (self._kind == "inline"
+        too big names the handle as the way out. A limit of 0 on the
+        ``Limits`` object means unlimited (never refuses)."""
+        if (self._kind == "inline" and limits.max_inline_bytes
                 and len(self.data or b"") > limits.max_inline_bytes):
             raise AiError.invalid(
                 f"inline payload is {len(self.data or b'')} bytes "
                 f"(max {limits.max_inline_bytes}); send it as a "
                 "handle instead")
-        elif (self._kind == "text"
+        elif (self._kind == "text" and limits.max_text_bytes
                 and len((self.text or "").encode("utf-8"))
                 > limits.max_text_bytes):
             raise AiError.invalid(

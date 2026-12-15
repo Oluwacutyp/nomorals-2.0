@@ -63,7 +63,9 @@ def test_record_recent_format_and_clear():
     assert failure_count() == 0
 
 
-def test_ring_bound_keeps_200_and_count_keeps_total():
+def test_ring_bound_keeps_200_and_count_keeps_total(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         record_failure(f"test.site{i % 3}", RuntimeError(f"n{i}"))
     assert len(recent_failures(1000)) == 200

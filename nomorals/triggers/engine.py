@@ -2,10 +2,15 @@
 
 Design notes:
 
-* **Schedule sources are not polled.**  They are wired into the existing
-  :class:`nomorals.scheduler.scheduler.Scheduler` as real cron/one-time
-  jobs whose action is ``__trigger_fire__``; the engine registers that
-  action handler.  Reuse, not a parallel scheduler.
+* **Schedule sources are not polled.**  They are wired into the
+  canonical agent scheduler (:mod:`nomorals.agents.scheduler`,
+  ``schedule_jobs`` — the ONE job store) as real cron/one-time
+  ``tool`` jobs whose tool is ``__trigger_fire__``.  Reuse, not a
+  parallel scheduler.  A context-less engine (tests, standalone
+  scripts) falls back to the legacy user scheduler
+  (:class:`nomorals.scheduler.scheduler.Scheduler`) — the only
+  remaining legacy construction site, kept until that engine is
+  removed.
 * **File/price/url sources are polled** by the engine's own thread (or by
   calling :meth:`tick` directly — tests and simple deployments do this).
   A trigger may set ``poll_s`` to override the engine's poll interval.
@@ -322,12 +327,60 @@ class TriggerEngine:
 
     # ── scheduler ────────────────────────────────────────────────────────
 
-    def _ensure_scheduler(self) -> Any:
-        if self._scheduler is None:
-            from ..scheduler.scheduler import Scheduler
+    #: True when :meth:`_ensure_scheduler` resolved the canonical agent
+    #: scheduler (``schedule_jobs``); False for the legacy fallback.
+    _scheduler_canonical: bool = False
 
-            self._scheduler = Scheduler(
-                self.db, resources=self._resources)
+    def _canonical_scheduler(self) -> Any | None:
+        """The canonical agent scheduler for this engine, or None.
+
+        Prefers the context's facade (the runtime's live scheduler,
+        shared — never a second tick loop); builds one from the
+        context when the facade is not wired. None when there is no
+        context (standalone / test engines) — the caller falls back
+        to the legacy engine.
+        """
+        ctx = getattr(self, "context", None)
+        if ctx is None:
+            return None
+        facade = getattr(ctx, "scheduler_facade", None)
+        if facade is not None:
+            try:
+                agent = facade.agent_scheduler
+            except Exception:  # noqa: BLE001 - un-injected facade
+                agent = None
+            if agent is not None:
+                return agent
+        try:
+            from ..agents.scheduler import Scheduler as AgentScheduler
+
+            return AgentScheduler(ctx)
+        except Exception as exc:  # noqa: BLE001 - fall back, loudly
+            _log.warning("TriggerEngine: canonical scheduler unavailable "
+                         "(%s) — legacy fallback", exc)
+            return None
+
+    def _ensure_scheduler(self) -> Any:
+        if self._scheduler is not None:
+            from ..scheduler.ensure import is_canonical_scheduler
+
+            self._scheduler_canonical = bool(
+                is_canonical_scheduler(self._scheduler))
+            return self._scheduler
+        canonical = self._canonical_scheduler()
+        if canonical is not None:
+            self._scheduler = canonical
+            self._scheduler_canonical = True
+            return canonical
+        from ..scheduler.scheduler import Scheduler
+
+        _log.warning(
+            "TriggerEngine: no context scheduler available — schedule "
+            "triggers fall back to the legacy user scheduler "
+            "(deprecated; migrate the caller onto a context)")
+        self._scheduler = Scheduler(
+            self.db, resources=self._resources)
+        self._scheduler_canonical = False
         return self._scheduler
 
     @staticmethod
@@ -336,15 +389,29 @@ class TriggerEngine:
 
     def _clear_scheduler_job(self, job_id: str) -> None:
         """Delete any scheduler rows for this job id (idempotent re-wire)."""
-        with self.db.transaction():
-            self.db.execute(
-                "DELETE FROM cron_jobs WHERE task_id = ?", (job_id,))
-            self.db.execute(
-                "DELETE FROM reminders WHERE task_id = ?", (job_id,))
-            self.db.execute(
-                "DELETE FROM event_hooks WHERE task_id = ?", (job_id,))
-            self.db.execute(
-                "DELETE FROM scheduled_tasks WHERE task_id = ?", (job_id,))
+        if getattr(self, "_scheduler_canonical", False):
+            sch = self._scheduler
+            if sch is not None:
+                try:
+                    sch.remove(job_id)
+                except Exception:  # noqa: BLE001 - missing is fine
+                    pass
+        # Legacy rows too: a job wired before the unification must not
+        # linger in the old tables after a canonical re-wire. Missing
+        # tables (a DB the legacy engine never touched) are not an error.
+        try:
+            with self.db.transaction():
+                self.db.execute(
+                    "DELETE FROM cron_jobs WHERE task_id = ?", (job_id,))
+                self.db.execute(
+                    "DELETE FROM reminders WHERE task_id = ?", (job_id,))
+                self.db.execute(
+                    "DELETE FROM event_hooks WHERE task_id = ?", (job_id,))
+                self.db.execute(
+                    "DELETE FROM scheduled_tasks WHERE task_id = ?",
+                    (job_id,))
+        except Exception as exc:  # noqa: BLE001 - nothing to clean
+            _log.debug("trigger scheduler cleanup skipped: %s", exc)
 
     def _wire_schedule(self, trigger: Trigger) -> None:
         """Wire a schedule trigger into the existing scheduler.
@@ -355,16 +422,48 @@ class TriggerEngine:
         scheduler.
         """
         sch = self._ensure_scheduler()
-        sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
         job_id = self._job_id(trigger.id)
         self._clear_scheduler_job(job_id)
         kind, plan = schedule_plan(trigger.condition)
         cond = trigger.condition
+        missed_fire_policy = str(cond.get("misfire", "fire_now")
+                                 or "fire_now").lower()
+        if missed_fire_policy not in ("fire_now", "skip", "next_only"):
+            missed_fire_policy = "fire_now"
+        overlap_policy = str(cond.get("overlap", "skip")
+                             or "skip").lower()
+        if overlap_policy not in ("concurrent", "skip", "queue"):
+            overlap_policy = "skip"
+        tz = cond.get("timezone") or None
+        if getattr(self, "_scheduler_canonical", False):
+            # Canonical engine: a tool job calling __trigger_fire__.
+            # The engine's own scheduler loop is owned by the runtime
+            # (or the daemon sharing this DB) — this only registers.
+            from datetime import datetime as _dt
+
+            from ..scheduler.ensure import ensure_job
+
+            if kind == "cron":
+                spec = f"cron {plan['cron_expr']}"
+            else:
+                spec = "at " + _dt.fromtimestamp(
+                    float(plan["run_at"])).strftime("%Y-%m-%d %H:%M:%S")
+            ensure_job(
+                sch, job_id, spec, "tool",
+                {"tool": SCHEDULER_ACTION,
+                 "args": {"trigger_id": trigger.id}},
+                missed_fire_policy=missed_fire_policy,
+                overlap_policy=overlap_policy,
+                timezone=str(tz or ""), routine=True)
+            _log.info("wired schedule trigger %s (%s %s) on the "
+                      "canonical scheduler", trigger.id, kind, plan)
+            return
         params = {"trigger_id": trigger.id}
         missed_fire_policy = cond.get("misfire", "fire_now")
         stale_after_s = float(cond.get("stale_after_s") or 86400)
         overlap_policy = cond.get("overlap", "skip")
         tz = cond.get("timezone") or None
+        sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
         if kind == "cron":
             _await(sch.schedule_cron(
                 job_id, plan["cron_expr"], SCHEDULER_ACTION, params,
@@ -415,8 +514,14 @@ class TriggerEngine:
                          "not starting a second one")
             return
         sch = self._ensure_scheduler()
-        sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
-        sch.start()
+        if not getattr(self, "_scheduler_canonical", False):
+            # Legacy engine only: its worker thread is ours to start.
+            # The canonical scheduler's loop is owned by the runtime
+            # (or the daemon sharing this DB) — starting it here would
+            # double-own the tick loop, and stopping it in stop()
+            # would kill the runtime's scheduler.
+            sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
+            sch.start()
         self._running = True
         try:
             self._poll_thread = threading.Thread(
@@ -426,10 +531,12 @@ class TriggerEngine:
             # Roll back: scheduler running + _running True with no poll
             # thread strands the engine half-alive and unrestartable.
             self._running = False
-            try:
-                sch.stop()
-            except Exception:  # noqa: BLE001
-                _log.exception("trigger start rollback: scheduler stop failed")
+            if not getattr(self, "_scheduler_canonical", False):
+                try:
+                    sch.stop()
+                except Exception:  # noqa: BLE001
+                    _log.exception(
+                        "trigger start rollback: scheduler stop failed")
             raise
         _log.info("TriggerEngine started")
 
@@ -437,7 +544,10 @@ class TriggerEngine:
         """Stop the poll thread and the scheduler worker."""
         self._running = False
         self.detach_bus()
-        if self._scheduler is not None:
+        if self._scheduler is not None \
+                and not getattr(self, "_scheduler_canonical", False):
+            # Legacy engine only (see start()): the canonical loop
+            # belongs to the runtime, never to this engine.
             try:
                 self._scheduler.stop()
             except Exception:  # noqa: BLE001 - stop must not raise
@@ -805,11 +915,14 @@ class TriggerEngine:
         if "once" in cond:
             ts = float(cond["once"])
             return ts if ts > self._clock() else None
-        from ..scheduler.scheduler import CronParser
+        from datetime import datetime as _dt
+
+        from ..scheduler.recurrence import next_cron
 
         try:
-            return CronParser.next_run(str(cond["cron"]),
-                                       after=self._clock())
+            return next_cron(str(cond["cron"]),
+                             _dt.fromtimestamp(self._clock()),
+                             str(cond.get("timezone") or ""))
         except Exception:  # noqa: BLE001 - never break status views
             _log.debug("next_run failed for %s", trigger_id, exc_info=True)
             return None

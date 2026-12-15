@@ -143,10 +143,35 @@ class TextTests(unittest.TestCase):
         with self.assertRaises((ImportError, RuntimeError, OSError)):
             english_cleaners2("Hello world")
 
-    def test_expand_numbers_fails_honestly(self):
+    def test_expand_numbers(self):
+        # Slice 10 (census #9): expand_numbers used to raise
+        # NotImplementedError; it is now a stdlib port of upstream
+        # text/numbers.py (normalize_numbers).
         from nomorals.voice.vits.text.cleaners import expand_numbers
-        with self.assertRaises(NotImplementedError):
-            expand_numbers("I have 2 apples")
+        self.assertEqual(expand_numbers("I have 2 apples"),
+                         "I have two apples")
+        self.assertEqual(expand_numbers("3.5 kg"), "three point five kg")
+        self.assertEqual(expand_numbers("3.50 kg"), "three point fifty kg")
+        self.assertEqual(
+            expand_numbers("came 1st, 2nd, 3rd, 4th, 21st, 100th"),
+            "came first, second, third, fourth, twenty-first, "
+            "one hundredth")
+        self.assertEqual(expand_numbers("paid $5 and \u00a310"),
+                         "paid five dollars and ten pounds")
+        self.assertEqual(expand_numbers("1,000,000 people in 2024"),
+                         "one million people in two thousand twenty-four")
+        self.assertEqual(expand_numbers("no numbers here"),
+                         "no numbers here")
+        # No magnitude cap: a 30-digit integer still expands.
+        self.assertTrue(
+            expand_numbers("123456789012345678901234567890").startswith(
+                "one hundred twenty-three octillion"))
+
+    def test_expand_numbers_reachable_as_cleaner(self):
+        # The live path: text_to_sequence looks cleaners up by name.
+        from nomorals.voice.vits.text import text_to_sequence
+        seq = text_to_sequence("I have 2 apples", ["expand_numbers"])
+        self.assertTrue(len(seq) > 0)
 
 
 class ConfigTests(unittest.TestCase):

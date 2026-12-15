@@ -1,7 +1,7 @@
 """Long-term goal system — persistent, multi-step objectives that survive
 sessions, broken into executable plans, tracked, and adaptively replanned.
 
-A ``Goal`` is a durable objective (e.g. "ship the backup script and verify
+A ``AgentGoal`` is a durable objective (e.g. "ship the backup script and verify
 it") that outlives any single conversation.  On creation it is decomposed
 into an ordered plan of ``GoalStep``s (via the reasoning engine's
 ``decompose`` strategy when a model is available, else a heuristic).  The
@@ -32,7 +32,7 @@ from .failures import record_failure
 
 _log = get_logger(__name__)
 
-__all__ = ["Goal", "GoalStep", "GoalSystem", "register"]
+__all__ = ["AgentGoal", "Goal", "GoalStep", "GoalSystem", "register"]
 
 _GOAL_STATUSES = {"active", "paused", "done", "abandoned"}
 _STEP_STATUSES = {"pending", "in_progress", "done", "blocked", "skipped"}
@@ -73,7 +73,7 @@ class GoalStep:
 
 
 @dataclass
-class Goal:
+class AgentGoal:
     id: str
     title: str
     description: str = ""
@@ -122,7 +122,7 @@ class Goal:
         }
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "Goal":
+    def from_row(cls, row: dict[str, Any]) -> "AgentGoal":
         raw = str(row.get("depends_on", "") or "").strip()
         if raw in ("", "[]"):
             deps: list[str] = []
@@ -151,6 +151,11 @@ class Goal:
                    created_at=float(row.get("created_at", 0)),
                    updated_at=float(row.get("updated_at", 0)),
                    finished_at=float(row.get("finished_at", 0) or 0.0))
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses AgentGoal; the old name stays importable.
+Goal = AgentGoal
 
 
 def _parse_deadline(raw: float | str) -> float:
@@ -237,7 +242,7 @@ class GoalSystem:
     def create(self, title: str, description: str = "", *,
                plan: list[str] | None = None, strategy: str = "",
                priority: int = 0,
-               goal_class: str | None = None) -> Goal:
+               goal_class: str | None = None) -> AgentGoal:
         """Create a goal and decompose it into an executable plan.
 
         ``plan`` may be supplied directly; otherwise the reasoning engine's
@@ -273,7 +278,7 @@ class GoalSystem:
              int(priority), resolved_class))
         for i, step in enumerate(plan[:24]):
             self._add_step(goal_id, i, str(step)[:400])
-        goal = self.get(goal_id) or Goal(id=goal_id, title=title)
+        goal = self.get(goal_id) or AgentGoal(id=goal_id, title=title)
         # Prompt 05: every goal gets a room (configurable, default ON);
         # room creation never blocks goal creation
         self._maybe_auto_room("goal", goal_id, title, plan)
@@ -321,7 +326,7 @@ class GoalSystem:
                 "steps": len(project.steps), "existing": False}
 
     def _drive_project(self, goal_id: str, *,
-                       executor: Any = None) -> Goal:
+                       executor: Any = None) -> AgentGoal:
         """Advance the goal by driving its linked project one step, then
         sync the goal's progress/status from the project."""
         goal = self.get(goal_id)
@@ -339,7 +344,7 @@ class GoalSystem:
         mgr.advance(goal.project_id, executor=executor)
         return self._sync_goal_from_project(goal_id) or self.get(goal_id)
 
-    def _sync_goal_from_project(self, goal_id: str) -> Goal | None:
+    def _sync_goal_from_project(self, goal_id: str) -> AgentGoal | None:
         """Mirror the linked project's progress/status onto the goal."""
         goal = self.get(goal_id)
         if goal is None or not goal.project_id:
@@ -433,23 +438,23 @@ class GoalSystem:
             (goal_id,))
         return [GoalStep.from_row(r) for r in rows]
 
-    def get(self, goal_id: str) -> Goal | None:
+    def get(self, goal_id: str) -> AgentGoal | None:
         row = self.db.query_one("SELECT * FROM agent_goals WHERE id=?", (goal_id,))
         if not row:
             return None
-        goal = Goal.from_row(row)
+        goal = AgentGoal.from_row(row)
         goal.steps = self._steps(goal_id)
         return goal
 
-    def get_by_title(self, title: str) -> Goal | None:
+    def get_by_title(self, title: str) -> AgentGoal | None:
         row = self.db.query_one("SELECT * FROM agent_goals WHERE title=?", (title,))
         if not row:
             return None
-        goal = Goal.from_row(row)
+        goal = AgentGoal.from_row(row)
         goal.steps = self._steps(goal.id)
         return goal
 
-    def list(self, *, status: str = "", limit: int = 50) -> list[Goal]:
+    def list(self, *, status: str = "", limit: int = 50) -> list[AgentGoal]:
         if status:
             rows = self.db.query(
                 "SELECT * FROM agent_goals WHERE status=? ORDER BY updated_at DESC "
@@ -459,13 +464,13 @@ class GoalSystem:
                 "SELECT * FROM agent_goals ORDER BY updated_at DESC LIMIT ?", (limit,))
         out = []
         for r in rows:
-            g = Goal.from_row(r)
+            g = AgentGoal.from_row(r)
             g.steps = self._steps(g.id)
             out.append(g)
         return out
 
     # ── mission control (wave 62): priorities + dependencies ──────────────
-    def set_priority(self, goal_id: str, priority: int) -> Goal | None:
+    def set_priority(self, goal_id: str, priority: int) -> AgentGoal | None:
         """Set a goal's priority; the loop works higher values first."""
         goal = self.get(goal_id)
         if goal is None:
@@ -476,7 +481,7 @@ class GoalSystem:
         return self.get(goal_id)
 
     def set_goal_class(self, goal_id: str,
-                       goal_class: str | None) -> Goal | None:
+                       goal_class: str | None) -> AgentGoal | None:
         """Re-file a goal under another WS2 goal class.
 
         Validated against the class registry (an unknown class
@@ -493,7 +498,7 @@ class GoalSystem:
             (resolved, time.time(), goal_id))
         return self.get(goal_id)
 
-    def add_dependency(self, goal_id: str, dep_id: str) -> Goal | None:
+    def add_dependency(self, goal_id: str, dep_id: str) -> AgentGoal | None:
         """Make ``goal_id`` wait for ``dep_id`` to finish.
 
         Refuses self-dependencies and cycles (a goal can never block
@@ -528,7 +533,7 @@ class GoalSystem:
             (",".join(deps), time.time(), goal_id))
         return self.get(goal_id)
 
-    def remove_dependency(self, goal_id: str, dep_id: str) -> Goal | None:
+    def remove_dependency(self, goal_id: str, dep_id: str) -> AgentGoal | None:
         goal = self.get(goal_id)
         if goal is None or dep_id not in goal.depends_on:
             return goal
@@ -538,7 +543,7 @@ class GoalSystem:
             (",".join(deps), time.time(), goal_id))
         return self.get(goal_id)
 
-    def dependencies_met(self, goal: Goal) -> bool:
+    def dependencies_met(self, goal: AgentGoal) -> bool:
         """True when every goal this one waits on is done (or gone)."""
         for dep_id in goal.depends_on:
             dep = self.get(dep_id)
@@ -546,7 +551,7 @@ class GoalSystem:
                 return False
         return True
 
-    def next_goal(self) -> Goal | None:
+    def next_goal(self) -> AgentGoal | None:
         """The mission-control pick: the best goal to work RIGHT NOW.
 
         Active goals with work left and all dependencies met, ordered by
@@ -555,9 +560,9 @@ class GoalSystem:
         rows = self.db.query(
             "SELECT * FROM agent_goals WHERE status='active' "
             "ORDER BY priority DESC, created_at ASC")
-        best: Goal | None = None
+        best: AgentGoal | None = None
         for r in rows:
-            g = Goal.from_row(r)
+            g = AgentGoal.from_row(r)
             g.steps = self._steps(g.id)
             if not any(s.status == "pending" for s in g.steps):
                 continue
@@ -569,7 +574,7 @@ class GoalSystem:
 
     # ── deadlines (phase 9) ─────────────────────────────────────────────
     def set_deadline(self, goal_id: str,
-                     deadline: float | str) -> Goal | None:
+                     deadline: float | str) -> AgentGoal | None:
         """Set a goal's deadline.  Accepts an epoch, an ISO date
         ("2026-10-20"), or a relative spec ("in 3d", "in 12h").
         Returns None when the goal does not exist."""
@@ -584,7 +589,7 @@ class GoalSystem:
             (ts, time.time(), goal_id))
         return self.get(goal_id)
 
-    def clear_deadline(self, goal_id: str) -> Goal | None:
+    def clear_deadline(self, goal_id: str) -> AgentGoal | None:
         goal = self.get(goal_id)
         if goal is None:
             return None
@@ -594,19 +599,19 @@ class GoalSystem:
         return self.get(goal_id)
 
     def due_soon(self, *, within_hours: float = 24.0,
-                 limit: int = 20) -> list[Goal]:
+                 limit: int = 20) -> list[AgentGoal]:
         """Active goals whose deadline falls inside the window, soonest
         first.  The morning briefing and the pulse read this."""
         now = time.time()
         horizon = now + max(1.0, float(within_hours)) * 3600.0
-        out: list[Goal] = []
+        out: list[AgentGoal] = []
         for g in self.list(status="active", limit=200):
             if now < g.deadline <= horizon:  # overdue goals live in overdue()
                 out.append(g)
         out.sort(key=lambda g: g.deadline)
         return out[:limit]
 
-    def overdue(self, *, limit: int = 20) -> list[Goal]:
+    def overdue(self, *, limit: int = 20) -> list[AgentGoal]:
         """Active goals past their deadline, most overdue first."""
         now = time.time()
         out = [g for g in self.list(status="active", limit=200)
@@ -614,7 +619,7 @@ class GoalSystem:
         out.sort(key=lambda g: g.deadline)
         return out[:limit]
 
-    def deadline_text(self, goal: Goal) -> str:
+    def deadline_text(self, goal: AgentGoal) -> str:
         """Human deadline label: 'in 3h', 'overdue by 2d', 'no deadline'."""
         if not goal.deadline:
             return "no deadline"
@@ -796,7 +801,7 @@ class GoalSystem:
             "status, created_at, updated_at) VALUES (?,?,?,?, 'pending',?,?)",
             (new_short_id("gstep"), goal_id, position, description, now, now))
 
-    def _recompute_progress(self, goal: Goal) -> None:
+    def _recompute_progress(self, goal: AgentGoal) -> None:
         now = time.time()
         if goal.total_steps:
             progress = goal.done_steps / goal.total_steps
@@ -888,7 +893,7 @@ class GoalSystem:
             _log.warning("auto-room create failed for %s %s: %s",  # blocks creation
                          kind, linked_id, exc)
 
-    def advance(self, goal_id: str, *, executor: Any = None) -> Goal:
+    def advance(self, goal_id: str, *, executor: Any = None) -> AgentGoal:
         """Execute the next ready step of a goal and record its result.
 
         ``executor`` is an optional callable ``step_description -> str``
@@ -955,7 +960,7 @@ class GoalSystem:
                            result=f"step recorded: {step.description[:200]}")
 
     # ── adapt (self-correcting) ─────────────────────────────────────────────
-    def adapt(self, goal_id: str, *, reason: str = "") -> Goal:
+    def adapt(self, goal_id: str, *, reason: str = "") -> AgentGoal:
         """Re-plan the remaining (pending) steps around what has happened.
 
         A blocked/failed step triggers this: the done steps are kept, the
@@ -1000,17 +1005,17 @@ class GoalSystem:
         return self.get(goal_id) or goal
 
     # ── lifecycle ───────────────────────────────────────────────────────────
-    def pause(self, goal_id: str) -> Goal | None:
+    def pause(self, goal_id: str) -> AgentGoal | None:
         self.db.execute("UPDATE agent_goals SET status='paused', updated_at=? "
                         "WHERE id=?", (time.time(), goal_id))
         return self.get(goal_id)
 
-    def resume(self, goal_id: str) -> Goal | None:
+    def resume(self, goal_id: str) -> AgentGoal | None:
         self.db.execute("UPDATE agent_goals SET status='active', updated_at=? "
                         "WHERE id=?", (time.time(), goal_id))
         return self.get(goal_id)
 
-    def abandon(self, goal_id: str) -> Goal | None:
+    def abandon(self, goal_id: str) -> AgentGoal | None:
         self.db.execute("UPDATE agent_goals SET status='abandoned', "
                         "updated_at=? WHERE id=?", (time.time(), goal_id))
         return self.get(goal_id)
@@ -1018,7 +1023,7 @@ class GoalSystem:
     def update(self, goal_id: str, *, title: str | None = None,
                description: str | None = None,
                priority: int | None = None,
-               deadline: float | str | None = None) -> Goal | None:
+               deadline: float | str | None = None) -> AgentGoal | None:
         """Edit a goal's title / description / priority / deadline in place.
 
         Returns None when the goal does not exist.
@@ -1065,7 +1070,7 @@ class GoalSystem:
                 self.remove_dependency(other.id, goal_id)
         return True
 
-    def replan(self, goal_id: str, *, reason: str = "") -> Goal | None:
+    def replan(self, goal_id: str, *, reason: str = "") -> AgentGoal | None:
         """Throw away every unfinished step and re-decompose from scratch.
 
         Unlike :meth:`adapt` (which surgically replaces the pending tail),
@@ -1101,7 +1106,7 @@ class GoalSystem:
             return self.get(goal_id)
         return None
 
-    def complete(self, goal_id: str) -> Goal | None:
+    def complete(self, goal_id: str) -> AgentGoal | None:
         now = time.time()
         self.db.execute("UPDATE agent_goal_steps SET status='done' WHERE goal_id=? "
                         "AND status IN ('pending','in_progress')", (goal_id,))
@@ -1130,13 +1135,13 @@ class GoalSystem:
 
     # ── continuous ──────────────────────────────────────────────────────────
     def tick(self, *, executor: Any = None,
-             max_goals: int = 5) -> list[Goal]:
+             max_goals: int = 5) -> list[AgentGoal]:
         """Advance every active goal one step (bounded). The hook the
         scheduler / autonomous project mode calls for continuous progress.
         A goal with a blocked step is auto-adapted so it keeps moving.
         Goals still waiting on unfinished dependencies are left alone
         (mission control, wave 62)."""
-        out: list[Goal] = []
+        out: list[AgentGoal] = []
         for goal in self.list(status="active", limit=max_goals):
             if not any(s.status == "pending" for s in goal.steps):
                 if any(s.status == "blocked" for s in goal.steps):

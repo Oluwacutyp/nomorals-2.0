@@ -48,6 +48,7 @@ from ..facemcap.registry import load_take as _load_face_take
 from ..mocap.errors import MocapError
 from ..mocap.kinect_bridge import _ensure_engine
 from ..rig.errors import RigError
+from ..caps import max_show_events, max_show_posed
 from .errors import ShowError
 from .player import TakePlayer
 from .plugins import (
@@ -70,12 +71,12 @@ PHASES: tuple[str, ...] = ("capture", "drive", "render", "publish")
 
 #: Events kept in the journal. Past this, the oldest drops and
 #: the drop is counted, never silent.
-MAX_EVENTS = 256
+MAX_EVENTS = 256  # legacy default; NM_MEDIA_SHOW_MAX_EVENTS
 
 #: Posed frames kept for export. Past this, the oldest drops and
 #: the drop is counted — an export covers the last 60 seconds at
 #: 15 fps, and says so when it had to drop.
-MAX_POSED = 900
+MAX_POSED = 900  # legacy default; NM_MEDIA_SHOW_MAX_POSED
 
 
 class Show:
@@ -123,8 +124,8 @@ class Show:
         self._exit: dict[ShowState, list[Any]] = {}
         self._events: list[dict[str, Any]] = []
         self._events_dropped = 0
-        self.max_events = MAX_EVENTS
-        self.max_posed = MAX_POSED
+        self.max_events = max_show_events()
+        self.max_posed = max_show_posed()
         self._posed: list[Any] = []
         self._posed_dropped = 0
         self._take: TakePlayer | None = None
@@ -596,7 +597,7 @@ class Show:
             "at": time.monotonic(),
             "detail": dict(detail),
         })
-        while len(self._events) > MAX_EVENTS:
+        while self.max_events and len(self._events) > self.max_events:
             self._events.pop(0)
             self._events_dropped += 1
 

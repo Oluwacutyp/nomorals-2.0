@@ -131,6 +131,35 @@ def register(registry: Any) -> None:
                     for c in a.characters]}
 
     @registry.register(
+        "highlight_reel",
+        description=("Detect excitement events in a video and assemble a "
+                     "budgeted highlight reel plan (slice 11: MediaHub had "
+                     "this as a one-call but no brain tool reached it). "
+                     "Returns the reel plan + styled report. Needs ffmpeg; "
+                     "a missing/ unreadable file fails with a named error, "
+                     "never an empty reel."),
+        capability=Capability.FS_READ,
+    )
+    def highlight_reel(path: str, *, target_s: float = 60.0) -> dict[str, Any]:
+        import os as _os
+
+        from ..media.scene_intel.score import (assemble_highlight_reel,
+                                               reel_report)
+        if not _os.path.isfile(path):
+            # assemble_highlight_reel degrades to an empty reel on any
+            # failure — a missing file must not come back as ok=True
+            # with zero events.
+            return {"ok": False,
+                    "error": f"highlight reel: no such file: {path}"}
+        try:
+            reel = assemble_highlight_reel(path, target_s=target_s)
+        except Exception as exc:  # noqa: BLE001 — named, not silent
+            return {"ok": False, "error": f"highlight reel failed: {exc}"}
+        out = reel.to_dict()
+        out["report"] = reel_report(reel)
+        return {"ok": True, **out}
+
+    @registry.register(
         "character_reel",
         description=("Pull a character's best scenes from an analyzed movie "
                      "as an edit list. Needs the movie analyzed first "

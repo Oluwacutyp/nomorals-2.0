@@ -25,11 +25,9 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Legacy default only; effective ring size limits.failure_ledger_max()
-#: (NM_HEALTH_FAILURE_LEDGER_MAX, protective default 200, 0 = unlimited).
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: Effective ring size is limits.failure_ledger_max()
+#: (NM_HEALTH_FAILURE_LEDGER_MAX, 0 = unlimited).
 _MAX_FAILURES = 0
 
 
@@ -56,7 +54,6 @@ class Failure:
 
 
 _ledger: deque[Failure] = deque()  # trimmed to the configured cap on write
-_ledger: deque[Failure] = deque()
 _lock = threading.Lock()
 _total = 0
 
@@ -107,7 +104,8 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap)."""
+    """Newest-first slice of the ledger (oldest drops off only when the
+    ring is capped)."""
     with _lock:
         _ensure_loaded()
         items = list(_ledger)

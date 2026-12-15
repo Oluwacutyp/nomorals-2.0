@@ -45,6 +45,7 @@ __all__ = [
     "SSEClient",
     "TimedGrant",
     "TokenError",
+    "StreamTokenError",
     "TokenExpired",
     "TokenInvalid",
     "cost_meter",
@@ -67,15 +68,22 @@ DEFAULT_GRANT_TTL_S = 300.0
 COST_WARN_PCT = 0.8
 
 
-class TokenError(ValueError):
+class StreamTokenError(ValueError):
     """Base class for stream-grant token failures."""
 
 
-class TokenExpired(TokenError):
+#: Compatibility alias (slice 14): the bare ``TokenError`` name
+#: collided with ``nomorals.community.token_economy.TokenError``
+#: (community-currency token rules — a different job); the stream
+#: spelling is ``StreamTokenError``.
+TokenError = StreamTokenError
+
+
+class TokenExpired(StreamTokenError):
     """The token's expiry has passed — it must be rejected."""
 
 
-class TokenInvalid(TokenError):
+class TokenInvalid(StreamTokenError):
     """Malformed, tampered, or wrong-capability token."""
 
 

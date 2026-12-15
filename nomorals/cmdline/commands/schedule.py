@@ -21,12 +21,17 @@ the chat command writes to): at / every / daily, with
     nm schedule routine <name-or-id> <on|off>
     nm schedule run <name-or-id> [consume]
     nm schedule cron <minute hour day month weekday> [tz <IANA>] [n <1..10>] [--json]
+    nm schedule migrate [--dry-run] [--json]
 
 ``when``: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | '22:00' | '30m'
 
 The ``cron`` verb inspects an expression WITHOUT creating a job:
 validates it, describes it in plain words, lists the next firings.
 Month names work (``JAN``–``DEC``, full names too), as do day names.
+
+The ``migrate`` verb moves live rows from the retired legacy
+scheduler store onto this canonical engine (exactly once, never
+silently dropping a job); ``--dry-run`` previews without writing.
 
 The ``add`` argument parsing is identical to ``/schedule add``: every word
 after ``<name>`` up to the first ``message|tool|command`` keyword is the
@@ -89,6 +94,7 @@ def _usage() -> int:
           "       nm schedule run <name-or-id> [consume]\n"
           "       nm schedule cron <minute hour day month weekday> "
           "[tz <IANA>] [n <1..10>] [--json]\n"
+          "       nm schedule migrate [--dry-run] [--json]\n"
           "when: 'at 2026-12-25 09:00' | 'every 30m' | 'daily 02:00' | "
           "'22:00' | '30m' | 'daily 22:00 America/New_York' | 'cron 0 22 * * *'",
           file=sys.stderr)
@@ -132,11 +138,66 @@ def _cmd_schedule(args: Any, context: Any) -> int:
             return _schedule_run(context, words[1:])
         if verb == "cron":
             return _schedule_cron(args, words[1:])
+        if verb == "migrate":
+            return _schedule_migrate(args, context, words[1:])
     except Exception as exc:  # noqa: BLE001 - fail fast with the real error
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(f"unknown schedule verb: {verb}", file=sys.stderr)
     return 2
+
+
+def _schedule_migrate(args: Any, context: Any,
+                      words: list[str] | None = None) -> int:
+    """``nm schedule migrate [--dry-run] [--json]``.
+
+    Move live rows from the retired legacy scheduler store
+    (``scheduled_tasks`` / ``cron_jobs`` / ``reminders``) onto the
+    canonical engine — exactly once, never silently dropping a job.
+    ``--dry-run`` previews without writing. Unmigratable rows are
+    listed with their reason and left in place.
+    """
+    from ...scheduler.migration import migrate_legacy_jobs
+
+    dry_run = bool(getattr(args, "dry_run", False) or (
+        words and any(
+            w in ("--dry-run", "--dryrun", "dry-run", "dryrun")
+            for w in words)))
+    try:
+        result = migrate_legacy_jobs(
+            getattr(context, "db", None), _scheduler(context),
+            dry_run=dry_run)
+    except Exception as exc:  # noqa: BLE001 - fail fast with the error
+        print(f"migrate failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return 1
+    if _as_json(args):
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    migrated = result.get("migrated") or []
+    already = result.get("already") or []
+    unmigrated = result.get("unmigrated") or []
+    caveats = result.get("caveats") or []
+    print(f"legacy store: {'present' if result.get('tables_present') else 'absent (nothing to migrate)'}")
+    print(f"  live rows: {result.get('live_rows', 0)}, "
+          f"terminal (history): {result.get('terminal_rows', 0)}, "
+          f"already migrated: {result.get('already_migrated_rows', 0)}")
+    if dry_run:
+        print("  DRY RUN — nothing written")
+    print(f"  migrated: {len(migrated)}, already there: {len(already)}, "
+          f"unmigrated: {len(unmigrated)}")
+    for row in migrated:
+        print(f"  ✅ {row.get('task_id')} ({row.get('kind')}) "
+              f"-> {row.get('canonical_name')}")
+    for row in already:
+        print(f"  ➡️ {row.get('task_id')} ({row.get('kind')}): "
+              f"{row.get('reason')}")
+    for row in unmigrated:
+        print(f"  ⚠️ {row.get('task_id')} ({row.get('kind')}): "
+              f"{row.get('reason')}")
+    for row in caveats:
+        print(f"  ℹ️ {row.get('task_id')}: {row.get('note')}")
+    return 0
 
 
 def _schedule_cron(args: Any, words: list[str]) -> int:

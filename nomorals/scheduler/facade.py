@@ -1,19 +1,34 @@
 """One scheduler facade over the scheduler implementations.
 
-Scheduling engines (all stay; the facade fronts them in place):
+THE job store is the canonical agent scheduler
+(:mod:`nomorals.agents.scheduler` — ``schedule_jobs`` /
+``schedule_runs``, claim fencing, persisted attempts, registrars).
+Every production caller schedules there; this facade is the single
+access point over it (``backend="agent"``).
 
+Scheduling engines the facade still fronts for compatibility:
+
+* :mod:`nomorals.agents.scheduler` (``Scheduler`` — the canonical
+  executor: tick loop, atomic firing claim, minimal grants,
+  dependencies, blackouts, missed-fire / overlap / retry policies),
 * :mod:`nomorals.scheduler.unified_scheduler` (``UnifiedScheduler`` —
-  cron / interval / mission / organ-tick views over one JSON store,
-  the consolidation target),
+  cron / interval / mission / organ-tick timing views over one JSON
+  store; a view/timing library, NOT a production job store — nothing
+  in production ticks it, and ``backend="unified"`` jobs never fire
+  unless a caller drives ``due_jobs`` itself),
 * :mod:`nomorals.scheduler.scheduler` (user-facing ``Scheduler`` —
-  DB-backed cron / reminders / event hooks),
-* :mod:`nomorals.agents.scheduler` (agent ``Scheduler`` — DB-backed
-  ``schedule_jobs``, blackouts, dependencies, missed-fire and overlap
-  policies),
+  RETIRED: its own DB tables + tick loop, superseded by the canonical
+  engine; kept only for the context-less ``TriggerEngine`` fallback
+  and legacy tests — see :mod:`nomorals.scheduler.migration`),
 * :mod:`nomorals.missions.runner` (``MissionRunner`` — mission
   execution with retries / heartbeats),
 * :mod:`nomorals.autonomy.idle` (``IdleMonitor`` — idle stages /
   inhibitors).
+
+Not to be confused with :mod:`nomorals.autonomy.unified`
+(``UnifiedScheduler`` there) — that is the autonomy loop's own
+scheduler (missions / organs / why-log), a different class with the
+same name, not a job store.
 
 This facade gives callers ONE API:
 
@@ -77,18 +92,20 @@ def parse_schedule_spec(spec: str) -> Any:
 
 
 class SchedulerFacade:
-    """One API over unified scheduler + agent scheduler + missions + idle.
+    """One API over the canonical agent scheduler + views + missions + idle.
 
-    Canonical scheduler (H-9): the agent ``Scheduler``
+    Canonical scheduler (H-9, unification slice 2): the agent ``Scheduler``
     (``nomorals/agents/scheduler.py``) is the canonical *executor* —
     it owns the tick loop, the atomic firing claim and the minimal
-    grants. The other schedulers are configurable *backends* for the
-    timing/store views, not deleted: ``backend="unified"`` (default,
-    the JSON timing store + views), ``"agent"`` (the agent scheduler's
-    own job table) and ``"user"`` (the user-facing DB scheduler,
-    injected as ``user_scheduler``). ``set_backend()`` switches at
-    runtime; an un-injected backend falls back to unified with a
-    warning instead of crashing.
+    grants, and ``schedule_jobs`` is the ONE job store. The other
+    schedulers are compatibility backends, not production stores:
+    ``backend="unified"`` (default, the JSON timing store + views —
+    jobs installed there never fire unless a caller drives
+    ``due_jobs`` itself), ``"agent"`` (the canonical engine — the
+    only backend production uses) and ``"user"`` (the RETIRED
+    user-facing DB scheduler, injected as ``user_scheduler``).
+    ``set_backend()`` switches at runtime; an un-injected backend
+    falls back to unified with a warning instead of crashing.
     """
 
     SCHEDULER_BACKENDS = ("unified", "agent", "user")

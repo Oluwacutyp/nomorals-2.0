@@ -118,6 +118,10 @@ TECHS: dict[str, dict[str, Any]] = {
 
 #: building upgrade cap — each `upgrade <name>` raises one building
 #: type's level, multiplying its effects by (1 + 0.5 × level).
+#: Most upgrade levels per building without the engineering tech.
+#: Game rule, not a truncation — the default (3) is preserved; set
+#: ``NM_GAMES_UPGRADE_MAX=0`` for uncapped upgrades. The live value
+#: is env-driven (see :meth:`AmbitiousGame._upgrade_cap`).
 UPGRADE_MAX = 3
 
 #: visitors and dilemmas — they don't resolve immediately. The event
@@ -223,12 +227,24 @@ class WorldGame(MultiGame):
              "to legend. Four seasons turn every 10 days. Leave whenever "
              "— 'retire' ends your run and settles your prosperity in "
              "coins; a City Blueprint (/game shop) builds one building "
-             "for free.")
+             "for free. Across the river, a rival town grows too — "
+             "'trade <n>' sells food to it, 'ally' befriends it (better "
+             "prices, slower growth), 'rival' declares it a rival "
+             "(worse prices, faster growth). Each season the towns are "
+             "compared — outshine them and the town rejoices.")
+
+    #: rival towns across the river.
+    RIVAL_NAMES = ("Millbrook", "Oakhaven", "Stonebridge", "Ravenford",
+                   "Emberfall", "Thistledown")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"day": 1, "pop": 8, "food": 24, "gold": 12, "tools": 3,
                 "buildings": {}, "max_pop": 10, "log": [],
                 "merchant_days": 0, "rank": 0,
+                # the rival town across the river — it grows every
+                # day, and each season the towns are compared.
+                "rival": {"name": rng.choice(self.RIVAL_NAMES),
+                          "prosperity": 12, "stance": "neutral"},
                 # prosperity systems
                 "happiness": 60,      # 0–100, drives productivity & growth
                 "upgrades": {},       # building -> town-wide upgrade level
@@ -246,6 +262,8 @@ class WorldGame(MultiGame):
     def _norm(s: dict[str, Any]) -> dict[str, Any]:
         """Fill defaults for saves from before the prosperity systems."""
         s.setdefault("happiness", 60)
+        s.setdefault("rival", {"name": "Millbrook", "prosperity": 12,
+                               "stance": "neutral"})
         s.setdefault("upgrades", {})
         s.setdefault("tech", [])
         s.setdefault("quests_done", 0)
@@ -276,13 +294,41 @@ class WorldGame(MultiGame):
     def _max_pop(self, room: Room) -> int:
         return 10 + 2 * room.state["buildings"].get("house", 0)
 
-    def _upgrade_cap(self, room: Room) -> int:
+    def _upgrade_cap(self, room: Room) -> int | None:
+        """Most upgrade levels per building; None = uncapped.
+
+        Engineering raises the cap to 5; otherwise the live
+        ``NM_GAMES_UPGRADE_MAX`` knob (default 3, 0 = uncapped).
+        """
+        from ...limits import upgrade_max as _upgrade_max
+
         s = room.state
-        return 5 if "engineering" in s.get("tech", []) else UPGRADE_MAX
+        if "engineering" in s.get("tech", []):
+            return 5
+        cap = _upgrade_max()
+        return None if cap == 0 else cap
 
     def _upgrade_mult(self, room: Room, name: str) -> float:
         """Effect multiplier for a building type: 1 + 0.5 × level."""
         return 1.0 + 0.5 * room.state.get("upgrades", {}).get(name, 0)
+
+    def _prosperity(self, room: Room) -> int:
+        """The town's standing, for the seasonal rival comparison."""
+        s = room.state
+        return (int(s["pop"]) + int(s["gold"]) // 5
+                + 2 * sum(int(v) for v in s["buildings"].values())
+                + int(s.get("happiness", 60)) // 10)
+
+    def _rival_growth(self, room: Room) -> int:
+        """How much the rival town grows per day — stance matters:
+        an ally grows slowly, a declared rival grows fast."""
+        stance = (room.state.get("rival") or {}).get("stance", "neutral")
+        base = 1 + room.state["day"] // 50
+        if stance == "ally":
+            return max(1, base // 2)
+        if stance == "rival":
+            return base * 2
+        return base
 
     def _productivity(self, room: Room) -> float:
         """Happiness drives output: 0.75× at 0% → 1.25× at 100%."""
@@ -396,6 +442,11 @@ class WorldGame(MultiGame):
         if s["golden_age"] > 0:
             lines.append(f"🌟 GOLDEN AGE — double income for "
                          f"{s['golden_age']} more day(s)")
+        rival = s.get("rival") or {}
+        if rival:
+            lines.append(f"🏘️ rival town: {rival.get('name')} — "
+                         f"prosperity {rival.get('prosperity')} "
+                         f"({rival.get('stance', 'neutral')})")
         if s["merchant_days"] > 0:
             lines.append(f"merchant in town — trade pays +2 for "
                          f"{s['merchant_days']} more day(s)")
@@ -438,10 +489,29 @@ class WorldGame(MultiGame):
             events.append(f"the town's enterprises bring +{gold_income} gold")
         # trade routes move surplus food downriver
         self._trade_routes(room, events)
+        # the rival town grows every day, and each season the two
+        # towns are compared — outshine them and the town rejoices.
+        rival = s.setdefault("rival", {"name": "Millbrook",
+                                       "prosperity": 12,
+                                       "stance": "neutral"})
+        rival["prosperity"] = int(rival.get("prosperity", 12)) \
+            + self._rival_growth(room)
         # a season turning is a town-wide event
         if season_of(s["day"]) != old_season:
             events.append(f"the season turns — {season_of(s['day'])} "
                           f"arrives.")
+            mine = self._prosperity(room)
+            theirs = int(rival.get("prosperity", 0))
+            if mine > theirs:
+                s["happiness"] = min(100, s["happiness"] + 5)
+                events.append(f"🏆 your town outshines "
+                              f"{rival.get('name')} this season "
+                              f"({mine} vs {theirs}) — +5 happiness.")
+            elif theirs > mine:
+                s["happiness"] = max(0, s["happiness"] - 3)
+                events.append(f"{rival.get('name')} outshines your town "
+                              f"this season ({theirs} vs {mine}) — "
+                              "−3 happiness.")
         # the town's own life: one weighted roll per tick
         self._roll_event(room, events)
         # upkeep: the town eats
@@ -773,8 +843,9 @@ class WorldGame(MultiGame):
             elif key.startswith("upgrade:"):
                 name = key.split(":", 1)[1]
                 cap = self._upgrade_cap(room)
-                s["upgrades"][name] = min(
-                    cap, int(s["upgrades"].get(name, 0)) + int(val))
+                new_level = int(s["upgrades"].get(name, 0)) + int(val)
+                s["upgrades"][name] = (new_level if cap is None
+                                       else min(cap, new_level))
             elif key == "quest:shrine":
                 s["quest"] = {"name": "offering for the mountain shrine",
                               "need": 12, "have": 0, "days_left": 8,
@@ -828,8 +899,30 @@ class WorldGame(MultiGame):
             else:
                 out.append("crafting needs 2 gold and room in the "
                            "tool shed (12 max).")
-        elif t == "trade":
-            if s["food"] >= 5:
+        elif t.startswith("trade"):
+            # 'trade <n>' sells n food to the rival town; plain
+            # 'trade' sells to the market as before. Stance moves
+            # the price: an ally pays +1, a rival −1 (min 1).
+            rival = s.setdefault("rival", {"name": "Millbrook",
+                                           "prosperity": 12,
+                                           "stance": "neutral"})
+            stance = rival.get("stance", "neutral")
+            bonus = 1 if stance == "ally" else (-1 if stance == "rival" else 0)
+            parts = t.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                n = int(parts[1])
+                if n <= 0:
+                    out.append("sell how much food to the rival?")
+                elif s["food"] < n:
+                    out.append(f"you only have {s['food']} food.")
+                else:
+                    price = max(1, self._trade_price(room) + bonus)
+                    s["food"] -= n
+                    s["gold"] += n * price
+                    out.append(f"you sell {n} food to "
+                               f"{rival.get('name')} for +{n * price}g "
+                               f"({price}g each).")
+            elif s["food"] >= 5:
                 price = self._trade_price(room)
                 sold = min(10, s["food"] - 2)
                 s["food"] -= sold
@@ -839,6 +932,21 @@ class WorldGame(MultiGame):
                            f"for +{sold * price}g{note}.")
             else:
                 out.append("the market wants 5+ food on the table.")
+        elif t == "ally":
+            rival = s.setdefault("rival", {"name": "Millbrook",
+                                           "prosperity": 12,
+                                           "stance": "neutral"})
+            rival["stance"] = "ally"
+            out.append(f"you send envoys to {rival.get('name')} — allies "
+                       "now. They pay +1 per food and grow slower.")
+        elif t == "rival":
+            rival = s.setdefault("rival", {"name": "Millbrook",
+                                           "prosperity": 12,
+                                           "stance": "neutral"})
+            rival["stance"] = "rival"
+            out.append(f"you declare {rival.get('name')} a rival — they "
+                       "pay −1 per food and grow twice as fast. Beat "
+                       "them at the season turn and the town rejoices.")
         elif t == "rest":
             if s["food"] >= 2 and s["pop"] < self._max_pop(room):
                 s["food"] -= 2
@@ -988,6 +1096,17 @@ class WorldGame(MultiGame):
         town reached is the result, and it pays like one.
         """
         return True
+
+    def winner(self, room):
+        """The retiring mayor is the victor of a finished run — the
+        name the leaderboard and the season board record. Before
+        retirement there is no victor yet (the town is still going),
+        so this returns None and the settle treats the run as open.
+        """
+        if not room.state.get("retired", False):
+            return None
+        humans = [p for p in room.players if not p.is_ai]
+        return humans[0] if humans else "all"
 
     def coin_payout(self, room, player, won, score, difficulty,
                     streak_after):
@@ -1156,6 +1275,9 @@ class BattleArenaGame(MultiGame):
                        if difficulty != "normal" and diff_note else "")
                     + (" 👹 a MYTH-FOE — they rose to kill a legend."
                        if myth_foe else "")
+                    + (" 👑 this week's world boss — the same beast the "
+                       "raid hunts."
+                       if s.get("weekly_boss") else "")
                     + (f" {foe_gear}" if foe_gear else "")
                     + (f" they know {len(foe_skills)} "
                        f"{'skill' if len(foe_skills) == 1 else 'skills'}."
@@ -1319,6 +1441,16 @@ class BattleArenaGame(MultiGame):
                 foe_base={"max_hp": h["max_hp"], "atk": h["atk"],
                           "def": h["def"]},
                 difficulty=difficulty)
+            # the weekly world boss: every 10th bout is this week's
+            # named beast — the same rotation the raid fights.
+            try:
+                from ..deepening import weekly_boss
+                info = weekly_boss()
+                enemy["name"] = info["name"]
+                s["weekly_boss"] = {"week": info["week"],
+                                    "boss": info["name"]}
+            except Exception:  # noqa: BLE001
+                pass
         else:
             # archetype variety: not every foe is a hunter
             archetype = rng.choices(
@@ -1456,14 +1588,15 @@ class BattleArenaGame(MultiGame):
                     h["max_hp"] = int(h["max_hp"] * 1.04) + 5
                     h["hp"] = h["max_hp"]
         # ── the power cap ─────────────────────────────────────────────
-        # The house may out-power the player by at most 35% — 50% when
-        # it fights with forbidden techniques (they're meant to be
-        # scary, but they have cooldowns and the player has their own
-        # arts). Raised from 20%/30%: arena XP is uncapped by design,
-        # so levelling fast must meet a foe that scales to match —
-        # the balance lives in enemy strength, not in limiting XP.
-        # The fight stays competitive; never a foregone conclusion
-        # either way.
+        # The house may out-power the player by at most the configured
+        # headroom (default +35% — +50% when it fights with forbidden
+        # techniques, which are meant to be scary, but they have
+        # cooldowns and the player has their own arts). Raised from
+        # 20%/30%: arena XP is uncapped by design, so levelling fast
+        # must meet a foe that scales to match — the balance lives in
+        # enemy strength, not in limiting XP. The headroom is a knob
+        # (NM_GAMES_ARENA_HOUSE_POWER_CAP, 0 = uncapped) — the fight
+        # stays competitive; never a foregone conclusion either way.
         try:
             player_power = int(s.get("player_power") or 0)
         except Exception:  # noqa: BLE001
@@ -1476,7 +1609,14 @@ class BattleArenaGame(MultiGame):
             except Exception as exc:  # noqa: BLE001
                 record_failure("ambitious.forbidden_cap", exc)
                 has_forbidden = False
-            cap = 1.5 if has_forbidden else 1.35
+            try:
+                from ..limits import arena_house_power_cap
+                headroom = arena_house_power_cap()
+            except Exception:  # noqa: BLE001
+                headroom = 0.35
+            if headroom <= 0:
+                return
+            cap = 1.0 + headroom + (0.15 if has_forbidden else 0.0)
             for _ in range(25):
                 if fighter_power(h, tuple(skills), skills) \
                         <= player_power * cap:
@@ -1592,6 +1732,46 @@ class BattleArenaGame(MultiGame):
                 s["set_bonus"] = set_name
                 break
 
+    #: a full gear set also grants its active skill for the fight —
+    #: the set's signature technique, castable with skill <name>.
+    ARENA_SET_SKILLS = {
+        "storm": "whirlwind",
+        "shadow": "shadow_step",
+        "cutyp": "thousand_fists",
+        "bossbane": "dragon_punch",
+        "dragon": "iron_palm",
+    }
+
+    def _apply_set_skill(self, room) -> None:
+        """Grant (or revoke) the full-set skill.
+
+        The set skill lives only in this fight's state — the engine
+        mirrors learned skills one way into state, never back, so a
+        granted technique never leaks into the player's permanent
+        list. Called at the end of every refold, so a shattered set
+        loses its skill mid-fight and a newly completed set gains it.
+        """
+        s = room.state
+        pkey = next((p.key for p in room.humans), "")
+        if not pkey:
+            return
+        slugs = s.setdefault("skills", {}).setdefault(pkey, [])
+        old = s.get("set_skill")
+        if old and old in slugs:
+            slugs.remove(old)
+        s["set_skill"] = ""
+        slug = self.ARENA_SET_SKILLS.get(s.get("set_bonus") or "")
+        if not slug:
+            return
+        try:
+            from ..skills import SKILL_CATALOG
+        except Exception:  # noqa: BLE001
+            return
+        if slug not in SKILL_CATALOG or slug in slugs:
+            return
+        slugs.append(slug)
+        s["set_skill"] = slug
+
     def _apply_skills(self, room) -> None:
         """Fold learned *passive* skills into the fighter's stats.
 
@@ -1640,7 +1820,13 @@ class BattleArenaGame(MultiGame):
             if s_ not in SKILL_CATALOG:
                 continue
             names.append(effective_def(s_, tiers.get(s_, 1)).name)
-        return "🥋 skills: " + ", ".join(names) + " — cast with skill <name>."
+        note = "🥋 skills: " + ", ".join(names) + " — cast with skill <name>." \
+            if names else ""
+        set_slug = room.state.get("set_skill")
+        if set_slug and set_slug in SKILL_CATALOG:
+            note += (f" ✨ your {room.state.get('set_bonus')} set grants "
+                     f"{SKILL_CATALOG[set_slug].name} for this fight.")
+        return note
 
     def _apply_stats(self, room) -> None:
         """Fold RPG attributes into the fighter's stats.
@@ -1721,6 +1907,8 @@ class BattleArenaGame(MultiGame):
         self._apply_loadout(room)
         self._apply_skills(room)
         self._apply_stats(room)
+        # the full-set skill lands last, after the set bonus is known.
+        self._apply_set_skill(room)
         if preserve_hp:
             y["hp"] = max(0, min(hp, int(y.get("max_hp", hp))))
             if skill_cd is not None:
@@ -2819,6 +3007,14 @@ class BattleArenaGame(MultiGame):
 
     def winner(self, room):
         if room.state["house"]["hp"] <= 0:
+            # a boss kill in the weekly rotation is recorded by the
+            # deepening hook at the finish.
+            if room.state.get("house_is_boss") \
+                    and room.state.get("weekly_boss"):
+                wb = room.state["weekly_boss"]
+                room.state["weekly_boss_kill"] = {
+                    "week": wb.get("week", ""),
+                    "boss": wb.get("boss", "")}
             return room.humans[0] if room.humans else None
         if room.state["you"]["hp"] <= 0:
             return Player(key="ai:arena", platform="ai",
@@ -2897,17 +3093,76 @@ class EscapeRoomGame(MultiGame):
              "(or 'hint' for a nudge, or 'use keycard' if you own one). "
              "Three wrong attempts across the table on one lock and it "
              "seals forever — the room wins. Break all six and the door "
-             "is yours. The house tries too — it's good, but it misses.")
+             "is yours. The house tries too — it's good, but it misses. "
+             "/game escape build: author your own room — 'lock <prompt> "
+             "| <answer> | <hint>' six times, then the table plays it, "
+             "and the room joins the group's pool. /game escape play:<id> "
+             "plays a player-authored room.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: authoring variants.
+    variants = {
+        "build": "author your own 6 locks — the room joins the pool",
+        "play:<id>": "play a player-authored room by id",
+    }
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        if variant == "build":
+            return {"puzzles": [], "lock": 0, "fails": 0,
+                    "max_fails": 3, "hints_used": 0, "done": False,
+                    "consumed": {}, "authoring": True,
+                    "authored_room": True, "variant": variant}
+        if variant.startswith("play:"):
+            return {"puzzles": list(PUZZLES), "lock": 0, "fails": 0,
+                    "max_fails": 3, "hints_used": 0, "done": False,
+                    "consumed": {}, "variant": variant,
+                    "play_id": variant[5:]}
         return {"puzzles": list(PUZZLES), "lock": 0, "fails": 0,
                 "max_fails": 3, "hints_used": 0, "done": False,
-                "consumed": {}}
+                "consumed": {}, "variant": variant}
+
+    def load_shared(self, db, room):
+        # play:<id> — a player-authored room from the group's pool.
+        play_id = room.state.get("play_id")
+        if not play_id:
+            return
+        try:
+            from ..deepening import submitted_pool
+            pool = submitted_pool(db, "escape_room", room.chat_key,
+                                  limit=50)
+            for entry in pool:
+                if str(entry.get("id")) != str(play_id):
+                    continue
+                locks = entry.get("locks") or []
+                puzzles = []
+                for lock in locks:
+                    if lock.get("prompt") and lock.get("answer"):
+                        puzzles.append({
+                            "kind": "word",
+                            "prompt": str(lock["prompt"]),
+                            "answer": str(lock["answer"]),
+                            "hint": str(lock.get("hint") or "think.")})
+                if len(puzzles) >= 1:
+                    room.state["puzzles"] = puzzles
+                    room.state["submitted_room"] = True
+                return
+        except Exception:  # noqa: BLE001
+            pass
 
     def setup(self, room, mind):
+        if room.state.get("authoring"):
+            return ("✍️ escape room — author mode. Define 6 locks:\n"
+                    "'lock <prompt> | <answer> | <hint>'\n"
+                    "e.g. 'lock I have keys but no locks | keyboard | "
+                    "you type on it'. When the sixth lock lands, the "
+                    "table plays your room — and it joins the group's "
+                    "pool for later games.")
         p = room.state["puzzles"][0]
         n = len(room.state["puzzles"])
-        return (f"escape room — the door is {n} locks deep.\n"
+        tag = " — ✍️ a player-authored room" \
+            if room.state.get("submitted_room") else ""
+        return (f"escape room — the door is {n} locks deep.{tag}\n"
                 f"{p['prompt']}\n"
                 f"'answer <guess>', 'hint', or 'use keycard'. "
                 f"the house is looking too.")
@@ -2951,6 +3206,34 @@ class EscapeRoomGame(MultiGame):
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip().lower()
+        if s.get("authoring"):
+            # authoring: 'lock <prompt> | <answer> | <hint>' — six
+            # locks, then the room opens for play and joins the
+            # group's pool (the deepening hook saves it).
+            if not t.startswith("lock "):
+                return [f"author mode — define lock "
+                        f"{len(s['puzzles']) + 1}/6: 'lock <prompt> | "
+                        "<answer> | <hint>'."]
+            parts = [p.strip() for p in t[5:].split("|")]
+            if len(parts) != 3 or not all(parts):
+                return ["'lock <prompt> | <answer> | <hint>' — all "
+                        "three parts, separated by |."]
+            s["puzzles"].append({"kind": "word", "prompt": parts[0],
+                                 "answer": parts[1], "hint": parts[2]})
+            if len(s["puzzles"]) < 6:
+                return [f"lock {len(s['puzzles'])}/6 set — "
+                        f"{6 - len(s['puzzles'])} to go."]
+            s["authoring"] = False
+            s.setdefault("submitted", []).append(
+                {"kind": "escape_room",
+                 "payload": {"locks": list(s["puzzles"])},
+                 "author_key": player.key,
+                 "author_name": player.name})
+            p = s["puzzles"][0]
+            return ["✍️ the room is built — 6 locks, and it joins the "
+                    "group's pool.\n"
+                    f"lock 1/6 — {p['prompt']}\n"
+                    "'answer <guess>', 'hint', or 'use keycard'."]
         if t.startswith("hint"):
             s["hints_used"] += 1
             return [f"hint: {self._cur(room)['hint']}"]
@@ -2971,6 +3254,8 @@ class EscapeRoomGame(MultiGame):
 
     def ai_turn(self, room, mind):
         s = room.state
+        if s.get("authoring") or not s.get("puzzles"):
+            return []
         # the house solves known locks with 40% — a real teammate
         if mind.rng.random() < 0.4:
             p = self._cur(room)
@@ -3066,7 +3351,10 @@ class PoliticalGame(MultiGame):
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"election": 1, "elections": 3, "phase": "campaign",
                 "pledged": {}, "votes": {}, "wins": {}, "done": False,
-                "veto_used": {}}
+                "veto_used": {},
+                # every pledge ever made, per candidate — the mayor's
+                # pledges become group quests at the finish.
+                "all_pledges": {}}
 
     def setup(self, room, mind):
         s = room.state
@@ -3076,7 +3364,9 @@ class PoliticalGame(MultiGame):
         return (f"political — candidates: {names}.\n"
                 f"election 1/3, campaign phase — "
                 f"{room.players[0].name}, your pledge "
-                f"(your words, or 'pledge 1–8').")
+                f"(your words, or 'pledge 1–8').\n"
+                "the mayor's pledges become group quests — "
+                "keep them with '/game pledges'.")
 
     def _candidates(self, room: Room) -> list[Player]:
         return list(room.players)
@@ -3122,6 +3412,18 @@ class PoliticalGame(MultiGame):
                           f"elections." if (w and best[1] > 0)
                           else "no clear mayor — the town keeps "
                           "campaigning."))
+            # the mayor's pledges become group quests — the
+            # deepening hook saves them at the finish.
+            if w is not None and best[1] > 0:
+                pledges = (s.get("all_pledges") or {}).get(best[0], [])
+                s["pledges"] = [{"mayor_key": w.key,
+                                 "mayor_name": w.name,
+                                 "pledge": p} for p in pledges]
+                if pledges:
+                    lines.append(f"📜 {w.name}'s pledges are now group "
+                                 "quests — '/game pledges' to see them, "
+                                 "'/game pledge done <n>' pays 🪙 50 "
+                                 "when one is kept.")
         else:
             s["phase"] = "campaign"
             s["pledged"], s["votes"] = {}, {}
@@ -3139,11 +3441,15 @@ class PoliticalGame(MultiGame):
                 n = int(tl[7:].strip())
                 if 1 <= n <= len(PLEDGES):
                     s["pledged"][player.key] = PLEDGES[n - 1]
+                    s.setdefault("all_pledges", {}).setdefault(
+                        player.key, []).append(PLEDGES[n - 1])
                     out = [f"{player.name} pledges: “{PLEDGES[n-1]}”"]
                 else:
                     return ["pledge 1 through 8 — or your own words."]
             elif len(tl) >= 3:
                 s["pledged"][player.key] = t[:200]
+                s.setdefault("all_pledges", {}).setdefault(
+                    player.key, []).append(t[:200])
                 out = [f"{player.name} pledges: “{t[:200]}”"]
             else:
                 return ["a real pledge — your words, or 'pledge N'."]

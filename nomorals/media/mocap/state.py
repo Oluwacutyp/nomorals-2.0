@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..caps import max_mocap_deltas
 from .errors import (
     ChannelOwnershipError,
     MocapError,
@@ -54,7 +55,7 @@ __all__ = [
 
 #: Deltas kept per channel. Past this, a subscriber polling for
 #: changes is told how many writes it missed and must re-sync.
-MAX_DELTAS = 64
+MAX_DELTAS = 64  # legacy default; NM_MEDIA_MOCAP_MAX_DELTAS
 
 
 def _iso_now() -> str:
@@ -75,9 +76,11 @@ class MocapStateStore:
 
     def __init__(self, *,
                  clock: Callable[[], float] | None = None,
-                 max_deltas: int = MAX_DELTAS) -> None:
+                 max_deltas: int | None = None) -> None:
         self._clock = clock if clock is not None else time.monotonic
-        self._max_deltas = max(1, int(max_deltas))
+        self._max_deltas = (max_mocap_deltas()
+                          if max_deltas is None
+                          else max(0, int(max_deltas)))
         self._engines: dict[str, dict[str, Any]] = {}
         self._channels: dict[str, dict[str, Any]] = {}
         self._subscribers: dict[str, dict[str, Any]] = {}
@@ -208,7 +211,7 @@ class MocapStateStore:
             "payload": payload,
         }
         record["deltas"].append(entry)
-        while len(record["deltas"]) > self._max_deltas:
+        while self._max_deltas and len(record["deltas"]) > self._max_deltas:
             record["deltas"].pop(0)
             record["dropped"] += 1
         return {
@@ -379,7 +382,7 @@ class MocapStateStore:
     @classmethod
     def load(cls, path: str | Path, *,
              clock: Callable[[], float] | None = None,
-             max_deltas: int = MAX_DELTAS) -> MocapStateStore:
+             max_deltas: int | None = None) -> MocapStateStore:
         """Restore a store saved with :meth:`save`. A missing file is
         refused by name; a corrupt file is refused with the parse
         error."""

@@ -60,10 +60,21 @@ class BlackjackGame(MultiGame):
              "Split (two hands if you have a pair). Dealer hits on 16, "
              "stands on 17. Blackjack pays 3:2, wins pay 1:1. "
              "🔒 the deck is provably fair — every draw locked in "
-             "before the deal; the proof stays in my records.")
+             "before the deal; the proof stays in my records. "
+             "/game blackjack pairs: a 5-chip side bet on the deal — "
+             "a perfect pair pays 5:1, three of a kind across your two "
+             "cards and the dealer's upcard pays 30:1, a straight "
+             "pays 10:1. /game blackjack trainer: Hi-Lo card counting "
+             "— 'count <n>' guesses the running count (+10 when right).")
+
+    #: pairs side bets + the Hi-Lo counting trainer.
+    variants = {
+        "pairs": "perfect-pairs + 21+3 side bet (5 chips)",
+        "trainer": "Hi-Lo counting trainer — guess the count",
+    }
 
     def new_state(self, rng: random.Random,
-                  bet: int = 0) -> dict[str, Any]:
+                  bet: int = 0, variant: str = "") -> dict[str, Any]:
         # the deck is ordered here; the engine opens the fair table right
         # after new_state, and setup() fair-shuffles + deals from the
         # committed sequence — nothing is drawn before the commitment.
@@ -74,7 +85,9 @@ class BlackjackGame(MultiGame):
         return {"deck": deck, "player": [], "dealer": [],
                 "bet": bet if bet > 0 else 10,
                 "done": False, "result": "", "split": None,
-                "dealt": False,
+                "dealt": False, "variant": variant or "",
+                "side_stake": 0, "side_credit": 0, "side_escrow": 0,
+                "count": 0, "count_bonus": 0,
                 # wager state: coins escrowed from the purse for this
                 # hand, the split hand's stake + result, the dealer's
                 # original two cards (natural check), the dealt-
@@ -82,6 +95,33 @@ class BlackjackGame(MultiGame):
                 "escrow": 0, "split_bet": 0, "result2": "",
                 "dealer_start": [], "natural": False,
                 "wager_settled": False, "wager_net": 0}
+
+    def _count_card(self, room: Room, card: int) -> None:
+        # Hi-Lo: 2–6 is +1, 7–9 is 0, 10–A is −1. The trainer's
+        # running count follows every card the table sees.
+        if room.state.get("variant") != "trainer":
+            return
+        if 2 <= card <= 6:
+            room.state["count"] = int(room.state.get("count", 0)) + 1
+        elif card >= 10:
+            room.state["count"] = int(room.state.get("count", 0)) - 1
+
+    def _side_credit(self, player: list[int], dealer_up: int) -> int:
+        # pairs side bet (5 chips): a perfect pair pays 5:1 (30
+        # back), three of a kind across your two cards and the
+        # dealer's upcard pays 30:1 (155 back), a straight pays
+        # 10:1 (55 back) — best hand only.
+        if len(player) != 2:
+            return 0
+        a, b, c = player[0], player[1], dealer_up
+        if a == b == c:
+            return 155
+        ranks = sorted({a, b, c})
+        if len(ranks) == 3 and ranks[2] - ranks[0] == 2:
+            return 55
+        if a == b:
+            return 30
+        return 0
 
     def _shuffle(self, rng: random.Random) -> list[int]:
         """52-card deck: 2–10, J=11, Q=12, K=13, A=14."""
@@ -129,8 +169,11 @@ class BlackjackGame(MultiGame):
                     raise ValueError(
                         f"blackjack stakes 🪙 {s['bet']} — "
                         f"{human.name} has {purse.balance(human)} in "
-                        f"the {purse.name}. Earn coins in any game "
-                        "first, then come back.")
+                        f"the {purse.name}. Earn coins with no stake "
+                        "first — /game rps, /game trivia, /game wordle "
+                        "and /game bingo all pay coins — then come back. "
+                        "First-timers get starter coins on their first "
+                        "casino try.")
                 s["escrow"] = int(s["bet"])
             if fair is not None:
                 fair_shuffle(fair, "deck", s["deck"])
@@ -140,6 +183,17 @@ class BlackjackGame(MultiGame):
             s["dealer"] = [s["deck"].pop(), s["deck"].pop()]
             s["dealt"] = True
             s["dealer_start"] = list(s["dealer"])
+            for c in s["player"] + s["dealer"]:
+                self._count_card(room, c)
+            # pairs side bet: 5 chips staked at the deal, decided
+            # by the first two cards and the dealer's upcard.
+            if s.get("variant") == "pairs" and purse is not None \
+                    and human is not None:
+                if purse.debit(human, 5, "blackjack pairs side bet"):
+                    s["side_stake"] = 5
+                    s["side_escrow"] = 5
+                    s["side_credit"] = self._side_credit(
+                        s["player"], s["dealer"][0])
             if self._hand_value(s["player"]) == 21:
                 s["natural"] = True
                 who = human.name if human is not None else "the player"
@@ -148,6 +202,13 @@ class BlackjackGame(MultiGame):
         bet_line = f"bet: 🪙 {s['bet']}"
         if s.get("escrow"):
             bet_line += " — staked from your balance"
+        if s.get("side_stake"):
+            side = s.get("side_credit", 0)
+            bet_line += (f" · pairs side bet 🪙 5 — "
+                         f"{'pays ' + str(side) if side else 'no pair'}")
+        if s.get("variant") == "trainer":
+            bet_line += (f" · 🧮 Hi-Lo count: {s.get('count', 0)} "
+                         "(guess it with 'count <n>' for +10)")
         tail = "hit / stand / double / split"
         bal = _balance_line(room)
         if bal:
@@ -167,6 +228,8 @@ class BlackjackGame(MultiGame):
             opts.append("double")
             if len(set(s["player"])) == 1:
                 opts.append("split")
+        if s.get("variant") == "trainer":
+            opts.append("count 0")
         return opts
 
     def on_move(self, room, player, text, mind):
@@ -174,9 +237,27 @@ class BlackjackGame(MultiGame):
         t = text.strip().lower()
         if s["done"]:
             return ["game over — start a new one with /game blackjack"]
+        if t.startswith("count "):
+            # trainer: guess the Hi-Lo running count — right is +10.
+            if s.get("variant") != "trainer":
+                return ["the counting trainer is on in "
+                        "/game blackjack trainer."]
+            if s.get("count_bonus"):
+                return ["you already called the count this hand."]
+            digits = t[6:].strip().lstrip("-")
+            if not digits.isdigit():
+                return ["'count <n>' — guess the running count."]
+            guess = -int(digits) if t[6:].strip().startswith("-") \
+                else int(digits)
+            if guess == int(s.get("count", 0)):
+                s["count_bonus"] = 10
+                return [f"🎯 the count IS {s['count']} — correct! +10."]
+            return [f"the count is {s['count']}, not {guess} — "
+                    "keep counting."]
         if t == "hit":
             s["natural"] = False  # a drawn card ends the dealt natural
             s["player"].append(s["deck"].pop())
+            self._count_card(room, s["player"][-1])
             val = self._hand_value(s["player"])
             out = [f"you draw [{self._card_name(s['player'][-1])}] — "
                    f"{self._render_hand(s['player'])} ({val})"]
@@ -205,6 +286,7 @@ class BlackjackGame(MultiGame):
             s["bet"] *= 2
             s["natural"] = False
             s["player"].append(s["deck"].pop())
+            self._count_card(room, s["player"][-1])
             out = [f"doubled to 🪙 {s['bet']}, drew "
                    f"[{self._card_name(s['player'][-1])}]"]
             s["done"] = True
@@ -226,7 +308,9 @@ class BlackjackGame(MultiGame):
             s["split"] = [s["player"][1]]
             s["player"] = [s["player"][0]]
             s["player"].append(s["deck"].pop())
+            self._count_card(room, s["player"][-1])
             s["split"].append(s["deck"].pop())
+            self._count_card(room, s["split"][-1])
             out = ["split into two hands:",
                    f"hand 1: {self._render_hand(s['player'])} "
                    f"({self._hand_value(s['player'])})",
@@ -242,6 +326,7 @@ class BlackjackGame(MultiGame):
                f"({self._hand_value(s['dealer'])})"]
         while self._hand_value(s["dealer"]) < 17:
             s["dealer"].append(s["deck"].pop())
+            self._count_card(room, s["dealer"][-1])
             out.append(f"dealer draws [{self._card_name(s['dealer'][-1])}] — "
                        f"{self._hand_value(s['dealer'])}")
         dealer_val = self._hand_value(s["dealer"])
@@ -340,10 +425,16 @@ class BlackjackGame(MultiGame):
                 escrow = bet + split_bet
         elif escrow <= 0:
             escrow = bet
+        # pairs side bet settles from its own escrow: the side
+        # credit (0 when the deal missed) against the 5 staked.
+        credit += int(s.get("side_credit", 0))
+        escrow += int(s.get("side_escrow", 0))
         return credit, credit - escrow
 
     def score(self, room, player):
-        return self._wager_math(room)[1]
+        # net coins, plus the trainer's count bonus when earned.
+        return self._wager_math(room)[1] + \
+            int(room.state.get("count_bonus", 0))
 
     def wager_settle(self, room, player):
         s = room.state
@@ -395,7 +486,7 @@ class RouletteGame(MultiGame):
     name = "roulette"
     description = "bet on numbers, colors, dozens — spin the wheel"
     min_players = 1
-    max_players = 1
+    max_players = 6
     ai_seats = 0
     move_timeout = 0
     takes_wagers = True
@@ -404,18 +495,90 @@ class RouletteGame(MultiGame):
     rules = ("Bet on a number (0–36), color (red/black), or dozen "
              "(1st/2nd/3rd). The wheel spins, the ball lands, payouts: "
              "number 35:1, color 1:1, dozen 2:1. 0 is green, neither "
-             "red nor black. 🔒 every spin is provably fair.")
+             "red nor black. 🔒 every spin is provably fair. "
+             "'strategy <red|black|martingale|dozen1>' saves a betting "
+             "strategy — it auto-bets at the next table (martingale "
+             "doubles after a loss, back to base after a win). "
+             "/game roulette night: a group shared wheel — everyone "
+             "bets, anyone spins, one ball settles every bet.")
 
     RED = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36}
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
-        return {"bet_type": "", "bet_value": None, "amount": 10,
+    #: saved betting strategies (see load_history / save_history).
+    STRATEGIES = {
+        "red": "always bet red",
+        "black": "always bet black",
+        "martingale": "double after a loss, base after a win (on red)",
+        "dozen1": "always bet dozen 1",
+    }
+    #: the night variant — one wheel, many bettors.
+    variants = {
+        "night": "group shared wheel — everyone bets, anyone spins",
+    }
+
+    def load_history(self, store, player):
+        prof = store.get(player.key)
+        if prof is None:
+            return {}
+        return dict(prof.per_game.get("roulette", {}) or {})
+
+    def save_history(self, store, player, state):
+        prof = store.get(player.key)
+        if prof is None:
+            return
+        data = dict(prof.per_game.get("roulette", {}) or {})
+        if state.get("strategy"):
+            data["strategy"] = state["strategy"]
+        if state.get("strategy") == "martingale":
+            # the next table's stake: base after a win, double
+            # after a loss — uncapped, the balance is the only
+            # limit, and a failed debit just means no auto-bet.
+            data["next_bet"] = int(state.get("martingale_next", 10))
+        prof.per_game["roulette"] = data
+        store._upsert(prof)
+
+    def new_state(self, rng: random.Random,
+                  history: dict | None = None,
+                  variant: str = "") -> dict[str, Any]:
+        history = history or {}
+        strategy = str(history.get("strategy", "") or "")
+        amount = 10
+        if strategy == "martingale":
+            amount = int(history.get("next_bet", 10) or 10)
+        return {"bet_type": "", "bet_value": None, "amount": amount,
                 "result": None, "done": False,
+                "strategy": strategy if strategy in self.STRATEGIES
+                else "",
+                "variant": variant or "",
+                "night": variant == "night",
+                # night mode: one bet + escrow + net per player key.
+                "bets": {}, "night_escrow": {}, "night_payout": {},
+                "martingale_next": amount,
                 # wager state: the stake escrowed from the purse,
                 # the total-credit multiplier on a win, the credit
                 # itself, and the settle guard.
                 "escrow": 0, "mult": 0, "credit": 0,
                 "wager_settled": False, "wager_net": 0}
+
+    def _apply_strategy(self, room, player) -> str:
+        """Auto-place the saved strategy bet at table open."""
+        s = room.state
+        strategy = s.get("strategy", "")
+        if not strategy or s.get("bet_type"):
+            return ""
+        if strategy == "red":
+            return self._place_bet(room, player, "color", "red",
+                                   "red (pays 1:1)")
+        if strategy == "black":
+            return self._place_bet(room, player, "color", "black",
+                                   "black (pays 1:1)")
+        if strategy == "dozen1":
+            return self._place_bet(room, player, "dozen", 1,
+                                   "dozen 1 (pays 2:1)")
+        if strategy == "martingale":
+            return self._place_bet(room, player, "color", "red",
+                                   "red (pays 1:1)")
+        return ""
 
     def _spin(self, rng: random.Random) -> int:
         return rng.randint(0, 36)
@@ -432,19 +595,67 @@ class RouletteGame(MultiGame):
         return "red" if num in self.RED else "black"
 
     def setup(self, room, mind):
-        text = ("roulette — place your bet:\n"
-                "  bet number <0-36> — pays 35:1\n"
-                "  bet red / black — pays 1:1\n"
-                "  bet dozen 1 / 2 / 3 — pays 2:1\n"
-                "then 'spin' to roll the wheel.")
+        s = room.state
+        if s.get("night"):
+            text = ("🎡 roulette night — the shared wheel:\n"
+                    "  everyone bets (bet red / black / dozen 1 / "
+                    "number <n>), then anyone says 'spin' — one ball "
+                    "settles every bet on the table.")
+        else:
+            text = ("roulette — place your bet:\n"
+                    "  bet number <0-36> — pays 35:1\n"
+                    "  bet red / black — pays 1:1\n"
+                    "  bet dozen 1 / 2 / 3 — pays 2:1\n"
+                    "then 'spin' to roll the wheel.")
         bal = _balance_line(room)
-        return text + (f"\n{bal}" if bal else "")
+        if bal:
+            text += f"\n{bal}"
+        human = _human(room)
+        if human is not None and s.get("strategy") \
+                and not s.get("night"):
+            auto = self._apply_strategy(room, human)
+            if auto:
+                text += (f"\n🎯 strategy {s['strategy']}: {auto}")
+        return text
+
+    def on_join(self, room, player, mind):
+        if room.state.get("night"):
+            return (f"{player.name} joins the shared wheel — bet, "
+                    "then anyone spins.")
+        return ""
 
     def _place_bet(self, room, player, kind, value, label):
         """Set the bet.  The first placement escrows the stake from
-        the purse; moving the bet afterwards keeps the same stake."""
+        the purse; moving the bet afterwards keeps the same stake.
+        In night mode the bet is per-player: each bettor stakes
+        their own coins into their own escrow."""
         s = room.state
         purse = table_purse(room)
+        if s.get("night"):
+            bets = s.setdefault("bets", {})
+            esc = s.setdefault("night_escrow", {})
+            key = player.key
+            if purse is None or player.is_ai:
+                bets[key] = {"type": kind, "value": value,
+                             "amount": int(s.get("amount", 10)),
+                             "name": player.name}
+                return f"{player.name} bets on {label}"
+            if key in bets and int(esc.get(key, 0)) > 0:
+                bets[key] = {"type": kind, "value": value,
+                             "amount": int(esc[key]),
+                             "name": player.name}
+                return (f"{player.name} moves their bet to {label} "
+                        "(stake already taken)")
+            amt = int(s.get("amount", 10))
+            if not purse.debit(player, amt, "roulette night bet"):
+                return (f"a bet stakes 🪙 {amt} — your balance is "
+                        f"{purse.balance(player)} in the {purse.name}, "
+                        "not enough")
+            esc[key] = amt
+            bets[key] = {"type": kind, "value": value, "amount": amt,
+                         "name": player.name}
+            return (f"{player.name} bets {amt} on {label} — taken "
+                    "from your balance")
         if purse is None or player.is_ai:
             s["bet_type"] = kind
             s["bet_value"] = value
@@ -469,16 +680,54 @@ class RouletteGame(MultiGame):
         # real moves: the bets the rules name — and, once a bet is
         # placed, the spin itself. A button IS the bet.
         s = room.state
+        if s.get("night"):
+            opts = ["bet red", "bet black", "bet dozen 1",
+                    "bet number 7"]
+            if s.get("bets"):
+                opts.append("spin")
+            return opts
         if s.get("bet_type"):
             return ["spin"]
         return ["bet red", "bet black", "bet dozen 1", "bet dozen 2",
                 "bet dozen 3", "bet number 7"]
+
+    def _resolve_bet(self, bet_type: str, bet_value: Any, num: int) -> int:
+        """Total-credit multiplier for one bet against the landed
+        number: 36 for a called number, 2 for a colour, 3 for a
+        dozen, 0 for a miss."""
+        if bet_type == "number" and bet_value == num:
+            return 36
+        if bet_type == "color" and bet_value == self._color(num):
+            return 2
+        if bet_type == "dozen":
+            dozen = (num - 1) // 12 + 1 if num > 0 else 0
+            if dozen == bet_value:
+                return 3
+        return 0
 
     def on_move(self, room, player, text, mind):
         s = room.state
         t = text.strip().lower()
         if s["done"]:
             return ["game over — start a new one with /game roulette"]
+        if t.startswith("strategy "):
+            name = t[9:].strip()
+            if name in self.STRATEGIES:
+                s["strategy"] = name
+                out = [f"🎯 strategy saved: {name} — "
+                       f"{self.STRATEGIES[name]}. It auto-bets at "
+                       "your next table."]
+                if not s.get("bet_type") and not s.get("night"):
+                    auto = self._apply_strategy(room, player)
+                    if auto:
+                        out.append(auto)
+                return out
+            if name == "none":
+                s["strategy"] = ""
+                return ["strategy cleared — you bet by hand now."]
+            return ["strategies: "
+                    + ", ".join(sorted(self.STRATEGIES))
+                    + " — or 'strategy none'."]
         if t.startswith("bet "):
             parts = t.split()
             if len(parts) < 2:
@@ -500,6 +749,28 @@ class RouletteGame(MultiGame):
                     f"dozen {parts[2]} (pays 2:1)")]
             return ["bet number <n> / bet red / bet black / bet dozen <1-3>"]
         if t == "spin":
+            if s.get("night"):
+                bets = s.get("bets") or {}
+                if not bets:
+                    return ["place a bet first"]
+                num = self._fair_spin(room)
+                color = self._color(num)
+                s["result"] = num
+                s["done"] = True
+                out = [f"🎡 the wheel spins… **{num} {color}** — "
+                       f"one ball settles {len(bets)} bet(s):"]
+                for key, bet in bets.items():
+                    mult = self._resolve_bet(bet["type"],
+                                             bet["value"], num)
+                    amt = int(bet["amount"])
+                    net = amt * mult - amt if mult else -amt
+                    s.setdefault("night_payout", {})[key] = net
+                    if mult:
+                        out.append(f"🏆 {bet['name']} wins "
+                                   f"🪙 {amt * mult}.")
+                    else:
+                        out.append(f"{bet['name']} loses 🪙 {amt}.")
+                return out
             if not s["bet_type"]:
                 return ["place a bet first"]
             num = self._fair_spin(room)
@@ -511,22 +782,15 @@ class RouletteGame(MultiGame):
             # total-credit multipliers: the stated odds (35:1 / 1:1
             # / 2:1 profit) PLUS the stake back — that is what
             # actually lands in the purse.
-            mult_total = 0
-            if s["bet_type"] == "number" and s["bet_value"] == num:
+            mult_total = self._resolve_bet(s["bet_type"],
+                                           s["bet_value"], num)
+            if mult_total:
                 won = True
-                mult_total = 36
-                feed(room,
-                     f"{player.name} calls the number {num} — "
-                     f"it lands, 🪙 {s['amount'] * 35}!",
-                     big=True)
-            elif s["bet_type"] == "color" and s["bet_value"] == color:
-                won = True
-                mult_total = 2
-            elif s["bet_type"] == "dozen":
-                dozen = (num - 1) // 12 + 1 if num > 0 else 0
-                if dozen == s["bet_value"]:
-                    won = True
-                    mult_total = 3
+                if s["bet_type"] == "number":
+                    feed(room,
+                         f"{player.name} calls the number {num} — "
+                         f"it lands, 🪙 {s['amount'] * 35}!",
+                         big=True)
             if won:
                 credit = s["amount"] * mult_total
                 s["mult"] = mult_total
@@ -537,6 +801,11 @@ class RouletteGame(MultiGame):
             else:
                 out.append(f"you lose 🪙 {s['amount']}.")
                 s["payout"] = -s["amount"]
+            if s.get("strategy") == "martingale":
+                # next table: base after a win, double after a
+                # loss — uncapped, the balance is the only limit.
+                s["martingale_next"] = 10 if won \
+                    else int(s["amount"]) * 2
             return out
         return ["bet <type> then spin"]
 
@@ -547,12 +816,30 @@ class RouletteGame(MultiGame):
         return room.state.get("done", False)
 
     def winner(self, room):
+        s = room.state
+        if s.get("night"):
+            payouts = s.get("night_payout") or {}
+            if not payouts:
+                return Player(key="ai:roulette", platform="ai",
+                              name="The House", is_ai=True)
+            best_key = max(payouts, key=lambda k: payouts[k])
+            if payouts[best_key] <= 0:
+                return Player(key="ai:roulette", platform="ai",
+                              name="The House", is_ai=True)
+            for p in room.players:
+                if p.key == best_key:
+                    return p
+            return Player(key="ai:roulette", platform="ai",
+                          name="The House", is_ai=True)
         payout = room.state.get("payout", 0)
         if payout > 0:
             return room.players[0] if room.players else None
         return Player(key="ai:roulette", platform="ai", name="The House", is_ai=True)
 
     def score(self, room, player):
+        if room.state.get("night"):
+            return int((room.state.get("night_payout") or {})
+                       .get(player.key, 0))
         return room.state.get("payout", 0)
 
     def wager_settle(self, room, player):
@@ -562,6 +849,38 @@ class RouletteGame(MultiGame):
             return None
         if s.get("wager_settled"):
             return (int(s.get("wager_net", 0)), "roulette wager")
+        if s.get("night"):
+            # night mode: each bettor settles their own escrow.
+            # Per-player settled guard — the engine may call settle
+            # once per player, but a second call must never credit
+            # the same escrow twice.
+            settled = set(s.get("night_settled") or [])
+            if player.key in settled:
+                return (int((s.get("night_payout") or {})
+                            .get(player.key, 0)),
+                        "roulette night wager")
+            escrow = int((s.get("night_escrow") or {})
+                         .get(player.key, 0))
+            if not s.get("done"):
+                if escrow > 0:
+                    purse.credit(player, escrow, "roulette bet refund")
+                settled.add(player.key)
+                s["night_settled"] = sorted(settled)
+                return (0, "roulette bet refunded — table closed")
+            net = int((s.get("night_payout") or {})
+                      .get(player.key, 0))
+            credit = escrow + net
+            if credit > 0:
+                purse.credit(player, credit, "roulette payout")
+            settled.add(player.key)
+            s["night_settled"] = sorted(settled)
+            if net > 0:
+                why = f"roulette night paid {credit} on {escrow} staked"
+            elif escrow > 0:
+                why = "roulette night wager lost"
+            else:
+                why = "roulette night — no wager"
+            return (net, why)
         escrow = int(s.get("escrow", 0))
         if not s.get("done"):
             # table closed before the spin: the stake comes back
@@ -614,12 +933,35 @@ class SlotsGame(MultiGame):
     #: provably fair: the reels are drawn from the committed sequence
     fair = True
     rules = ("Spin the reels. Three matching symbols pays: cherries 2x, "
-             "bars 5x, sevens 10x. Three diamonds = JACKPOT 100x. "
+             "bars 5x, sevens 10x. Three diamonds = JACKPOT 100x — "
+             "plus the progressive jackpot, which grows with every "
+             "spin on the table and pays out on three diamonds. "
              "Two matching symbols pays 1x (break even). "
-             "🔒 every spin is provably fair.")
+             "🔒 every spin is provably fair. "
+             "/game slots music|fruit|space plays a themed machine "
+             "with its own symbol set.")
+
+    #: themed machines — each has its own symbol set and the same
+    #: weight shape (common → rare). The top symbol is the jackpot.
+    THEMES: dict[str, tuple[str, ...]] = {
+        "fruit": ("🍒", "🍋", "🍊", "🔔", "⭐", "7️⃣", "💎"),
+        "music": ("🎵", "🎶", "🎤", "🎧", "🎸", "🥁", "🎹"),
+        "space": ("🌑", "⭐", "🪐", "☄️", "🚀", "👽", "🌟"),
+    }
+    #: per-theme triple multipliers, keyed by symbol index in the
+    #: theme set: index 0 pays 2x, 1 pays 3x, 2 pays 3x, 3 pays 5x,
+    #: 4 pays 3x, 5 pays 10x, 6 (top) pays 100x.
+    THEME_MULTS = (2, 3, 3, 5, 3, 10, 100)
 
     SYMBOLS = ("🍒", "🍋", "🍊", "🔔", "⭐", "7️⃣", "💎")
     WEIGHTS = (30, 20, 20, 15, 10, 4, 1)  # diamonds rare, cherries common
+
+    #: themed machine variants.
+    variants = {
+        "music": "the music machine — 🎵🎶🎤🎧🎸🥁🎹",
+        "fruit": "the classic fruit machine",
+        "space": "the space machine — 🌑⭐🪐☄️🚀👽🌟",
+    }
 
     @classmethod
     def spin_frames(cls, reels: list[str]) -> list[str]:
@@ -639,30 +981,56 @@ class SlotsGame(MultiGame):
              "🎰 almost…"),
         ]
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
+        theme = (variant or "").strip().lower()
+        if theme not in self.THEMES:
+            theme = "fruit"
         return {"bet": 10, "reels": [], "done": False, "payout": 0,
+                "variant": variant or "", "theme": theme,
+                # progressive jackpot: 10% of every stake feeds
+                # the group pot; three top symbols win it.
+                "jackpot_contrib": 0, "jackpot_win": False,
                 # wager state: the stake escrowed from the purse,
                 # the winning multiplier, and the settle guard.
                 # "payout" is the NET result (credit minus stake).
                 "escrow": 0, "mult": 0,
                 "wager_settled": False, "wager_net": 0}
 
+    def load_shared(self, db, room):
+        from ..deepening import jackpot_pot
+
+        pot = jackpot_pot(db, room.chat_key, "slots")
+        room.state["jackpot"] = pot
+
+    def _theme_symbols(self, room: Room) -> tuple[str, ...]:
+        return self.THEMES.get(room.state.get("theme", "fruit"),
+                               self.THEMES["fruit"])
+
     def _spin_reel(self, rng: random.Random) -> str:
         return rng.choices(self.SYMBOLS, weights=self.WEIGHTS, k=1)[0]
 
     def _fair_reel(self, room: Room, i: int) -> str:
+        symbols = self._theme_symbols(room)
         fair = (room.state or {}).get("fair")
         if fair is not None:
-            return self.SYMBOLS[draw_weighted(fair, f"reel:{i}", self.WEIGHTS)]
-        return room.rng().choices(self.SYMBOLS, weights=self.WEIGHTS, k=1)[0]
+            return symbols[draw_weighted(fair, f"reel:{i}", self.WEIGHTS)]
+        return room.rng().choices(symbols, weights=self.WEIGHTS, k=1)[0]
 
     def setup(self, room, mind):
-        text = ("slots — bet and spin:\n"
+        symbols = self._theme_symbols(room)
+        theme = room.state.get("theme", "fruit")
+        pot = room.state.get("jackpot")
+        text = (f"slots — the {theme} machine:\n"
                 "  bet <amount> — set your wager\n"
                 "  spin — pull the lever\n"
                 "  /slots <amount> — new table: bet + first spin in "
                 "one command\n"
-                "pays: 🍒🍒🍒 2x, 🔔🔔🔔 5x, 7️⃣7️⃣7️⃣ 10x, 💎💎💎 100x")
+                f"pays: {symbols[0]}×3 2x, {symbols[3]}×3 5x, "
+                f"{symbols[5]}×3 10x, {symbols[6]}×3 100x + the "
+                "progressive jackpot")
+        if pot:
+            text += f"\n💰 progressive jackpot: 🪙 {pot}"
         bal = _balance_line(room)
         return text + (f"\n{bal}" if bal else "")
 
@@ -740,24 +1108,23 @@ class SlotsGame(MultiGame):
             # final frame — same message, edited in place.
             s["_spin_frames"] = self.spin_frames(reels)
             s["done"] = True
+            # progressive jackpot: 10% of the stake feeds the
+            # group pot; three top symbols win it (hook pays).
+            s["jackpot_contrib"] = max(1, int(s["bet"]) // 10)
             out = [f"[ {reels[0]} ] [ {reels[1]} ] [ {reels[2]} ]"]
+            symbols = self._theme_symbols(room)
             if reels[0] == reels[1] == reels[2]:
                 sym = reels[0]
-                if sym == "💎":
-                    mult = 100
-                    out.append("💎💎💎 JACKPOT! 💎💎💎")
+                idx = symbols.index(sym) if sym in symbols else 0
+                mult = self.THEME_MULTS[idx]
+                if idx == len(symbols) - 1:
+                    s["jackpot_win"] = True
+                    out.append(f"{sym}{sym}{sym} JACKPOT! {sym}{sym}{sym}")
                     feed(room,
-                         f"{player.name} hits the diamond JACKPOT — "
-                         f"🪙 {s['bet'] * mult}!",
+                         f"{player.name} hits the {sym} JACKPOT — "
+                         f"🪙 {s['bet'] * mult} + the progressive "
+                         "jackpot!",
                          big=True)
-                elif sym == "7️⃣":
-                    mult = 10
-                elif sym == "🔔":
-                    mult = 5
-                elif sym == "🍒":
-                    mult = 2
-                else:
-                    mult = 3  # other triples
                 payout = s["bet"] * mult
                 s["mult"] = mult
                 # score/settle read the NET: credit minus the stake

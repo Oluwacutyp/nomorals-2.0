@@ -67,6 +67,7 @@ from .commands.workflow import _cmd_workflow
 from .commands.plan import _cmd_plan
 from .commands.museum import _cmd_museum
 from .commands.community import _cmd_community
+from .commands.fed import _cmd_fed
 from .commands.groups import _cmd_groups
 from .commands.digest import _cmd_digest
 from .commands.markets import _cmd_markets
@@ -221,6 +222,7 @@ from .commands.agency import _cmd_agency
 from .commands.wisdom import _cmd_wisdom
 from .commands.mesh import _cmd_mesh
 from .commands.kinect import _cmd_kinect
+from .commands.hardware import _cmd_hardware
 from .commands.hubserver import _cmd_hubserver
 from .commands.sync import _cmd_sync
 from .commands.ticket import _cmd_ticket
@@ -676,6 +678,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "wisdom": _CommandSpec(_cmd_wisdom),
     "mesh": _CommandSpec(_cmd_mesh),
     "kinect": _CommandSpec(_cmd_kinect),
+    "hardware": _CommandSpec(_cmd_hardware),
     "hubserver": _CommandSpec(_cmd_hubserver),
     "sync": _CommandSpec(_cmd_sync),
     "ticket": _CommandSpec(_cmd_ticket),
@@ -737,6 +740,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "museum": _CommandSpec(_cmd_museum),
     "file": _CommandSpec(_cmd_file),
     "community": _CommandSpec(_cmd_community),
+    "fed": _CommandSpec(_cmd_fed),
     "groups": _CommandSpec(_cmd_groups),
     "digest": _CommandSpec(_cmd_digest),
     "markets": _CommandSpec(_cmd_markets),

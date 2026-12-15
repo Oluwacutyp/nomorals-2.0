@@ -352,6 +352,21 @@ class GameEconomy:
         (float("inf"), 40),   # streak 16+:   +40 per level, uncapped
     )
 
+    #: Score → coin bonus on a win: ``score × 2``. ``SCORE_BONUS_CAP``
+    #: is the score the bonus counts, or ``None`` for unlimited
+    #: (the default — no hard cap, per the no-caps rule). Set it to
+    #: a number (e.g. ``40`` for the old +80 max) to re-impose a
+    #: cap deliberately; the engine reads the class attribute, so
+    #: one assignment changes every table.
+    SCORE_BONUS_CAP: int | None = None
+
+    #: First-time starter coins: a player who has never played a
+    #: game and holds 0 coins is granted this many on their first
+    #: casino buy-in attempt instead of being turned away (see
+    #: ``GameEngine._grant_starter_once``). Once per player, ever.
+    #: 0 disables the grant — the refusal then names the earn path.
+    STARTER_COINS: int = 200
+
     @staticmethod
     def streak_bonus(streak_after: int) -> int:
         """Tiered win-streak coin bonus. No cap — milestones keep paying."""
@@ -380,7 +395,8 @@ class GameEconomy:
                        streak_after: int = 0) -> tuple[int, str]:
         """Performance-based coin payout.
 
-        Wins pay a base plus a score bonus (up to +80), multiplied by the
+        Wins pay a base plus a score bonus (``score × 2``, uncapped
+        by default — see ``SCORE_BONUS_CAP``), multiplied by the
         table difficulty, plus a tiered win-streak bonus (milestones at
         5/10/15+ wins pay richer per step, uncapped).  Losses and
         draws keep flat consolation payouts so the board stays alive.
@@ -388,7 +404,11 @@ class GameEconomy:
         """
         if won is True:
             base = 40
-            score_bonus = min(max(0, int(score)), 40) * 2
+            cap = GameEconomy.SCORE_BONUS_CAP
+            counted = max(0, int(score))
+            if cap is not None:
+                counted = min(counted, int(cap))
+            score_bonus = counted * 2
             mult = GameEconomy.DIFFICULTY_COIN_MULT.get(
                 (difficulty or "normal").strip().lower(), 1.0)
             subtotal = int(round((base + score_bonus) * mult))
@@ -607,6 +627,7 @@ GEM_SHOP: tuple[tuple[str, str, int], ...] = (
     ("streak_freeze", "🧊 streak freeze — protects one missed day", 8),
     ("name_glow", "✨ glowing name on leaderboards (30 days)", 15),
     ("myth_charm", "💫 myth charm — next raid drop rolls lucky", 25),
+    ("laser_upgrade", "🔫 laser upgrade — one ship upgrade in /game laser", 10),
 )
 
 

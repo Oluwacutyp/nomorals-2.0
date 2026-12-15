@@ -37,6 +37,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from ..caps import max_lut_1d, max_lut_lattice
 from ._params import EffectError, boolean, check_params, enum, num, point, string
 from .keying import _load, _premul, _save_rgba, _straight
 
@@ -449,8 +450,8 @@ def _parse_cdl_xml(xml: str) -> list:
 
 # -- LUT lattices (utility.rs, lut.rs) -----------------------------------------
 
-MAX_LATTICE = 129
-MAX_1D = 1 << 24
+MAX_LATTICE = 129  # legacy default; NM_MEDIA_LUT_MAX_LATTICE
+MAX_1D = 1 << 24  # legacy default; NM_MEDIA_LUT_MAX_1D
 
 
 def _shape(xs: np.ndarray, ys: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -703,7 +704,8 @@ def _parse_spi1d(text: str):
                 comps = int(parts[1])
             except (IndexError, ValueError):
                 return None
-    if (not 2 <= n <= MAX_1D or comps not in (1, 3)
+    _c1d = max_lut_1d()
+    if (n < 2 or (_c1d and n > _c1d) or comps not in (1, 3)
             or len(values) != n * comps or from_hi <= from_lo
             or not math.isfinite(from_lo) or not math.isfinite(from_hi)):
         return None
@@ -725,7 +727,9 @@ def _parse_spi3d(text: str):
     if size is None or len(size) != 3:
         return None
     n = int(size[0]) if size[0] == int(size[0]) else 0
-    if size[0] != n or any(s != n for s in size) or not 2 <= n <= MAX_LATTICE:
+    _lat = max_lut_lattice()
+    if (size[0] != n or any(s != n for s in size) or n < 2
+            or (_lat and n > _lat)):
         return None
     d3 = np.zeros((n, n, n, 3))
     seen = 0
@@ -828,7 +832,8 @@ def _parse_csp(text: str):
         if sz is None or len(sz) != 3 or sz[0] != sz[1] or sz[1] != sz[2]:
             return None
         n = sz[0]
-        if n != int(n) or not 2 <= n <= MAX_LATTICE:
+        _lat = max_lut_lattice()
+        if n != int(n) or n < 2 or (_lat and n > _lat):
             return None
         n = int(n)
         d3 = np.zeros((n, n, n, 3))
@@ -849,7 +854,8 @@ def _parse_csp(text: str):
     except ValueError:
         return None
     idx += 1
-    if not 2 <= n <= MAX_1D:
+    _c1d = max_lut_1d()
+    if n < 2 or (_c1d and n > _c1d):
         return None
     d1 = []
     for _ in range(n):

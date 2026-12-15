@@ -139,9 +139,9 @@ upstream_path = 'text/cleaners.py'
 path = 'nomorals/voice/vits/text/cleaners.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = '0d602f2cca1e7f0924f4916caca2af1c413b3bd9160b71148a9f61db0947be7b'
+sha256 = '0171027685151903423102af34dee5d29cfe0858a741e78811e00cd815d8347f'
 upstream_sha256 = '3ffeb5a355468daeb35da2cbce41faeb6d64fe18cf63aa4624fb8bfb79cacbbe'
-note = 'phonemizers lazy; honest errors for missing backends'
+note = 'phonemizers lazy; honest errors for missing backends; slice 10 (census #9) implements expand_numbers in pure stdlib (upstream text/numbers.py was never ported)'
 
 [[assets]]
 repo = "storytold/vits-finetuning"

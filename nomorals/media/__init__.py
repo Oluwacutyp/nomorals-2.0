@@ -202,6 +202,9 @@ class MediaHub:
         """Detect excitement events in ``src`` and assemble a budgeted
         highlight reel plan (with a styled report)."""
         from .scene_intel.score import assemble_highlight_reel, reel_report
+        if not os.path.isfile(src):
+            raise ToolError(
+                f"highlight_reel: no such file: {src}")
         reel = assemble_highlight_reel(src, target_s=target_s, **kw)
         out = reel.to_dict()
         out["report"] = reel_report(reel)

@@ -823,7 +823,8 @@ class RuntimeGamesMixin:
                     quiz_answer_buttons(round_))
             try:
                 dealt = deal_quiz_question(
-                    db=getattr(self.context, "db", None))
+                    db=getattr(self.context, "db", None),
+                    group_id=chat_key)
             except Exception as exc:  # noqa: BLE001 - a dead forge never eats the command
                 return f"couldn't deal a question right now ({exc})"
             from datetime import datetime, timezone
@@ -834,6 +835,7 @@ class RuntimeGamesMixin:
                 question=dealt["question"], options=dealt["options"],
                 answer=dealt["answer"],
                 answer_letter=dealt["answer_letter"],
+                category=str(dealt.get("category", "")),
                 posted_at=time.time())
             data["round"] = round_.to_dict()
             data["last_posted_date"] = today
@@ -849,10 +851,67 @@ class RuntimeGamesMixin:
             ok, msg = answer_round(
                 store, chat_key, self._group_games_name(player),
                 parts[2], member_id=getattr(player, "key", ""))
+            if ok:
+                # tutorial (slice 4): a correct quiz answer is the
+                # daily-quiz step, done for real — it completes only
+                # when it is the next step. Read back the round's
+                # correct map instead of sniffing the message text.
+                try:
+                    from ...games.onboarding import note_onboarding_action
+                    from ...games.progression import award_xp
+                    _eng = self._game_engine()
+                    _round = (store.load(chat_key) or {}).get("round") or {}
+                    if self._group_games_name(player) in (
+                            _round.get("correct") or {}):
+                        def _reward(_key: str, _xp: int, _coins: int,
+                                    _reason: str) -> None:
+                            try:
+                                award_xp(_eng.store, player, int(_xp),
+                                         reason=_reason)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            try:
+                                _eng.store.add_coins(
+                                    player, int(_coins), reason=_reason)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        _tut = note_onboarding_action(
+                            _eng.db, player.key, "daily_quiz",
+                            reward_fn=_reward)
+                        if _tut.get("ok"):
+                            msg += (f"\n📖 tutorial: {_tut['step_id']} "
+                                    f"done — +{_tut['xp']} XP, "
+                                    f"+{_tut['coins']} 🪙")
+                except Exception:  # noqa: BLE001 - quiz never sinks
+                    pass
             rows = [[("📊 Season board", "game season")]] \
                 if ok else []
             return _actionable_or_text(msg, rows
                                        + self._group_games_home_rows())
+        if sub == "submit":
+            if player is None:
+                return "submit needs a chat sender — say it where the quiz is."
+            raw = " ".join(parts[2:]).strip()
+            fields = [f.strip() for f in raw.split("|")]
+            if len(fields) != 6 or not fields[0] \
+                    or any(not f for f in fields[1:5]) \
+                    or fields[5] not in fields[1:5]:
+                return ("usage: /game quiz submit <question> | <opt1> | "
+                        "<opt2> | <opt3> | <opt4> | <answer> — the answer "
+                        "must be one of the four options.")
+            try:
+                from ...games.deepening import save_submission
+
+                save_submission(
+                    getattr(self.context, "db", None), "quiz_question",
+                    chat_key, player.key,
+                    self._group_games_name(player),
+                    {"question": fields[0], "options": fields[1:5],
+                     "answer": fields[5]})
+            except Exception:  # noqa: BLE001
+                return "couldn't save that question right now — try again."
+            return ("✍️ question banked — it will be dealt to this "
+                    "group's daily quiz when its day comes round.")
         if sub == "close":
             denied = _config_denied()
             if denied is not None:
@@ -870,7 +929,8 @@ class RuntimeGamesMixin:
                 [[("📊 Season board", "game season")]]
                 + self._group_games_home_rows())
         return ("usage: /game quiz [on [hour] · off · hour <0–23> · now · "
-                "answer <A–D> · close · status]")
+                "answer <A–D> · submit <q> | <o1> | <o2> | <o3> | <o4> | "
+                "<answer> · close · status]")
 
     def _control_tournament(self, parts: list, chat_key: str, *,
                             player: Any = None, kind: str = "dm") -> Any:
@@ -1152,6 +1212,19 @@ class RuntimeGamesMixin:
                 return ""
             line = (f"\n🏆 {results[0][0]} takes "
                     f"+{results[0][2]} season pts.")
+            # murder mystery: a solve raises the solver's detective
+            # rating — the standing that /game mystery status shows.
+            if key == "murder_mystery" and results[0][1]:
+                try:
+                    from ...games.deepening import record_mystery_win
+
+                    det = record_mystery_win(
+                        getattr(self.context, "db", None), results[0][1])
+                    line += (f"\n🕵️ {results[0][0]}'s detective rating: "
+                             f"{det['rating']} ({det['wins']} solves) — "
+                             f"{det['rank']}.")
+                except Exception:  # noqa: BLE001 - rating never sinks a settle
+                    pass
             if not results[0][1]:
                 # Loud, at settle time, in the group: the points
                 # are on the board, but the season prize has no
@@ -1179,8 +1252,39 @@ class RuntimeGamesMixin:
         if sub == "status":
             state = active_async_game(store, chat_key, key)
             obj = rehydrate_async_game(state) if state is not None else None
+            text = _status_text(obj)
+            # murder mystery: show the group's detective ratings —
+            # every member who has ever solved one, best first.
+            if game == "mystery" and obj is not None:
+                try:
+                    from ...games.deepening import (
+                        detective_rank, duel_rating)
+
+                    members = dict(getattr(obj.state, "members", None)
+                                   or {})
+                    rows = []
+                    for pname, mid in members.items():
+                        if not mid:
+                            continue
+                        det = duel_rating(
+                            getattr(self.context, "db", None), mid,
+                            "mystery")
+                        if det["wins"]:
+                            rows.append((det["rating"], pname,
+                                         det["wins"]))
+                    if rows:
+                        rows.sort(reverse=True)
+                        lines = ["🕵️ detective ratings:"]
+                        for rating, pname, wins in rows:
+                            lines.append(
+                                f"  {pname} — {rating} "
+                                f"({wins} solve{'s' if wins != 1 else ''}) "
+                                f"· {detective_rank(rating)}")
+                        text = text + "\n" + "\n".join(lines)
+                except Exception:  # noqa: BLE001
+                    pass
             rows = self._async_rows(game, obj is not None)
-            return _actionable_or_text(_status_text(obj), rows)
+            return _actionable_or_text(text, rows)
         if sub == "start":
             if player is None:
                 return "starting needs a chat sender — run it where the group plays."
@@ -1211,7 +1315,10 @@ class RuntimeGamesMixin:
                 items = ", ".join(obj.state.state["items"])
                 text = (f"🧭 scavenger hunt is on! Find: {items}.\n"
                         f"join with /game hunt join, report finds with "
-                        f"/game hunt found <item>.")
+                        f"/game hunt found <item> <proof> — attach a "
+                        f"photo/voice note, or describe the find in "
+                        f"words naming the thing (a bare claim doesn't "
+                        f"count).")
             else:
                 text = (f"🗳️ election for "
                         f"{obj.state.state['office']} is open — nominate "
@@ -1278,14 +1385,27 @@ class RuntimeGamesMixin:
                 if player is None:
                     return "finds need a chat sender."
                 if len(parts) < 3:
-                    return "usage: /game hunt found <item>"
-                item_raw = " ".join(parts[2:]).strip()
-                item = next((i for i in obj.state.state["items"]
-                             if i.lower() == item_raw.lower()), None)
+                    return ("usage: /game hunt found <item> <proof> — "
+                            "proof is a photo/voice note, or words "
+                            "naming the thing you found.")
+                tail = " ".join(parts[2:]).strip()
+                # longest item first: the item is a prefix of the
+                # tail, everything after it is the proof text.
+                item = None
+                proof = ""
+                for cand in sorted(obj.state.state["items"],
+                                   key=len, reverse=True):
+                    if tail.lower() == cand.lower():
+                        item, proof = cand, ""
+                        break
+                    if tail.lower().startswith(cand.lower() + " "):
+                        item = cand
+                        proof = tail[len(cand):].strip()
+                        break
                 if item is None:
-                    return (f"{item_raw!r} isn't on the hunt list — "
+                    return (f"{tail!r} isn't on the hunt list — "
                             f"items: {', '.join(obj.state.state['items'])}")
-                ok, msg = obj.submit(name, item,
+                ok, msg = obj.submit(name, item, proof=proof,
                                      member_id=getattr(player, "key", ""))
                 save_async_game(store, obj)
                 if obj.state.phase == "finished":
@@ -1293,7 +1413,8 @@ class RuntimeGamesMixin:
                 return _actionable_or_text(
                     msg + f"\n{obj.status()}",
                     self._async_rows(game, True))
-            return "usage: /game hunt [start [item, …] · join · found <item> · status]"
+            return ("usage: /game hunt [start [item, …] · join · "
+                    "found <item> <proof> · status]")
         # election
         if sub == "nominate":
             if player is None:
@@ -1431,6 +1552,8 @@ class RuntimeGamesMixin:
             lines.append("  /game <name> — start · /game rematch [easy|normal|hard|expert] — run it back")
             lines.append("  /game <name> [easy|normal|hard|expert] — AI/puzzle difficulty")
             lines.append("  /game <name> [daily|timed|<variant>] — modes & mastery unlocks")
+            lines.append("  /duel = quiz duel (/quizduel) · /pvp = combat duel · /math duel = maths duel · /arena = content arena, /game arena = combat arena")
+            lines.append("  /game quests [game] — this season's per-game quests · /game reclaim — take back a stale table · /game nudge — remind a waiting lobby")
             lines.append("  /mastery — your per-game mastery tiers")
             lines.append("  /game invite <game> [who] · /game accept <code> — DM duels")
             lines.append("  /game relay — live DM-to-DM connection status")
@@ -2047,6 +2170,58 @@ class RuntimeGamesMixin:
             return _actionable_or_text(
                 describe_seasons(engine.db),
                 [[("🎮 Play", "game list")]])
+        if verb == "pledges":
+            # mayoral pledges become group quests: the hook in the
+            # engine finish path records every pledge a mayor made;
+            # this lists the open ones, and "pledge done <n>" pays
+            # the mayor 🪙50 for delivering one.
+            from ...games.deepening import pledge_done, pledges_for
+
+            if len(parts) > 1 and parts[1].lower() == "done":
+                if player is None:
+                    return "pledge done needs a chat sender — say it where the group plays."
+                try:
+                    pid = int(parts[2])
+                except (IndexError, ValueError):
+                    return "usage: /game pledge done <n> — the number from /game pledges."
+                row = pledge_done(getattr(self.context, "db", None), pid)
+                if not row:
+                    return f"no pledge #{pid} — /game pledges lists the open ones."
+                if row.get("done"):
+                    return f"pledge #{pid} is already done."
+                try:
+                    engine = self._game_engine()
+                    from ...games.players import Player as _P
+
+                    mkey = str(row.get("mayor_key") or "")
+                    platform, _, sender = mkey.partition(":")
+                    mayor = _P.from_sender(
+                        platform or "telegram", sender or mkey,
+                        name=str(row.get("mayor_name") or ""))
+                    engine.store.add_coins(mayor, 50,
+                                           "pledge delivered")
+                except Exception:  # noqa: BLE001
+                    pass
+                return (f"✅ pledge #{pid} done — "
+                        f"“{row.get('pledge', '')}” delivered by "
+                        f"{row.get('mayor_name', 'the mayor')} "
+                        f"(+🪙50 to the mayor).")
+            rows = pledges_for(getattr(self.context, "db", None), chat_key)
+            if not rows:
+                return ("no open mayoral pledges in this group — win a "
+                        "political election and pledge, and your promises "
+                        "become group quests here.")
+            lines = ["🗳️ **open mayoral pledges** — group quests the "
+                     "mayor promised:"]
+            for row in rows:
+                lines.append(f"  {row['id']}. “{row['pledge']}” — "
+                             f"{row['mayor_name']}")
+            lines.append("mark one delivered with "
+                         "`/game pledge done <n>` (+🪙50 to the mayor).")
+            return _actionable_or_text(
+                "\n".join(lines),
+                [[("🗳️ Play political", "game political")]]
+                + self._group_games_home_rows())
         if verb == "season":
             # the quarterly group season (AA-16): every finished
             # group game folds its points into this board; at the
@@ -2064,6 +2239,34 @@ class RuntimeGamesMixin:
                         f"  {row['rank']}. {row['player']} — "
                         f"{row['points']} pts · {row['wins']}W / "
                         f"{row['games']}G")
+                # season pass: the caller's points against the pass
+                # tiers — reached rewards and the next rung.
+                if player is not None:
+                    try:
+                        from ...games.deepening import season_pass_tiers
+                        mine = next((r for r in rows
+                                     if r.get("player") == player.name),
+                                    None)
+                        pts = int(mine["points"]) if mine else 0
+                        info = season_pass_tiers(pts)
+                        reached = info["reached"]
+                        nxt = info["next"]
+                        if reached:
+                            got = ", ".join(
+                                f"{c} {u} @ {t} pts"
+                                for t, u, c in reached)
+                            lines.append(f"🎫 season pass ({pts} pts) — "
+                                         f"reached: {got}.")
+                        if nxt is not None:
+                            lines.append(
+                                f"🎫 next pass tier: {nxt[2]} {nxt[1]} "
+                                f"at {nxt[0]} pts "
+                                f"({nxt[0] - pts} to go).")
+                        else:
+                            lines.append("🎫 season pass: every tier "
+                                         "reached.")
+                    except Exception:  # noqa: BLE001
+                        pass
             else:
                 lines.append("no results yet — finish any group game "
                              "to open the board.")
@@ -2180,6 +2383,110 @@ class RuntimeGamesMixin:
             if code:
                 relay.touch(code)
             return status
+        if verb == "reclaim":
+            # /game reclaim — take back a stale table (creator/admin
+            # after 15m idle, anyone seated after 30m). A live table
+            # refuses honestly, naming who may reclaim it and when.
+            if player is None:
+                return "reclaim needs a chat sender."
+            admin = bool(is_group_admin) or bool(is_owner)
+            out = engine.reclaim(chat_key, player, is_admin=admin)
+            return "\n".join(out)
+        if verb == "nudge":
+            # /game nudge — remind a waiting lobby (mafia holding
+            # for humans) instead of letting it sit silent.
+            nudge = engine.lobby_nudge(chat_key)
+            if nudge is None:
+                return ("no lobby is waiting here — start one with "
+                        "/game mafia (group) and friends join with "
+                        "/game join.")
+            return "\n".join(nudge)
+        if verb == "quests":
+            # /game quests [game] — this season's per-game quests
+            # (the seasons/quests bridge on top of mastery).
+            if player is None:
+                return "quests need a chat sender."
+            from ...games.game_quests import quest_status_text
+            game_name = parts[1].lower() if len(parts) > 1 else ""
+            if not game_name:
+                live = engine.live(chat_key)
+                game_name = live.game if live is not None else "trivia"
+            if game_name not in engine.games:
+                return (f"unknown game {game_name!r} — try "
+                        "/game quests trivia (or rps, hangman).")
+            return quest_status_text(
+                engine.db, chat_key, game_name,
+                getattr(player, "key", ""))
+        if verb == "onboarding":
+            # /game onboarding [start | done <step>] — the honest
+            # onboarding status: boost day + cap state, tutorial
+            # progress, earn paths, ledger totals. No arg = status.
+            if player is None:
+                return "onboarding needs a chat sender — run it where you play."
+            from ...games.onboarding import (
+                complete_tutorial_step, normalize_step_id,
+                onboarding_status_text, start_boost,
+            )
+            from ...games.progression import award_xp
+            sub = parts[1].lower() if len(parts) > 1 else "status"
+            if sub == "start":
+                res = start_boost(engine.db, player.key)
+                if not res.get("ok"):
+                    return (f"couldn't start your boost "
+                            f"({res.get('reason', 'unknown')})"
+                            + (f" — {res.get('detail', '')}"
+                               if res.get("detail") else ""))
+                if res.get("already"):
+                    return onboarding_status_text(engine.db, player.key)
+                return (f"🚀 your 7-day new-player boost is on — "
+                        f"XP x2, coins x1.5, uncapped by default, "
+                        f"ends {res['boost']['end_date']}.\n"
+                        + onboarding_status_text(engine.db, player.key))
+            if sub == "done":
+                step = normalize_step_id(
+                    " ".join(parts[2:]) if len(parts) > 2 else "")
+                if step is None:
+                    return ("usage: /game onboarding done <step> — e.g. "
+                            "/game onboarding done math (or tutorial_math, "
+                            "/math). Steps run in order; only the next "
+                            "one can complete.")
+                def _reward(_key: str, _xp: int, _coins: int,
+                            _reason: str) -> None:
+                    try:
+                        award_xp(engine.store, player, int(_xp),
+                                 reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        engine.store.add_coins(player, int(_coins),
+                                               reason=_reason)
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = complete_tutorial_step(
+                    engine.db, player.key, step, _reward)
+                if not res.get("ok"):
+                    if res.get("reason") == "out_of_order":
+                        return (f"not yet — complete "
+                                f"{res.get('expected')} first "
+                                f"(/game onboarding shows the order).")
+                    if res.get("reason") == "already_completed":
+                        return f"{step} is already done."
+                    return (f"couldn't complete {step} "
+                            f"({res.get('reason', 'unknown')}).")
+                nxt = res.get("next")
+                tail = (f"\nnext: {nxt['title']} — {nxt['command']}"
+                        if nxt else "\ntutorial complete — every step paid out.")
+                return (f"📖 tutorial: {step} done — +{res['xp']} XP, "
+                        f"+{res['coins']} 🪙.{tail}")
+            if sub != "status":
+                return ("usage: /game onboarding [start | done <step>] — "
+                        "no arg shows your status.")
+            return _actionable_or_text(
+                onboarding_status_text(engine.db, player.key),
+                [[("👤 Profile", "game profile"),
+                  ("🎯 Quests", "game quests")],
+                 [("🧠 Daily quiz", "game quiz")]],
+                session="")
         if verb in engine.games:
             # Per-game toggle (D5): this one game off in this chat —
             # refused honestly before the table opens. (Whole-feature
@@ -2230,39 +2537,34 @@ class RuntimeGamesMixin:
                 return str(exc)
             if msgs and not msgs[0].startswith("🎮"):
                 msgs[0] = f"🎮 {msgs[0]}"  # the table-opening banner
-            # flag honesty (2026-12-11): a mode word this game
-            # doesn't support is said out loud instead of silently
-            # dropped — the old "/game ttt daily" just played a
-            # normal game and never said so. The engine only hands
-            # opt-in kwargs to games whose new_state declares them,
-            # so the same test decides what shows as active.
-            import inspect as _inspect
-            try:
-                _params = set(_inspect.signature(
-                    game_def.new_state).parameters)
-            except (TypeError, ValueError):
-                _params = set()
+            # flag honesty: a mode word this game doesn't support is
+            # said out loud instead of silently dropped — the old
+            # "/game ttt daily" just played a normal game and never
+            # said so. The one test is engine.game_modes() (named
+            # new_state param, or **kw + the supports_* attribute),
+            # so chat, brain tool and CLI all agree on what counts.
+            from ...games.engine import game_modes as _game_modes
+            _modes = _game_modes(game_def)
             _ignored: list[str] = []
-            if daily and "daily" not in _params:
+            if daily and not _modes["daily"]:
                 _ignored.append("daily")
-            if timed and "timed" not in _params:
+            if timed and not _modes["timed"]:
                 _ignored.append("timed")
             if any(w in ("easy", "normal", "hard", "expert")
-                   for w in words) \
-                    and not getattr(game_def, "difficulties", None):
+                   for w in words) and not _modes["difficulty"]:
                 _ignored.append("difficulty")
             _known = {"daily", "timed", "easy", "normal", "hard",
-                      "expert"} | set(getattr(game_def, "variants", {}))
+                      "expert"} | set(_modes["variants"])
             _ignored.extend(w for w in words if w not in _known
                             and not w.isdigit())
             # show the difficulty mode so it's clear what's active —
             # only the modes the game actually honors.
             _diff_parts: list[str] = []
-            if getattr(game_def, "difficulties", None):
+            if _modes["difficulties"]:
                 _diff_parts.append(f"🎯 difficulty: {difficulty}")
-            if daily and "daily" in _params:
+            if daily and _modes["daily"]:
                 _diff_parts.append("📅 daily")
-            if timed and "timed" in _params:
+            if timed and _modes["timed"]:
                 _diff_parts.append("⏱️ timed")
             if variant:
                 _diff_parts.append(f"🃏 {variant}")
@@ -2280,7 +2582,10 @@ class RuntimeGamesMixin:
                 _names = sorted(set(_ignored))
                 _verb = "isn't" if len(_names) == 1 else "aren't"
                 text += (f"\n⚠️ {', '.join(_names)} {_verb} a mode "
-                         f"for {verb} — played standard.")
+                         f"for {verb} — played standard. "
+                         "(daily lives on /game hangman daily · timed "
+                         "on /game case timed · difficulty on games "
+                         "with a 🎯 ladder, e.g. /game duel hard.)")
             return _actionable_or_text(
                 text, _game_start_rows(body))
         if verb == "delete":

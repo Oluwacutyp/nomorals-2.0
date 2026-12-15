@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 
+from ..caps import (max_package_bytes_sound, max_part_bytes_sound)
 from .errors import SoundError, SoundErrorKind
 
 __all__ = [
@@ -41,8 +42,8 @@ __all__ = [
 FORMAT = "soundcraft"
 VERSION = 1
 EXTENSION = "scraft"
-MAX_PACKAGE_BYTES = 64 * 1024 * 1024
-MAX_PART_BYTES = 32 * 1024 * 1024
+MAX_PACKAGE_BYTES = 64 * 1024 * 1024  # legacy default; NM_MEDIA_SOUND_MAX_PACKAGE_BYTES
+MAX_PART_BYTES = 32 * 1024 * 1024  # legacy default; NM_MEDIA_SOUND_MAX_PART_BYTES
 MAX_CLIPS = 100_000
 MAX_TRACKS = 1_024
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
@@ -242,9 +243,12 @@ class SessionDocument:
 
     @classmethod
     def from_bytes(cls, raw: bytes) -> SessionDocument:
-        if len(raw) > MAX_PACKAGE_BYTES:
-            raise SoundError("session package exceeds 64MB",
-                             kind=SoundErrorKind.TOO_LARGE)
+        _pkg_cap = max_package_bytes_sound()
+        if _pkg_cap and len(raw) > _pkg_cap:
+            raise SoundError(
+                f"session package exceeds the {_pkg_cap}-byte cap "
+                "(NM_MEDIA_SOUND_MAX_PACKAGE_BYTES; 0 = unlimited)",
+                kind=SoundErrorKind.TOO_LARGE)
         try:
             zin = zipfile.ZipFile(io.BytesIO(raw))
         except zipfile.BadZipFile as exc:
@@ -256,9 +260,12 @@ class SessionDocument:
                 raise SoundError("not a soundcraft session: no session.json",
                                  kind=SoundErrorKind.BAD_FILE)
             manifest = zin.read("session.json")
-            if len(manifest) > MAX_PART_BYTES:
-                raise SoundError("session.json exceeds 32MB",
-                                 kind=SoundErrorKind.TOO_LARGE)
+            _part_cap = max_part_bytes_sound()
+            if _part_cap and len(manifest) > _part_cap:
+                raise SoundError(
+                    f"session.json exceeds the {_part_cap}-byte cap "
+                    "(NM_MEDIA_SOUND_MAX_PART_BYTES; 0 = unlimited)",
+                    kind=SoundErrorKind.TOO_LARGE)
             try:
                 data = json.loads(manifest.decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as exc:

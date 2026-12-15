@@ -69,8 +69,7 @@ MODELS_DIR = Path.home() / ".devon-models"
 SADTALKER_DIR_NAME = "SadTalker"
 
 
-class ModelUnavailable(RuntimeError):
-    """Neural lip-sync backend not installed. Carries the fix."""
+from ..errors import ModelUnavailable  # noqa: F401  (canonical: nomorals.media.errors)
 
 
 @dataclass

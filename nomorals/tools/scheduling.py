@@ -363,6 +363,36 @@ def register(registry: Any) -> None:
     ):
         _simple(_tool, _desc + " Scheduler-internal.",
                 Capability.NET_OUT, {}, _tick(_mod, _fn, _kind, _title))
+
+    # Scheduler-internal: the canonical engine runs schedule triggers
+    # as tool jobs (unification slice 2 — the legacy scheduler's
+    # ``__trigger_fire__`` action is gone). The tool fires one trigger
+    # by id through the runtime's live engine when one is stashed on
+    # the context, else a fresh engine bound to the same DB with the
+    # runtime's send_message seam.
+    @_register(
+        "__trigger_fire__",
+        description="Fire one schedule trigger by id. Scheduler-internal: "
+                    "the canonical engine runs schedule triggers as tool "
+                    "jobs. Returns the trigger's fire outcome.",
+        capability=Capability.EXEC_CODE, result_protocol="dict_ok",
+        parameters={"trigger_id": "str — trigger id to fire"})
+    def _trigger_fire(trigger_id: str) -> dict[str, Any]:
+        def _go() -> dict[str, Any]:
+            ctx = registry.context
+            extras = getattr(ctx, "extras", None) or {}
+            engine = extras.get("trigger_engine") \
+                if isinstance(extras, dict) else None
+            if engine is None:
+                from ..triggers.engine import TriggerEngine
+
+                engine = TriggerEngine(
+                    ctx.db, ctx,
+                    send_message=extras.get("trigger_send_message"))
+            return {"fire": engine._fire_by_id(
+                str(trigger_id),
+                {"source": "schedule", "via": "scheduler"})}
+        return _wrap(_go)
     _simple("reminder_snooze",
             "Snooze a reminder by minutes from now (re-arms as one-shot).",
             write, {**_ref, "minutes": "float (optional) — default 15"},

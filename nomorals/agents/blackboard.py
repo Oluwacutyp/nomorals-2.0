@@ -31,7 +31,7 @@ from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .failures import record_failure
 
-__all__ = ["Blackboard", "BlackboardEntry", "Subscription"]
+__all__ = ["Blackboard", "BlackboardEntry", "BlackboardSubscription", "Subscription"]
 
 _log = get_logger(__name__)
 
@@ -68,7 +68,7 @@ class BlackboardEntry:
         return payload
 
 
-class Subscription:
+class BlackboardSubscription:
     """A handle on a reactive trigger created by :meth:`Blackboard.link`.
 
     ``cancel()`` detaches the trigger; the subscription also detaches itself
@@ -95,6 +95,11 @@ class Subscription:
             pass
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses BlackboardSubscription; the old name stays importable.
+Subscription = BlackboardSubscription
+
+
 class Blackboard:
     """Thread-safe shared store with watch support and reactive triggers."""
 
@@ -108,7 +113,7 @@ class Blackboard:
         # longer has to poll).
         self._changed = threading.Condition(self._lock)
         # Reactive triggers: token -> (pattern, callback, subscription).
-        self._links: dict[object, tuple[str, Callable[[BlackboardEntry], None], Subscription]] = {}
+        self._links: dict[object, tuple[str, Callable[[BlackboardEntry], None], BlackboardSubscription]] = {}
         self._trigger_pool: ThreadPoolExecutor | None = None
         self._max_trigger_workers = max(1, int(max_trigger_workers))
         self._prune = prune_expired
@@ -197,7 +202,7 @@ class Blackboard:
 
     def _fire_trigger(self, token: object, pattern: str,
                       callback: Callable[[BlackboardEntry], None],
-                      sub: Subscription, entry: BlackboardEntry) -> None:
+                      sub: BlackboardSubscription, entry: BlackboardEntry) -> None:
         """Dispatch one trigger firing. Never raises; a failing agent must
         not break the post or poison the board."""
         def _run() -> None:
@@ -219,7 +224,7 @@ class Blackboard:
             _log.debug("blackboard trigger dispatch failed: %s", exc)
 
     def link(self, pattern: str,
-             callback: Callable[[BlackboardEntry], None]) -> Subscription:
+             callback: Callable[[BlackboardEntry], None]) -> BlackboardSubscription:
         """React to posts: whenever a key matching ``pattern`` (glob) is
         written, ``callback(entry)`` runs on a worker thread.
 
@@ -227,11 +232,11 @@ class Blackboard:
         no polling — agent A posts ``mission.alpha.done`` and every agent
         linked to ``mission.*.done`` fires. Callbacks must be quick and
         must never raise (a raising callback is logged and its firing is
-        not counted). Returns a :class:`Subscription`; call ``cancel()``
+        not counted). Returns a :class:`BlackboardSubscription`; call ``cancel()``
         to detach.
         """
         token = object()
-        sub = Subscription(self, token)
+        sub = BlackboardSubscription(self, token)
         with self._lock:
             self._links[token] = (pattern, callback, sub)
         return sub

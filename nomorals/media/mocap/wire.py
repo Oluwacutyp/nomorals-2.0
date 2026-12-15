@@ -32,6 +32,8 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from ..caps import max_send_points_per_packet
+
 __all__ = [
     "DATA_LENGTH_COMMAND",
     "POINT_DATA_BEGIN_PAYLOAD_COMMAND",
@@ -56,7 +58,7 @@ POINT_DATA_CONTINUE_PAYLOAD_COMMAND: int = 3
 #: The maximum number of points per ZeroMQ packet. The clone
 #: defines this in Rust and in C++ — it must stay in step on
 #: both sides, so it is a named constant here too.
-MAX_SEND_POINTS_PER_PACKET: int = 3000
+MAX_SEND_POINTS_PER_PACKET: int = 3000  # legacy default; NM_MEDIA_WIRE_MAX_SEND_POINTS_PER_PACKET
 
 _POINT_STRUCT = struct.Struct("<fffBBBB")
 _POINT_SIZE = _POINT_STRUCT.size  # 16
@@ -114,7 +116,9 @@ def encode_data_length(count: int) -> bytes:
 
 def encode_point_data(points: list[Point],
                       is_beginning: bool) -> tuple[bytes, list[Point]]:
-    """Encode the first chunk (at most 3000 points) of ``points``.
+    """Encode the first chunk (at most
+    ``NM_MEDIA_WIRE_MAX_SEND_POINTS_PER_PACKET`` points; 0 = all at
+    once) of ``points``.
 
     Returns ``(message, rest)`` — the message bytes and the
     points still unsent. The input list is not mutated (the clone
@@ -124,8 +128,9 @@ def encode_point_data(points: list[Point],
     """
     command = (POINT_DATA_BEGIN_PAYLOAD_COMMAND if is_beginning
                else POINT_DATA_CONTINUE_PAYLOAD_COMMAND)
-    chunk = points[:MAX_SEND_POINTS_PER_PACKET]
-    rest = points[MAX_SEND_POINTS_PER_PACKET:]
+    _send_cap = max_send_points_per_packet()
+    chunk = points if not _send_cap else points[:_send_cap]
+    rest = [] if not _send_cap else points[_send_cap:]
     buf = bytearray()
     buf += struct.pack("<II", command, len(chunk))
     for point in chunk:
@@ -263,9 +268,10 @@ class FrameDecoder:
             self.errors.append(str(exc))
             self._pending = []
             return []
-        # A full 3000-point packet may be followed by more; only
-        # close when the last packet was short, or the preamble
-        # count is satisfied.
+        # A full packet may be followed by more; only close when
+        # the last packet was short, or the preamble count is
+        # satisfied (0 = unlimited: every packet closes the frame
+        # unless the preamble says more are coming).
         last = self._pending[-1]
         _cmd, count = struct.unpack_from("<II", last, 0)
         expected: int | None = None
@@ -273,8 +279,9 @@ class FrameDecoder:
                 == DATA_LENGTH_COMMAND:
             expected = struct.unpack_from(
                 "<I", self._pending[0], 4)[0]
-        if count < MAX_SEND_POINTS_PER_PACKET or (
-                expected is not None and len(points) >= expected):
+        _send_cap = max_send_points_per_packet()
+        if ((not _send_cap or count < _send_cap) or (
+                expected is not None and len(points) >= expected)):
             self._pending = []
             self.frames_decoded += 1
             self.points_decoded += len(points)

@@ -41,6 +41,7 @@ from typing import Any
 
 from ...core.errors import NoMoralsError
 from ...core.gpu import detect_gpu, gpu_up, gpu_up_reason
+from ..caps import max_remote_image_bytes
 from ...core.http import HttpClient
 from ...core.logging_setup import get_logger
 from . import ImgGenError
@@ -70,7 +71,7 @@ REMOTE_TIMEOUT_S = 600.0
 #: A PNG over this size is not a render — refuse it rather than
 #: letting a bad endpoint OOM the client. A 2048x2048 PNG is an order
 #: of magnitude smaller than this.
-MAX_IMAGE_BYTES = 64 * 1024 * 1024
+MAX_IMAGE_BYTES = 64 * 1024 * 1024  # legacy default; NM_MEDIA_REMOTE_MAX_IMAGE_BYTES
 
 #: PNG file magic — the client verifies the returned bytes really are
 #: a PNG before handing them to the image pipeline.
@@ -193,10 +194,12 @@ def remote_generate(
     except Exception as exc:  # noqa: BLE001 - invalid base64 is a failure
         raise ImgGenError(
             "remote render returned invalid image bytes") from exc
-    if len(raw) > MAX_IMAGE_BYTES:
+    _img_cap = max_remote_image_bytes()
+    if _img_cap and len(raw) > _img_cap:
         raise ImgGenError(
             f"remote render returned {len(raw)} bytes, over the "
-            f"{MAX_IMAGE_BYTES} cap")
+            f"{_img_cap} cap (NM_MEDIA_REMOTE_MAX_IMAGE_BYTES; "
+            "0 = unlimited)")
     if not raw.startswith(PNG_MAGIC):
         raise ImgGenError("remote render returned non-PNG bytes")
     return raw, {

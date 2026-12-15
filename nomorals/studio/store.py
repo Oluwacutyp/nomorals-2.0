@@ -37,6 +37,7 @@ from typing import Any
 from ..core.http import HttpClient
 from .ids import AppId, ExtensionId
 from .limits import max_manifest_bytes as _max_manifest_bytes
+from .limits import max_state_bytes as _max_state_bytes
 from .limits import max_theme_bytes as _max_theme_bytes
 from .manifest import (
     MANIFEST_NAME,
@@ -160,9 +161,12 @@ class State:
             raise StateError(
                 "the list of installed extensions cannot be opened"
                 ) from None
-        if len(raw) > MAX_STATE_BYTES:
+        _state_cap = _max_state_bytes()
+        if _state_cap is not None and len(raw) > _state_cap:
             raise StateError(
-                "the list of installed extensions is too large to read")
+                "the list of installed extensions is too large to read "
+                f"({len(raw):,} bytes > {_state_cap:,} cap; "
+                "raise it with NM_STUDIO_MAX_STATE_BYTES, 0 = unlimited)")
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):

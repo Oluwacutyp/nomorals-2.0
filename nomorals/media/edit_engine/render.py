@@ -11,11 +11,13 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from ...core.profile import detect_profile
+from ..caps import max_per_frame_frames, max_track_frames
 from ...media_edit.videos import (
     MediaEditError,
     run_ffmpeg,
@@ -125,6 +127,13 @@ class RenderReport:
     #: five-pass frame-QC contact sheet record (§1.5c), attached by
     #: :func:`~.qc.qc_render` — sampled frames + per-axis verdicts.
     contact_sheet: dict[str, Any] | None = None
+    #: measured wall-clock per pipeline stage, milliseconds (slice 11:
+    #: the production-team pipeline measured timings in the contentops
+    #: record but the edit-engine report carried none — a render whose
+    #: QA fails now names which stage ate the time).
+    timings_ms: dict[str, float] = field(default_factory=dict)
+    #: measured wall-clock for the whole render, milliseconds.
+    total_ms: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {"output": self.output, "bytes": self.bytes,
@@ -134,7 +143,8 @@ class RenderReport:
                 "quality": self.quality, "sha256": self.sha256,
                 "filter_graph_path": self.filter_graph_path,
                 "checks": self.checks, "passed": self.passed,
-                "contact_sheet": self.contact_sheet}
+                "contact_sheet": self.contact_sheet,
+                "timings_ms": self.timings_ms, "total_ms": self.total_ms}
 
     def self_review(self, *, expect_duration: float = 0.0,
                     tolerance_s: float = 0.5) -> "RenderReport":
@@ -944,11 +954,13 @@ def _track_mask_attempt(source_path: str | os.PathLike[str], *,
         if fps <= 0 or play_frames < 2:
             return ("held", "the renderer supplied no frame "
                             "timeline to track over", None)
-        if play_frames > mask_track.MAX_TRACK_FRAMES:
+        _track_cap = max_track_frames()
+        if _track_cap and play_frames > _track_cap:
             return ("held",
                     f"the clip plays {play_frames} frames — beyond "
-                    f"the {mask_track.MAX_TRACK_FRAMES}-frame "
-                    f"tracking cap", None)
+                    f"the {_track_cap}-frame tracking cap "
+                    "(NM_MEDIA_EDIT_MAX_TRACK_FRAMES; 0 = unlimited)",
+                    None)
         import numpy as np
         from PIL import Image
         step_s = max(float(speed), 1e-6) / float(fps)
@@ -1004,7 +1016,7 @@ def _track_mask_attempt(source_path: str | os.PathLike[str], *,
 #: beyond it the render layer holds the anchor mask instead of
 #: paying unbounded per-frame segmentation cost — the cap is named
 #: in the effect record, never silently exceeded.
-MAX_PER_FRAME_FRAMES = 600
+MAX_PER_FRAME_FRAMES = 600  # legacy default; NM_MEDIA_EDIT_MAX_PER_FRAME_FRAMES
 
 
 def _per_frame_mask_attempt(source_path: str | os.PathLike[str], *,
@@ -1034,11 +1046,13 @@ def _per_frame_mask_attempt(source_path: str | os.PathLike[str], *,
         if fps <= 0 or play_frames < 2:
             return ("held", "the renderer supplied no frame "
                             "timeline to segment over", None)
-        if play_frames > MAX_PER_FRAME_FRAMES:
+        _per_frame_cap = max_per_frame_frames()
+        if _per_frame_cap and play_frames > _per_frame_cap:
             return ("held",
                     f"the clip plays {play_frames} frames — beyond "
-                    f"the {MAX_PER_FRAME_FRAMES}-frame per-frame "
-                    f"segmentation cap", None)
+                    f"the {_per_frame_cap}-frame per-frame "
+                    f"segmentation cap (NM_MEDIA_EDIT_MAX_PER_FRAME_FRAMES; "
+                    "0 = unlimited)", None)
         import numpy as np
         from PIL import Image
 
@@ -1553,6 +1567,7 @@ def assemble_segments(clips: list[Clip], *,
     """
     if not clips:
         raise MediaEditError("assemble_segments needs at least one clip")
+    _t_total0 = time.monotonic()
     perf = _perf_for(profile)
     host_plan: dict[str, Any] | None = None
     if host is not None:
@@ -1585,9 +1600,11 @@ def assemble_segments(clips: list[Clip], *,
         tempfile.mkdtemp(prefix="asm-"))
     tmp.mkdir(parents=True, exist_ok=True)
 
+    _t_mat0 = time.monotonic()
     clips = _materialize_stills(clips, fps=fps, width=width, height=height,
                                 crf=crf, preset=preset,
                                 profile=perf["profile"], tmp=tmp)
+    _t_mat_ms = (time.monotonic() - _t_mat0) * 1000.0
 
     if segments is None:
         if cut_points is not None:
@@ -1880,11 +1897,17 @@ def assemble_segments(clips: list[Clip], *,
     if keep_audio:
         cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
     cmd.append(str(out_p))
+    _t_enc0 = time.monotonic()
     run = run_ffmpeg(cmd, progress_cb=progress_cb, duration=total_dur or None)
+    _t_enc_ms = (time.monotonic() - _t_enc0) * 1000.0
+    _timings = {"materialize_stills": round(_t_mat_ms, 1),
+                "encode": round(_t_enc_ms, 1),
+                "total": round((time.monotonic() - _t_total0) * 1000.0, 1)}
     result = {"input_clips": [c.path for c in clips], "output": str(out_p),
               "bytes": out_p.stat().st_size, "seconds": run["seconds"],
               "segments": len(plan), "duration": round(vcat_dur, 3),
               "fps": fps, "width": width, "height": height,
+              "timings_ms": _timings,
               "profile": perf["profile"],
               "backend": "edit_engine.ffmpeg",
               "rungs": [{"stage": "assemble",
@@ -2386,6 +2409,8 @@ def render_timeline(timeline: Timeline, *,
     """
     if not timeline.video.clips:
         raise MediaEditError("Timeline needs at least one video clip")
+    _t_total0 = time.monotonic()
+    _timings: dict[str, float] = {}
     crf = crf_for(quality, crf)
     tmp = Path(workdir) if workdir else Path(
         tempfile.mkdtemp(prefix="tl-"))
@@ -2429,6 +2454,7 @@ def render_timeline(timeline: Timeline, *,
             f"keyframe track targets clip {t.clip_id!r}, which is not "
             f"in this timeline")
 
+    _t_stage0 = time.monotonic()
     video = assemble_segments(
         base_clips, segments=segments, cut_points=cut_points,
         transitions=transitions,
@@ -2437,6 +2463,8 @@ def render_timeline(timeline: Timeline, *,
         crf=crf, preset=preset, profile=profile,
         keep_audio=keep_clip_audio, keyframes=assemble_kf, host=host,
         workdir=tmp, progress_cb=progress_cb)
+    _timings["base_assemble"] = round(
+        (time.monotonic() - _t_stage0) * 1000.0, 1)
     final = Path(video["output"])
     video_dur = video["duration"]
     rungs: list[dict[str, Any]] = list(video.get("rungs", []))
@@ -2448,6 +2476,7 @@ def render_timeline(timeline: Timeline, *,
     comp_out: dict[str, Any] | None = None
 
     live_layers: list[tuple[OverlayTrack, Path]] = []
+    _t_stage0 = time.monotonic()
     for oi, ot in enumerate(overlays_l):
         if ot.muted or not ot.clips:
             track_report.append({"label": ot.label, "blend": ot.blend,
@@ -2482,9 +2511,12 @@ def render_timeline(timeline: Timeline, *,
             "rung": "ffmpeg/libx264 (software) — "
                     "edit_engine.render._composite_tracks",
             "note": f"{len(live_layers)} overlay track(s)"})
+    _timings["overlays_composite"] = round(
+        (time.monotonic() - _t_stage0) * 1000.0, 1)
 
     audio_out: dict[str, Any] | None = None
     mix = (audio_mix if audio_mix is not None else timeline.audio_mix)
+    _t_stage0 = time.monotonic()
     if mix is not None and mix.layers:
         audio_out = mix_layers(mix, video_dur, tmp / "mix.m4a")
         muxed = tmp / "muxed.mp4"
@@ -2503,6 +2535,8 @@ def render_timeline(timeline: Timeline, *,
                         else timeline.text_layers)]
     text_out: dict[str, Any] | None = None
     caption_timing: dict[str, int] = {}
+    _timings["audio"] = round((time.monotonic() - _t_stage0) * 1000.0, 1)
+    _t_stage0 = time.monotonic()
     if layers:
         text_out = burn_text_layers(final, layers, width=timeline.width,
                                     height=timeline.height,
@@ -2523,6 +2557,8 @@ def render_timeline(timeline: Timeline, *,
     else:
         out_p = Path(timeline.video.clips[0].path).parent / (
             f"{Path(timeline.video.clips[0].path).stem}.{suffix}.mp4")
+    _timings["text"] = round((time.monotonic() - _t_stage0) * 1000.0, 1)
+    _t_stage0 = time.monotonic()
     if final.resolve() != out_p.resolve():
         run_ffmpeg(["-i", str(final), "-c", "copy", str(out_p)],
                    duration=video_dur)
@@ -2552,10 +2588,15 @@ def render_timeline(timeline: Timeline, *,
     except Exception as e:  # hash is best-effort
         record_failure("render.render_timeline:sha256", e)
         pass
+    _timings["finalize"] = round((time.monotonic() - _t_stage0) * 1000.0, 1)
+    _timings["total"] = round((time.monotonic() - _t_total0) * 1000.0, 1)
+    report.timings_ms = dict(_timings)
+    report.total_ms = _timings["total"]
     result = {"output": str(out_p), "bytes": out_p.stat().st_size,
               "duration": video_dur, "profile": video["profile"],
               "video": video, "audio": audio_out, "text": text_out,
               "workdir": str(tmp), "render_report": report,
+              "timings_ms": dict(_timings),
               "quality": quality or "", "crf": crf,
               "backend": "edit_engine.ffmpeg", "rungs": rungs,
               "keyframes_applied": kf_applied,

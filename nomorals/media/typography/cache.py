@@ -25,22 +25,25 @@ from typing import Any
 
 from ...core import diskspace
 from ...core.logging_setup import get_logger
+from ..caps import font_cache_cap_bytes
 
 _log = get_logger(__name__)
 
 __all__ = ["RenderCache", "RENDERER_VERSION", "DEFAULT_CAP_BYTES"]
 
 RENDERER_VERSION = "typography-render-1"
-DEFAULT_CAP_BYTES = 128 * 1024 * 1024
+DEFAULT_CAP_BYTES = 128 * 1024 * 1024  # legacy default; NM_MEDIA_FONT_CACHE_CAP_BYTES
 
 
 class RenderCache:
     def __init__(self, store_dir: str | Path, *,
-                 cap_bytes: int = DEFAULT_CAP_BYTES):
+                 cap_bytes: int | None = None):
         self.store_dir = Path(store_dir)
         self.assets_dir = self.store_dir / "assets"
         self.journal_path = self.store_dir / "journal.jsonl"
-        self.cap_bytes = int(cap_bytes)
+        self.cap_bytes = (font_cache_cap_bytes()
+                          if cap_bytes is None
+                          else max(0, int(cap_bytes)))
         self._hits = 0
         self._misses = 0
         self._evictions = 0
@@ -87,6 +90,10 @@ class RenderCache:
         return path
 
     def sweep(self) -> dict[str, Any]:
+        if not self.cap_bytes:
+            # 0 = unlimited: nothing to evict.
+            return {"files_evicted": 0, "bytes_freed": 0,
+                    "bytes_remaining": 0, "errors": 0}
         res = diskspace.evict_cache_dir(
             self.assets_dir, cap_bytes=self.cap_bytes)
         if res["files_evicted"] or res["errors"]:

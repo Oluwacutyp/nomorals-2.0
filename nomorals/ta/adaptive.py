@@ -10,8 +10,7 @@ All classes work without pandas/numpy until actually called (lazy imports).
 from __future__ import annotations
 
 
-class TAError(Exception):
-    """Raised when a TA operation cannot be completed."""
+from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 
 try:

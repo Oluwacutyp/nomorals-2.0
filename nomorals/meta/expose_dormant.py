@@ -157,8 +157,8 @@ _REGISTRY_CANDIDATES: list[Entry] = [
        ("corpus_search", "Answer")),
     _e("legal research", "nomorals.legal.research",
        "RAG + confidence + citations — the anti-hallucination stack over the verified legal corpus.",
-       "from nomorals.legal.research import Citation  # research(query) with citations",
-       ("Citation",)),
+       "from nomorals.legal.research import ResearchCitation  # research(query) with citations",
+       ("ResearchCitation",)),
     # -- learn/ ----------------------------------------------------------
     _e("learn Socratic tutor", "nomorals.learn.tutor",
        "Socratic tutoring engine — 'guide me' withholds answers (EMT pump→hint→prompt→assertion), 'direct' teaches straight.",

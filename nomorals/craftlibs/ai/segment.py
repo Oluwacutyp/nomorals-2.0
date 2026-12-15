@@ -50,10 +50,16 @@ __all__ = [
 
 #: The capability id this module describes.
 CAPABILITY = "image.segment"
-#: Most clicks one request may carry.
+#: Most clicks one request may carry (legacy default — live value:
+#: ``NM_CRAFTLIBS_MAX_POINTS``, 0 = unlimited; see
+#: :mod:`nomorals.craftlibs.limits`).
 MAX_POINTS = 32
 #: Longest name a result may give its selection, in characters.
-MAX_NAME_CHARS = 64
+#: Legacy default — the live value is env-driven
+#: (``NM_CRAFTLIBS_MAX_NAME_CHARS``). The old behaviour silently
+#: dropped an over-long name (``found.name = None``), so the default
+#: here is unlimited (0); set the knob to opt back into a cap.
+MAX_NAME_CHARS = 0
 #: The media type of the :class:`Found` output.
 FOUND_MEDIA_TYPE = "application/json"
 #: The media type of the mask: the contract says an inline PNG.
@@ -173,8 +179,11 @@ def clicks(request) -> list:
         "points must be a list of {x, y, positive} inside the picture")
     if not isinstance(value, list):
         raise wrong
-    if len(value) > MAX_POINTS:
-        raise AiError.invalid(f"at most {MAX_POINTS} points")
+    from ..limits import max_points as _max_points
+
+    _points_cap = _max_points()
+    if _points_cap and len(value) > _points_cap:
+        raise AiError.invalid(f"at most {_points_cap} points")
     result = []
     for item in value:
         if not isinstance(item, dict):
@@ -253,8 +262,12 @@ def read_found(outputs: list):
         if found.score is not None and not _fraction(found.score):
             found.score = None
         if found.name is not None:
+            from ..limits import max_name_chars as _max_name_chars
+
             name = found.name
-            if (not name.strip() or len(name) > MAX_NAME_CHARS
+            _name_cap = _max_name_chars()
+            if (not name.strip()
+                    or (_name_cap and len(name) > _name_cap)
                     or any(ord(c) < 0x20 or ord(c) == 0x7F for c in name)):
                 found.name = None
         return found

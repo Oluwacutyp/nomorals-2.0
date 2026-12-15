@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .errors import DocumentError
+from .limits import max_ocr_pages
 from .model import Document, Section, new_document
 
 __all__ = ["ocr_available", "ocr_image", "ocr_languages", "ocr_pdf",
@@ -40,8 +41,18 @@ _PIP_HINT = "pip install pytesseract pdf2image"
 _TESSERACT_HINT = "tesseract-ocr system package (Debian/Ubuntu: sudo apt install tesseract-ocr)"
 _POPPLER_HINT = "poppler-utils system package (Debian/Ubuntu: sudo apt install poppler-utils)"
 
-#: Hard cap on pages per ocr_pdf call unless the caller raises it.
+#: Default cap on pages per OCR call unless the caller raises it.
+#: Kept as the documented default; the live value comes from
+#: :func:`nomorals.documents.limits.max_ocr_pages` (``0`` = unlimited).
 _DEFAULT_MAX_PAGES = 25
+
+
+def _effective_max_pages(max_pages: int | None) -> int:
+    """Resolve an OCR page window: ``None`` → the live knob, ``0`` stays
+    unlimited (no window check at all)."""
+    if max_pages is None:
+        return max_ocr_pages()
+    return int(max_pages)
 
 
 def _require_pytesseract() -> Any:
@@ -124,8 +135,8 @@ def _validate_window(data: bytes, first_page: int,
     if last_page is not None and last_page < first_page:
         raise DocumentError(
             f"last_page ({last_page}) is before first_page ({first_page})")
-    if max_pages < 1:
-        raise DocumentError(f"max_pages must be >= 1, got {max_pages}")
+    if max_pages < 0:
+        raise DocumentError(f"max_pages must be >= 0, got {max_pages}")
     if dpi < 72:
         raise DocumentError(f"dpi {dpi} is too low for OCR (minimum 72)")
     if jobs < 1:
@@ -148,7 +159,7 @@ def _render_pages(data: bytes, dpi: int, first_page: int,
         raise DocumentError(f"OCR page rendering failed: {exc}") from exc
     if not images:
         raise DocumentError("OCR found no pages in the PDF")
-    if len(images) > max_pages:
+    if max_pages and len(images) > max_pages:
         raise DocumentError(
             f"PDF page window holds {len(images)} pages, above max_pages="
             f"{max_pages}: pass a larger max_pages or a narrower "
@@ -198,7 +209,7 @@ def _mean_confidence(pytesseract: Any, image: Any, lang: str) -> float:
 
 def ocr_pdf(data: bytes, *, lang: str = "eng", dpi: int = 200,
             first_page: int = 1, last_page: int | None = None,
-            max_pages: int = _DEFAULT_MAX_PAGES, jobs: int = 1,
+            max_pages: int | None = None, jobs: int = 1,
             on_page: Callable[[int, int, int], None] | None = None,
             psm: int | None = None, oem: int | None = None,
             auto_rotate: bool = False) -> Document:
@@ -215,7 +226,10 @@ def ocr_pdf(data: bytes, *, lang: str = "eng", dpi: int = 200,
     Raises :class:`DocumentError` when the OCR stack is missing (with an
     install hint), when the page window exceeds ``max_pages``, or when no
     page yields any text — never a silently-empty Document.
+    ``max_pages`` defaults to the live ``NM_DOCUMENTS_OCR_MAX_PAGES``
+    knob (25); ``0`` means unlimited.
     """
+    max_pages = _effective_max_pages(max_pages)
     _validate_window(data, first_page, last_page, max_pages, dpi, jobs)
     config = _engine_config(psm, oem)
     pytesseract = _require_pytesseract()
@@ -279,7 +293,7 @@ def ocr_pdf(data: bytes, *, lang: str = "eng", dpi: int = 200,
 
 def ocr_pdf_words(data: bytes, *, lang: str = "eng", dpi: int = 200,
                   first_page: int = 1, last_page: int | None = None,
-                  max_pages: int = _DEFAULT_MAX_PAGES,
+                  max_pages: int | None = None,
                   psm: int | None = None, oem: int | None = None,
                   min_confidence: float = 0.0) -> list[dict[str, Any]]:
     """Word-level OCR: [{page, text, confidence, bbox}].
@@ -290,6 +304,7 @@ def ocr_pdf_words(data: bytes, *, lang: str = "eng", dpi: int = 200,
     ``min_confidence`` are dropped.  Raises :class:`DocumentError` like
     :func:`ocr_pdf` when the stack is missing or nothing is recognized.
     """
+    max_pages = _effective_max_pages(max_pages)
     _validate_window(data, first_page, last_page, max_pages, dpi)
     config = _engine_config(psm, oem)
     pytesseract = _require_pytesseract()
@@ -331,14 +346,17 @@ def ocr_pdf_words(data: bytes, *, lang: str = "eng", dpi: int = 200,
 
 def ocr_pdf_hocr(data: bytes, *, lang: str = "eng", dpi: int = 200,
                  first_page: int = 1, last_page: int | None = None,
-                 max_pages: int = _DEFAULT_MAX_PAGES,
+                 max_pages: int | None = None,
                  psm: int | None = None, oem: int | None = None) -> str:
     """OCR a scanned PDF to hOCR (HTML with word boxes + confidences).
 
     hOCR is the interoperable structured-OCR format (used by OCRmyPDF,
     Tesseract tooling, and archival pipelines).  Returns one hOCR
     document string.  Raises :class:`DocumentError` like :func:`ocr_pdf`.
+    ``max_pages`` defaults to the live ``NM_DOCUMENTS_OCR_MAX_PAGES``
+    knob (25); ``0`` means unlimited.
     """
+    max_pages = _effective_max_pages(max_pages)
     _validate_window(data, first_page, last_page, max_pages, dpi)
     config = _engine_config(psm, oem)
     pytesseract = _require_pytesseract()

@@ -220,16 +220,38 @@ class FencedMove:
     room: Room | None = None
 
 
-class _SettleAbort(Exception):
-    """Internal: a db-backed settle failed mid-apply and rolled
-    back. Caught at the top of ``_finish_inner`` — never escapes
-    the engine."""
-
 #: A live room with no human activity (move/join/leave) for this long is
 #: closed by the scheduler and its table freed. Covers games with
 #: ``move_timeout = 0`` (no per-turn clock at all) and abandoned tables
 #: whose per-turn timeouts would otherwise ping-pong forever.
+#: The live value is env-driven (``NM_GAMES_IDLE_ROOM_TTL_S``,
+#: 0 = rooms are never reaped for idleness).
 IDLE_ROOM_TTL = 3600.0
+
+
+def _idle_room_ttl() -> float:
+    """Effective idle-room TTL (``NM_GAMES_IDLE_ROOM_TTL_S``; 0 = never)."""
+    from .limits import idle_room_ttl_s
+
+    return idle_room_ttl_s()
+
+
+#: A live room idle this long may be reclaimed by its creator (or a
+#: group admin) with ``GameEngine.reclaim`` — the one-room-per-chat
+#: slot stops being held hostage by an abandoned table. Any other
+#: human at the table may reclaim after twice this long. The room
+#: is NOT auto-closed at this point (that is still IDLE_ROOM_TTL);
+#: reclaim is a deliberate human act, and it says so in the room.
+#: The live value is env-driven (``NM_GAMES_STALE_RECLAIM_SECONDS``,
+#: 0 = rooms are never reclaimed for staleness).
+STALE_RECLAIM_SECONDS = 900.0
+
+
+def _stale_reclaim_seconds() -> float:
+    """Effective stale-reclaim window (``NM_GAMES_STALE_RECLAIM_SECONDS``)."""
+    from .limits import stale_reclaim_seconds
+
+    return stale_reclaim_seconds()
 
 #: One Time Freeze pauses the turn clock for this long. The clock
 #: resumes with exactly the time that was left when the freeze
@@ -241,6 +263,40 @@ TIME_FREEZE_SECONDS = 300.0
 #: Room-state key for an active freeze (engine bookkeeping, like
 #: ``_stalls`` — games never see it; it rides the persisted blob).
 _FREEZE_KEY = "_time_freeze"
+
+
+def game_modes(game: MultiGame) -> dict[str, Any]:
+    """The start flags this game actually honours — the one test
+    every surface (chat, brain tool, CLI) uses, so a flag is never
+    silently dropped in one place and honoured in another.
+
+    ``daily`` / ``timed`` count when the game's ``new_state``
+    declares the named parameter, reads it from ``**kw`` AND
+    declares the matching ``supports_daily`` / ``supports_timed``
+    attribute (``**kw`` alone proves nothing — laser takes ``**kw``
+    and ignores both), or sets the attribute outright.
+    ``difficulty`` counts when the game declares the ``difficulties``
+    ladder or a named ``difficulty`` parameter. ``variants`` is the
+    game's own mode-word map.
+    """
+    try:
+        params = inspect.signature(game.new_state).parameters
+    except (TypeError, ValueError):
+        params = {}
+    has_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD
+                 for p in params.values())
+    named = set(params)
+    return {
+        "daily": bool("daily" in named or (
+            has_kw and getattr(game, "supports_daily", False))),
+        "timed": bool("timed" in named or (
+            has_kw and getattr(game, "supports_timed", False))),
+        "difficulty": bool(
+            getattr(game, "difficulties", None)
+            or "difficulty" in named),
+        "difficulties": tuple(getattr(game, "difficulties", ()) or ()),
+        "variants": dict(getattr(game, "variants", {}) or {}),
+    }
 
 
 def _new_state_accepts_kwargs(game: MultiGame) -> bool:
@@ -735,7 +791,8 @@ class GameEngine:
                     # a lobby nobody filled: it never becomes a
                     # table, and it must not block the chat forever
                     # — same idle TTL as a live table, then it goes.
-                    if now - room.last_activity > IDLE_ROOM_TTL:
+                    _ttl = _idle_room_ttl()
+                    if _ttl and now - room.last_activity > _ttl:
                         stale_lobbies.append(room)
                     continue
                 if room.status != "active":
@@ -754,10 +811,10 @@ class GameEngine:
                 # inbox games (one message per turn, days between moves)
                 # bring their own longer TTL.
                 game = self.games.get(room.game)
-                ttl = IDLE_ROOM_TTL
+                ttl = _idle_room_ttl()
                 if game is not None and game.idle_ttl:
                     ttl = game.idle_ttl
-                if now - room.last_activity > ttl:
+                if ttl and now - room.last_activity > ttl:
                     idle.append(room)
                     continue
                 if (game is None or game.move_timeout <= 0):
@@ -1137,7 +1194,80 @@ class GameEngine:
     def _lobby_line(game: MultiGame, seated: int) -> str:
         need = int(getattr(game, "min_humans", 0) or 0)
         return (f"🎮 {game.name} needs {need} humans — {seated}/{need} "
-                "seated. /game join to sit down.")
+                "seated. /game join to sit down. "
+                "Tag a friend to fill the table — /game nudge sends "
+                "the waiting lobby a reminder.")
+
+    def lobby_nudge(self, chat_key: str) -> list[str] | None:
+        """The waiting-lobby reminder: who is seated, how many are
+        still needed, and how long the lobby has waited — the invite
+        a stalled mafia (or political) table needs instead of
+        silence. None when no lobby is waiting here.
+        """
+        with self._lock:
+            room = self._rooms.get(chat_key)
+        if room is None or room.status != "waiting":
+            return None
+        game = self.games.get(room.game)
+        need = int(getattr(game, "min_humans", 0) or 0) if game else 0
+        seated = [p.name for p in room.humans]
+        waited = max(0, int(time.time() - room.last_activity))
+        mins, secs = divmod(waited, 60)
+        when = f"{mins}m {secs}s" if mins else f"{secs}s"
+        return [f"🔔 {room.game} lobby still waiting — "
+                f"{len(seated)}/{need} seated "
+                f"({', '.join(seated) or 'nobody yet'}), "
+                f"waiting {when}. "
+                f"{need - len(seated)} more to open the table — "
+                "/game join to sit down, or tag a friend who should."]
+
+    def reclaim(self, chat_key: str, player: Any, *,
+                is_admin: bool = False) -> list[str]:
+        """Take back a stale table: creator/admin after
+        ``STALE_RECLAIM_SECONDS`` idle, any other human at the
+        table after twice that. A fresh table refuses honestly,
+        naming who may reclaim it and when — reclaim never steals
+        a live game. A stale waiting lobby closes the same way.
+        Returns the messages to send.
+        """
+        with self._lock:
+            room = self._rooms.get(chat_key)
+        if room is None:
+            restored = self._load_live(chat_key)
+            room = restored
+        if room is None:
+            return ["no game is live here."]
+        host = next((p for p in room.players if not p.is_ai), None)
+        is_creator = host is not None and getattr(
+            player, "key", None) == host.key
+        idle = max(0.0, time.time() - room.last_activity)
+        window = _stale_reclaim_seconds()
+        if not window:
+            return ["this table never goes stale — stale reclaim is off "
+                    "(NM_GAMES_STALE_RECLAIM_SECONDS=0)."]
+        limit = window if (is_creator or is_admin) \
+            else window * 2
+        if idle < limit:
+            left = int(limit - idle)
+            who = "you (creator/admin)" if (is_creator or is_admin) \
+                else "the table's creator or an admin"
+            return [f"the {room.game} table is only {int(idle // 60)}m "
+                    f"idle — reclaim opens after {int(limit // 60)}m. "
+                    f"{who} may reclaim it then (/game reclaim); "
+                    f"{left // 60}m {left % 60}s to go."]
+        name = getattr(player, "name", None) or "someone"
+        mins = int(idle // 60)
+        if room.status == "waiting":
+            with self._lock:
+                self._rooms.pop(chat_key, None)
+                self._by_id.pop(room.id, None)
+            self._delete_room_row(room.id)
+            return [f"the {room.game} lobby sat idle {mins}m — "
+                    f"{name} closed it. /game {room.game} to open a "
+                    "fresh one."]
+        return self._finish(
+            room, f"♻️ {name} reclaimed the {room.game} table — "
+            f"it sat idle {mins}m with nobody playing.")
 
     def start(self, chat_key: str, game_name: str,
               host: Player, *, kind: str = "dm",
@@ -1156,7 +1286,10 @@ class GameEngine:
         named ``difficulty`` parameter on ``new_state``. ``variant`` is a
         game-specific mode word (gomoku "big"/"huge", hangman "long",
         trivia "sudden", 2048 "big") — only games that declare it get
-        it. ``mastery`` (the host's current tier index for this game)
+        it. ``daily``/``timed`` are honoured only by games that
+        declare them — see :func:`game_modes` for the one test every
+        surface uses; a flag a game doesn't support is reported by
+        the caller, never silently dropped here.
         lets games gate their unlockables. ``bet`` is the one-command
         wager for casino starts (``/blackjack 500``): handed through
         the same opt-in kwargs, so only games whose ``new_state``
@@ -1252,6 +1385,115 @@ class GameEngine:
         self._table_event(room, "started")
         return room, msgs
 
+    def _grant_starter_once(self, host: Any, room: Any) -> int:
+        """First-timer starter coins, once per player ever.
+
+        A player who has never played a game and holds 0 coins is
+        granted ``GameEconomy.STARTER_COINS`` into the room's purse
+        instead of being turned away from their first casino table.
+        The grant is recorded (DB table when there is one, an
+        in-memory set otherwise) so a player who burns the starter
+        cannot farm a fresh one on the next buy-in. Returns the
+        amount granted, 0 when nothing was granted.
+        """
+        try:
+            from .economy import GameEconomy
+            amount = int(getattr(GameEconomy, "STARTER_COINS", 0) or 0)
+        except Exception:  # noqa: BLE001 - no grant, no crash
+            return 0
+        if amount <= 0 or host is None or getattr(host, "is_ai", False):
+            return 0
+        purse = getattr(room, "purse", None)
+        if purse is None:
+            return 0
+        try:
+            prof = self.store.get_for(host)
+            if int(getattr(prof, "games_played", 0) or 0) > 0 \
+                    or int(getattr(prof, "coins", 0) or 0) > 0:
+                return 0
+        except Exception:  # noqa: BLE001 - unknown profile: no grant
+            return 0
+        key = str(getattr(host, "key", "") or "")
+        if not key:
+            return 0
+        granted = getattr(self, "_starter_granted", None)
+        if granted is None:
+            granted = self._starter_granted = set()
+        if key in granted:
+            return 0
+        if self.db is not None:
+            try:
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS starter_coins_granted ("
+                    "player_key TEXT PRIMARY KEY, granted_at REAL NOT NULL)")
+                row = self.db.query_one(
+                    "SELECT player_key FROM starter_coins_granted "
+                    "WHERE player_key = ?", (key,))
+                if row:
+                    granted.add(key)
+                    return 0
+            except Exception:  # noqa: BLE001 - fall back to memory
+                pass
+        try:
+            credited = int(purse.credit(host, amount, "starter coins"))
+        except Exception:  # noqa: BLE001 - a failed credit grants nothing
+            return 0
+        if credited <= 0:
+            return 0
+        granted.add(key)
+        if self.db is not None:
+            try:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO starter_coins_granted "
+                    "(player_key, granted_at) VALUES (?, ?)",
+                    (key, time.time()))
+            except Exception:  # noqa: BLE001 - memory set already guards
+                pass
+        return credited
+
+    def _onboarding_reward_fn(self, player: Any) -> Any:
+        """``reward_fn`` for onboarding payouts (tutorial steps,
+        first win of the day): credits XP + coins through the same
+        stores the settle uses. Fail-soft — a payout that cannot
+        land is logged, never raised into a finish.
+        """
+        def _reward(player_key: str, xp: int, coins: int,
+                    reason: str) -> None:
+            try:
+                from .progression import award_xp
+                award_xp(self.store, player, int(xp), reason=reason)
+            except Exception:  # noqa: BLE001
+                _log.debug("onboarding reward xp failed", exc_info=True)
+            try:
+                self.store.add_coins(player, int(coins), reason=reason)
+            except Exception:  # noqa: BLE001
+                _log.debug("onboarding reward coins failed",
+                           exc_info=True)
+
+        return _reward
+
+    def _note_onboarding(self, player: Any, action: str,
+                         msgs: list[str] | None = None) -> None:
+        """Note a tutorial-worthy action for one player.
+
+        Completes the mapped tutorial step only when it is the next
+        one in the chain, paying out through the settle stores, and
+        appends a line when it pays. Never raises — onboarding must
+        never sink a game finish or a table open.
+        """
+        try:
+            from .onboarding import note_onboarding_action
+            res = note_onboarding_action(
+                self.db, player.key, action,
+                reward_fn=self._onboarding_reward_fn(player))
+        except Exception:  # noqa: BLE001
+            _log.debug("onboarding note failed", exc_info=True)
+            return
+        if res.get("ok") and msgs is not None:
+            msgs.append(
+                f"📖 tutorial: {res['step_id']} done — "
+                f"+{res['xp']} XP, +{res['coins']} 🪙")
+
     def _open_table(self, room: Room, game: MultiGame, chat_key: str,
                     host: Player, *, kind: str = "dm",
                     daily: bool = False, timed: bool = False,
@@ -1306,6 +1548,16 @@ class GameEngine:
             room.state["_tournament_id"] = _tid
         # stash difficulty on the room so start/status messages can show it
         room.state["_difficulty"] = difficulty
+        # slice-15 shared load: a game that defines load_shared(db, room)
+        # pulls cross-game persistence into the fresh state before setup
+        # runs — champion belts, reigns, submitted content pools,
+        # jackpots, RPG sheets. Fail-soft like the history load above.
+        load_shared = getattr(game, "load_shared", None)
+        if load_shared is not None:
+            try:
+                load_shared(self.db, room)
+            except Exception:  # noqa: BLE001
+                _log.debug("shared load failed", exc_info=True)
         # provably-fair tables: open the commit-reveal table BEFORE
         # setup() draws anything, so the commitment covers the whole
         # game (deck order, spins, dice, reels).
@@ -1320,7 +1572,23 @@ class GameEngine:
         self._mirror_inventory(room)
         self._mirror_arena_bouts(room)
         msgs: list[str] = []
-        intro = game.setup(room, self._mind)
+        try:
+            intro = game.setup(room, self._mind)
+        except ValueError:
+            # a buy-in refusal at 0 balance is the first-timer trap:
+            # grant the once-ever starter coins and deal the table
+            # once, instead of turning a new player away. A refusal
+            # for any other reason (or a repeat one) propagates.
+            granted = self._grant_starter_once(host, room)
+            if not granted:
+                raise
+            intro = game.setup(room, self._mind)
+            msgs.append(
+                f"🎁 first-timer starter coins: +{granted} 🪙 — "
+                "welcome to the tables.")
+            # tutorial: claiming the starter coins is the
+            # starter-coins step, done for real.
+            self._note_onboarding(host, "starter_coins", msgs)
         if intro:
             msgs.append(intro)
         # the fairness commitment is MADE before any draw —
@@ -2706,6 +2974,29 @@ class GameEngine:
                         coins, coin_why = self._settle_coins(
                             game, room, p, won, score, difficulty,
                             streak_after)
+                        # new-player boost (onboarding, slice 4):
+                        # base coins x1.5 while the 7-day boost is
+                        # active, applied to the base before the
+                        # season / charm stack. Uncapped by default;
+                        # an opted-in cap is honoured and named.
+                        try:
+                            from .onboarding import apply_boost_for_player
+                            _boosted_c = apply_boost_for_player(
+                                self.db, p.key, 0, coins)
+                            if _boosted_c["bonus_coins"]:
+                                coins = int(_boosted_c["total_coins"])
+                                coin_why += (
+                                    " + boost "
+                                    f"{_boosted_c['bonus_coins']}")
+                            if _boosted_c["capped_coins"]:
+                                msgs.append(
+                                    "⚠️ boost cap held back "
+                                    f"{_boosted_c['capped_coins']} 🪙 "
+                                    "today — raise it with "
+                                    "NM_GAMES_ONBOARDING_BOOST_CAP_COINS")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("onboarding coin boost failed",
+                                       exc_info=True)
                         # seasonal event: the week's multiplier on coins
                         try:
                             from .seasons import apply_event
@@ -2913,6 +3204,31 @@ class GameEngine:
                             award_xp, describe_level_up, level_for_xp,
                             xp_bar)
                         amount = game.xp_reward(won, room, p)
+                        # new-player boost (onboarding, slice 4): an
+                        # active 7-day boost doubles the BASE XP (x2)
+                        # before the season / hunt / charm / title
+                        # stack runs — the stack stays free, the
+                        # bonus is uncapped by default, and an
+                        # opted-in daily cap is honoured and named
+                        # in the reply, never silently truncated.
+                        try:
+                            from .onboarding import apply_boost_for_player
+                            _boosted = apply_boost_for_player(
+                                self.db, p.key, amount, 0)
+                            if _boosted["bonus_xp"]:
+                                amount = int(_boosted["total_xp"])
+                                msgs.append(
+                                    f"🚀 new-player boost x2 "
+                                    f"+{_boosted['bonus_xp']} XP")
+                            if _boosted["capped_xp"]:
+                                msgs.append(
+                                    "⚠️ boost cap held back "
+                                    f"{_boosted['capped_xp']} XP today — "
+                                    "raise it with "
+                                    "NM_GAMES_ONBOARDING_BOOST_CAP_XP")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("onboarding xp boost failed",
+                                       exc_info=True)
                         try:
                             pre_xp = int(self.store.get_for(p).xp)
                         except Exception:  # noqa: BLE001
@@ -2944,6 +3260,46 @@ class GameEngine:
                                         msgs.append(
                                             "🔥 new streak started — "
                                             "come back tomorrow.")
+                                    # hunt chains: consecutive hunt days
+                                    # pay bonus coins at 3 and 5 days;
+                                    # day 7 (and every 7th day after) is
+                                    # the BOSS HUNT — only an arena boss
+                                    # fight (every 10th bout) claims it.
+                                    from .deepening import (
+                                        HUNT_CHAIN_RUNGS,
+                                        hunt_chain_info)
+                                    info = hunt_chain_info(self.db, p.key)
+                                    chain = int(info.get("chain", 0))
+                                    boss_fight = bool(
+                                        room.state.get("house_is_boss"))
+                                    for days, coins, label in \
+                                            HUNT_CHAIN_RUNGS:
+                                        if days < 7 and chain == days:
+                                            self.store.add_coins(
+                                                p, coins,
+                                                f"hunt chain {days} days")
+                                            msgs.append(
+                                                f"⛓️ {label} complete — "
+                                                f"🪙 {coins} chain bonus!")
+                                            break
+                                        if days == 7 and info.get(
+                                                "boss_day"):
+                                            if boss_fight:
+                                                self.store.add_coins(
+                                                    p, coins,
+                                                    "boss hunt chain")
+                                                msgs.append(
+                                                    f"⛓️ {label} — the "
+                                                    "boss falls on a boss "
+                                                    f"hunt day! 🪙 {coins}!")
+                                            else:
+                                                msgs.append(
+                                                    "⛓️ today is a BOSS "
+                                                    "HUNT day — beat an "
+                                                    "arena boss fight "
+                                                    "(every 10th bout) "
+                                                    f"to claim 🪙 {coins}.")
+                                            break
                             except Exception:  # noqa: BLE001
                                 _log.debug("daily hunt failed",
                                            exc_info=True)
@@ -3050,6 +3406,31 @@ class GameEngine:
                             "points_granted": int(pts)})
                     except Exception as e:  # noqa: BLE001
                         record_failure("_finish_inner:xp_award", e)
+                    # first win of the day (onboarding, slice 4): a
+                    # flat +50 XP / +100 coins while the 7-day boost
+                    # is active, once per calendar day. claim_*
+                    # enforces both the boost and the once-a-day
+                    # rule; the payout lands through the same stores
+                    # as this settle.
+                    if room.game == "arena" and won is True:
+                        try:
+                            from .onboarding import claim_first_win_of_day
+                            _fw = claim_first_win_of_day(
+                                self.db, p.key,
+                                self._onboarding_reward_fn(p))
+                            if _fw.get("ok"):
+                                msgs.append(
+                                    f"🎁 first win of the day! "
+                                    f"+{_fw['xp']} XP, +{_fw['coins']} 🪙")
+                        except Exception:  # noqa: BLE001
+                            _log.debug("onboarding first-win failed",
+                                       exc_info=True)
+                    # tutorial: a finished duel is the duel step, done
+                    # for real — the note completes it only when it is
+                    # the next step, and pays out through the settle
+                    # stores when it does.
+                    if room.game == "duel":
+                        self._note_onboarding(p, "duel", msgs)
                 if getattr(game, "takes_wagers", False):
                     # No "— /game leaderboard" text tail (2026-11-06):
                     # a result's next actions are declared buttons
@@ -3130,6 +3511,39 @@ class GameEngine:
                                       season_results, context=self.context)
             except Exception:  # noqa: BLE001
                 _log.debug("season record failed", exc_info=True)
+        # per-game season quests (slice 1): every finished game
+        # feeds the quest bridge on top of mastery — play/win/score
+        # objectives per game, completed quests pay coins on the
+        # spot. Fail-soft like every other settle bridge.
+        if game is not None and not settle_replay:
+            try:
+                from .game_quests import record_game_finish
+                for p in room.players:
+                    if p.is_ai:
+                        continue
+                    try:
+                        won_p = self._settle_won(game, room, p, winner)
+                        score_p = game.score(room, p)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    for line in record_game_finish(
+                            self.db, self.store, room.chat_key,
+                            room.game, p, won_p, score_p):
+                        msgs.append(line)
+            except Exception:  # noqa: BLE001
+                _log.debug("game quest record failed", exc_info=True)
+        # slice-15 deepenings (belts, reigns, champions, jackpots,
+        # daily streaks, rivalries, ratings, boss weeks, submitted
+        # content, pledges): the same fail-soft bridge shape as the
+        # quest hook above — games mark room.state, this writes it.
+        if game is not None and not settle_replay:
+            try:
+                from .deepening import record_deepening_finish
+                for line in record_deepening_finish(
+                        self.db, self.store, room, room.game, winner):
+                    msgs.append(line)
+            except Exception:  # noqa: BLE001
+                _log.debug("deepening record failed", exc_info=True)
         # tournaments auto-advance (A4): a finished game is a
         # recorded match — the bracket used to wait for a human to
         # hand-report it, and nobody ever did. An explicitly linked
@@ -4296,6 +4710,15 @@ class GameEngine:
             lines.append(
                 f"⚠ table saves failing (last: {health['last_error']}) "
                 "— this game may not survive a restart")
+        if room.status == "active":
+            # a stale table says so on its own status card, with the
+            # way out named — nobody has to guess the table is dead.
+            idle = max(0.0, time.time() - room.last_activity)
+            window = _stale_reclaim_seconds()
+            if window and idle > window:
+                lines.append(
+                    f"⏰ idle {int(idle // 60)}m — the table can be "
+                    "reclaimed with /game reclaim")
         return "\n".join(lines)
 
     def list_games(self, *, with_groups: bool = False) -> str:

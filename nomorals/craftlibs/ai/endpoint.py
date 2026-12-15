@@ -17,6 +17,8 @@ from .ids import IdError
 
 __all__ = ["Endpoint", "MAX_ENDPOINT_LEN"]
 
+#: Legacy default — live value: NM_CRAFTLIBS_MAX_ENDPOINT_LEN
+#: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_ENDPOINT_LEN = 2048
 
 
@@ -35,10 +37,13 @@ class Endpoint:
         surprising with :class:`IdError`."""
         if not text:
             raise IdError("value is empty")
-        if len(text.encode("utf-8")) > MAX_ENDPOINT_LEN:
+        from ..limits import max_endpoint_len as _max_endpoint_len
+
+        _cap = _max_endpoint_len()
+        if _cap and len(text.encode("utf-8")) > _cap:
             raise IdError(
                 f"value is {len(text.encode('utf-8'))} bytes, "
-                f"the limit is {MAX_ENDPOINT_LEN}")
+                f"the limit is {_cap}")
         for char in text:
             if char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F \
                     or char == "\\":

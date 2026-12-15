@@ -36,6 +36,7 @@ from .contracts import DISCLAIMER, information_only_check
 __all__ = [
     "CONFIDENTIALITY",
     "Citation",
+    "ResearchCitation",
     "Evidence",
     "ResearchResult",
     "LegalResearch",
@@ -133,7 +134,7 @@ def _split_sections(text: str) -> list[tuple[str, str]]:
 
 
 @dataclass
-class Citation:
+class ResearchCitation:
     """One traceable citation: document + section."""
     doc_id: str
     title: str
@@ -142,6 +143,12 @@ class Citation:
 
     def label(self) -> str:
         return f"{self.title} — {self.section}" if self.section else self.title
+
+
+#: Compatibility alias (slice 14): the bare ``Citation`` name collided
+#: with ``nomorals.documents.citations.Citation`` (in-text citation
+#: marker); the legal research spelling is ``ResearchCitation``.
+Citation = ResearchCitation
 
 
 @dataclass
@@ -163,7 +170,7 @@ class ResearchResult:
     answered: bool
     text: str = ""
     confidence: float = 0.0
-    citations: list[Citation] = field(default_factory=list)
+    citations: list[ResearchCitation] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
     confidential: bool = True
 
@@ -470,7 +477,7 @@ class LegalResearch:
             return self._unknown(q)
 
         evidence: list[Evidence] = []
-        citations: list[Citation] = []
+        citations: list[ResearchCitation] = []
         seen_docs: set[str] = set()
         for h, score in scored:
             doc_id = str(h.get("doc_id") or "")
@@ -481,7 +488,7 @@ class LegalResearch:
                                     section=section, snippet=snippet,
                                     score=score))
             seen_docs.add(doc_id.split("#")[0])
-            citations.append(Citation(doc_id=doc_id, title=title,
+            citations.append(ResearchCitation(doc_id=doc_id, title=title,
                                      section=section, snippet=snippet))
 
         # Harvey LAB pattern: verify every snippet verbatim against the

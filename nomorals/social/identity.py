@@ -105,7 +105,7 @@ def _phone_from_jid(jid: str) -> str:
     return digits if len(digits) >= 7 else ""
 
 
-class IdentityStore:
+class PersonIdentityStore:
     """Person records with cross-platform linking. JSON-backed."""
 
     def __init__(self, path: str = "data/social_identities.json") -> None:
@@ -393,3 +393,8 @@ class IdentityStore:
         self._by_platform[(platform, platform_id)] = new_pid
         self._save()
         return True
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses PersonIdentityStore; the old name stays importable.
+IdentityStore = PersonIdentityStore

@@ -13,9 +13,9 @@ Env keys (registered ``direct:`` in ``nomorals/core/config.py``):
 * ``NM_LEGAL_MAX_RESEARCH_VARIANTS`` — query variants per research
   call. Default ``0`` (unlimited; the synonym families bound it
   naturally). Was hard-coded ``7``.
-* ``NM_LEGAL_MAX_FAILURES`` — failure-ledger ring size. Protective
-  finite default ``200`` (an unbounded in-memory ring is a leak);
-  ``0`` = unlimited.
+* ``NM_LEGAL_MAX_FAILURES`` — failure-ledger ring size. Default ``0``
+  (unlimited — slice 7: a failure ledger must not silently drop);
+  set a positive N to keep newest N.
 * ``NM_LEGAL_MAX_DOC_CHARS`` — contract text stored per portfolio
   entry. Default ``0`` (unlimited). Was hard-truncated at 200,000.
 * ``NM_LEGAL_PORTFOLIO_ALERT_DAYS`` — due-alert lookahead window for
@@ -48,9 +48,10 @@ __all__ = [
     "format_caps",
 ]
 
-#: Protective finite default for the failure-ledger ring (named, and
-#: overridable — including to 0/unlimited — via NM_LEGAL_MAX_FAILURES).
-PROTECTIVE_MAX_FAILURES = 200
+#: Default for the failure-ledger ring (named, and overridable —
+#: including to a positive cap — via NM_LEGAL_MAX_FAILURES).
+#: 0 = unlimited (slice 7: no silent drop by default).
+PROTECTIVE_MAX_FAILURES = 0
 
 #: Named default lookahead (days) for portfolio due alerts.
 DEFAULT_PORTFOLIO_ALERT_DAYS = 14.0
@@ -166,9 +167,33 @@ def format_caps() -> str:
         lines.append(f"  {key} = {_shown(value)}")
     lines += [
         "─" * 44,
-        "Protective finite default: NM_LEGAL_MAX_FAILURES=200 "
-        "(failure-ledger ring; set 0 for unlimited).",
+        "Default: NM_LEGAL_MAX_FAILURES=0 (unlimited; set a positive N "
+        "to keep newest N).",
         "Set any of these in the environment; they apply live, "
         "no restart needed.",
     ]
     return "\n".join(lines)
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The numeric knobs above were already env-driven; registering the
+# specs here makes them visible in the caps-status view (/core caps,
+# nm core caps). The JOB toggles and SPEC cron strings are not
+# numeric caps and are not registered.
+_LEGAL_CAP_SPECS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_LEGAL_MAX_RESEARCH_VARIANTS", 0,
+     "query variants per research call", False),
+    ("NM_LEGAL_MAX_FAILURES", PROTECTIVE_MAX_FAILURES,
+     "failure-ledger ring size", False),
+    ("NM_LEGAL_MAX_DOC_CHARS", 0,
+     "contract text stored per portfolio entry, chars", False),
+    ("NM_LEGAL_PORTFOLIO_ALERT_DAYS", DEFAULT_PORTFOLIO_ALERT_DAYS,
+     "portfolio due-alert lookahead, days", False),
+)
+
+for _key, _default, _what, _protective in _LEGAL_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="legal", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap

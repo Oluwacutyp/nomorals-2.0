@@ -2776,6 +2776,10 @@ class RuntimeMediaMixin:
 
         report = status()
         words = (tail or "").strip().lower().split()
+        # Case-preserving twin: subcommands match lowercased, but file
+        # paths (scene-intel highlight) must keep their case — Linux
+        # paths are case-sensitive and a lowercased path misses.
+        raw_words = (tail or "").strip().split()
         act = words[0] if words else "status"
         if act == "craft":
             from ...media.standalone import CRAFT_TOOLS
@@ -2826,11 +2830,75 @@ class RuntimeMediaMixin:
                 f"  (`{c['env']}`; 0 = unlimited)"
                 for kind, c in report["caps"].items())
             title = "Media write caps"
+        elif act == "scene-intel":
+            # Slice 11: scene-intel tools existed but /media had no
+            # view over them. `/media scene-intel highlight <path>
+            # [target_s]` cuts a highlight reel; bare `/media
+            # scene-intel` lists the tools.
+            rest = words[1:]
+            if rest and rest[0] == "highlight" and len(rest) >= 2:
+                target = 60.0
+                if len(rest) >= 3:
+                    try:
+                        target = float(rest[2])
+                    except ValueError:
+                        pass
+                # Path from the case-preserving split, not the
+                # lowercased one.
+                raw_rest = raw_words[1:]
+                outcome = self.context.tools.call(
+                    "highlight_reel", path=raw_rest[1], target_s=target)
+                value = outcome.value if outcome.ok else {
+                    "ok": False,
+                    "error": str(getattr(outcome, "error", "failed"))}
+                body = (value.get("report") or str(value))[:3500]
+                title = "Scene intel · highlight reel"
+            else:
+                body = ("Scene intelligence (brain tools, now chat-"
+                        "reachable):\n"
+                        "• `/media scene-intel highlight <video> "
+                        "[target_s]` — excitement-scored reel plan\n"
+                        "• movie_analyze · character_reel · film_search · "
+                        "film_download · gen_shot (ask Devon by name)")
+                title = "Scene intel"
+        elif act == "motion":
+            # Slice 11: motion_studio tool, chat-reachable. Status /
+            # ledger here; renders take file args — ask Devon by name
+            # (motion_studio montage|lyric_video|visualizer|slideshow|
+            # trailer|explainer) or use `nm media motion …`.
+            sub = words[1] if len(words) > 1 else "status"
+            if sub not in ("status", "ledger"):
+                body = (f"Unknown /media motion view {sub!r}. Try "
+                        "`/media motion`, `/media motion ledger`, or ask "
+                        "Devon for a render by name.")
+                title = "Motion studio"
+            else:
+                outcome = self.context.tools.call("motion_studio",
+                                                  action=sub)
+                value = outcome.value if outcome.ok else {
+                    "ok": False,
+                    "error": str(getattr(outcome, "error", "failed"))}
+                if sub == "status":
+                    body = (f"Motion studio — {value.get('total_entries', 0)} "
+                            f"ledger entries\nProducts: "
+                            f"{', '.join(value.get('products') or [])}\n"
+                            f"Formats: {', '.join(value.get('formats') or [])}\n"
+                            "Renders: ask Devon (motion_studio montage | "
+                            "lyric_video | visualizer | slideshow | trailer "
+                            "| explainer) or `nm media motion …`")
+                else:
+                    rows = value.get("entries") or []
+                    body = ("Recent motion renders:\n" + "\n".join(
+                        f"• {e.get('kind', '?')} — {e.get('path', '?')}"
+                        for e in rows) if rows else
+                        "No motion renders in the ledger yet.")
+                title = "Motion studio"
         elif act == "status":
             body, title = render_status(report), "Media"
         else:
             body = (f"Unknown /media view {act!r}. Try `/media status`, "
-                    "`/media engines`, `/media backends`, `/media caps`.")
+                    "`/media engines`, `/media backends`, `/media caps`, "
+                    "`/media scene-intel`, `/media motion`.")
             title = "Media"
         text = frame_panel(title, body, kind="media")
         return actionable(text, [

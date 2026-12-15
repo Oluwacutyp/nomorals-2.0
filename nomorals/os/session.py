@@ -1,6 +1,6 @@
 """First-class OS sessions.
 
-An OS :class:`Session` is the control plane's view of "who is talking to
+An OS :class:`DevonSession` is the control plane's view of "who is talking to
 Devon, through what, about what": a principal (``owner``/``guest``/...), a
 frontend (``cli`` | ``tui`` | ``telegram`` | ``whatsapp`` | ``api`` |
 ``app`` | ``voice``), the project it is scoped to, the conversation it
@@ -28,7 +28,7 @@ from ..storage.db import Database
 
 _log = logging.getLogger(__name__)
 
-__all__ = ["Session", "SessionStore", "FRONTENDS"]
+__all__ = ["DevonSession", "Session", "SessionStore", "FRONTENDS"]
 
 FRONTENDS = ("cli", "tui", "telegram", "whatsapp", "api", "app", "voice")
 
@@ -76,7 +76,7 @@ def _ensure_session_columns(db: Any) -> None:
 
 
 @dataclass
-class Session:
+class DevonSession:
     """One live interaction channel with Devon."""
 
     id: str
@@ -154,7 +154,7 @@ class Session:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Session":
+    def from_dict(cls, data: dict[str, Any]) -> "DevonSession":
         return cls(
             id=str(data["id"]),
             principal=str(data.get("principal", "owner")),
@@ -173,7 +173,7 @@ class Session:
         )
 
     @classmethod
-    def _from_row(cls, row: dict[str, Any]) -> "Session":
+    def _from_row(cls, row: dict[str, Any]) -> "DevonSession":
         def _json(text: Any, fallback: Any) -> Any:
             try:
                 return json.loads(text) if text else fallback
@@ -198,6 +198,11 @@ class Session:
         )
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses DevonSession; the old name stays importable.
+Session = DevonSession
+
+
 class SessionStore:
     """Create / fetch / list / end OS sessions, persisted in SQLite."""
 
@@ -215,8 +220,8 @@ class SessionStore:
                project_id: str = "", conversation_id: str = "",
                artifact_scope: list[str] | None = None,
                state: dict[str, Any] | None = None,
-               name: str = "") -> Session:
-        session = Session(
+               name: str = "") -> DevonSession:
+        session = DevonSession(
             id=new_short_id("sess_"),
             principal=principal or "owner",
             frontend=frontend or "cli",
@@ -251,24 +256,24 @@ class SessionStore:
             _log.exception("failed to publish session.created")
         return session
 
-    def get(self, session_id: str) -> Session | None:
+    def get(self, session_id: str) -> DevonSession | None:
         rows = self.db.query("SELECT * FROM os_sessions WHERE id = ?",
                              (session_id,))
-        return Session._from_row(rows[0]) if rows else None
+        return DevonSession._from_row(rows[0]) if rows else None
 
-    def list_active(self) -> list[Session]:
+    def list_active(self) -> list[DevonSession]:
         rows = self.db.query(
             "SELECT * FROM os_sessions WHERE ended_at IS NULL"
             " ORDER BY created_at")
-        return [Session._from_row(r) for r in rows]
+        return [DevonSession._from_row(r) for r in rows]
 
-    def list_for_project(self, project_id: str) -> list[Session]:
+    def list_for_project(self, project_id: str) -> list[DevonSession]:
         rows = self.db.query(
             "SELECT * FROM os_sessions WHERE project_id = ?"
             " ORDER BY created_at", (project_id,))
-        return [Session._from_row(r) for r in rows]
+        return [DevonSession._from_row(r) for r in rows]
 
-    def update(self, session: Session) -> None:
+    def update(self, session: DevonSession) -> None:
         """Persist in-memory changes (state, artifact_scope, ...)."""
         session.touch()
         with self._lock:

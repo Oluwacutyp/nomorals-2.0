@@ -207,3 +207,83 @@ def cap_status() -> dict[str, Any]:
             "all_history": effective == 0,
         }
     return {"caps": caps, "windows": windows}
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). CAP_KNOBS default to unlimited (0) except the two validation
+# ceilings (protective, legacy defaults); WINDOW_KNOBS keep their
+# legacy lookback defaults with 0 = all history. The two TTL knobs
+# (NM_FINANCE_BALANCE_CACHE_TTL_SECONDS, NM_FINANCE_STAGED_TTL_SECONDS)
+# are deliberately NOT registered: 0 does not mean unlimited for
+# them — 0 disables balance caching, and for staged transfers 0
+# keeps the 15-minute safety default — so the registry's
+# 0 = unlimited contract would misdescribe them.
+_FINANCE_CAP_SPECS: list[tuple[str, int | float, str, bool]] = [
+    (env, 0, what, False) for _knob, (env, what) in CAP_KNOBS.items()
+    if _knob not in _VALIDATION_DEFAULTS
+] + [
+    (env, _VALIDATION_DEFAULTS[_knob], what, True)
+    for _knob, (env, what) in CAP_KNOBS.items()
+    if _knob in _VALIDATION_DEFAULTS
+] + [
+    (env, default, what, False)
+    for _knob, (env, default, what) in WINDOW_KNOBS.items()
+]
+
+for _key, _default, _what, _protective in _FINANCE_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="finance", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap
+
+
+def fx_cache_ttl_s() -> float:
+    """FX rate cache freshness, seconds (default 86400 = 24h).
+
+    ``NM_FINANCE_FX_CACHE_TTL_S``; 0 = cache forever (a rate is only
+    refetched when the provider supplies a next-update). Unset or
+    unparsable keeps the 24h default.
+    """
+    raw = _raw("NM_FINANCE_FX_CACHE_TTL_S")
+    if raw is None:
+        return 86400.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 86400.0
+    return value if value > 0 else 0.0
+
+
+def guard_min_history() -> int:
+    """Fewest samples before the guard baselines (default 3).
+
+    ``NM_FINANCE_GUARD_MIN_HISTORY``; 0 = baseline on any sample
+    (no minimum). Unset or unparsable keeps the default.
+    """
+    raw = _raw("NM_FINANCE_GUARD_MIN_HISTORY")
+    if raw is None:
+        return 3
+    try:
+        value = int(float(raw))
+    except ValueError:
+        return 3
+    return value if value > 0 else 0
+
+
+# ── central cap registry, slice 13 additions ─────────────────────────
+_FINANCE_CAP_SPECS_13: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_FINANCE_FX_CACHE_TTL_S", 86400.0,
+     "FX rate cache freshness, seconds", False),
+    ("NM_FINANCE_GUARD_MIN_HISTORY", 3,
+     "fewest samples before the guard baselines", False),
+)
+
+for _key, _default, _what, _protective in _FINANCE_CAP_SPECS_13:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="finance", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap

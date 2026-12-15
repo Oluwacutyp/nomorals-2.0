@@ -27,14 +27,9 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Legacy ring size. The live knob is config.failure_ledger_max()
-#: (env NM_TRIGGER_FAILURE_LEDGER_MAX; 0 = unlimited). Default stays
-#: 200: the ledger is in-memory and re-persisted whole on every record,
-#: so an unbounded default is a memory/write amplifier — but it is a
-#: knob now, not a hard cap.
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: The live knob is config.failure_ledger_max()
+#: (env NM_TRIGGER_FAILURE_LEDGER_MAX; 0 = unlimited).
 _MAX_FAILURES = 0
 
 
@@ -60,7 +55,6 @@ class Failure:
     message: str
 
 
-_ledger: deque[Failure] = deque(maxlen=_MAX_FAILURES)
 _ledger_cap = _MAX_FAILURES
 _ledger: deque[Failure] = deque()
 _lock = threading.Lock()
@@ -122,8 +116,8 @@ def record_failure(site: str, exc: BaseException) -> None:
 
 
 def recent_failures(limit: int = 20) -> list[Failure]:
-    """Newest-first slice of the ledger (oldest drops off at the cap;
-    ``limit <= 0`` returns everything retained)."""
+    """Newest-first slice of the ledger (oldest drops off only when the
+    ring is capped; ``limit <= 0`` returns everything retained)."""
     with _lock:
         _ensure_loaded()
         _apply_cap()

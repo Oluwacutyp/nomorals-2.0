@@ -18,12 +18,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..errors import DocumentError
+from ..limits import max_sheet_cells
 from .formula import dependencies, evaluate, parse_formula
 from .model import CellError, a1_ref, parse_a1
 
 __all__ = ["RecalcResult", "find_cycles", "recalc", "recalc_changed"]
-
-_MAX_CELLS = 1_000_000
 
 
 @dataclass
@@ -49,10 +48,11 @@ def _formula_cells(workbook: Any) -> dict[tuple[str, int, int], Any]:
         for key, cell in ws.cells.items():
             if cell.formula is not None:
                 cells[(ws.name, key[0], key[1])] = cell
-    if len(cells) > _MAX_CELLS:
+    cell_limit = max_sheet_cells()
+    if cell_limit and len(cells) > cell_limit:
         raise DocumentError(
             f"workbook has {len(cells)} formula cells, over the "
-            f"{_MAX_CELLS} cap", kind="invalid_argument")
+            f"{cell_limit} cap", kind="invalid_argument")
     return cells
 
 

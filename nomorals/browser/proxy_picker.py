@@ -71,7 +71,16 @@ __all__ = [
 #: "stale" in the picker (shown, sorted down, never picked
 #: first). The pool re-validates live lists on its own
 #: cadence; staleness here is about what the USER sees.
+#: The live value is env-driven (``NM_BROWSER_PROXY_STALE_AFTER_S``,
+#: 0 = never stale).
 STALE_AFTER_S = 30 * 60
+
+
+def _stale_after_s() -> float:
+    """Effective proxy staleness (``NM_BROWSER_PROXY_STALE_AFTER_S``)."""
+    from .limits import limit
+
+    return limit("proxy_stale_after_s")
 
 
 class PickerError(RuntimeError):
@@ -88,6 +97,7 @@ def _row(pool_row: dict[str, Any], *, now: float) -> dict[str, Any]:
     """One owner-safe picker row from a pool public view."""
     health = _health(pool_row)
     last_checked = float(health.get("last_checked", 0.0) or 0.0)
+    stale_after = _stale_after_s()
     return {
         "id": str(pool_row.get("id") or ""),
         "protocol": str(pool_row.get("protocol") or "http"),
@@ -101,8 +111,9 @@ def _row(pool_row: dict[str, Any], *, now: float) -> dict[str, Any]:
                                  health.get("latency_ms")),
         "last_checked": last_checked,
         "age_s": max(0.0, now - last_checked) if last_checked else -1.0,
-        "stale": (not last_checked
-                  or now - last_checked > STALE_AFTER_S),
+        "stale": bool(not last_checked
+                      or (stale_after
+                          and now - last_checked > stale_after)),
         "score": float(health.get("score", 50.0) or 50.0),
         "last_error": str(health.get("last_error") or ""),
         "quarantined": bool(

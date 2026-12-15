@@ -53,11 +53,13 @@ def register(registry: Any) -> None:
             "peer|publish|apply|ns(sub=list|create|get|put|append|"
             "incr|merge|conflicts|resolve|delete, name=, key=, "
             "value=, kind=map|list|counter, amount=)|"
-            "auto(sub=status|on|off). Push only pushes, pull only "
-            "pulls. publish/apply move organ state (preference "
-            "weights) into/out of namespaces. Peer: NM_HUB_URL "
-            "setting, or peer_db=/hub_url= per call; unconfigured "
-            "answers honestly."
+            "auto(sub=status|on|off). status reports open conflicts "
+            "per namespace (open_conflicts) and push/pull/both report "
+            "them after the run — see ns conflicts for the detail. "
+            "Push only pushes, pull only pulls. publish/apply move "
+            "organ state (preference weights) into/out of namespaces. "
+            "Peer: NM_HUB_URL setting, or peer_db=/hub_url= per call; "
+            "unconfigured answers honestly."
         ),
         capability=Capability.DB_WRITE,
         result_protocol="dict_ok",

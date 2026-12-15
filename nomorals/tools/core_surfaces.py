@@ -16,6 +16,16 @@ same dicts:
   with honest wired/dormant/partial status, find, verify. Chat twin
   ``/organs``, CLI twin ``nm organs``. Capability ``db.read``.
 
+- ``core_config`` action ``caps`` — the honest caps-status view
+  (hard-cap sweep): every registered ``NM_<AREA>_*`` cap knob, its
+  live value, its default, and whether it is currently unlimited.
+  Chat twin ``/core caps``, CLI twin ``nm core caps``. The registry
+  lives in :mod:`nomorals.core.limits` and is populated by
+  ``register_cap`` calls at each converted cap's definition site;
+  this module imports the owner modules (best-effort, failures
+  reported) so the view is complete without depending on what else
+  the process happened to import.
+
 Nothing here writes, executes, or mints tokens. Secrets are masked in
 every rendering (provenance values are masked at record time).
 """
@@ -26,6 +36,73 @@ from typing import Any
 
 
 # ── data builders (shared by chat / CLI / brain) ─────────────────────
+
+#: Modules that own converted caps. ``core_data(action="caps")``
+#: imports each (best-effort) so the registry in
+#: :mod:`nomorals.core.limits` is populated before reporting; a
+#: module that fails to import is listed under ``unavailable``
+#: instead of silently dropping its caps. Extend this list whenever
+#: a new module's caps are converted — the slice-6 guard test fails
+#: if a ``register_cap`` call site lives in a module missing here.
+CAP_OWNER_MODULES: tuple[str, ...] = (
+    "nomorals.core.limits",
+    "nomorals.media.caps",
+    "nomorals.studio.limits",
+    "nomorals.studio.manifest",
+    "nomorals.studio.palette",
+    "nomorals.studio.paths",
+    "nomorals.studio.ids",
+    "nomorals.studio.panel",
+    "nomorals.studio.store",
+    "nomorals.sync.config",
+    "nomorals.hub.server",
+    "nomorals.craftlibs.limits",
+    "nomorals.documents.limits",
+    "nomorals.games.limits",
+    "nomorals.books.limits",
+    "nomorals.browser.limits",
+    "nomorals.commerce.limits",
+    "nomorals.connectors.limits",
+    "nomorals.finance.limits",
+    "nomorals.health.limits",
+    "nomorals.legal.limits",
+    "nomorals.maps.limits",
+    "nomorals.marketing.limits",
+)
+
+
+def caps_data() -> dict[str, Any]:
+    """Populate the cap registry and report every registered cap.
+
+    Imports :data:`CAP_OWNER_MODULES` so caps show up even when the
+    calling process never imported the owner; import failures are
+    reported, not hidden. Also folds in the media write-cap report
+    (:func:`nomorals.media.caps.cap_status`), which predates the
+    registry and keeps its own keys.
+    """
+    import importlib
+
+    from ..core.limits import caps_status
+
+    unavailable: list[str] = []
+    for mod in CAP_OWNER_MODULES:
+        try:
+            importlib.import_module(mod)
+        except Exception as exc:  # noqa: BLE001 - report, don't fail
+            unavailable.append(f"{mod}: {exc}")
+    status = caps_status()
+    try:
+        from ..media.caps import cap_status as _media_cap_status
+
+        media = _media_cap_status()
+    except Exception as exc:  # noqa: BLE001 - report, don't fail
+        media = {}
+        unavailable.append(f"nomorals.media.caps.cap_status: {exc}")
+    return {"ok": not unavailable, "action": "caps", **status,
+            "media_write_caps": media, "unavailable": unavailable,
+            "commands": ["/core caps", "nm core caps",
+                         "core_config action=caps"]}
+
 
 def core_data(action: str = "truth", key: str = "", *,
               settings: Any = None) -> dict[str, Any]:
@@ -39,7 +116,10 @@ def core_data(action: str = "truth", key: str = "", *,
         truth = config_truth(root)
         return {"ok": True, "action": "truth", **truth,
                 "commands": ["/core", "/core explain llm.provider",
-                             "/core env", "/core audit", "nm core truth"]}
+                             "/core env", "/core audit", "/core caps",
+                             "nm core truth"]}
+    if action == "caps":
+        return caps_data()
     if action == "explain":
         if not key:
             return {"ok": False,
@@ -66,8 +146,9 @@ def core_data(action: str = "truth", key: str = "", *,
                 "non_default_keys": config_truth(root)["count"],
                 "commands": ["/core audit", "/doctor", "nm core audit"]}
     return {"ok": False, "error": f"unknown action {action!r} "
-            "(truth|explain|env|audit)",
-            "commands": ["/core", "/core explain llm.provider"]}
+            "(truth|explain|env|audit|caps)",
+            "commands": ["/core", "/core explain llm.provider",
+                         "/core caps"]}
 
 
 def context_data(action: str = "budget", text: str = "", *,
@@ -221,6 +302,22 @@ def format_core_reply(data: dict[str, Any], *, title: str = "core") -> str:
                          f"unclassified {len(data['unclassified'])}")
             for name in data["unclassified"][:15]:
                 lines.append(f"│  ⚠ unclassified: /{name}")
+    elif data.get("action") == "caps":
+        lines.append(f"│ caps: {data.get('count', 0)} · "
+                     f"unlimited: {data.get('unlimited_count', 0)} · "
+                     f"protective: {data.get('protective_count', 0)}")
+        for cap in (data.get("caps") or [])[:40]:
+            state = ("∞ unlimited" if cap.get("unlimited")
+                     else f"= {cap.get('current')}")
+            prot = " 🛡" if cap.get("protective") else ""
+            lines.append(f"│  {cap.get('env_key')} {state}"
+                         f" (default {cap.get('default')}){prot}")
+            lines.append(f"│      ↳ {cap.get('what')}")
+        if data.get("count", 0) > 40:
+            lines.append(f"│  … +{data['count'] - 40} more "
+                         "(nm core caps --json for all)")
+        for key in data.get("unavailable", [])[:10]:
+            lines.append(f"│  ⚠ unavailable: {key}")
     else:
         for key, value in data.items():
             if key in ("ok", "commands", "action"):
@@ -299,18 +396,21 @@ def register(registry: Any) -> None:
             "is in effect and why (provenance per key — default, "
             "profile, toml, .env, env, override, stored kv). Actions: "
             "truth (non-default keys), explain <dotted.key>, env "
-            "(mapped/direct/empty/ignored env keys), audit. Read-only; "
+            "(mapped/direct/empty/ignored env keys), audit, caps "
+            "(every registered NM_<AREA>_* cap knob with its live "
+            "value, default, and whether it is unlimited). Read-only; "
             "secrets masked."),
         capability=Capability.SYS_CONFIG,
         parameters={
-            "action": "str (optional) — truth|explain|env|audit",
+            "action": "str (optional) — truth|explain|env|audit|caps",
             "key": "str (optional) — dotted config key for explain, "
                    "e.g. llm.provider",
         },
         kind="query", confirm=False, needs_brain=False,
         result_protocol="dict_ok",
         examples=["core_config action=truth",
-                  "core_config action=explain key=llm.provider"],
+                  "core_config action=explain key=llm.provider",
+                  "core_config action=caps"],
     )
     def _core_config(action: str = "truth", key: str = "") -> dict[str, Any]:
         settings = getattr(getattr(registry, "context", None),

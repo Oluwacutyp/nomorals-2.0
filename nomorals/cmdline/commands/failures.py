@@ -8,6 +8,12 @@ durably in the grade journal. ``nm failures train`` re-fits the
 classifier from the journal once the volume gate (30 graded rows) is
 met — the promoted model is what the read path loads next.
 ``nm failures grades`` shows the count against the gate.
+``nm failures status [--domain NS] [--limit N]`` is the one status
+surface across ALL 58 ledger domains plus the incident journal:
+recent failures, counts by domain, unresolved (no verified fix yet)
+vs auto-healed (verified recovery). It reads the durable stores, so
+it works even before the error system boots; ``list`` stays
+agents-only (its classifier grades that ledger alone).
 """
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ def _max_ring() -> int:
         return 0
 
 _USAGE = ("nm failures list [--json]\n"
+          "nm failures status [--domain NS] [--limit N] [--json]\n"
           "nm failures grade <n|site> <real|noise> [--grader NAME]\n"
           "nm failures train [--json]\n"
           "nm failures grades [--json]")
@@ -178,11 +185,44 @@ def _cmd_grades(args: Any) -> int:
     return 0
 
 
+def _cmd_status(args: Any, words: list[str]) -> int:
+    from ...core.failure_registry import (
+        failure_status, format_failure_status)
+
+    domain = ""
+    limit = 20
+    rest = words[1:]
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "--domain" and i + 1 < len(rest):
+            domain = rest[i + 1]
+            i += 2
+        elif w == "--limit" and i + 1 < len(rest):
+            try:
+                limit = int(rest[i + 1])
+            except ValueError:
+                print(f"status: --limit must be a number, not {rest[i + 1]!r}")
+                return 1
+            i += 2
+        elif w in ("--json",):
+            i += 1
+        else:
+            print(f"status: unknown argument {w!r}")
+            print(_USAGE)
+            return 1
+    status = failure_status(limit=limit, domain=domain)
+    _emit(args, status, format_failure_status(status, limit=limit))
+    return 0
+
+
 def _cmd_failures(args: Any, context: Any) -> int:
     words = _words(args)
     verb = words[0] if words else "list"
     if verb == "list":
         return _cmd_list(args)
+    if verb == "status":
+        return _cmd_status(args, words)
     if verb == "grade":
         return _cmd_grade(args, words)
     if verb == "train":

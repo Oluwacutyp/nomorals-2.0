@@ -58,6 +58,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import tail
+from ..caps import max_export_frames, max_export_size, min_show_export_size
 from .errors import ShowError
 
 __all__ = [
@@ -72,13 +74,15 @@ __all__ = [
 
 #: Frames per export, at most — 30 seconds at 15 fps by default.
 #: The show buffers 900 posed frames (60 seconds); the export
-#: takes the last MAX_EXPORT_FRAMES and says how many it dropped.
-MAX_EXPORT_FRAMES = 450
+#: takes the last NM_MEDIA_SHOW_MAX_EXPORT_FRAMES and says how many it dropped.
+MAX_EXPORT_FRAMES = 450  # legacy default; NM_MEDIA_SHOW_MAX_EXPORT_FRAMES
 
 #: Largest frame edge the export renders, in pixels.
-MAX_EXPORT_SIZE = 1920
+MAX_EXPORT_SIZE = 1920  # legacy default; NM_MEDIA_SHOW_MAX_EXPORT_SIZE
 
-#: Smallest frame edge, matching the rig's own floor.
+#: Smallest frame edge, matching the rig's own floor. Legacy
+#: default; NM_MEDIA_SHOW_MIN_EXPORT_SIZE overrides it (0 = no
+#: minimum).
 MIN_EXPORT_SIZE = 64
 
 #: File the player loads per frame, and the manifest.
@@ -160,7 +164,7 @@ def _overlays(show: Any, duration_s: float) -> tuple[
 
 
 def export_web(show: Any, out_dir: str | Path, *,
-               ticks: int = 30, max_frames: int = MAX_EXPORT_FRAMES,
+               ticks: int = 30, max_frames: int | None = None,
                width: int | None = None, height: int | None = None,
                title: str | None = None,
                overwrite: bool = False) -> dict[str, Any]:
@@ -177,8 +181,16 @@ def export_web(show: Any, out_dir: str | Path, *,
         raise ShowError(
             f"show web export needs ticks 1..3600, got {ticks}",
             kind="bad_run")
-    if not isinstance(max_frames, int) or max_frames < 1 \
-            or max_frames > 900:
+    _explicit_frames = max_frames is not None
+    if max_frames is None:
+        max_frames = max_export_frames()
+    # Explicit max_frames keeps the old contract (1..900); only the
+    # env knob may pass 0, which means "all frames" (tail() treats
+    # 0 as unlimited). An explicit 0 used to raise bad_run and the
+    # gapfix test still pins that — do not silently redefine it.
+    if (not isinstance(max_frames, int) or max_frames < 0
+            or (_explicit_frames and (max_frames < 1
+                                      or max_frames > 900))):
         raise ShowError(
             f"show web export needs max_frames 1..900, got "
             f"{max_frames}", kind="bad_run")
@@ -197,12 +209,16 @@ def export_web(show: Any, out_dir: str | Path, *,
             kind="no_rig") from exc
     out_w = int(width) if width is not None else int(rig.width)
     out_h = int(height) if height is not None else int(rig.height)
-    if (out_w < MIN_EXPORT_SIZE or out_w > MAX_EXPORT_SIZE
-            or out_h < MIN_EXPORT_SIZE
-            or out_h > MAX_EXPORT_SIZE):
+    _size_cap = max_export_size()
+    _min_size = min_show_export_size()
+    if (out_w < _min_size or (_size_cap and out_w > _size_cap)
+            or out_h < _min_size
+            or (_size_cap and out_h > _size_cap)):
         raise ShowError(
-            f"show web frame size must be {MIN_EXPORT_SIZE}.."
-            f"{MAX_EXPORT_SIZE} per edge, got {out_w}x{out_h}",
+            f"show web frame size must be {_min_size}.."
+            f"{_size_cap or 'unlimited'} per edge, got {out_w}x{out_h} "
+            "(NM_MEDIA_SHOW_MIN_EXPORT_SIZE / "
+            "NM_MEDIA_SHOW_MAX_EXPORT_SIZE; 0 = no bound)",
             kind="bad_size")
     if not show._posed:
         show.run(ticks)
@@ -214,7 +230,7 @@ def export_web(show: Any, out_dir: str | Path, *,
     Image = _require_pil()
     from ..rig.render import render_pose
 
-    posed = list(show._posed[-max_frames:])
+    posed = list(tail(show._posed, max_frames))
     dropped = len(show._posed) - len(posed)
     fps = float(show.fps)
     duration_s = len(posed) / fps

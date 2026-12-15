@@ -31,7 +31,10 @@ __all__ = [
     "FedGroupOutcome",
     "classify_error",
     "fan_out",
+    "fed_status_data",
+    "latest_outcomes",
     "live_fed_bans",
+    "render_fed_status",
     "render_outcomes",
 ]
 
@@ -151,6 +154,179 @@ def live_fed_bans(bans: Any, fed_id: str) -> list[Any]:
     return sorted(
         (b for b in bans.bans_for_fed(fed_id) if b.active),
         key=lambda b: b.created_at)
+
+
+def latest_outcomes(events: Any) -> dict[tuple[str, str], dict[str, str]]:
+    """The last known fan-out answer per (user_id, group),
+    from the fed's event log: each fban/funban/ban/unban/
+    fedsync/fedjoin event carries its per-group outcomes, so
+    the newest event naming a pair is the freshest truth about
+    whether that group's platform actually enforces the ban.
+    A pair no event ever named is absent — "unknown, run
+    /fedsync" — never guessed as enforced."""
+    latest: dict[tuple[str, str], dict[str, str]] = {}
+    for event in events or ():
+        if not isinstance(event, dict):
+            continue
+        user_id = str(event.get("user_id") or "")
+        if not user_id:
+            continue
+        for outcome in event.get("outcomes") or ():
+            if not isinstance(outcome, dict):
+                continue
+            group = str(outcome.get("group") or "")
+            if not group:
+                continue
+            latest[(user_id, group)] = {
+                "status": str(outcome.get("status") or ""),
+                "detail": str(outcome.get("detail") or ""),
+                "via": str(event.get("via")
+                          or event.get("kind") or ""),
+            }
+    return latest
+
+
+def fed_status_data(surface: Any, fed: Any) -> dict[str, Any]:
+    """Structured form of the fed's status — the same facts
+    :func:`render_fed_status` prints, for ``nm fed --json``
+    and anything else that needs the numbers, not the prose.
+    Per-group ban state is one of ``enforced`` (the platform
+    applied it, or already held it), ``refused`` (with the
+    platform's reason in ``detail``), ``unbanned_on_platform``
+    (the platform lifted it while the record is still live —
+    drift, run /fedsync), or ``unknown`` (no fan-out event
+    ever named the pair — never guessed as enforced)."""
+    bans = [b for b in surface.bans.bans_for_fed(fed.id)
+            if b.active]
+    groups = surface.fed_groups(fed)
+    state = latest_outcomes(fed.events)
+    per_group: dict[str, Any] = {}
+    for group in groups:
+        ban_states: dict[str, Any] = {}
+        for ban in bans:
+            hit = state.get((str(ban.user_id), group))
+            if hit is None:
+                ban_states[str(ban.user_id)] = {
+                    "status": "unknown", "detail": ""}
+                continue
+            status = str(hit.get("status") or "")
+            if status in ("banned", "already"):
+                mapped = "enforced"
+            elif status == "unbanned":
+                mapped = "unbanned_on_platform"
+            else:
+                mapped = "refused"
+            ban_states[str(ban.user_id)] = {
+                "status": mapped,
+                "detail": str(hit.get("detail") or status)}
+        per_group[group] = {
+            "kind": ("channel" if surface.is_channel(group)
+                     else "group"),
+            "bans": ban_states,
+        }
+    return {
+        "id": str(fed.id),
+        "name": str(fed.name),
+        "auto": bool(getattr(fed, "auto", False)),
+        "enabled": bool(getattr(fed, "enabled", True)),
+        "owner": str(getattr(fed, "owner", "") or ""),
+        "admins": [str(a) for a in (fed.admins or [])],
+        "spread_any_admin": bool(getattr(
+            fed, "spread_any_admin", False)),
+        "groups": list(groups),
+        "live_bans": [
+            {"user_id": str(b.user_id),
+             "reason": str(getattr(b, "reason", "") or ""),
+             "expires_at": getattr(b, "expires_at", None),
+             "banned_by": str(getattr(b, "banned_by", "") or "")}
+            for b in bans],
+        "per_group": per_group,
+        "recent_events": list(fed.events[-10:]),
+    }
+
+
+def render_fed_status(surface: Any, fed: Any) -> str:
+    """The honest status view for one federation, shared by
+    chat ``/fedinfo``, the ``fedban`` brain tool and ``nm fed``:
+    owner, admins, effective groups (channels marked), live
+    bans, and — the part that matters — the per-group ban
+    state: for every group and every live ban, whether the
+    platform actually enforces it there (from the last
+    fan-out outcome in the fed's event log), was refused
+    (with the platform's reason), or was never attempted
+    ("unknown — run /fedsync").  A state no event ever named
+    is reported as unknown, never guessed as enforced."""
+    import time as _time
+
+    from ..social.chat.typography import cmd
+
+    data = fed_status_data(surface, fed)
+    bans = data["live_bans"]
+    groups = data["groups"]
+    lines = [f"federation {data['name']} ({data['id']})"
+             + (" — automatic" if data["auto"] else ""),
+             f"owner: {(data['owner'] or 'the owner (automatic)') if data['auto'] else (data['owner'] or 'none')}",
+             "admins: " + (", ".join(data["admins"])
+                           if data["admins"] else "none")]
+    if data["auto"]:
+        lines.append(
+            "automatic fed: "
+            + ("on" if data["enabled"] else "OFF")
+            + " · spread: "
+            + ("any group admin" if data["spread_any_admin"]
+               else "fed admins + owner")
+            + (" · " + cmd("/fedauto") + " to change it"))
+    lines.append(
+        f"groups ({len(groups)}): " + (
+            ", ".join(
+                g + (" (channel)"
+                     if data["per_group"][g]["kind"] == "channel"
+                     else "")
+                for g in groups) if groups
+            else "none subscribed"))
+    lines.append(
+        f"live bans: {len(bans)}"
+        + ("" if not bans else
+           " — " + ", ".join(
+               f"{b['user_id']}"
+               + (f" (temp, lifts {_time.strftime('%Y-%m-%d %H:%M', _time.localtime(b['expires_at']))})"
+                  if b.get("expires_at") else "")
+               for b in bans)))
+    if groups and bans:
+        lines.append("per-group ban state:")
+        for group in groups:
+            bits = []
+            for ban in bans:
+                hit = data["per_group"][group]["bans"][
+                    ban["user_id"]]
+                status = hit["status"]
+                if status == "enforced":
+                    bits.append(f"{ban['user_id']}: enforced")
+                elif status == "unknown":
+                    bits.append(
+                        f"{ban['user_id']}: unknown — run "
+                        + cmd(f"/fedsync {data['id']}"))
+                elif status == "unbanned_on_platform":
+                    bits.append(
+                        f"{ban['user_id']}: unbanned on the "
+                        "platform, record still live — run "
+                        + cmd(f"/fedsync {data['id']}"))
+                else:
+                    bits.append(
+                        f"{ban['user_id']}: refused "
+                        f"({hit['detail'] or status})")
+            label = group + (" (channel)"
+                             if data["per_group"][group]["kind"]
+                             == "channel" else "")
+            lines.append(f"  {label}: " + "; ".join(bits))
+    if data["recent_events"]:
+        lines.append("recent:")
+        for ev in data["recent_events"]:
+            lines.append(
+                f"  {ev.get('kind')} · {ev.get('by', '')}"
+                + (f" · {ev.get('user_id', '')}"
+                   if ev.get('user_id') else ""))
+    return "\n".join(lines)
 
 
 def render_outcomes(outcomes: list[FedGroupOutcome], *,

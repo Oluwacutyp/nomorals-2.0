@@ -53,6 +53,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "notify": [],
     "offline": [],
     "kinect": [],
+    "hardware": ["hw"],
     "hubserver": ["hbs"],
     "train": ["tr"],
     "render": [],
@@ -113,6 +114,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "plan": [],
     "museum": [],
     "community": [],
+    "fed": [],
     "groups": [],
     "digest": [],
     "markets": [],
@@ -343,7 +345,7 @@ def _parser() -> argparse.ArgumentParser:
                           help="config truth: what is in effect and why "
                                "(provenance), env classification, audit")
     core.add_argument("action", nargs="?", default="truth",
-                      choices=["truth", "explain", "env", "audit"])
+                      choices=["truth", "explain", "env", "audit", "caps"])
     core.add_argument("key", nargs="?", default="",
                       help="dotted config key for explain")
     core.add_argument("--json", action="store_true", help="Output as JSON")
@@ -919,14 +921,15 @@ def _parser() -> argparse.ArgumentParser:
                               help="emit JSON instead of prose")
 
     publicface_p = sub.add_parser("publicface", aliases=CLI_ALIASES["publicface"],
-        help="publishing gate: list, draft, approve, unpublish, remove, scan",
-        description=("nm publicface list · public · show <id>\n"
+        help="publishing gate: status, list, draft, approve, publish, unpublish, remove, scan",
+        description=("nm publicface status · list · public · show <id>\n"
                      "nm publicface draft <pack> --title T --text C\n"
-                     "nm publicface approve <id> --approve · unpublish <id> · remove <id>\n"
+                     "nm publicface approve|publish <id> --approve · unpublish <id> · remove <id>\n"
                      "nm publicface scan <text>\n"
                      "The console twin of /publicface, over the same brain tool. "
                      "Publishing needs --approve (the owner's explicit approval) "
-                     "and no private-data markers."),
+                     "and no private-data markers. status probes whether the "
+                     "API server actually serves /p/ right now."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     publicface_p.add_argument("publicface_action", nargs="?", default="list",
@@ -1659,6 +1662,37 @@ def _parser() -> argparse.ArgumentParser:
     m_craft.add_argument("craft_action", nargs="?", default="parity",
                          help="tool action (default parity)")
     m_craft.add_argument("--json", action="store_true", help="Output as JSON")
+    m_scene = media_sub.add_parser(
+        "scene-intel",
+        help="scene intelligence: highlight reel from a video file")
+    m_scene.add_argument("scene_action", nargs="?", default="highlight",
+                         help="highlight (default)")
+    m_scene.add_argument("src", nargs="?", default="",
+                         help="video file to cut a highlight reel from")
+    m_scene.add_argument("--target", type=float, default=60.0,
+                         help="reel length in seconds (default 60)")
+    m_scene.add_argument("--json", action="store_true", help="Output as JSON")
+    m_motion = media_sub.add_parser(
+        "motion",
+        help="motion studio products (montage/lyric_video/visualizer/"
+             "slideshow/trailer/explainer) via the motion_studio tool")
+    m_motion.add_argument("motion_action", nargs="?", default="status",
+                          help="status|ledger|montage|lyric_video|"
+                               "visualizer|slideshow|trailer|explainer")
+    m_motion.add_argument("--clips", default="",
+                          help="JSON list of clip paths (montage/trailer)")
+    m_motion.add_argument("--images", default="",
+                          help="JSON list of image paths (slideshow)")
+    m_motion.add_argument("--scenes", default="",
+                          help="JSON list of explainer scene dicts")
+    m_motion.add_argument("--audio", default="", help="audio file")
+    m_motion.add_argument("--lyrics", default="", help="lyrics text")
+    m_motion.add_argument("--out", default="", help="output file")
+    m_motion.add_argument("--preset", default="", help="style preset")
+    m_motion.add_argument("--format", default="", help="9:16|16:9|1:1")
+    m_motion.add_argument("--title", default="", help="title text")
+    m_motion.add_argument("--tagline", default="", help="tagline text")
+    m_motion.add_argument("--json", action="store_true", help="Output as JSON")
     for _act, _help in (("status", "honest media standalone status: engines, backends, caps"),
                         ("engines", "list every media sub-engine"),
                         ("backends", "which media backends are present on this box"),
@@ -2334,7 +2368,9 @@ def _parser() -> argparse.ArgumentParser:
                      "nm account rotate --service S --username U [--length 32]\n"
                      "                    [--on-site --change-password-url URL]\n"
                      "nm account health [--service S] [--username U]\n"
-                     "                    [--probe-url URL]"),
+                     "                    [--probe-url URL]\n"
+                     "nm account status\n"
+                     "nm account list [--service S] [--tag T] [--all]"),
     )
     account_sub = account.add_subparsers(dest="account_action", required=True)
     a_create = account_sub.add_parser("create", help="start an account flow")
@@ -2469,6 +2505,23 @@ def _parser() -> argparse.ArgumentParser:
                           help="logged-in-only URL for the server-side check")
     a_health.add_argument("--json", action="store_true",
                           help="output as JSON")
+
+    a_status = account_sub.add_parser(
+        "status", help="vault state + counts (the accounts brain tool's "
+                       "status, from the console)")
+    a_status.add_argument("--json", action="store_true",
+                          help="output as JSON")
+    a_list = account_sub.add_parser(
+        "list", help="list stored accounts (service/username/type — "
+                     "never a secret)")
+    a_list.add_argument("--service", default=None,
+                        help="filter by service")
+    a_list.add_argument("--tag", default=None, help="filter by tag")
+    a_list.add_argument("--all", dest="include_inactive",
+                        action="store_true",
+                        help="include deactivated accounts")
+    a_list.add_argument("--json", action="store_true",
+                        help="output as JSON")
 
     # --- more OpenCV/ffmpeg frame-level video ops ---
     s_vslow = studio_sub.add_parser(
@@ -5007,7 +5060,7 @@ def _parser() -> argparse.ArgumentParser:
         _sub = computer_sub.add_parser(_name, help=f"{_name} the desktop")
         _sub.add_argument("--session", default="", help="session id")
     game = sub.add_parser("game", aliases=CLI_ALIASES["game"],
-        help="Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings",
+        help="Play the engine games — list, start, move, state, quit, render, leaderboard, tournament, season, ratings, onboarding",
         description=("nm game list\n"
                      "nm game start <name>\n"
                      "nm game move <text...>\n"
@@ -5018,6 +5071,7 @@ def _parser() -> argparse.ArgumentParser:
                      "nm game tournament [id]\n"
                      "nm game season [group]\n"
                      "nm game ratings [game]\n"
+                     "nm game onboarding [status|start|done <step>]\n"
                      "The same rooms the chat games play (local:cli), so a "
                      "game started here can be continued in chat."),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -5051,6 +5105,15 @@ def _parser() -> argparse.ArgumentParser:
         "ratings", help="the ELO boards (same store as /game ratings)")
     g_ratings.add_argument("game_name", nargs="?", default="",
                            help="game name to narrow the board")
+    g_onb = game_sub.add_parser(
+        "onboarding",
+        help="new-player onboarding: boost + tutorial status "
+             "(same store as /game onboarding)")
+    g_onb.add_argument("onboarding_action", nargs="?", default="status",
+                       help="status | start | done <step>")
+    g_onb.add_argument("onboarding_step", nargs="?", default="",
+                       help="tutorial step for done, e.g. math or "
+                            "tutorial_math")
     camwall = sub.add_parser("camwall", aliases=CLI_ALIASES["camwall"],
         help="IP cameras wall — constantly refreshing cameras: load, "
              "start, export, serve",
@@ -6246,6 +6309,25 @@ def _parser() -> argparse.ArgumentParser:
     kinect_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
 
+    hardware_p = sub.add_parser("hardware", aliases=CLI_ALIASES["hardware"],
+        help="the whole box: Kinect, robots, serial ports, host",
+        description=("nm hardware status\n"
+                     "nm hardware probe [--frames N]\n"
+                     "nm hardware kinect\n"
+                     "nm hardware robot\n"
+                     "One call saying what is present vs missing on this "
+                     "box — the console twin of /hardware and the "
+                     "`hardware` brain tool."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    hardware_p.add_argument("hardware_action", nargs="?", default="status",
+                            choices=["status", "probe", "kinect", "robot"],
+                            help="Action to perform")
+    hardware_p.add_argument("--frames", type=int, default=0,
+                            help="frames to capture (probe)")
+    hardware_p.add_argument("--json", action="store_true",
+                            help="Output as JSON")
+
     hubserver_p = sub.add_parser("hubserver", aliases=CLI_ALIASES["hubserver"],
         help="device hub server (NOT the MediaHub — nm hub is media)",
         description=("nm hubserver status\n"
@@ -7033,6 +7115,22 @@ def _parser() -> argparse.ArgumentParser:
                           help="action arguments (unused)")
     groups_p.add_argument("--json", action="store_true",
                           help="Output as JSON")
+
+    fed_p = sub.add_parser("fed", aliases=CLI_ALIASES["fed"],
+        help="the federation board: list, status, info (sync stays chat-only)",
+        description=("nm fed [list]\\n"
+                     "nm fed status\\n"
+                     "nm fed info <fed-id|name>\\n"
+                     "nm fed sync <fed-id> — refused: syncing needs the live chat path, run /fedsync from a chat\\n"
+                     "The read half of chat /fedinfo + /myfeds, over the same federation store, BanList and fed event log; banning, unbanning and syncing stay chat-only."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fed_p.add_argument("fed_action", nargs="?", default=None,
+                       help="list, status, info, or sync")
+    fed_p.add_argument("fed_rest", nargs="*", default=[],
+                       help="action arguments (federation id/name)")
+    fed_p.add_argument("--json", action="store_true",
+                       help="Output as JSON")
 
     digest_p = sub.add_parser("digest", aliases=CLI_ALIASES["digest"],
         help="group digests: the board, or one group by name",
@@ -8367,7 +8465,14 @@ def _parser() -> argparse.ArgumentParser:
                      "nm doc diff <file-a> <file-b> [--json]\n"
                      "nm doc summarize <file> [--sentences N] [--json]\n"
                      "nm doc ocr <scanned.pdf> [--lang eng] [--dpi 200] [--json]\n"
-                     "nm doc pagewise <merge|select|delete|reorder|rotate|crop|stamp|compress|repair|protect|unlock|archive|scan|sign|info> <files...> --out PATH [--ranges R] [--pages P] [--order 3,1,2] [--degrees 90] [--box x0,y0,x1,y1] [--text T] [--position POS] [--password PW] [--level 1b]"),
+                     "nm doc pagewise <merge|select|delete|reorder|rotate|crop|stamp|compress|repair|protect|unlock|archive|scan|sign|info> <files...> --out PATH [--ranges R] [--pages P] [--order 3,1,2] [--degrees 90] [--box x0,y0,x1,y1] [--text T] [--position POS] [--password PW] [--level 1b]\n"
+                     "nm doc versions snapshot <file> [--label L] [--home DIR]\n"
+                     "nm doc versions list <source> [--home DIR] [--json]\n"
+                     "nm doc versions diff <source> <version-a> <version-b> [--home DIR] [--json]\n"
+                     "nm doc versions restore <source> <version> --out PATH [--home DIR]\n"
+                     "nm doc versions prune <source> [--keep N] [--home DIR]\n"
+                     "nm doc citations <file> [--json]\n"
+                     "nm doc contract <file> [--type auto|tenancy|employment|freelance|generic] [--style full|compact|triage] [--json]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     doc.add_argument("task", nargs="*", default=[], help="verb and arguments")
@@ -8389,6 +8494,16 @@ def _parser() -> argparse.ArgumentParser:
     doc.add_argument("--password", default="", help="pagewise protect/unlock: password")
     doc.add_argument("--level", default="1b", help="pagewise archive: PDF/A level")
     doc.add_argument("--rect", default="", help="pagewise sign: x,y,w,h")
+    doc.add_argument("--label", default="",
+                     help="versions snapshot: label for the new version")
+    doc.add_argument("--keep", type=int, default=0,
+                     help="versions prune: newest versions to keep (0 = keep all)")
+    doc.add_argument("--home", default="",
+                     help="versions: store home (default ~/.nomorals)")
+    doc.add_argument("--type", default="auto",
+                     help="contract: contract type (auto|tenancy|employment|freelance|generic)")
+    doc.add_argument("--style", default="full",
+                     help="contract: reply style (full|compact|triage)")
     doc.add_argument("--json", action="store_true", help="Output as JSON")
 
     browse = sub.add_parser("browse", aliases=CLI_ALIASES["browse"],
@@ -8778,6 +8893,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     schedule.add_argument("task", nargs="*", default=[], help="verb and arguments")
     schedule.add_argument("--json", action="store_true", help="Output as JSON")
+    schedule.add_argument("--dry-run", action="store_true",
+                          help="with migrate: preview the move without writing")
 
     # R14: CLI mirror of /db (database.py db_* tools).
     db = sub.add_parser("db", aliases=CLI_ALIASES["db"],

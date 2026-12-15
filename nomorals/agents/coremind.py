@@ -155,6 +155,12 @@ def _dispatch_budget(intent_kind: str) -> tuple[int, float]:
 GAME_ALIASES: dict[str, str] = {
     "word chain": "wordchain",
     "wordchain": "wordchain",
+    "party night": "party",
+    "party game": "party",
+    "party": "party",
+    "prediction arena": "predict",
+    "prediction": "predict",
+    "predict": "predict",
     "hangman": "hangman",
     "number guess": "numberguess",
     "numberguess": "numberguess",
@@ -216,6 +222,8 @@ GAME_ALIASES: dict[str, str] = {
     "minesweeper": "mines",
     "mines": "mines",
     "wordle": "wordle",
+    "bingo": "bingo",
+    "bingo game": "bingo",
     # arcade
     "2048": "2048",
     "snake": "snake",

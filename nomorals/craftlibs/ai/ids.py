@@ -21,6 +21,8 @@ __all__ = [
     "validate_token",
 ]
 
+#: Legacy default — live value: NM_CRAFTLIBS_MAX_ID_LEN
+#: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_ID_LEN = 128
 
 
@@ -31,10 +33,13 @@ class IdError(ValueError):
 def _check(value: str, ok) -> None:
     if not value:
         raise IdError("value is empty")
-    if len(value.encode("utf-8")) > MAX_ID_LEN:
+    from ..limits import max_id_len as _max_id_len
+
+    _cap = _max_id_len()
+    if _cap and len(value.encode("utf-8")) > _cap:
         raise IdError(
             f"value is {len(value.encode('utf-8'))} bytes, "
-            f"the limit is {MAX_ID_LEN}")
+            f"the limit is {_cap}")
     for char in value:
         if not ok(char):
             raise IdError(f"character {char!r} is not allowed")

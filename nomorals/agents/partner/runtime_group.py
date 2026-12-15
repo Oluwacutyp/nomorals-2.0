@@ -1785,7 +1785,8 @@ class RuntimeGroupMixin:
             return
         last[key] = now
         actor = str(message.sender_id or message.sender or "")
-        for ban in surface.sweep_expired_bans(key, now=now):
+        lifted = surface.sweep_expired_bans(key, now=now)
+        for ban in lifted:
             if adapter is None:
                 continue
             try:
@@ -1804,6 +1805,27 @@ class RuntimeGroupMixin:
                     user_id=str(ban.user_id), by=actor,
                     reason=f"{type(exc).__name__}: {exc}")
                 surface.store.save()
+        # Slice 3 — a fed temp-ban lifts EVERYWHERE at once.
+        # The record lifts globally the first time any group's
+        # beat sees the expiry, so a later beat in another
+        # group finds nothing to lift and would never unban
+        # there: the first beat fans the unban out to the
+        # fed's other groups itself (the current group is
+        # already handled by the loop above, so it is
+        # excluded).  A refused group is named in the fed
+        # event log and the group audit, never dropped
+        # silently — /fedsync repairs it.
+        for ban in lifted:
+            fed_id = str(getattr(ban, "fed_id", "") or "")
+            if not fed_id:
+                continue
+            fed = surface.feds.get(fed_id)
+            if fed is None:
+                continue
+            self._fed_platform(
+                surface, fed, str(ban.user_id), actor, unban=True,
+                exclude={key}, via="tempban_expiry",
+                reason=str(getattr(ban, "reason", "") or ""))
 
     def _group_surface_turn(self, message) -> bool:  # type: ignore[no-untyped-def]
         """Run one group message through the surface.  Returns
@@ -16139,7 +16161,7 @@ class RuntimeGroupMixin:
         "rep", "mute", "unmute", "ban", "unban", "kick", "warn",
         "tban", "resetwarns",
         "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
-        "fedjoin", "fedleave", "fedadmin", "fedsync",
+        "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
         "pin", "unpin", "purge", "report", "appeal", "massreport",
         "cleanup",
         "rmdeleted", "rminactive", "tag", "bansender",
@@ -18548,15 +18570,20 @@ class RuntimeGroupMixin:
                          group_id=key, banned_by=actor)
         # Federation propagation: a /ban in a group this fed
         # subscribes to is a fed-ban too — but only where the
-        # actor runs the fed.  A group admin who is not a fed
-        # admin bans locally only; the reply says so, so a ban
-        # that did NOT travel is never mistaken for one that
-        # did.  The fed record is written once per fed (a
-        # repeat /ban does not stack records), then the platform
-        # ban fans out to the fed's other groups.
+        # actor runs the fed.  Slice 3: the automatic federation
+        # subscribes every group/channel Devon knows, so a /ban
+        # by the owner (or a fed admin, or any group admin when
+        # the fed's spread mode is "any") fans out everywhere
+        # by default — no /newfed + /fedjoin setup.  A group
+        # admin who may not spread bans locally only; the reply
+        # says so, so a ban that did NOT travel is never
+        # mistaken for one that did.  The fed record is written
+        # once per fed (a repeat /ban does not stack records),
+        # then the platform ban fans out to the fed's other
+        # groups.
         fed_lines = []
         for fed in surface.feds.feds_for_group(key):
-            if not fed.is_admin(actor):
+            if not self._fed_actor_may_spread(fed, actor, message):
                 fed_lines.append(
                     f"not fed-banned in {fed.name}: you're not "
                     "a fed admin there — " + cmd("/fban") + " "
@@ -18641,7 +18668,8 @@ class RuntimeGroupMixin:
                 fed = surface.feds.get(ban.fed_id)
                 if fed is None:
                     continue
-                if not fed.is_admin(actor):
+                if not self._fed_actor_may_spread(fed, actor,
+                                                  message):
                     if fed.id not in fed_handled:
                         fed_handled.add(fed.id)
                         fed_lines.append(
@@ -18658,13 +18686,13 @@ class RuntimeGroupMixin:
                 fed_handled.add(fed.id)
                 outcomes = self._fed_platform(
                     surface, fed, user_id, actor, unban=True,
-                    via="unban")
+                    exclude={key}, via="unban")
                 acted = [o for o in outcomes
                          if o.status == "unbanned"]
                 problems = [o for o in outcomes if o.refused]
                 line = (f"also unbanned across {fed.name} "
-                        f"({len(acted)} group"
-                        f"{'s' if len(acted) != 1 else ''})")
+                        f"({1 + len(acted)} group"
+                        f"{'s' if 1 + len(acted) != 1 else ''})")
                 if problems:
                     line += (" — refused in " + ", ".join(
                         f"{o.group_key} ({o.detail or o.status})"
@@ -18945,16 +18973,56 @@ class RuntimeGroupMixin:
                              user_id, call):
             return ("the temp-ban didn't go through — the platform "
                     + "refused it (it's in " + cmd("/glog") + ").")
+        expires_at = time.time() + seconds
         surface.bans.ban(user_id, reason=reason.strip(),
                          group_id=key,
-                         expires_at=time.time() + seconds,
+                         expires_at=expires_at,
                          banned_by=actor)
+        # Slice 3 — a temp-ban spreads like a ban: one live
+        # global-scope temp record per fed (the same expiry),
+        # then the platform ban fans out to the fed's other
+        # groups.  The expiry sweep fans the unban back out
+        # the same way, so a fed temp-ban lifts everywhere at
+        # once — a group whose beat never runs still gets its
+        # unban from the first group that notices the time is
+        # up.  An actor who may not spread temp-bans locally
+        # only, and the reply says so.
+        fed_lines = []
+        for fed in surface.feds.feds_for_group(key):
+            if not self._fed_actor_may_spread(fed, actor, message):
+                fed_lines.append(
+                    f"not fed-banned in {fed.name}: you're not "
+                    "a fed admin there.")
+                continue
+            live = [b for b in surface.bans.bans_for(user_id)
+                    if b.active and b.fed_id == fed.id]
+            if not live:
+                surface.bans.ban(
+                    user_id, reason=reason.strip(), scope="global",
+                    fed_id=fed.id, expires_at=expires_at,
+                    banned_by=actor)
+            outcomes = self._fed_platform(
+                surface, fed, user_id, actor, exclude={key},
+                via="tban", reason=reason.strip())
+            acted = [o for o in outcomes
+                     if o.status == "banned"]
+            problems = [o for o in outcomes if o.refused]
+            line = (f"fed-banned in {fed.name} for "
+                    f"{_duration_text(seconds)}: banned in "
+                    f"{1 + len(acted)} group"
+                    f"{'s' if 1 + len(acted) != 1 else ''}")
+            if problems:
+                line += (" — refused in " + ", ".join(
+                    f"{o.group_key} ({o.detail or o.status})"
+                    for o in problems))
+            fed_lines.append(line)
+        text = (f"🔨 {label} is banned for {_duration_text(seconds)}"
+                + (f" — {reason}" if reason.strip() else "")
+                + " (lifts itself when the time is up).")
+        if fed_lines:
+            text += " — " + " — ".join(fed_lines)
         return self._admin_reply(
-            message, "ban",
-            f"🔨 {label} is banned for {_duration_text(seconds)}"
-            + (f" — {reason}" if reason.strip() else "")
-            + " (lifts itself when the time is up).",
-            tag_user_id=user_id)
+            message, "ban", text, tag_user_id=user_id)
 
     def _control_resetwarns(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /resetwarns @member — clear a member's warns AND
@@ -18991,16 +19059,42 @@ class RuntimeGroupMixin:
 
     def _fed_resolve(self, surface, key, message, fed_id):
         """(fed, None) or (None, refusal): the fed exists, and
-        the caller is one of its admins (the owner counts)."""
+        the caller is one of its admins (the owner counts).
+        Slice 3: for the automatic federation the operator
+        counts as an admin too — it has no single sender id as
+        owner, the owner IS the operator."""
         try:
             fed = surface.feds.require(fed_id)
         except ValueError as exc:
             return None, str(exc)
         sender = str(message.sender_id or message.sender or "")
-        if not fed.is_admin(sender):
+        if not fed.is_admin(sender) and not (
+                getattr(fed, "auto", False)
+                and self._operator_or_false(message)):
             return None, ("that's a fed admin call — you're not "
                           "an admin of this federation.")
         return fed, None
+
+    def _fed_actor_may_spread(self, fed, actor, message) -> bool:
+        """May this actor's /ban or /unban spread across this
+        fed?  A fed admin (owner included) always may.  For the
+        automatic federation the operator may too — it has no
+        sender id as owner.  And when the fed's spread mode is
+        "any" (``/fedauto spread any`` — the literal reading of
+        the user rule), any group admin may: the caller already
+        passed the group-admin gate, so "may" here is only about
+        the fed.  A plain group admin on a default fed may not:
+        their ban stays local, and the reply says so."""
+        if fed.is_admin(actor):
+            return True
+        if getattr(fed, "auto", False):
+            if getattr(fed, "spread_any_admin", False):
+                return True
+            # _operator_or_false already swallows a missing
+            # operator surface (bare rigs read as non-operator).
+            if self._operator_or_false(message):
+                return True
+        return False
 
     def _fed_platform(self, surface, fed, user_id, by, *,
                       unban=False, exclude=frozenset(),
@@ -19019,7 +19113,7 @@ class RuntimeGroupMixin:
         attempted.  Returns the outcomes in fed order; the
         event is journaled on the fed record (``via`` names the
         trigger: fban, funban, ban, unban, fedjoin, fedsync)."""
-        from ...community.fedban import fan_out
+        from ...community.fedban import FedGroupOutcome, fan_out
 
         action = "unban" if unban else "ban"
 
@@ -19042,15 +19136,35 @@ class RuntimeGroupMixin:
                 surface, group_key, action, uid, by, _call)
 
         wanted = list(groups) if groups is not None \
-            else list(fed.groups)
+            else list(surface.fed_groups(fed))
         outcomes = fan_out(call, wanted, user_id, unban=unban,
                            exclude=exclude)
+        # The excluded groups are the ones the caller already
+        # handled through the mod path — _mod_run succeeded, or
+        # the caller returned early — so their platform action
+        # DID land.  The event log records them as applied (in
+        # fed order, marked as applied-by-caller), or /fedinfo
+        # reads the group the command ran in as "unknown"
+        # forever even though the ban landed there.  The RETURN
+        # stays the fan-out's own outcomes: the callers count
+        # "1 + acted" for the group they handled themselves.
+        excluded = {str(g) for g in (exclude or ())}
+        by_key = {o.group_key: o for o in outcomes}
+        logged: list[FedGroupOutcome] = []
+        for key in wanted:
+            if key in by_key:
+                logged.append(by_key[key])
+            elif key in excluded:
+                logged.append(FedGroupOutcome(
+                    group_key=key,
+                    status="unbanned" if unban else "banned",
+                    detail="applied here by the calling command"))
         surface.feds.log_event(
             fed.id, "funban" if unban else "fban", by=by,
             user_id=user_id, via=via or action,
             reason=str(reason or ""),
             outcomes=[{"group": o.group_key, "status": o.status,
-                       "detail": o.detail} for o in outcomes])
+                       "detail": o.detail} for o in logged])
         surface.feds.save()
         return outcomes
 
@@ -19089,6 +19203,17 @@ class RuntimeGroupMixin:
         if not fed_id:
             return "usage: " + cmd("/delfed <fed-id>") + " — see " + cmd("/myfeds") + "."
         actor = str(message.sender_id or message.sender or "")
+        fed = surface.feds.get(fed_id)
+        if fed is not None and getattr(fed, "auto", False):
+            # Slice 3 — the automatic federation can't be
+            # deleted; switch it off instead.  (The store
+            # refuses the delete too — this is the reply that
+            # says where to go.)  Checked before require_owner:
+            # the auto fed has no sender id as owner, so the
+            # ownership check would refuse with the wrong words.
+            return ("the automatic federation can't be deleted — "
+                    "switch it off with " + cmd("/fedauto off")
+                    + " instead.")
         try:
             fed = surface.feds.require_owner(fed_id, actor)
         except ValueError as exc:
@@ -19352,14 +19477,27 @@ class RuntimeGroupMixin:
         surface = self._group_surface()
         sender = str(message.sender_id or message.sender or "")
         mine = surface.feds.feds_for_admin(sender)
+        # Slice 3 — the automatic federation belongs to the
+        # owner, not to a sender id: the operator sees it as
+        # theirs here even though no fed admin record names
+        # them.
+        auto = surface.feds.auto_fed()
+        if auto is not None and auto not in mine \
+                and self._operator_or_false(message):
+            mine = [*mine, auto]
         lines = ["your federations:"]
         if not mine:
             lines.append("none — " + cmd("/newfed <name>") + " starts one.")
         for fed in mine:
-            role = "owner" if str(fed.owner) == sender else "admin"
+            if getattr(fed, "auto", False):
+                role = "owner (automatic)"
+            else:
+                role = "owner" if str(fed.owner) == sender \
+                    else "admin"
+            count = len(surface.fed_groups(fed))
             lines.append(
                 f"{fed.id} · {fed.name} · {role} · "
-                f"{len(fed.groups)} group{'s' if len(fed.groups) != 1 else ''} · "
+                f"{count} group{'s' if count != 1 else ''} · "
                 f"{len(fed.admins)} admin{'s' if len(fed.admins) != 1 else ''}")
         key = self._group_key_or_none(message)
         if key is not None:
@@ -19373,7 +19511,11 @@ class RuntimeGroupMixin:
 
     def _control_fedinfo(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /fedinfo <fed-id> — a federation's record: owner,
-        admins, subscribed groups, live bans, recent events."""
+        admins, subscribed groups, live bans, recent events —
+        and, slice 3, the honest per-group ban state.  The
+        rendering lives in :mod:`nomorals.community.fedban`
+        (``render_fed_status``) so chat, the brain tool and
+        ``nm fed`` all show the same truth."""
         surface = self._group_surface()
         fed_id = str(tail or "").strip().split(None, 1)[0] \
             if str(tail or "").strip() else ""
@@ -19383,26 +19525,9 @@ class RuntimeGroupMixin:
             fed = surface.feds.require(fed_id)
         except ValueError as exc:
             return str(exc)
-        bans = [b for b in surface.bans.bans_for_fed(fed.id)
-                if b.active]
-        lines = [f"federation {fed.name} ({fed.id})",
-                 f"owner: {fed.owner}",
-                 "admins: " + (", ".join(fed.admins)
-                               if fed.admins else "none"),
-                 f"groups ({len(fed.groups)}): " + (
-                     ", ".join(fed.groups) if fed.groups
-                     else "none subscribed"),
-                 f"live bans: {len(bans)}"
-                 + ("" if not bans else
-                    " — " + ", ".join(b.user_id for b in bans))]
-        if fed.events:
-            lines.append("recent:")
-            for ev in fed.events[-10:]:
-                lines.append(
-                    f"  {ev.get('kind')} · {ev.get('by', '')}"
-                    + (f" · {ev.get('user_id', '')}"
-                       if ev.get('user_id') else ""))
-        return "\n".join(lines)
+        from ...community.fedban import render_fed_status
+
+        return render_fed_status(surface, fed)
 
     def _control_fedadmin(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         """ /fedadmin <fed-id> add|remove @member — fed admins
@@ -19420,7 +19545,12 @@ class RuntimeGroupMixin:
         try:
             fed = surface.feds.require_owner(fed_id, actor)
         except ValueError as exc:
-            return str(exc)
+            # Slice 3 — the automatic federation has no sender
+            # id as owner; the operator manages it instead.
+            fed = surface.feds.get(fed_id)
+            if fed is None or not getattr(fed, "auto", False) \
+                    or not self._operator_or_false(message):
+                return str(exc)
         res = self._mod_target(surface, key, rest, message)
         if not res.found:
             note = self._mod_no_target(res, "fedadmin")
@@ -19429,11 +19559,19 @@ class RuntimeGroupMixin:
             return "who should I add or remove? " + cmd("/fedadmin") + " " \
                    f"{fed.id} add|remove @member."
         user_id, label = res.member.user_id, res.member.label
+        # ``force`` is only the operator's path on the automatic
+        # federation: require_owner above already proved an
+        # explicit fed's owner, and the auto bypass proved the
+        # operator — never force for anyone else.
+        force = bool(getattr(fed, "auto", False)
+                     and self._operator_or_false(message))
         try:
             if verb == "add":
-                surface.feds.add_admin(fed.id, user_id, by=actor)
+                surface.feds.add_admin(fed.id, user_id, by=actor,
+                                       force=force)
             else:
-                surface.feds.remove_admin(fed.id, user_id, by=actor)
+                surface.feds.remove_admin(fed.id, user_id, by=actor,
+                                          force=force)
         except ValueError as exc:
             return str(exc)
         surface._audit(key, "fed_admin_" + verb, fed=fed.id,
@@ -19441,6 +19579,82 @@ class RuntimeGroupMixin:
         surface.store.save()
         word = "now" if verb == "add" else "no longer"
         return f"{label} is {word} a fed admin of {fed.name}."
+
+    def _control_fedauto(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedauto — the automatic federation's switch
+        (owner only; works in DM too).  Bare: status.  ``on`` /
+        ``off`` switches the whole auto fed: off means a /ban
+        stays local everywhere, like before slice 3.  ``spread
+        any`` / ``spread admin`` picks who may spread a ban
+        across it — "admin" (the default: fed admins + the
+        owner) or "any" (any group admin's /ban spreads — the
+        literal reading of the user rule).  Per-group opt-out
+        stays /fedleave in that group."""
+        surface = self._group_surface()
+        if not self._operator_or_false(message):
+            return ("that's the owner's call — only the owner "
+                    "switches the automatic federation.")
+        fed = surface.feds.ensure_auto_fed()
+        actor = str(message.sender_id or message.sender or "")
+        key = self._group_key_or_none(message)
+
+        def _status() -> str:
+            groups = surface.fed_groups(fed)
+            spread = ("any group admin" if getattr(
+                fed, "spread_any_admin", False)
+                else "fed admins + owner")
+            lines = [
+                f"automatic federation ({fed.id}): "
+                + ("ON" if getattr(fed, "enabled", True)
+                   else "OFF"),
+                f"covers {len(groups)} group"
+                + ("s" if len(groups) != 1 else "")
+                + (" — " + ", ".join(groups) if groups else ""),
+                f"spread: {spread}",
+                "switch: " + cmd("/fedauto on|off")
+                + " · who spreads: " + cmd("/fedauto spread any|admin")
+                + " · a group opts out with " + cmd("/fedleave")
+                + f" {fed.id} in that group",
+            ]
+            return "\n".join(lines)
+
+        parts = str(tail or "").strip().split()
+        if not parts:
+            return _status()
+        verb = parts[0].lower()
+        if verb in ("on", "off"):
+            fed.enabled = verb == "on"
+            surface.feds.log_event(
+                fed.id, "auto_enabled" if fed.enabled
+                else "auto_disabled", by=actor)
+            surface.feds.save()
+            if key is not None:
+                surface._audit(key, "fedauto_" + verb,
+                               fed=fed.id, by=actor)
+                surface.store.save()
+            return (_status() if fed.enabled else
+                    "automatic federation OFF — /ban stays local "
+                    "everywhere now. " + cmd("/fedauto on")
+                    + " switches the spread back on.")
+        if verb == "spread" and len(parts) >= 2:
+            mode = parts[1].lower()
+            if mode not in ("any", "admin"):
+                return ("usage: " + cmd("/fedauto spread any|admin")
+                        + " — \"any\" lets any group admin's /ban "
+                          "spread, \"admin\" keeps it to fed admins "
+                          "+ the owner.")
+            fed.spread_any_admin = mode == "any"
+            surface.feds.log_event(
+                fed.id, "auto_spread_" + mode, by=actor)
+            surface.feds.save()
+            if key is not None:
+                surface._audit(key, "fedauto_spread_" + mode,
+                               fed=fed.id, by=actor)
+                surface.store.save()
+            return _status()
+        return ("usage: " + cmd("/fedauto")
+                + " · " + cmd("/fedauto on|off")
+                + " · " + cmd("/fedauto spread any|admin") + ".")
 
     def _fire_warn_step(self, surface, key, message, user_id,  # type: ignore[no-untyped-def]
                         step) -> tuple:
@@ -19865,8 +20079,19 @@ class RuntimeGroupMixin:
                            reason="no adapter for this platform")
             surface.store.save()
             return False, "no adapter for this platform"
+        # Slice 3 — the real kind, not a forced GROUP: a channel
+        # in a fed gets a channel ban (Telegram's
+        # EditBannedRequest works for both, but other adapters
+        # branch on kind, and the audit should say what actually
+        # happened).  Channels are the keys the surface noted
+        # via note_channel_seen; everything else is a group.
+        try:
+            is_channel = bool(surface.is_channel(key))
+        except Exception:  # noqa: BLE001 - unknown key reads
+            is_channel = False  # as a group, as before
         chat = ChatRef(platform=plat, chat_id=chat_id,
-                       kind=ChatKind.GROUP)
+                       kind=(ChatKind.CHANNEL if is_channel
+                             else ChatKind.GROUP))
         try:
             result = call(adapter, chat)
             if isinstance(result, dict) \
@@ -20029,23 +20254,67 @@ class RuntimeGroupMixin:
             return ("that appeal belongs to another group — "
                     "review it from that group's console, or "
                     "in-group there.")
-        if approve and appeal.group_id:
-            # A global ban has no platform ban to lift — the
-            # record IS the ban, enforced at the join hook — so
-            # its approval is a record lift alone.
-            def unban_call(adapter, chat):  # type: ignore[no-untyped-def]
-                fn = getattr(adapter, "admin_unban", None)
-                if fn is None:
-                    raise RuntimeError(
-                        "this platform path cannot unban")
-                return fn(chat, appeal.user_id)
+        appeal_refused: list[str] = []
+        if approve:
+            # The platform unban has to land wherever the ban
+            # landed.  A fed ban was platform-banned in every
+            # subscribed group — approving the appeal lifts the
+            # record AND fans the unban out across the fed, or
+            # the member stays platform-banned in the other
+            # groups while the record says they are free (and
+            # the join gate would admit them into a group they
+            # still cannot enter).  A group ban unbans in its
+            # group, as before.  An owner-global ban (no fed,
+            # no group) has no platform ban to lift — the record
+            # IS the ban, enforced at the join hook — so its
+            # approval is a record lift alone.
+            ban = next(
+                (b for b in surface.bans.bans_for(appeal.user_id)
+                 if str(b.id) == str(appeal.ban_id)), None)
+            fed_id = str(getattr(ban, "fed_id", "") or "") \
+                if ban is not None else ""
+            if fed_id:
+                fed = surface.feds.get(fed_id)
+                if fed is not None:
+                    outcomes = self._fed_platform(
+                        surface, fed, appeal.user_id, by,
+                        unban=True, via="appeal")
+                    acted = [o for o in outcomes
+                             if o.status in ("unbanned", "already")]
+                    refused = [o for o in outcomes
+                               if o.refused]
+                    if not acted:
+                        return ("the unban didn't go through "
+                                "anywhere — the platform refused "
+                                "it in every group (it's in "
+                                + cmd("/glog") + "). The appeal "
+                                "stays open.")
+                    if refused:
+                        appeal_refused = [
+                            f"{o.group_key} "
+                            f"({o.detail or o.status})"
+                            for o in refused]
+                        surface._audit(
+                            key, "appeal_unban_refused",
+                            appeal=appeal_id,
+                            user_id=appeal.user_id,
+                            ban=appeal.ban_id,
+                            refused="; ".join(appeal_refused))
+                        surface.store.save()
+            elif appeal.group_id:
+                def unban_call(adapter, chat):  # type: ignore[no-untyped-def]
+                    fn = getattr(adapter, "admin_unban", None)
+                    if fn is None:
+                        raise RuntimeError(
+                            "this platform path cannot unban")
+                    return fn(chat, appeal.user_id)
 
-            if not self._console_mod_call(
-                    surface, key, "unban", appeal.user_id, by,
-                    unban_call):
-                return ("the unban didn't go through — the "
-                        + "platform refused it (it's in " + cmd("/glog") + "). The " +
-                        "appeal stays open.")
+                if not self._console_mod_call(
+                        surface, key, "unban", appeal.user_id, by,
+                        unban_call):
+                    return ("the unban didn't go through — the "
+                            + "platform refused it (it's in " + cmd("/glog") + "). The " +
+                            "appeal stays open.")
         try:
             surface.bans.review_appeal(
                 appeal_id, approve=approve, reviewer=by, note="")
@@ -20064,7 +20333,10 @@ class RuntimeGroupMixin:
         surface.store.save()
         return (f"appeal {appeal_id} "
                 f"{'approved — they are unbanned' if approve else 'denied — the ban stands'}"
-                f"{' and were told' if notified else ', but the DM to tell them did not land (the decision is in the record)'}.")
+                f"{' and were told' if notified else ', but the DM to tell them did not land (the decision is in the record)'}."
+                + (f" The unban was refused in: {'; '.join(appeal_refused)} — the record is lifted; re-run "
+                   + cmd("/funban") + " there to clear the platform ban."
+                   if appeal_refused else ""))
 
     def _apply_report_appeal_console(self, surface, key, message,
                                      sender,

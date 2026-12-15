@@ -1218,8 +1218,13 @@ def register_saved_search(scheduler: Any,
             return await asyncio.to_thread(_sweep)
 
         if scheduler is not None:
-            scheduler.register_action(SAVED_SEARCH_ACTION, _handler)
-            status["handler"] = True
+            # The action handler is a legacy-scheduler seam only: the
+            # canonical engine fires the __saved_search_tick__ tool job
+            # instead (ensure_schedule's canonical branch), and the
+            # canonical Scheduler has no register_action.
+            if hasattr(scheduler, "register_action"):
+                scheduler.register_action(SAVED_SEARCH_ACTION, _handler)
+                status["handler"] = True
             status["scheduled"] = ensure_schedule(scheduler)
         if context is not None:
             extras = getattr(context, "extras", None)

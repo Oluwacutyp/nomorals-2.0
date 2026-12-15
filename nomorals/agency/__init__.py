@@ -70,7 +70,7 @@ from .adapters import (
     SocialAdapter, LeadsAdapter, GigsAdapter, PlannerAdapter,
     build_adapters,
 )
-from .proactive import Trigger, fire_triggers, scan_proactive
+from .proactive import AgencyTrigger, Trigger, fire_triggers, scan_proactive
 from .expansion import ExpansionSystems, EXPANSION_SYSTEMS, EXPANSION_WEIGHTS
 from .sourcehealth import SourceHealth, SourceRecord, SourceSpec, check_one
 from .sources_registry import collect as collect_sources, spec_by_key
@@ -88,7 +88,7 @@ __all__ = [
     "ActiveSystems", "SYSTEM_NAMES", "SYSTEM_WEIGHTS",
     "AgencyAuthority", "DealsAdapter", "WeatherAdapter", "NewsAdapter",
     "SocialAdapter", "LeadsAdapter", "GigsAdapter", "PlannerAdapter",
-    "build_adapters", "Trigger", "fire_triggers", "scan_proactive",
+    "build_adapters", "AgencyTrigger", "Trigger", "fire_triggers", "scan_proactive",
     "ExpansionSystems", "EXPANSION_SYSTEMS", "EXPANSION_WEIGHTS",
     "SourceHealth", "SourceRecord", "SourceSpec", "check_one",
     "collect_sources", "spec_by_key",

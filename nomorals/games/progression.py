@@ -54,6 +54,18 @@ BOSS_KILL_MULT = 2.5
 # level/power (house share, rank stats, myth-foe ascension, and the
 # power cap in games/ambitious.py), never from limiting the player.
 # There is intentionally no MAX_TOTAL_XP_MULT / cap_xp_amount here.
+#
+# RULING (slice 4, 2026-12-13): the same rule covers the onboarding
+# boost. Its old decaying daily cap on the boosted bonus
+# (1,000 XP day 1 -> 400 day 7) contradicted this rule and silently
+# truncated the advertised x2, so it is now an opt-in knob in
+# games/onboarding.py (NM_GAMES_ONBOARDING_BOOST_CAP_XP /
+# NM_GAMES_ONBOARDING_BOOST_CAP_COINS), unlimited by default, with
+# the old schedule kept as the "decay" preset. Anti-farming is the
+# one-boost-per-verified-identity rule, not a ceiling. Every XP path
+# — base, boosted, quest, tournament, season — pays in full unless
+# a cap is deliberately opted in, and an opted-in cap always
+# reports what it held back.
 
 
 def xp_for_level(level: int) -> int:

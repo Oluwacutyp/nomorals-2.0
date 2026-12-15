@@ -112,6 +112,27 @@ def hub_config() -> dict[str, Any]:
 #: for long-polling workers (one request per wait cycle), tight enough to
 #: blunt a runaway loop. ``0`` disables. ``NM_HUB_RATE_LIMIT`` overrides.
 DEFAULT_RATE_LIMIT = 600
+
+# ── caps registry (hard-cap sweep) ─────────────────────────────────────
+# The three hub guards above are already env-driven (hub_config() is
+# the reader); registering the specs here makes them visible in the
+# caps-status view (/core caps, nm core caps). All three are
+# protective: they guard the hub against a runaway or hostile client,
+# so they keep finite defaults — still settable to 0 = unlimited.
+# NM_HUB_RATE_LIMIT is a rate budget, not a cap (0 = disabled, not
+# unlimited), so it is deliberately not registered.
+_HUB_CAP_SPECS: tuple[tuple[str, int | float, str], ...] = (
+    ("NM_HUB_MAX_BODY_BYTES", 8 * 1024 * 1024,
+     "largest request body the hub will read, bytes"),
+    ("NM_HUB_PULL_MAX_LIMIT", 5000, "upper bound on one /sync/pull page"),
+    ("NM_HUB_MAX_WAIT_SECONDS", 60.0, "upper bound on a long-poll wait, seconds"),
+)
+
+for _key, _default, _what in _HUB_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="hub", what=_what, protective=True)
+del _key, _default, _what, _register_cap
 _RATE_WINDOW_SECONDS = 60.0
 
 _DEFAULT_PULL_LIMIT = 500

@@ -41,7 +41,14 @@ def test_check_write_size_ok():
     assert reason == ""
 
 
-def test_check_write_size_refused_has_clear_reason():
+def test_check_write_size_refused_has_clear_reason(monkeypatch):
+    # Slice 6: the write caps default to unlimited (module docstring),
+    # so an over-legacy write is allowed unless the owner sets a cap.
+    ok, reason = caps.check_write_size(caps.MAX_AUDIO_WRITE_BYTES + 1)
+    assert ok is True
+    assert reason == ""
+    monkeypatch.setenv("NM_MEDIA_MAX_WRITE_BYTES",
+                       str(caps.MAX_AUDIO_WRITE_BYTES))
     ok, reason = caps.check_write_size(caps.MAX_AUDIO_WRITE_BYTES + 1)
     assert ok is False
     assert isinstance(reason, str) and len(reason) > 10

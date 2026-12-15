@@ -335,6 +335,14 @@ class MultiGame:
     #: "table" = undeclared: the table organ falls back to its
     #: per-game / per-module family map.
     family: str = "table"
+    #: mode flags this game actually honours (see
+    #: :func:`nomorals.games.engine.game_modes`). ``daily`` /
+    #: ``timed`` passed at start are only handed to games that
+    #: declare them (named ``new_state`` param, ``**kw`` that reads
+    #: the flag, or these attrs) — every other game must say the
+    #: flag isn't a mode for it, never silently play standard.
+    supports_daily: bool = False
+    supports_timed: bool = False
     #: hidden information: state key → secrecy mode, enforced by
     #: :meth:`view_state` for every per-player or shared rendering
     #: (the live table, view payloads). ``"per_player"``: the value

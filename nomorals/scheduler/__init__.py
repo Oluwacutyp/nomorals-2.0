@@ -1,45 +1,44 @@
 """Scheduler system for cron jobs, reminders, and event hooks.
 
-This is the user-facing scheduler API. For agent-internal task scheduling,
-see nomorals.agents.scheduler.
+THE canonical scheduler is the agent scheduler
+(:mod:`nomorals.agents.scheduler` — ``schedule_jobs`` /
+``schedule_runs``, claim fencing, persisted attempts, registrars),
+reached through :class:`nomorals.scheduler.facade.SchedulerFacade`
+(the single access point: chat ``/schedule``, brain tools, CLI
+``nm schedule``). That is the ONE job store.
 
-Supports:
-- One-time scheduled tasks
-- Recurring cron jobs (minute, hourly, daily, weekly, monthly)
-- Event hooks (fire when data arrives)
-- Reminders with open/close lifecycle
-- Goal-owned crons (check-ins, nudges)
+This package holds the shared pieces around it:
 
-Usage:
-    from nomorals.scheduler import Scheduler, CronJob, Reminder
-    
-    scheduler = Scheduler(db)
-    
-    # One-time task
-    await scheduler.schedule_once(
-        task_id="send_report",
-        run_at=datetime(2026, 9, 30, 14, 0),
-        action="send_email",
-        parameters={"to": "boss@company.com", "subject": "Weekly Report"},
-    )
-    
-    # Recurring cron
-    await scheduler.schedule_cron(
-        task_id="daily_standup",
-        cron_expr="0 9 * * MON-FRI",  # 9am weekdays
-        action="send_reminder",
-        parameters={"message": "Daily standup in 15 minutes"},
-    )
-    
-    # Reminder with lifecycle
-    reminder = await scheduler.create_reminder(
-        text="Call mom",
-        due_at=datetime(2026, 9, 29, 18, 0),
-        user_id="user123",
-    )
-    
-    # Later: mark complete
-    await scheduler.complete_reminder(reminder.reminder_id)
+* :mod:`nomorals.scheduler.recurrence` — the calendar-grade cron /
+  rrule engine every surface uses (validate / describe / next);
+* :mod:`nomorals.scheduler.ensure` — the canonical registrar upsert
+  (``ensure_job``) for boot registrars;
+* :mod:`nomorals.scheduler.unified_scheduler` — the timing-store /
+  views library (cron / interval / mission / organ-tick views over
+  one ``next_run``); a view helper, not a production job store —
+  nothing in production ticks it;
+* :mod:`nomorals.scheduler.migration` — the one-way move of the
+  retired legacy store's live rows onto the canonical engine.
+
+.. deprecated:: scheduler-unification (games-classes slice 2)
+   ``Scheduler`` / ``CronJob`` / ``Reminder`` / ``EventHook`` here are
+   the RETIRED user scheduler (:mod:`nomorals.scheduler.scheduler`):
+   its own tables and tick loop, superseded by the canonical engine.
+   They stay exported only for the context-less ``TriggerEngine``
+   fallback and the legacy test files, until both are removed. New
+   code must use the facade / agent scheduler.
+
+For agent-internal task scheduling (routine words, progress
+reporting), see :mod:`nomorals.agents.scheduler` — that IS the
+canonical engine named above, not a second scheduler.
+
+Usage (canonical):
+    from nomorals.scheduler.facade import SchedulerFacade
+
+    facade = SchedulerFacade(agent_scheduler=agent_scheduler,
+                             backend="agent")
+    facade.add_agent_job("goodnight", "22:00", "message",
+                         {"text": "goodnight"})
 """
 
 # Lazy package surface (PEP 562): importing a leaf submodule

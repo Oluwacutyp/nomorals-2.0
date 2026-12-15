@@ -37,6 +37,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from ..caps import max_key_len
 from .errors import DesignError
 from .model import _canonical
 
@@ -46,7 +47,7 @@ __all__ = [
 ]
 
 _DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-MAX_KEY_LEN = 48
+MAX_KEY_LEN = 48  # legacy default; NM_MEDIA_DESIGN_MAX_KEY_LEN
 
 _NODE_PROPS = frozenset({
     "name", "type", "parent", "position", "transform", "width", "height",
@@ -377,7 +378,8 @@ class Replica:
 
     def _maybe_respacing(self, parent: int) -> None:
         siblings = self.keys.get(parent, {})
-        if any(len(k) > MAX_KEY_LEN for k in siblings.values()):
+        _key_cap = max_key_len()
+        if _key_cap and any(len(k) > _key_cap for k in siblings.values()):
             ordered = sorted(siblings, key=lambda c: (siblings[c], c))
             for child_id, key in zip(ordered, _respread(len(ordered)),
                                      strict=True):

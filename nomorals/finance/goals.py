@@ -5,7 +5,7 @@ is measured from the ledger: income-kind transactions tagged to the
 goal's category (default "savings") count toward it. Goals keep Devon
 honest: the weekly digest flags goals that are off-pace.
 
-Goal types follow YNAB's three (the best goal UX in budgeting):
+FinanceGoal types follow YNAB's three (the best goal UX in budgeting):
   target   — have ₦X total (optionally by a date)
   monthly  — put away ₦X every month (builder goal)
   by_date  — need ₦X for a specific date (YNAB auto-breaks it into
@@ -31,7 +31,7 @@ from .style import bar, current_theme
 _log = get_logger("nomorals.finance")
 
 __all__ = [
-    "Goal", "GoalStore", "create_goal", "goal_progress", "render_goals",
+    "FinanceGoal", "Goal", "GoalStore", "create_goal", "goal_progress", "render_goals",
     "GOAL_TARGET", "GOAL_MONTHLY", "GOAL_BY_DATE",
 ]
 
@@ -42,7 +42,7 @@ GOAL_TYPES = (GOAL_TARGET, GOAL_MONTHLY, GOAL_BY_DATE)
 
 
 @dataclass
-class Goal:
+class FinanceGoal:
     id: str
     name: str
     target_kobo: int
@@ -57,7 +57,7 @@ class Goal:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Goal":
+    def from_dict(cls, data: dict[str, Any]) -> "FinanceGoal":
         return cls(
             id=str(data.get("id", "")),
             name=str(data.get("name", "")),
@@ -75,6 +75,11 @@ class Goal:
     @property
     def snoozed(self) -> bool:
         return bool(self.snooze_until) and self.snooze_until > time.time()
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses FinanceGoal; the old name stays importable.
+Goal = FinanceGoal
 
 
 class GoalStore:
@@ -119,26 +124,26 @@ class GoalStore:
         tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
-    def add(self, goal: Goal) -> Goal:
+    def add(self, goal: FinanceGoal) -> FinanceGoal:
         data = self._load()
         data[goal.id] = goal.to_dict()
         self._save(data)
         return goal
 
-    def get(self, goal_id: str) -> Goal | None:
+    def get(self, goal_id: str) -> FinanceGoal | None:
         raw = self._load().get(goal_id or "")
         if not raw:
             return None
         try:
-            return Goal.from_dict(raw)
+            return FinanceGoal.from_dict(raw)
         except Exception:  # noqa: BLE001
             return None
 
-    def list(self, *, include_done: bool = False) -> list[Goal]:
+    def list(self, *, include_done: bool = False) -> list[FinanceGoal]:
         out = []
         for raw in self._load().values():
             try:
-                g = Goal.from_dict(raw)
+                g = FinanceGoal.from_dict(raw)
             except Exception:  # noqa: BLE001
                 continue
             if g.done and not include_done:
@@ -226,7 +231,7 @@ def create_goal(
     goal_type: str = GOAL_TARGET,
     store: GoalStore | None = None,
     settings: Any = None,
-) -> Goal:
+) -> FinanceGoal:
     """Validate and persist a savings goal. Raises ValueError on bad input.
 
     goal_type: "target" (have ₦X), "monthly" (save ₦X every month),
@@ -247,7 +252,7 @@ def create_goal(
             "'in 90d', or 'dec'")
     if goal_type == GOAL_BY_DATE and deadline_ts is None:
         raise ValueError("by_date goals need a deadline")
-    goal = Goal(
+    goal = FinanceGoal(
         id="goal_" + uuid.uuid4().hex[:10],
         name=name, target_kobo=int(target_kobo),
         deadline_ts=deadline_ts,
@@ -258,7 +263,7 @@ def create_goal(
     return (store or GoalStore(finance_store_path(settings, "goals.json"))).add(goal)
 
 
-def _contributions(goal: Goal, ledger: Ledger, now: float) -> list[Any]:
+def _contributions(goal: FinanceGoal, ledger: Ledger, now: float) -> list[Any]:
     """All ledger moves funding this goal since creation."""
     out = list(ledger.transactions(
         since=goal.created_at, until=now, kind="income",
@@ -269,7 +274,7 @@ def _contributions(goal: Goal, ledger: Ledger, now: float) -> list[Any]:
     return sorted(out, key=lambda t: t.ts)
 
 
-def contribution_streak(goal: Goal, ledger: Ledger,
+def contribution_streak(goal: FinanceGoal, ledger: Ledger,
                         *, now: float | None = None) -> int:
     """Consecutive months (incl. current) with at least one contribution."""
     now = time.time() if now is None else now
@@ -291,7 +296,7 @@ def contribution_streak(goal: Goal, ledger: Ledger,
     return streak
 
 
-def monthly_need(goal: Goal, contributed_kobo: int,
+def monthly_need(goal: FinanceGoal, contributed_kobo: int,
                  *, now: float | None = None) -> int | None:
     """Kobo/month still needed — YNAB's "by date" chunking math.
 
@@ -320,7 +325,7 @@ def _months_between(start_ts: float, end_ts: float) -> int:
     return max(1, n)
 
 
-def goal_progress(goal: Goal, ledger: Ledger,
+def goal_progress(goal: FinanceGoal, ledger: Ledger,
                   *, now: float | None = None) -> dict[str, Any]:
     """Progress of one goal from the ledger.
 
@@ -372,7 +377,7 @@ def goal_progress(goal: Goal, ledger: Ledger,
     }
 
 
-def render_goals(goals: list[Goal], ledger: Ledger,
+def render_goals(goals: list[FinanceGoal], ledger: Ledger,
                  theme: str | None = None,
                  now: float | None = None) -> str:
     """Styled goals view: bars, pace, monthly need, streaks."""

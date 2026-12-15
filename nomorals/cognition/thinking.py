@@ -2,8 +2,8 @@
 
 One deliberate thought cycle for an autonomous task:
 
-1. **Plan** — :func:`make_plan` turns a goal + steps into a
-   :class:`Plan` (dataclass, pure: same inputs -> same shape, fresh id).
+1. **ThinkingPlan** — :func:`make_plan` turns a goal + steps into a
+   :class:`ThinkingPlan` (dataclass, pure: same inputs -> same shape, fresh id).
 2. **Act** — :func:`record_act` turns one executed step into an
    :class:`ActRecord` (pure).
 3. **Reflect** — :func:`reflect_on` splits acts into what worked / what
@@ -36,7 +36,7 @@ from ..core.ids import new_short_id
 from ..storage.db import Database
 
 __all__ = [
-    "Plan",
+    "ThinkingPlan", "Plan",
     "ActRecord",
     "ReflectResult",
     "make_plan",
@@ -80,7 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_cog_plans_created
 
 
 @dataclass
-class Plan:
+class ThinkingPlan:
     """A deliberated plan: a goal decomposed into ordered steps."""
 
     id: str
@@ -93,6 +93,11 @@ class Plan:
     status: str = "planned"  # planned | running | done | failed
     created_at: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses ThinkingPlan; the old name stays importable.
+Plan = ThinkingPlan
 
 
 @dataclass
@@ -133,15 +138,15 @@ def make_plan(
     model_id: str = "",
     predicted_confidence: float = 0.5,
     metadata: dict[str, Any] | None = None,
-) -> Plan:
-    """Build a :class:`Plan`.  Pure: no I/O, no store writes."""
+) -> ThinkingPlan:
+    """Build a :class:`ThinkingPlan`.  Pure: no I/O, no store writes."""
     if not (goal or "").strip():
         raise ValueError("goal is required")
     step_list = [str(s) for s in (steps or [])]
     if not step_list:
         raise ValueError("a plan needs at least one step")
     conf = min(1.0, max(0.0, float(predicted_confidence)))
-    return Plan(
+    return ThinkingPlan(
         id=new_short_id("plan_"),
         goal=goal.strip(),
         steps=step_list,
@@ -156,7 +161,7 @@ def make_plan(
 
 
 def record_act(
-    plan: Plan,
+    plan: ThinkingPlan,
     step_index: int,
     action_class: str,
     success: bool,
@@ -187,7 +192,7 @@ def record_act(
     )
 
 
-def reflect_on(plan: Plan, acts: list[ActRecord]) -> ReflectResult:
+def reflect_on(plan: ThinkingPlan, acts: list[ActRecord]) -> ReflectResult:
     """Reflect on a plan's acts: what worked, what failed, what next.
 
     Pure: no I/O.  Acts belonging to another plan are ignored.  With
@@ -260,7 +265,7 @@ class ThinkingStore:
 
     # ── row mapping ──────────────────────────────────────────────────
     @staticmethod
-    def _plan_from_row(row: dict[str, Any]) -> Plan:
+    def _plan_from_row(row: dict[str, Any]) -> ThinkingPlan:
         try:
             steps = json.loads(row.get("steps") or "[]")
         except Exception:  # noqa: BLE001 — corrupt JSON degrades to []
@@ -269,7 +274,7 @@ class ThinkingStore:
             metadata = json.loads(row.get("metadata") or "{}")
         except Exception:  # noqa: BLE001
             metadata = {}
-        return Plan(
+        return ThinkingPlan(
             id=str(row["id"]),
             goal=str(row.get("goal") or ""),
             steps=[str(s) for s in steps] if isinstance(steps, list) else [],
@@ -303,7 +308,7 @@ class ThinkingStore:
             (status, plan_id))
 
     # ── plan ─────────────────────────────────────────────────────────
-    def new_plan(self, goal: str, steps: list[str] | tuple[str, ...], **kwargs: Any) -> Plan:
+    def new_plan(self, goal: str, steps: list[str] | tuple[str, ...], **kwargs: Any) -> ThinkingPlan:
         """Create and store a plan (see :func:`make_plan`)."""
         plan = make_plan(goal, steps, **kwargs)
         with self._lock:
@@ -318,7 +323,7 @@ class ThinkingStore:
                  json.dumps(plan.metadata)))
         return plan
 
-    def plan(self, plan_id: str) -> Plan | None:
+    def plan(self, plan_id: str) -> ThinkingPlan | None:
         with self._lock:
             rows = self.db.query(
                 "SELECT * FROM cog_plans WHERE id = ?", (plan_id,))

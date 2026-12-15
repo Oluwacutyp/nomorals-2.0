@@ -549,10 +549,17 @@ class TestSessionDocumentRender:
 
 class TestToolsEmitTimelineKeyframes:
     def _reg(self, tmp_path):
+        from nomorals.core.policy import CapabilitySet
         from nomorals.tools.registry import ToolRegistry
 
         class FakeContext:
             workspace = str(tmp_path)
+            # Slice 11: CR-7 made the default grant "context" — a
+            # context with no capabilities is deny-closed, so the
+            # FS_READ studio tools were denied ("system lacks
+            # fs.read") and the test failed on base too. The owner
+            # context carries all capabilities; mirror that here.
+            capabilities = CapabilitySet.all()
 
         return ToolRegistry(context=FakeContext()).register_builtins()
 

@@ -31,7 +31,7 @@ from . import effects as effects
 from . import engine as engine
 from . import specs as specs
 from . import toolsets as toolsets
-from .agent import CraftAgent, Plan, PlanStep
+from .agent import CraftAgent, CraftPlan, CraftPlanStep, Plan, PlanStep
 from .consent import Consent, ConsentDecision, ConsentGate
 from .effects import (
     ACCESSES_NETWORK,
@@ -57,7 +57,7 @@ from .toolsets import Toolset
 
 __all__ = [
     "agent", "consent", "effects", "engine", "specs", "toolsets",
-    "CraftAgent", "Plan", "PlanStep",
+    "CraftAgent", "CraftPlan", "CraftPlanStep", "Plan", "PlanStep",
     "Consent", "ConsentDecision", "ConsentGate",
     "MUTATES_SESSION", "MUTATES_TARGET", "WRITES_FILESYSTEM",
     "LAUNCHES_PROCESS", "ACCESSES_NETWORK", "CHANGES_UI_STATE",

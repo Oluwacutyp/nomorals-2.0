@@ -57,6 +57,11 @@ class ProbeResult:
     reason: str = ""          # human-readable when not available
     detail: str = ""          # extra context (install hint, device)
     profile: str = ""
+    # Which model variant the probe found (e.g. ACE-Step "turbo" vs
+    # "full"); empty when the backend has no variants. Added in slice
+    # 14 so :mod:`nomorals.media.ace_step` can share this one class
+    # instead of carrying its own same-name copy.
+    variant: str = ""
 
 
 @dataclass

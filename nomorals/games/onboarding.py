@@ -2,8 +2,9 @@
 
 Fresh-start onboarding for the game. A new player gets a **7-day
 boost** — XP x2, coins x1.5, a first-win-of-the-day bonus, a starter
-gear pack, and one free reroll — plus a 5-step tutorial chain that
+gear pack, and one free reroll — plus a 7-step tutorial chain that
 teaches ``/math``, ``/mix``, duel, party, and quest *in that order*,
+then the earn paths — the starter-coins route and the daily quiz —
 each step paying out immediately on completion.
 
 Design rules (hard, not decorative):
@@ -12,9 +13,22 @@ Design rules (hard, not decorative):
   last boosted day. On day 8 the multipliers are 1.0 — no tail, no
   grace extension, no "one more day".
 * **Multipliers are exact.** XP x2.0, coins x1.5 while the boost is
-  active. The anti-farming control is a *decaying daily cap on the
-  boosted bonus* (see :func:`daily_boost_cap_xp`), never a quiet
-  change to the advertised multipliers.
+  active.
+* **No caps by default (ruling, 2026-12-13, slice 4).** The old
+  decaying daily cap on the boosted bonus (1,000 XP day 1 down to
+  400 day 7) contradicted the user's standing rule — no hard caps,
+  any limit that remains must be user-configurable with unlimited
+  as the default — and it silently truncated the advertised x2: a
+  player earning 100,000 base XP on day 1 banked 1,000 bonus
+  instead of 100,000, with nothing on any surface saying so. The
+  cap is now an opt-in knob (``NM_GAMES_ONBOARDING_BOOST_CAP_XP`` /
+  ``NM_GAMES_ONBOARDING_BOOST_CAP_COINS``): unset means unlimited,
+  ``decay`` re-imposes the old schedule, a positive integer sets a
+  flat daily cap. Anti-farming stays where it belongs: one boost
+  per verified identity (below), not a ceiling on a legit player's
+  earnings. When a cap IS opted in, every held-back amount is
+  reported in the result and on the surface — never silently
+  truncated.
 * **Starter gear is earned, not pay-to-win.** Every starter piece is
   cosmetic plus a *small* XP bonus (a few percent). Attack and
   defense are always 0 — starter gear can never buy power.
@@ -25,8 +39,8 @@ Design rules (hard, not decorative):
 * **Anti-farming: one boost per verified identity, not per alt.**
   A verified-identity fingerprint (hashed, never stored raw) may
   claim a boost exactly once. A second player key presenting the
-  same fingerprint gets no boost. Caps + the decaying daily bonus
-  cap bound what a farm can extract even from a legitimately
+  same fingerprint gets no boost. The identity rule — not a cap —
+  bounds what a farm can extract even from a legitimately
   verified identity.
 * **Universal.** Nothing here is Nigeria-specific. Content packs
   (trivia, lessons) are selected by the caller via
@@ -52,6 +66,7 @@ storage errors — they log and return a ``{"ok": False, ...}`` result.
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from datetime import datetime
 from typing import Any, Callable
@@ -62,6 +77,9 @@ __all__ = [
     "BOOST_DAYS", "BOOST_SECONDS", "XP_MULTIPLIER", "COIN_MULTIPLIER",
     "FIRST_WIN_OF_DAY_BONUS_XP", "FIRST_WIN_OF_DAY_BONUS_COINS",
     "STARTER_GEAR_PACK", "TUTORIAL_STEPS", "RewardFn",
+    "BOOST_CAP_XP_ENV", "BOOST_CAP_COINS_ENV",
+    "resolve_boost_cap", "boost_cap_xp", "boost_cap_coins",
+    "ACTION_TO_STEP", "normalize_step_id", "note_onboarding_action",
     "normalize_fingerprint", "fingerprint_claimed_by",
     "register_identity", "start_boost", "get_boost",
     "boost_day", "is_boost_active", "xp_multiplier_for_day",
@@ -73,7 +91,8 @@ __all__ = [
     "free_reroll_available", "claim_free_reroll",
     "tutorial_steps", "tutorial_progress", "complete_tutorial_step",
     "boost_profile_line", "profile_boost_summary",
-    "onboarding_status", "ledger_entries", "ensure_onboarding_tables",
+    "onboarding_status", "onboarding_status_text",
+    "ledger_entries", "ensure_onboarding_tables",
 ]
 
 _log = get_logger(__name__)
@@ -142,7 +161,9 @@ assert all(p["power_attack"] == 0 and p["power_defense"] == 0
 # ── tutorial chain ──────────────────────────────────────────────────────────
 # Order is the teaching order: /math first (solo, safe), /mix second
 # (crafting), duel third (PvP), party fourth (social), quest fifth
-# (the loop that ties them together). Order is enforced, not suggested.
+# (the loop that ties them together), then the earn paths — starter
+# coins sixth (the first-timer grant) and the daily quiz seventh
+# (the daily earn). Order is enforced, not suggested.
 
 def _tutorial_step(position: int, step_id: str, command: str, title: str,
                    description: str, xp: int, coins: int) -> dict[str, Any]:
@@ -160,6 +181,7 @@ def _tutorial_step(position: int, step_id: str, command: str, title: str,
 TUTORIAL_STEPS_ORDER: tuple[str, ...] = (
     "tutorial_math", "tutorial_mix", "tutorial_duel",
     "tutorial_party", "tutorial_quest",
+    "tutorial_starter_coins", "tutorial_daily_quiz",
 )
 
 TUTORIAL_STEPS: tuple[dict[str, Any], ...] = (
@@ -183,7 +205,55 @@ TUTORIAL_STEPS: tuple[dict[str, Any], ...] = (
         5,         "tutorial_quest", "quest", "Take a quest",
         "Accept and finish one quest. This is the loop everything else feeds.",
         40, 30),
+    _tutorial_step(
+        6,         "tutorial_starter_coins", "/game casino",
+        "Claim starter coins",
+        "First casino buy-in grants 200 starter coins once, ever — "
+        "so a broke first-timer is never turned away. Play one "
+        "casino table to claim them.",
+        20, 10),
+    _tutorial_step(
+        7,         "tutorial_daily_quiz", "/game quiz",
+        "Play the daily quiz",
+        "Answer the group's daily quiz question. Correct answers "
+        "score points that fold into the season board.",
+        20, 10),
 )
+
+
+#: Action name -> tutorial step: the engine, the quiz handler, and
+#: the quest bridge call :func:`note_onboarding_action` with the
+#: action a player just did; the step completes only when it is the
+#: next one in the chain (order is enforced there, as everywhere).
+ACTION_TO_STEP: dict[str, str] = {
+    "math": "tutorial_math",
+    "mix": "tutorial_mix",
+    "duel": "tutorial_duel",
+    "party": "tutorial_party",
+    "quest": "tutorial_quest",
+    "starter_coins": "tutorial_starter_coins",
+    "daily_quiz": "tutorial_daily_quiz",
+}
+
+
+def normalize_step_id(step: str | None) -> str | None:
+    """Resolve a loose step reference to a canonical step id.
+
+    Accepts the full id (``tutorial_math``), the bare name
+    (``math``), or the step's command (``/math``, ``duel``).
+    Returns None when nothing matches.
+    """
+    raw = (step or "").strip().lower().lstrip("/")
+    if not raw:
+        return None
+    if raw in TUTORIAL_STEPS_ORDER:
+        return raw
+    if f"tutorial_{raw}" in TUTORIAL_STEPS_ORDER:
+        return f"tutorial_{raw}"
+    for s in TUTORIAL_STEPS:
+        if str(s.get("command", "")).strip().lower().lstrip("/") == raw:
+            return str(s["step_id"])
+    return None
 
 
 # ── storage ─────────────────────────────────────────────────────────────────
@@ -232,7 +302,15 @@ def ensure_onboarding_tables(db: Any) -> None:
 
 
 def _ledger(db: Any, player_key: str, kind: str, xp: int, coins: int,
-            detail: str = "") -> None:
+            detail: str = "", now: float | None = None) -> None:
+    """Write one ledger row, stamped with the payout's logical time.
+
+    ``now`` defaults to real time; callers that run on a simulated
+    clock (tests, backfills) pass it so the row's date matches the
+    payout's date — the boost cap's cross-payout accounting reads
+    these dates back, so a real-time stamp on a simulated payout
+    would silently unbind the cap.
+    """
     ensure_onboarding_tables(db)
     if db is None:
         return
@@ -241,7 +319,7 @@ def _ledger(db: Any, player_key: str, kind: str, xp: int, coins: int,
             "INSERT INTO onboarding_ledger "
             "(player_key, kind, xp, coins, detail, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (player_key, kind, int(xp), int(coins), detail, time.time()))
+            (player_key, kind, int(xp), int(coins), detail, _now(now)))
     except Exception:  # noqa: BLE001
         _log.debug("onboarding ledger write failed", exc_info=True)
 
@@ -363,12 +441,14 @@ def coin_multiplier_for_day(day: int) -> float:
 
 
 def daily_boost_cap_xp(day: int) -> int:
-    """Daily cap on *boosted bonus* XP — decays so farms taper out.
+    """The legacy decaying daily cap on *boosted bonus* XP.
 
     Day 1: 1000 bonus XP, then -100/day to 400 on day 7. Day 8+ the
-    cap is 0 because there is no boost. The cap bounds the *bonus*
-    (the extra XP above base), never the base earnings themselves,
-    and never changes the advertised x2 multiplier.
+    cap is 0 because there is no boost. This is the opt-in
+    ``decay`` preset now (see :func:`boost_cap_xp`), not the live
+    default: the live default is unlimited, per the no-caps ruling
+    (slice 4). The schedule is kept so a group owner who
+    deliberately wants it can still ask for it by name.
     """
     if not 1 <= int(day) <= BOOST_DAYS:
         return 0
@@ -376,20 +456,103 @@ def daily_boost_cap_xp(day: int) -> int:
 
 
 def daily_boost_cap_coins(day: int) -> int:
-    """Daily cap on *boosted bonus* coins — decays 500 -> 200."""
+    """The legacy decaying daily cap on *boosted bonus* coins.
+
+    Decays 500 -> 200. The opt-in ``decay`` preset (see
+    :func:`boost_cap_coins`); the live default is unlimited.
+    """
     if not 1 <= int(day) <= BOOST_DAYS:
         return 0
     return 500 - (int(day) - 1) * 50
 
 
+#: Env knobs for the boosted-bonus daily cap (ruling, slice 4).
+#: Read fresh on every call, like ``core/limits.env_limit``.
+#: Values: unset / blank / "unlimited" / "0" -> unlimited (the
+#: default, per the no-caps user rule); "decay" -> the legacy
+#: decaying schedule above; a positive integer -> that flat daily
+#: cap. Anything unparsable -> unlimited (fail open toward the
+#: user's rule, never toward a silent ceiling).
+BOOST_CAP_XP_ENV = "NM_GAMES_ONBOARDING_BOOST_CAP_XP"
+BOOST_CAP_COINS_ENV = "NM_GAMES_ONBOARDING_BOOST_CAP_COINS"
+
+#: Sentinel: "resolve the cap from the environment". Distinct from
+#: None, which means "unlimited, do not consult the env".
+_UNSET: Any = object()
+
+
+def resolve_boost_cap(env_name: str) -> int | str | None:
+    """Resolve one boost-cap env knob.
+
+    Returns None (unlimited), "decay" (legacy schedule), or a
+    positive int (flat daily cap).
+    """
+    raw = (os.environ.get(env_name) or "").strip().lower()
+    if raw in ("", "unlimited", "none", "0"):
+        return None
+    if raw == "decay":
+        return "decay"
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def boost_cap_xp(day: int, cap: int | str | None = _UNSET) -> int | None:
+    """Daily boosted-bonus XP cap for ``day``, or None when unlimited.
+
+    ``cap`` is None (unlimited), "decay" (legacy schedule), or a
+    flat int cap. When omitted it resolves from
+    ``NM_GAMES_ONBOARDING_BOOST_CAP_XP``. Outside days 1-7 a set
+    cap is 0 (no boost, no bonus room); unlimited stays None.
+    """
+    if cap is _UNSET:
+        cap = resolve_boost_cap(BOOST_CAP_XP_ENV)
+    if cap is None:
+        return None
+    if not 1 <= int(day) <= BOOST_DAYS:
+        return 0
+    if isinstance(cap, str):
+        return daily_boost_cap_xp(day)
+    return max(0, int(cap))
+
+
+def boost_cap_coins(day: int, cap: int | str | None = _UNSET) -> int | None:
+    """Daily boosted-bonus coin cap for ``day``, or None when unlimited.
+
+    Same contract as :func:`boost_cap_xp`, resolved from
+    ``NM_GAMES_ONBOARDING_BOOST_CAP_COINS``.
+    """
+    if cap is _UNSET:
+        cap = resolve_boost_cap(BOOST_CAP_COINS_ENV)
+    if cap is None:
+        return None
+    if not 1 <= int(day) <= BOOST_DAYS:
+        return 0
+    if isinstance(cap, str):
+        return daily_boost_cap_coins(day)
+    return max(0, int(cap))
+
+
 def apply_boost(base_xp: int, base_coins: int, *, day: int,
                 already_boosted_xp: int = 0,
-                already_boosted_coins: int = 0) -> dict[str, Any]:
-    """Apply the boost multipliers to base earnings, honouring the cap.
+                already_boosted_coins: int = 0,
+                cap_xp: int | str | None = _UNSET,
+                cap_coins: int | str | None = _UNSET) -> dict[str, Any]:
+    """Apply the boost multipliers to base earnings.
 
     Pure function (no DB): ``already_boosted_*`` is how much bonus
-    the player already banked today, so the decaying cap is enforced
+    the player already banked today, so an opted-in cap is enforced
     across multiple payouts in one day.
+
+    The cap is unlimited by default (no-caps ruling, slice 4) — the
+    full x2/x1.5 bonus always lands unless the caller (or the env
+    knob) opts a cap back in. ``cap_xp``/``cap_coins`` take None
+    (unlimited), "decay" (legacy schedule), or a flat int. When a
+    cap IS in force, ``capped_xp``/``capped_coins`` report exactly
+    how much bonus was held back and ``cap_applied`` is True — the
+    truncation is always visible, never silent.
     """
     base_xp = max(0, int(base_xp))
     base_coins = max(0, int(base_coins))
@@ -397,16 +560,26 @@ def apply_boost(base_xp: int, base_coins: int, *, day: int,
     coin_mult = coin_multiplier_for_day(day)
     raw_bonus_xp = int(round(base_xp * (xp_mult - 1.0)))
     raw_bonus_coins = int(round(base_coins * (coin_mult - 1.0)))
-    room_xp = max(0, daily_boost_cap_xp(day) - max(0, int(already_boosted_xp)))
-    room_coins = max(0, daily_boost_cap_coins(day) - max(0, int(already_boosted_coins)))
-    bonus_xp = min(raw_bonus_xp, room_xp)
-    bonus_coins = min(raw_bonus_coins, room_coins)
+    cap_x = boost_cap_xp(day, cap_xp)
+    cap_c = boost_cap_coins(day, cap_coins)
+    if cap_x is None:
+        bonus_xp = raw_bonus_xp
+    else:
+        room_xp = max(0, cap_x - max(0, int(already_boosted_xp)))
+        bonus_xp = min(raw_bonus_xp, room_xp)
+    if cap_c is None:
+        bonus_coins = raw_bonus_coins
+    else:
+        room_coins = max(0, cap_c - max(0, int(already_boosted_coins)))
+        bonus_coins = min(raw_bonus_coins, room_coins)
     return {
         "base_xp": base_xp, "base_coins": base_coins,
         "xp_multiplier": xp_mult, "coin_multiplier": coin_mult,
         "bonus_xp": bonus_xp, "bonus_coins": bonus_coins,
         "capped_xp": raw_bonus_xp - bonus_xp,
         "capped_coins": raw_bonus_coins - bonus_coins,
+        "cap_xp": cap_x, "cap_coins": cap_c,
+        "cap_applied": bool(cap_x is not None or cap_c is not None),
         "total_xp": base_xp + bonus_xp,
         "total_coins": base_coins + bonus_coins,
         "day": int(day),
@@ -482,16 +655,25 @@ def get_boost(db: Any, player_key: str,
         "xp_multiplier": xp_multiplier_for_day(day) if active else 1.0,
         "coin_multiplier": coin_multiplier_for_day(day) if active else 1.0,
         "days_left": max(0, BOOST_DAYS - day + 1) if active else 0,
+        # Live cap state, so every status view can say honestly
+        # whether a cap is in force (None = unlimited, the default).
+        "boost_cap_xp": boost_cap_xp(day) if active else None,
+        "boost_cap_coins": boost_cap_coins(day) if active else None,
     }
 
 
 def apply_boost_for_player(db: Any, player_key: str, base_xp: int,
                            base_coins: int,
-                           now: float | None = None) -> dict[str, Any]:
-    """Boost-aware payout for one player, cap-aware across the day.
+                           now: float | None = None,
+                           cap_xp: int | str | None = _UNSET,
+                           cap_coins: int | str | None = _UNSET) -> dict[str, Any]:
+    """Boost-aware payout for one player.
 
-    Sums today's already-banked boosted bonus from the ledger so the
-    decaying daily cap holds across many small payouts, not just one.
+    Sums today's already-banked boosted bonus from the ledger so an
+    opted-in cap holds across many small payouts, not just one. The
+    cap is unlimited by default (no-caps ruling); ``cap_xp`` /
+    ``cap_coins`` opt one back in per call (None, "decay", or a
+    flat int — same contract as :func:`apply_boost`).
     """
     boost = get_boost(db, player_key, now=now)
     day = boost["day"] if boost is not None else 0
@@ -508,12 +690,41 @@ def apply_boost_for_player(db: Any, player_key: str, base_xp: int,
             _log.debug("boost cap ledger scan failed", exc_info=True)
     result = apply_boost(base_xp, base_coins, day=day,
                          already_boosted_xp=already_xp,
-                         already_boosted_coins=already_coins)
+                         already_boosted_coins=already_coins,
+                         cap_xp=cap_xp, cap_coins=cap_coins)
     if result["bonus_xp"] or result["bonus_coins"]:
         _ledger(db, player_key, "boost_bonus",
                 result["bonus_xp"], result["bonus_coins"],
-                f"boost day {day} bonus (cap-aware)")
+                f"boost day {day} bonus (cap-aware)", now=now)
     return result
+
+
+def note_onboarding_action(db: Any, player_key: str, action: str,
+                           reward_fn: RewardFn | None = None,
+                           now: float | None = None) -> dict[str, Any]:
+    """Note that a player just did a tutorial-worthy action.
+
+    ``action`` is one of the :data:`ACTION_TO_STEP` keys (``math``,
+    ``mix``, ``duel``, ``party``, ``quest``, ``starter_coins``,
+    ``daily_quiz``). The mapped step completes only when it is the
+    next step in the chain — order is enforced by
+    :func:`complete_tutorial_step`, so an action done early returns
+    ``{"ok": False, "reason": "not_next"}`` and pays nothing. An
+    unknown action name returns ``reason: "unknown_action"``.
+    This is the hook the engine, the quiz handler, and the quest
+    bridge call so the journey completes itself as the player
+    actually plays, instead of only when someone marks it done.
+    """
+    step_id = ACTION_TO_STEP.get((action or "").strip().lower())
+    if step_id is None:
+        return {"ok": False, "reason": "unknown_action",
+                "action": action}
+    progress = tutorial_progress(db, player_key)
+    if step_id != progress["next_step_id"]:
+        return {"ok": False, "reason": "not_next", "step_id": step_id,
+                "expected": progress["next_step_id"]}
+    return complete_tutorial_step(db, player_key, step_id, reward_fn,
+                                  now=now)
 
 
 # ── first win of the day ────────────────────────────────────────────────────
@@ -559,7 +770,8 @@ def claim_first_win_of_day(db: Any, player_key: str,
             _log.debug("first-win claim failed", exc_info=True)
             return {"ok": False, "reason": "storage_error", "xp": 0, "coins": 0}
     xp, coins = FIRST_WIN_OF_DAY_BONUS_XP, FIRST_WIN_OF_DAY_BONUS_COINS
-    _ledger(db, player_key, "first_win_of_day", xp, coins, "first win of day")
+    _ledger(db, player_key, "first_win_of_day", xp, coins,
+            "first win of day", now=ts)
     if reward_fn is not None:
         reward_fn(player_key, xp, coins, "first_win_of_day")
     return {"ok": True, "xp": xp, "coins": coins,
@@ -728,7 +940,8 @@ def complete_tutorial_step(db: Any, player_key: str, step_id: str,
             _log.debug("tutorial complete failed", exc_info=True)
             return {"ok": False, "reason": "storage_error"}
     _ledger(db, player_key, f"tutorial:{step_id}", xp, coins,
-            f"Tutorial: {step['title']} — paid immediately")
+            f"Tutorial: {step['title']} — paid immediately",
+            now=_now(now))
     if reward_fn is not None:
         reward_fn(player_key, xp, coins, f"tutorial:{step_id}")
     after = tutorial_progress(db, player_key)
@@ -758,8 +971,19 @@ def boost_profile_line(db: Any, player_key: str,
                 "your XP and coins now earn at the normal rate.")
     quests = (f", {int(quests_left)} quests left" if quests_left is not None
               else "")
-    return (f"Day {boost['day']}/7 boost: XP x2, coins x1.5{quests} "
-            f"— ends {boost['end_date']}")
+    cap_xp = boost.get("boost_cap_xp")
+    cap_coins = boost.get("boost_cap_coins")
+    if cap_xp is None and cap_coins is None:
+        cap_note = ", uncapped boost"
+    else:
+        bits = []
+        if cap_xp is not None:
+            bits.append(f"bonus capped at {cap_xp} XP/day")
+        if cap_coins is not None:
+            bits.append(f"bonus capped at {cap_coins} coins/day")
+        cap_note = ", " + "; ".join(bits)
+    return (f"Day {boost['day']}/7 boost: XP x2, coins x1.5{quests}"
+            f"{cap_note} — ends {boost['end_date']}")
 
 
 def profile_boost_summary(db: Any, player_key: str,
@@ -782,4 +1006,94 @@ def profile_boost_summary(db: Any, player_key: str,
 def onboarding_status(db: Any, player_key: str,
                       now: float | None = None) -> dict[str, Any]:
     """Everything the profile screen needs, in one call."""
-    return profile_boost_summary(db, player_key, now=now)
+    summary = profile_boost_summary(db, player_key, now=now)
+    entries = ledger_entries(db, player_key)
+    summary["ledger_totals"] = {
+        "xp": sum(int(e.get("xp") or 0) for e in entries),
+        "coins": sum(int(e.get("coins") or 0) for e in entries),
+        "entries": len(entries),
+    }
+    summary["status_text"] = onboarding_status_text(db, player_key,
+                                                    now=now)
+    return summary
+
+
+def _starter_coins_claimed(db: Any, player_key: str) -> bool | None:
+    """True/False when the engine's starter-coins record is readable.
+
+    None when the record is absent/unreadable — the status then
+    says nothing about it instead of guessing.
+    """
+    if db is None:
+        return None
+    try:
+        row = db.query_one(
+            "SELECT player_key FROM starter_coins_granted "
+            "WHERE player_key = ?", (player_key,))
+        return row is not None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def onboarding_status_text(db: Any, player_key: str,
+                           now: float | None = None) -> str:
+    """Honest multi-line onboarding status for chat, CLI, and brain.
+
+    One view: the boost (day, multipliers, cap state, end date),
+    the tutorial chain with per-step marks and the next step, the
+    earn paths (starter coins, daily quiz, quests, first win of the
+    day), and what onboarding has paid so far from the ledger. No
+    countdown pressure, no "hurry" — the player reads the facts.
+    """
+    summary = profile_boost_summary(db, player_key, now=now)
+    tut = summary["tutorial"]
+    lines = ["🎮 onboarding — where you stand:"]
+    lines.append(f"  {summary['profile_line']}")
+    lines.append(
+        f"  tutorial {len(tut['completed'])}/{tut['total']} steps:")
+    for step in tutorial_steps():
+        if step["step_id"] in tut["completed"]:
+            mark = "✅"
+        elif step["step_id"] == tut["next_step_id"]:
+            mark = "👉"
+        else:
+            mark = "⬜"
+        lines.append(
+            f"  {mark} {step['position']}. {step['title']} — "
+            f"{step['command']} "
+            f"(+{step['reward_xp']} XP, +{step['reward_coins']} 🪙)")
+    if tut["next"] is not None:
+        lines.append(
+            f"  next: {tut['next']['title']} — "
+            f"{tut['next']['command']}")
+    else:
+        lines.append("  tutorial complete — every step paid out.")
+    earn: list[str] = []
+    claimed = _starter_coins_claimed(db, player_key)
+    if claimed is True:
+        earn.append("starter coins claimed (200 🪙, once ever)")
+    elif claimed is False:
+        earn.append("starter coins: first casino buy-in grants 200 🪙 "
+                    "once — /game casino")
+    earn.append("daily quiz: answer once a day — /game quiz")
+    earn.append("quests: per-game quests pay on completion — "
+                "/game quests")
+    if summary["first_win_claimed_today"]:
+        earn.append("first win of the day: already claimed today")
+    else:
+        earn.append("first win of the day: +50 XP, +100 🪙 while "
+                    "boosted — win one arena game")
+    if summary["free_reroll_available"]:
+        earn.append("free reroll: still available")
+    if not summary["starter_gear_granted"]:
+        earn.append("starter gear: not granted yet")
+    lines.append("  earn paths:")
+    for item in earn:
+        lines.append(f"  · {item}")
+    entries = ledger_entries(db, player_key)
+    total_xp = sum(int(e.get("xp") or 0) for e in entries)
+    total_coins = sum(int(e.get("coins") or 0) for e in entries)
+    lines.append(
+        f"  onboarding has paid you {total_xp} XP and {total_coins} 🪙 "
+        f"so far ({len(entries)} ledger entries).")
+    return "\n".join(lines)

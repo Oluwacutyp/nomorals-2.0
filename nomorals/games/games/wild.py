@@ -154,13 +154,14 @@ class PokerGame(MultiGame):
              "folds junk, calls medium, and bets when it's strong. When "
              "bets are even the next street deals: flop, turn, river, "
              "showdown. The best 5 of 7 cards wins, scored by a real "
-             "evaluator.")
+             "evaluator. 'odds' runs 200 simulated runouts for your "
+             "equity; 'history' shows your last hands.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"stacks": {}, "hand": 0, "deck": [], "hole": {},
                 "board": [], "street": 0, "bets": {}, "pot": 0,
                 "committed": {}, "to_act": None, "done": False,
-                "blind": 2,
+                "blind": 2, "hand_history": [],
                 # wager state: who bought in (key -> coins) and who
                 # has been cashed out (key -> net)
                 "buyin": {}, "wager_settled": {}}
@@ -177,8 +178,11 @@ class PokerGame(MultiGame):
                     raise ValueError(
                         f"poker buys in for 🪙 {self.BUY_IN} — "
                         f"{p.name} has {purse.balance(p)} in the "
-                        f"{purse.name}. Earn coins in any game "
-                        "first, then come back.")
+                        f"{purse.name}. Earn coins with no stake "
+                        "first — /game rps, /game trivia, /game wordle "
+                        "and /game bingo all pay coins — then come back. "
+                        "First-timers get starter coins on their first "
+                        "casino try.")
             for p in humans:
                 purse.debit(p, self.BUY_IN, "poker buy-in")
                 s["buyin"][p.key] = self.BUY_IN
@@ -317,6 +321,19 @@ class PokerGame(MultiGame):
         out.append(f"pot {s['pot']} → " + ", ".join(
             f"{room.player(k).name if room.player(k) else k} "
             f"(+{pays.get(k, 0)})" for k in s["committed"]))
+        # hand history: hole, board, result and pot, kept for the
+        # 'history' move — the table's memory of the night.
+        humans = [p for p in room.players if not p.is_ai]
+        if humans and humans[0].key in scores:
+            hk = humans[0].key
+            result = "won" if hk in winners and len(winners) == 1 else \
+                ("split" if hk in winners else "lost")
+            s.setdefault("hand_history", []).append({
+                "hand": int(s["hand"]),
+                "hole": list(s["hole"].get(hk, [])),
+                "board": list(s["board"]),
+                "made": _hand_name(scores[hk]),
+                "result": result, "pot": int(s["pot"])})
         for p in room.players:
             if s["stacks"][p.key] <= 0:
                 out.append(f"{p.name} is out of chips.")
@@ -376,6 +393,54 @@ class PokerGame(MultiGame):
                 out.append(f"the house calls {pay}.")
         return out
 
+    def _equity(self, room: Room) -> str:
+        # Monte Carlo equity: 200 simulated runouts against a random
+        # opponent hole, fixed seed so the number is stable for the
+        # hand. The opponent's cards are unknown — that's the point.
+        s = room.state
+        humans = [p for p in room.players if not p.is_ai]
+        if not humans:
+            return "no hand in play."
+        hole = s.get("hole", {}).get(humans[0].key) or []
+        if len(hole) != 2:
+            return "no hand in play — wait for the deal."
+        deck = list(s.get("deck") or [])
+        board = list(s.get("board") or [])
+        rng = random.Random(1234)
+        wins = ties = 0
+        trials = 200
+        for _ in range(trials):
+            d = list(deck)
+            rng.shuffle(d)
+            if len(d) < 2:
+                break
+            opp = [d.pop(), d.pop()]
+            b = list(board)
+            while len(b) < 5 and d:
+                b.append(d.pop())
+            mine = best7(hole + b)
+            theirs = best7(opp + b)
+            if mine > theirs:
+                wins += 1
+            elif mine == theirs:
+                ties += 1
+        return (f"🎲 odds over {trials} runouts: you win "
+                f"{wins / trials:.0%} · tie {ties / trials:.0%} · "
+                f"lose {(trials - wins - ties) / trials:.0%}.")
+
+    def _history_line(self, room: Room) -> list[str]:
+        hist = room.state.get("hand_history") or []
+        if not hist:
+            return ["no hands finished yet — the history starts at the "
+                    "first showdown."]
+        lines = ["📜 hand history (latest first):"]
+        for h in reversed(hist[-5:]):
+            lines.append(f"  hand {h['hand']}: "
+                         f"{' '.join(h['hole'])} on "
+                         f"{' '.join(h['board'])} — {h['made']}, "
+                         f"{h['result']}, pot {h['pot']}.")
+        return lines
+
     def describe_options(self, room) -> list[str]:
         # amounts stay typed — a bare 'bet' button would bet the
         # whole stack, so the buttons are the three safe verbs.
@@ -383,13 +448,19 @@ class PokerGame(MultiGame):
         call = self._to_call(s, room.current.key) \
             if room.current else 0
         if call > 0:
-            return ["call", "fold", "allin"]
-        return ["check", "fold", "allin"]
+            return ["call", "fold", "allin", "odds", "history"]
+        return ["check", "fold", "allin", "odds", "history"]
 
     def on_move(self, room, player, text, mind):
         s = room.state
         if s.get("done"):
             return ["the table is closed."]
+        t0 = text.strip().lower()
+        # informational moves: they never cost a turn.
+        if t0 == "odds":
+            return [self._equity(room)]
+        if t0 == "history":
+            return self._history_line(room)
         if s.get("to_act") != player.key:
             return ["wait for the house to answer."]
         human = player
@@ -541,22 +612,36 @@ def human_hole(room: Room) -> str:
 
 # ── 2. tic-tac-toe (perfect-play house) ──────────────────────────────────────
 
-def _ttt_win(board: tuple[str, ...]) -> str:
-    lines = [(0, 1, 2), (3, 4, 5), (6, 7, 8),
-             (0, 3, 6), (1, 4, 7), (2, 5, 8),
-             (0, 4, 8), (2, 4, 6)]
-    for a, b, c in lines:
-        if board[a] and board[a] == board[b] == board[c]:
-            return board[a]
+def _ttt_win(board: tuple[str, ...], n: int = 3, k: int = 3) -> str:
+    """The winner of an n×n board with k-in-a-row, or "".
+
+    Lines are generated, not hard-coded, so the 4×4 variant (k=4)
+    works with the same code as the 3×3 board."""
+    lines: list[tuple[int, ...]] = []
+    for r in range(n):
+        for c in range(n - k + 1):
+            lines.append(tuple(r * n + c + d for d in range(k)))
+    for c in range(n):
+        for r in range(n - k + 1):
+            lines.append(tuple((r + d) * n + c for d in range(k)))
+    for r in range(n - k + 1):
+        for c in range(n - k + 1):
+            lines.append(tuple((r + d) * n + c + d for d in range(k)))
+            lines.append(tuple((r + d) * n + c + k - 1 - d
+                               for d in range(k)))
+    for line in lines:
+        first = board[line[0]]
+        if first and all(board[i] == first for i in line):
+            return first
     return ""
 
 
 def _ttt_minimax(board: list[str], turn: str, me: str,
-                 depth: int) -> tuple[int, int]:
+                 depth: int, n: int = 3, k: int = 3) -> tuple[int, int]:
     """Return (score, move). score: +10-depth win for me, -10+depth loss,
     0 draw. The house plays ``me``; it never loses. True minimax: our
     nodes maximize, the opponent's nodes minimize."""
-    winner = _ttt_win(tuple(board))
+    winner = _ttt_win(tuple(board), n, k)
     if winner == me:
         return 10 - depth, -1
     if winner:
@@ -570,7 +655,7 @@ def _ttt_minimax(board: list[str], turn: str, me: str,
                 continue
             board[i] = turn
             sc, _ = _ttt_minimax(board, "O" if turn == "X" else "X",
-                                 me, depth + 1)
+                                 me, depth + 1, n, k)
             board[i] = ""
             if sc > best[0]:
                 best = (sc, i)
@@ -581,7 +666,7 @@ def _ttt_minimax(board: list[str], turn: str, me: str,
             continue
         board[i] = turn
         sc, _ = _ttt_minimax(board, "O" if turn == "X" else "X",
-                             me, depth + 1)
+                             me, depth + 1, n, k)
         board[i] = ""
         if sc < best[0]:
             best = (sc, i)
@@ -602,15 +687,30 @@ class TicTacToeGame(MultiGame):
              "you can do is a draw. On easy it blunders sometimes — "
              "beating it is the legend. /game ttt [easy|normal|hard|expert]. "
              "An Oracle (/game shop) suggests the best square; a "
-             "Second Chance undoes your last move ('undo').")
+             "Second Chance undoes your last move ('undo'). Variants: "
+             "/game ttt 4x4 (4×4, 4-in-a-row), misere (completing a "
+             "line LOSES), series (best of 3 boards, first to 2).")
+
+    #: 4×4, misère and best-of-3 series.
+    variants = {
+        "4x4": "4×4 board, 4-in-a-row",
+        "misere": "completing a line loses — force the house to do it",
+        "series": "best of 3 boards, first to 2",
+    }
 
     def new_state(self, rng: random.Random,
-                  difficulty: str = "normal") -> dict[str, Any]:
-        board = [""] * 9
+                  difficulty: str = "normal",
+                  variant: str = "") -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        n = 4 if variant == "4x4" else 3
+        k = 4 if variant == "4x4" else 3
+        board = [""] * (n * n)
         return {"board": board, "turn": "X", "over": False,
                 "winner": "", "moves": 0,
                 "difficulty": normalize_difficulty(difficulty),
-                "history": []}
+                "history": [], "variant": variant, "n": n, "k": k,
+                "series": {"X": 0, "O": 0, "target": 2,
+                           "round": 1} if variant == "series" else None}
 
     def describe_options(self, room) -> list[str]:
         return [str(i + 1) for i, cell in
@@ -627,20 +727,99 @@ class TicTacToeGame(MultiGame):
     def _house_move(self, room: Room) -> int:
         """The house's square: perfect minimax on normal+, a blundering
         house on easy (35% random legal move — beatable, but it still
-        takes its wins)."""
+        takes its wins). On 4×4 minimax is too expensive, so the house
+        plays win/block/centre heuristics; in misère it avoids
+        completing a line and shrinks the opponent's safe replies."""
         s = room.state
+        n = int(s.get("n", 3))
+        k = int(s.get("k", 3))
+        variant = s.get("variant") or ""
+        open_squares = [i for i, c in enumerate(s["board"]) if not c]
+        if not open_squares:
+            return -1
         if (self.difficulty(room) == "easy"
                 and self.rng(room).random() < 0.35):
-            open_squares = [i for i, c in enumerate(s["board"]) if not c]
             return self.rng(room).choice(open_squares)
-        _sc, move = _ttt_minimax(list(s["board"]), "O", "O", 0)
+        if variant == "misere":
+            # avoid completing a line; among safe moves, pick the one
+            # that leaves the opponent the fewest safe replies.
+            def safe_moves(board):
+                out = []
+                for i, c in enumerate(board):
+                    if c:
+                        continue
+                    board[i] = "X"
+                    if _ttt_win(tuple(board), n, k) != "X":
+                        out.append(i)
+                    board[i] = ""
+                return out
+
+            best, best_safe = None, None
+            for i in open_squares:
+                trial = list(s["board"])
+                trial[i] = "O"
+                if _ttt_win(tuple(trial), n, k) == "O":
+                    continue  # completing a line loses
+                replies = safe_moves(trial)
+                if best is None or len(replies) < best_safe:
+                    best, best_safe = i, len(replies)
+            if best is not None:
+                return best
+            return open_squares[0]
+        if n == 4:
+            # win if possible, block if needed, else take a centre
+            # square, else a random open one.
+            move = self._heuristic_move(list(s["board"]), "O", n, k)
+            if move >= 0:
+                return move
+            return self.rng(room).choice(open_squares)
+        _sc, move = _ttt_minimax(list(s["board"]), "O", "O", 0, n, k)
         return move
 
+    @staticmethod
+    def _heuristic_move(board: list[str], turn: str, n: int,
+                        k: int) -> int:
+        """Win/block/centre for the side to move — the 4×4 oracle
+        and the house share it, so the Oracle suggests YOUR best
+        square, not the house's."""
+        open_squares = [i for i, c in enumerate(board) if not c]
+        if not open_squares:
+            return -1
+        foe = "O" if turn == "X" else "X"
+        for mark in (turn, foe):
+            for i in open_squares:
+                trial = list(board)
+                trial[i] = mark
+                if _ttt_win(tuple(trial), n, k) == mark:
+                    return i
+        if n == 4:
+            centre = [i for i in (5, 6, 9, 10) if not board[i]]
+            if centre:
+                return centre[0]
+        return open_squares[0]
+
     def setup(self, room, mind):
-        return ("tic-tac-toe — you're ❌, the house is ⭕. "
-                "say a numbered square.\n" + self._board_text(room))
+        variant = room.state.get("variant") or ""
+        n = int(room.state.get("n", 3))
+        tag = ""
+        if variant == "4x4":
+            tag = " — 4×4, 4-in-a-row (squares 1–16)"
+        elif variant == "misere":
+            tag = " — misère: completing a line LOSES"
+        elif variant == "series":
+            tag = " — series: best of 3 boards, first to 2"
+        return (f"tic-tac-toe{tag} — you're ❌, the house is ⭕. "
+                f"say a numbered square.\n" + self._board_text(room))
 
     def _board_text(self, room: Room) -> str:
+        n = int(room.state.get("n", 3))
+        if n != 3:
+            b = room.state["board"]
+            rows = []
+            for r in range(n):
+                cells = [b[r * n + j] or "·" for j in range(n)]
+                rows.append(" | ".join(cells))
+            return "  " + "\n  ".join(rows)
         from ..boards import render_board
 
         text = render_board("ttt", room.state)
@@ -674,8 +853,8 @@ class TicTacToeGame(MultiGame):
         if s["turn"] != mark:
             return [f"waiting on {'X' if mark == 'O' else 'O'}."]
         idx = self._parse_square(text)
-        if idx is None or not 0 <= idx <= 8:
-            return ["a square 1–9."]
+        if idx is None or not 0 <= idx < len(s["board"]):
+            return [f"a square 1–{len(s['board'])}."]
         if s["board"][idx]:
             return [f"square {idx+1} is taken."]
         self._snapshot(room)
@@ -684,6 +863,8 @@ class TicTacToeGame(MultiGame):
         glyph = "❌" if mark == "X" else "⭕"
         out = [f"{p.name} takes {idx+1} {glyph}.", self._board_text(room)]
         if self._finish(room):
+            if s.get("msg"):
+                out.append(s["msg"])
             return out
         s["turn"] = "O" if mark == "X" else "X"
         return out
@@ -691,7 +872,7 @@ class TicTacToeGame(MultiGame):
     @staticmethod
     def _parse_square(text: str) -> int | None:
         t = text.strip().lower()
-        m = re.match(r"^(\d)$", t)
+        m = re.match(r"^(\d{1,2})$", t)
         if m:
             return int(m.group(1)) - 1
         if t in {"c", "center", "5"}:
@@ -707,14 +888,27 @@ class TicTacToeGame(MultiGame):
         t = text.strip().lower()
         if t == "oracle":
             # 🔮 Oracle: perfect minimax suggests the best square
-            # for whoever is to move — a hint, not a move.
+            # for whoever is to move — a hint, not a move. On 4×4
+            # minimax is too expensive, so the Oracle suggests the
+            # win/block heuristic instead.
             if s.get("over"):
                 return ["the board is done."]
             if not spend_mirrored_item(room, p, "oracle"):
                 return ["no Oracle — buy one with "
                         "'/game shop buy oracle' (🪙 250)."]
+            n = int(s.get("n", 3))
+            k = int(s.get("k", 3))
+            if n == 4:
+                # the Oracle suggests the best square for whoever is
+                # to move — on 4×4 that's the win/block heuristic,
+                # played from the current turn's side, not the house's.
+                move = self._heuristic_move(list(s["board"]),
+                                            s["turn"], n, k)
+                if move < 0:
+                    return ["no move left to suggest."]
+                return [f"🔮 the Oracle suggests square {move + 1}."]
             _sc, move = _ttt_minimax(list(s["board"]), s["turn"],
-                                     s["turn"], 0)
+                                     s["turn"], 0, n, k)
             if move < 0:
                 return ["no move left to suggest."]
             return [f"🔮 the Oracle suggests square {move + 1}."]
@@ -743,8 +937,8 @@ class TicTacToeGame(MultiGame):
         if s["turn"] != "X":
             return ["the house is thinking."]
         idx = self._parse_square(text)
-        if idx is None or not 0 <= idx <= 8:
-            return ["a square 1–9."]
+        if idx is None or not 0 <= idx < len(s["board"]):
+            return [f"a square 1–{len(s['board'])}."]
         if s["board"][idx]:
             return [f"square {idx+1} is taken."]
         self._snapshot(room)
@@ -752,6 +946,8 @@ class TicTacToeGame(MultiGame):
         s["moves"] += 1
         out = [f"you take {idx+1}.", self._board_text(room)]
         if self._finish(room):
+            if s.get("msg"):
+                out.append(s["msg"])
             return out
         # house replies
         move = self._house_move(room)
@@ -760,14 +956,40 @@ class TicTacToeGame(MultiGame):
         out.append(f"house takes {move+1}.")
         out.append(self._board_text(room))
         if self._finish(room):
+            if s.get("msg"):
+                out.append(s["msg"])
             return out
         return out
 
     def _finish(self, room: Room) -> bool:
         s = room.state
-        w = _ttt_win(tuple(s["board"]))
+        n = int(s.get("n", 3))
+        k = int(s.get("k", 3))
+        variant = s.get("variant") or ""
+        w = _ttt_win(tuple(s["board"]), n, k)
         duel = len(room.humans) >= 2
+        if w and variant == "misere":
+            # misère: completing a line LOSES — the completer's
+            # opponent takes the board.
+            w = "O" if w == "X" else "X"
         if w:
+            series = s.get("series")
+            if series is not None and not s.get("over"):
+                series[w] = int(series.get(w, 0)) + 1
+                if series[w] < int(series.get("target", 2)):
+                    # the board is won but the series isn't — reset
+                    # the board and play the next round.
+                    series["round"] = int(series.get("round", 1)) + 1
+                    s["board"] = [""] * (n * n)
+                    s["turn"] = "X"
+                    s["moves"] = 0
+                    s["winner"] = ""
+                    s["msg"] = (f"🏁 board {series['round'] - 1} goes to "
+                                f"{'X' if w == 'X' else 'O'} "
+                                f"({series['X']}-{series['O']} in the "
+                                "series). next board — "
+                                f"{self._board_text(room)}")
+                    return True
             s["over"] = True
             s["winner"] = w
             if duel:
@@ -777,8 +999,24 @@ class TicTacToeGame(MultiGame):
                 s["msg"] = "🏁 " + (
                     "you win. the legend is true." if w == "X"
                     else "the house wins. perfect play.")
+            if series is not None:
+                s["msg"] += (f" series {series['X']}-{series['O']}.")
             return True
         if all(s["board"]):
+            series = s.get("series")
+            if series is not None and not s.get("over"):
+                # a drawn board in a series is a replay, not an end:
+                # no point either way, fresh board, series continues.
+                series["round"] = int(series.get("round", 1)) + 1
+                s["board"] = [""] * (n * n)
+                s["turn"] = "X"
+                s["moves"] = 0
+                s["winner"] = ""
+                s["msg"] = (f"🏁 board {series['round'] - 1} is a draw "
+                            f"({series['X']}-{series['O']} in the "
+                            f"series). next board — "
+                            f"{self._board_text(room)}")
+                return True
             s["over"] = True
             s["winner"] = "draw"
             s["msg"] = ("🏁 a draw." if duel else
@@ -820,13 +1058,19 @@ class TicTacToeGame(MultiGame):
             if s.get("winner") == "draw":
                 return 15
             if mark is not None and s.get("winner") == mark:
-                return 50
+                base = 50
+                # series: each board you took pays +25.
+                series = s.get("series") or {}
+                base += 25 * int(series.get(mark, 0) or 0)
+                return base
             return 0
         if s.get("winner") == "X":
             # beating the perfect house (normal+) is legendary; on easy
             # it's still an achievement — faster wins pay more.
             base = 100 if self.difficulty(room) != "easy" else 25
             speed = max(0, 9 - s.get("moves", 9)) * 2
+            series = s.get("series") or {}
+            base += 25 * int(series.get("X", 0) or 0)
             return base + speed
         if s.get("winner") == "draw":
             # holding the perfect house to a draw is the ceiling on
@@ -893,24 +1137,42 @@ class BullsCowsGame(MultiGame):
     max_players = 2
     ai_seats = 1
     move_timeout = 90
+    #: the daily code: the same code for everyone, all day.
+    supports_daily = True
     rules = ("I'm thinking of a 4-digit code, no repeated digits. Guess "
              "with '1234'-style moves: a bull = right digit right "
              "place, a cow = right digit wrong place. 12 guesses. "
              "Optional: 'set <digits>' locks your code, and when the "
              "game ends the house cracks it with real "
-             "candidate-elimination — fewest guesses wins.")
+             "candidate-elimination — fewest guesses wins. /game bulls "
+             "daily is today's shared code — same code for everyone, "
+             "and the daily streak is on the line.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    def new_state(self, rng: random.Random,
+                  daily: bool = False) -> dict[str, Any]:
         def code():
             return _ALL_CODES[rng.randrange(len(_ALL_CODES))]
+        # daily: the code is deterministic from the day, so every
+        # table cracks the same code.
+        if daily:
+            from ..deepening import daily_day, daily_seed
+            day = daily_day()
+            house_code = _ALL_CODES[daily_seed("bulls", day)
+                                    % len(_ALL_CODES)]
+            return {"house_code": house_code, "human_code": None,
+                    "guesses": 0, "max_guesses": 12, "done": False,
+                    "house_guesses": None, "settled": False,
+                    "daily": True, "daily_day": day}
         return {"house_code": code(), "human_code": None,
                 "guesses": 0, "max_guesses": 12, "done": False,
-                "house_guesses": None, "settled": False}
+                "house_guesses": None, "settled": False, "daily": False}
 
     def setup(self, room, mind):
+        daily = (" — today's shared code, same for everyone"
+                 if room.state.get("daily") else "")
         return ("bulls & cows — a 4-digit code, no repeats. guess it "
-                "(12 tries). 'set <digits>' locks your code so I can "
-                "crack it back.")
+                f"(12 tries){daily}. 'set <digits>' locks your code so "
+                "I can crack it back.")
 
     def on_move(self, room, player, text, mind):
         s = room.state
@@ -1051,14 +1313,24 @@ class CrapsGame(MultiGame):
              "Come-out roll: 7 or 11 wins, 2/3/12 loses, anything else "
              "sets the point. Then the point must land before a 7. "
              "Say 'roll'. 20 rolls or a broke bankroll closes the "
-             "table.")
+             "table. A hot hand pays: every consecutive winning roll "
+             "adds +10% to the next win. /game craps side adds field "
+             "side bets — 'field <n>' stakes 5 chips on the next roll "
+             "landing exactly n (2/12 pay double).")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: side variant: field bets on the next roll.
+    variants = {
+        "side": "field side bets — 'field <n>' stakes 5 on the next roll",
+    }
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
         return {"bank": {}, "phase": "comeout", "point": None,
                 "rolls": 0, "done": False, "bet": 10, "history": [],
                 # wager state: who bought in (key -> coins) and who
                 # has been cashed out (key -> net)
-                "buyin": {}, "wager_settled": {}}
+                "buyin": {}, "wager_settled": {},
+                "variant": variant or "", "field": {}, "hot": 0}
 
     def setup(self, room, mind):
         s = room.state
@@ -1072,16 +1344,21 @@ class CrapsGame(MultiGame):
                     raise ValueError(
                         f"craps buys in for 🪙 {self.BUY_IN} — "
                         f"{p.name} has {purse.balance(p)} in the "
-                        f"{purse.name}. Earn coins in any game "
-                        "first, then come back.")
+                        f"{purse.name}. Earn coins with no stake "
+                        "first — /game rps, /game trivia, /game wordle "
+                        "and /game bingo all pay coins — then come back. "
+                        "First-timers get starter coins on their first "
+                        "casino try.")
             for p in humans:
                 purse.debit(p, self.BUY_IN, "craps buy-in")
                 s["buyin"][p.key] = self.BUY_IN
         for p in room.players:
             s["bank"][p.key] = self.BUY_IN
+        side = (" — side bets on: 'field <n>' stakes 5 on the next "
+                "roll" if s.get("variant") == "side" else "")
         text = ("craps — 100 chips each, 10 per roll. say 'roll'. "
                 "come-out: 7/11 win, 2/3/12 lose, else the point is "
-                "set.")
+                f"set.{side} hot hands pay +10% per win in a row.")
         bal = _balance_line(room)
         return text + (f"\n{bal}" if bal else "")
 
@@ -1100,21 +1377,43 @@ class CrapsGame(MultiGame):
             return (f"🎲 {player.name} is watching the craps table "
                     f"— the buy-in is 🪙 {self.BUY_IN} and their "
                     f"balance is {purse.balance(player)} in the "
-                    f"{purse.name}.")
+                    f"{purse.name}. Earn coins with no stake first — "
+                    "/game rps, /game trivia, /game wordle and "
+                    "/game bingo all pay coins.")
         s["buyin"][player.key] = self.BUY_IN
         s["bank"][player.key] = self.BUY_IN
         return (f"🎲 {player.name} buys in for 🪙 {self.BUY_IN} "
                 "and joins the craps table.")
 
     def describe_options(self, room) -> list[str]:
+        if room.state.get("variant") == "side":
+            return ["roll", "field 2", "field 7", "field 12"]
         return ["roll"]
 
     def on_move(self, room, player, text, mind):
         s = room.state
         if s.get("done"):
             return ["the table is closed."]
-        if text.strip().lower() not in {"roll", "r", "go"}:
-            return ["say 'roll'."]
+        # field side bet: stake 5 chips on the next roll landing
+        # exactly n — resolved on the next roll, whatever the
+        # main bet does.
+        t = text.strip().lower()
+        m = re.match(r"^field\s+(\d{1,2})$", t)
+        if m:
+            if s.get("variant") != "side":
+                return ["field bets are on in /game craps side — "
+                        "this table plays the plain pass bet."]
+            n = int(m.group(1))
+            if not 2 <= n <= 12:
+                return ["field numbers are 2–12."]
+            if s["bank"].get(player.key, 0) < 5:
+                return ["a field bet stakes 5 chips — you're short."]
+            s["bank"][player.key] -= 5
+            s.setdefault("field", {})[player.key] = {"n": n, "stake": 5}
+            return [f"🎲 {player.name} fields 5 on **{n}** — resolved "
+                    "on the next roll. (2 and 12 pay double.)"]
+        if t not in {"roll", "r", "go"}:
+            return ["say 'roll' — or 'field <n>' on a side table."]
         fair = s.get("fair")
         if fair is not None:
             d1 = draw_int(fair, f"roll:{s['rolls'] + 1}:d1", 1, 6)
@@ -1151,11 +1450,31 @@ class CrapsGame(MultiGame):
                 out.append(f"neither — point {s['point']} still "
                            "stands.")
         if won:
+            # hot hand: every consecutive winning roll adds +10%
+            # to the next win — the streak is the multiplier.
+            gain = round(s["bet"] * (1 + 0.1 * int(s.get("hot", 0))))
             for k in s["bank"]:
-                s["bank"][k] += s["bet"]
+                s["bank"][k] += gain
+            s["hot"] = int(s.get("hot", 0)) + 1
+            if gain > s["bet"]:
+                out.append(f"🔥 hot hand ×{1 + 0.1 * (s['hot'] - 1):.1f} — "
+                           f"the win pays {gain}.")
         elif lost:
             for k in s["bank"]:
                 s["bank"][k] = max(0, s["bank"][k] - s["bet"])
+            s["hot"] = 0
+        # field side bets resolve on this roll, whatever the main
+        # bet did: hit the number and the stake comes back plus the
+        # win (2 and 12 pay double).
+        for key, fb in list((s.get("field") or {}).items()):
+            if total == fb["n"]:
+                mult = 2 if fb["n"] in (2, 12) else 1
+                pay = fb["stake"] * (mult + 1)
+                s["bank"][key] = int(s["bank"].get(key, 0)) + pay
+                fp = room.player(key)
+                out.append(f"🎲 field hit — {fp.name if fp else key} "
+                           f"called {fb['n']} and banks {pay}.")
+            s["field"].pop(key, None)
         if s["phase"] == "point" and (won or lost):
             s["phase"] = "comeout"
             s["point"] = None
@@ -1265,27 +1584,55 @@ class ConcentrationGame(MultiGame):
              "flips both back. The house has perfect recall — every "
              "card it has ever flipped is in its memory, so once it "
              "has seen a pair it takes it. Steal the pairs before it "
-             "sees them.")
+             "sees them. /game memory blitz: 12 moves max, then the "
+             "table closes. /game memory animals|numbers|words plays a "
+             "themed deck.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
-        cards = list(_PAIRS * 2)
+    #: blitz (12 moves) + themed decks.
+    variants = {
+        "blitz": "12 moves max — then the table closes",
+        "animals": "animal pairs 🐶🐱🐭🐹🐰🦊🐻🐼",
+        "numbers": "number pairs ①②③④⑤⑥⑦⑧",
+        "words": "word pairs — sun, moon, star, sea, sky, fire, wind, rain",
+    }
+    THEMES: dict[str, tuple[str, ...]] = {
+        "animals": ("🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼"),
+        "numbers": ("①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧"),
+        "words": ("☀️", "🌙", "⭐", "🌊", "🌤️", "🔥", "💨", "🌧️"),
+    }
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
+        theme = (variant or "").strip().lower()
+        pairs = self.THEMES.get(theme, _PAIRS)
+        cards = list(pairs * 2)
         rng.shuffle(cards)
         return {"grid": cards, "found": {}, "moves": 0, "done": False,
-                "seen": []}
+                "seen": [], "variant": theme, "theme": theme,
+                "max_moves": 12 if theme == "blitz" else 0}
+
+    def setup(self, room, mind):
+        variant = room.state.get("variant") or ""
+        tag = ""
+        if variant == "blitz":
+            tag = " — ⚡ blitz: 12 moves max"
+        elif variant in self.THEMES:
+            tag = f" — {variant} deck"
+        return (f"memory — 16 cards, 8 pairs{tag}. flip two: "
+                "'flip <r> <c> <r> <c>'.\n" + self._face(room))
 
     def _face(self, room: Room) -> str:
+        """The 4×4 board: found cards face up, the rest face down."""
         s = room.state
-        found = set()
-        for idxs in s["found"].values():
-            found.update(idxs)
-        lines = []
+        found = {i for v in s.get("found", {}).values() for i in v}
+        rows = []
         for r in range(4):
-            row = []
+            cells = []
             for c in range(4):
                 i = r * 4 + c
-                row.append(s["grid"][i] if i in found else "▫")
-            lines.append("  ".join(row))
-        return "\n".join(lines)
+                cells.append(s["grid"][i] if i in found else "▫")
+            rows.append(" ".join(cells))
+        return "\n".join(rows)
 
     def _take(self, room: Room, who_name: str, i: int, j: int) -> list[str]:
         s = room.state
@@ -1301,6 +1648,11 @@ class ConcentrationGame(MultiGame):
                 out.append("🏁 the table is clear.")
         else:
             out.append("no match — they flip back.")
+        # blitz: the move budget closes the table.
+        if s.get("max_moves") and s["moves"] >= s["max_moves"] \
+                and not s.get("done"):
+            s["done"] = True
+            out.append("⚡ blitz — 12 moves, the table closes.")
         out.append(self._face(room))
         return out
 
@@ -1406,55 +1758,99 @@ class MinesweeperGame(MultiGame):
              "(rows 1–9, cols 1–9). A number = that many mines next to "
              "it; 0 clears its whole neighborhood. 'flag 4 5' flags a "
              "square. Open every safe square to win. The first open is "
-             "always safe.")
+             "always safe. Fewer clicks pay more. /game mines big "
+             "(10×10, 14 mines) or huge (12×12, 20 mines). /game mines "
+             "daily is today's shared board — same mines for everyone.")
+
+    #: size variants + the daily board.
+    variants = {
+        "big": "10×10, 14 mines",
+        "huge": "12×12, 20 mines",
+    }
+    supports_daily = True
 
     N = 9
     MINES = 10
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
-        return {"grid": [], "mines": set(), "open": set(),
-                "flag": set(), "placed": False, "over": False,
-                "win": False}
+    def new_state(self, rng: random.Random, variant: str = "",
+                  daily: bool = False) -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        n, mines = (10, 14) if variant == "big" else \
+            ((12, 20) if variant == "huge" else (9, 10))
+        day = ""
+        if daily:
+            from ..deepening import daily_day
+            day = daily_day()
+        return {"grid": [], "mines": [], "open": [],
+                "flag": [], "placed": False, "over": False,
+                "win": False, "n": n, "mines_count": mines,
+                "variant": variant, "daily": bool(daily),
+                "daily_day": day}
 
     def setup(self, room, mind):
-        return ("minesweeper — 9×9, 10 mines. 'open <row> <col>' or "
-                "'flag <row> <col>'. first open is safe.")
+        s = room.state
+        n = int(s.get("n", 9))
+        mines = int(s.get("mines_count", 10))
+        tag = ""
+        if s.get("daily"):
+            tag = " — today's daily board, seeded by the day and your first click"
+        elif s.get("variant"):
+            tag = f" — {s['variant']} board"
+        return (f"minesweeper — {n}×{n}, {mines} mines{tag}. "
+                f"'open <row> <col>' or 'flag <row> <col>'. first open "
+                "is safe. fewer clicks pay more.")
 
-    def _neighbors(self, i: int) -> list[int]:
-        r, c = divmod(i, self.N)
+    def _n(self, room: Room) -> int:
+        return int(room.state.get("n", self.N))
+
+    def _mines_count(self, room: Room) -> int:
+        return int(room.state.get("mines_count", self.MINES))
+
+    def _neighbors(self, room: Room, i: int) -> list[int]:
+        n = self._n(room)
+        r, c = divmod(i, n)
         out = []
         for dr in (-1, 0, 1):
             for dc in (-1, 0, 1):
                 nr, nc = r + dr, c + dc
-                if 0 <= nr < self.N and 0 <= nc < self.N:
-                    out.append(nr * self.N + nc)
+                if 0 <= nr < n and 0 <= nc < n:
+                    out.append(nr * n + nc)
         return out
 
     def _place(self, room: Room, safe: int) -> None:
         s = room.state
-        rng = room.rng()
-        options = [i for i in range(self.N * self.N)
-                   if i != safe and i not in self._neighbors(safe)]
-        s["mines"] = set(rng.sample(options, self.MINES))
+        n = self._n(room)
+        if s.get("daily"):
+            # the daily board is deterministic from the day and the
+            # safe first click — every table plays the same mines.
+            from ..deepening import daily_seed
+            rng = random.Random(
+                daily_seed("mines", f"{s['daily_day']}:{safe}"))
+        else:
+            rng = room.rng()
+        options = [i for i in range(n * n)
+                   if i != safe and i not in self._neighbors(room, safe)]
+        s["mines"] = list(rng.sample(options, self._mines_count(room)))
         s["placed"] = True
 
     def _count(self, room: Room, i: int) -> int:
-        return sum(1 for n in self._neighbors(i)
+        return sum(1 for n in self._neighbors(room, i)
                    if n in room.state["mines"])
 
     def _board(self, room: Room) -> str:
         s = room.state
+        n = self._n(room)
         lines = []
-        for r in range(self.N):
+        for r in range(n):
             row = []
-            for c in range(self.N):
-                i = r * self.N + c
+            for c in range(n):
+                i = r * n + c
                 if i in s["open"]:
                     if i in s["mines"]:
                         row.append("💥")
                     else:
-                        n = self._count(room, i)
-                        row.append("⬜" if n == 0 else str(n))
+                        num = self._count(room, i)
+                        row.append("⬜" if num == 0 else str(num))
                 elif i in s["flag"]:
                     row.append("🚩")
                 else:
@@ -1469,10 +1865,10 @@ class MinesweeperGame(MultiGame):
             i = stack.pop()
             if i in s["open"] or i in s["mines"]:
                 continue
-            s["open"].add(i)
+            s["open"].append(i)
             opened.append(i)
             if self._count(room, i) == 0:
-                stack.extend(self._neighbors(i))
+                stack.extend(self._neighbors(room, i))
         return opened
 
     def on_move(self, room, player, text, mind):
@@ -1480,35 +1876,40 @@ class MinesweeperGame(MultiGame):
         if s.get("over"):
             return ["the board is done."]
         t = text.strip().lower()
-        m = re.match(r"^(open|flag)\s*([1-9])\s*([1-9])$", t)
+        n = self._n(room)
+        m = re.match(r"^(open|flag)\s*(\d{1,2})\s*(\d{1,2})$", t)
         if not m:
-            return ["'open <row> <col>' or 'flag <row> <col>'."]
+            return [f"'open <row> <col>' or 'flag <row> <col>' "
+                    f"(1–{n})."]
         kind, r, c = m.group(1), int(m.group(2)), int(m.group(3))
-        i = (r - 1) * self.N + (c - 1)
+        if not (1 <= r <= n and 1 <= c <= n):
+            return [f"rows and cols are 1–{n} on this board."]
+        i = (r - 1) * n + (c - 1)
         if kind == "flag":
             if i in s["open"]:
                 return ["you can't flag an open square."]
             if i in s["flag"]:
-                s["flag"].discard(i)
+                s["flag"].remove(i)
                 return [f"flag removed from {r},{c}."]
-            s["flag"].add(i)
+            s["flag"].append(i)
             return [f"flag at {r},{c}.", self._board(room)]
         # open
         if i in s["flag"]:
-            s["flag"].discard(i)
+            s["flag"].remove(i)
         if i in s["open"]:
             return [f"{r},{c} is already open."]
         if not s["placed"]:
             self._place(room, i)
         if i in s["mines"]:
-            s["open"].add(i)
+            s["open"].append(i)
             s["over"] = True
             s["win"] = False
             out = [f"💥 mine at {r},{c} — the board is done."]
             out.append(self._board(room))
             return out
         self._flood(room, i, [i])
-        safe_left = self.N * self.N - self.MINES - len(s["open"])
+        safe_left = self._n(room) * self._n(room) \
+            - self._mines_count(room) - len(s["open"])
         out = [f"opened {r},{c}."]
         if safe_left <= 0:
             s["over"] = True
@@ -1523,10 +1924,11 @@ class MinesweeperGame(MultiGame):
         # real moves: ``open r c`` over the squares still covered
         # (not open, not flagged) — row-major, six at a time.
         s = room.state
+        n = self._n(room)
         opened = set(s.get("open") or [])
         flagged = set(s.get("flag") or [])
-        return [f"open {i // self.N + 1} {i % self.N + 1}"
-                for i in range(self.N * self.N)
+        return [f"open {i // n + 1} {i % n + 1}"
+                for i in range(n * n)
                 if i not in opened and i not in flagged][:6]
 
     def ai_turn(self, room, mind):
@@ -1547,14 +1949,19 @@ class MinesweeperGame(MultiGame):
 
     def score(self, room, player):
         s = room.state
+        # fewest clicks wins the leaderboard: a win pays
+        # max(10, 100 − opens) — clearing the field in fewer opens
+        # is the skill, and the flood-fill rewards reading the board.
         if s.get("win") and not player.is_ai:
-            return 1
+            return max(10, 100 - len(s.get("open") or []))
         return 0
 
     def describe_state(self, room):
         s = room.state
-        return (f"open {len(s['open'])}/71 · flags {len(s['flag'])} · "
-                "mines 10")
+        n = self._n(room)
+        safe = n * n - self._mines_count(room)
+        return (f"open {len(s['open'])}/{safe} · flags "
+                f"{len(s['flag'])} · mines {self._mines_count(room)}")
 
 
 # ── 7. wordle ────────────────────────────────────────────────────────────────
@@ -1571,17 +1978,63 @@ class WordleGame(MultiGame):
              "right place, yellow = right letter wrong place, gray = "
              "not in the word. I count each letter only once, the real "
              "way. A Letter Reveal (/game shop) gives away one "
-             "position for free — 'reveal'.")
+             "position for free — 'reveal'. /game wordle daily is "
+             "today's shared word — same word for everyone, and the "
+             "daily streak is on the line. /game wordle hard: every "
+             "guess must use the greens and yellows you've revealed.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: daily word + hard mode.
+    variants = {
+        "hard": "hard mode — guesses must use revealed greens/yellows",
+    }
+    supports_daily = True
+
+    def new_state(self, rng: random.Random, variant: str = "",
+                  daily: bool = False) -> dict[str, Any]:
         from ..lexicon import FIVE_LETTERS
         pool = FIVE_LETTERS()
+        # daily: the word is deterministic from the day, so every
+        # table plays the same word.
+        if daily:
+            from ..deepening import daily_day, daily_seed
+            day = daily_day()
+            secret = pool[daily_seed("wordle", day) % len(pool)]
+            return {"secret": secret, "guesses": [], "done": False,
+                    "max": 6, "revealed": [], "daily": True,
+                    "daily_day": day, "variant": variant or "",
+                    "hard": (variant or "") == "hard"}
         return {"secret": rng.choice(pool), "guesses": [],
-                "done": False, "max": 6, "revealed": []}
+                "done": False, "max": 6, "revealed": [],
+                "daily": False, "variant": variant or "",
+                "hard": (variant or "") == "hard"}
+
+    def load_shared(self, db, room):
+        # daily streak: the host's current streak, shown at setup.
+        if not room.state.get("daily"):
+            return
+        try:
+            from ..deepening import daily_streak
+            host = room.players[0] if room.players else None
+            if host is not None:
+                info = daily_streak(db, host.key, "wordle")
+                if info.get("streak"):
+                    room.state["daily_streak"] = int(info["streak"])
+        except Exception:  # noqa: BLE001
+            pass
 
     def setup(self, room, mind):
+        daily = room.state.get("daily")
+        hard = room.state.get("hard")
+        streak = room.state.get("daily_streak")
+        tag = ""
+        if daily:
+            tag += " — today's shared word, same for everyone"
+            if streak:
+                tag += f" · 🔥 daily streak: {streak}"
+        if hard:
+            tag += " — hard mode: guesses must use revealed greens/yellows"
         return ("wordle — a 5-letter word, 6 guesses. say the word. "
-                "🟩 right place · 🟨 wrong place · ⬜ not in it.")
+                f"🟩 right place · 🟨 wrong place · ⬜ not in it.{tag}")
 
     @staticmethod
     def _feedback(guess: str, secret: str) -> list[str]:
@@ -1636,6 +2089,26 @@ class WordleGame(MultiGame):
             return [f"“{guess}” is not in the word pool."]
         if guess in [g for g, _ in s["guesses"]]:
             return [f"you already tried {guess}."]
+        # hard mode: every guess must use the greens and yellows
+        # already revealed — a guess that ignores them is refused,
+        # not spent.
+        if s.get("hard"):
+            greens = {}
+            yellows = set()
+            for g, fb in s["guesses"]:
+                for i, m in enumerate(fb):
+                    if m == "g":
+                        greens[i] = g[i]
+                    elif m == "y":
+                        yellows.add(g[i])
+            for i, ch in greens.items():
+                if guess[i] != ch:
+                    return [f"hard mode: position {i + 1} is already "
+                            f"green '{ch}' — use it."]
+            for ch in yellows:
+                if ch not in guess:
+                    return [f"hard mode: '{ch}' is yellow — the guess "
+                            "has to use it."]
         s["guesses"].append((guess, self._feedback(guess, s["secret"])))
         out = [self._render(guess, s["guesses"][-1][1])]
         if guess == s["secret"]:
@@ -1693,7 +2166,291 @@ class WordleGame(MultiGame):
         return f"guesses {len(s['guesses'])}/{s['max']}"
 
 
+# ── 8. group bingo ─────────────────────────────────────────────────────────
+#
+# The scheduled-ritual game the catalogue lacked: a shared drum, a
+# card per seat, and one shout. The drum is drawn from the room's
+# seeded RNG so replays are deterministic; a "bingo" call is
+# verified against the caller's card before it counts — shouting
+# early just loses the turn.
+
+class BingoGame(MultiGame):
+    name = "bingo"
+    description = ("group bingo — cards dealt, numbers drawn, "
+                   "first full line shouts bingo")
+    min_players = 1
+    max_players = 8
+    ai_seats = 1
+    move_timeout = 120
+    rules = ("Everyone gets a 5×5 card (B 1–15, I 16–30, N 31–45, "
+             "G 46–60, O 61–75; the centre is FREE). On your turn say "
+             "'draw' to pull the next number from the drum — every "
+             "card marks it at once. The moment your card holds a "
+             "full row, column or diagonal, shout 'bingo' — the call "
+             "is checked against your card, and a false shout just "
+             "loses the turn. 'card' shows your card, 'numbers' the "
+             "numbers drawn so far. First true bingo takes the game. "
+             "Every game feeds 🪙 10 into the progressive jackpot — a "
+             "blackout win takes the whole pot. /game bingo x: only "
+             "the X-pattern wins. /game bingo blackout: the full card "
+             "wins.")
+
+    #: pattern variants + the progressive jackpot.
+    variants = {
+        "x": "X-pattern wins — both diagonals",
+        "blackout": "full card wins — takes the jackpot",
+    }
+    howto = ("🎱 Bingo is live — every seat has a card.\n"
+             "On your turn say 'draw' to pull a number; say 'bingo' "
+             "the moment you hold a full line.\n"
+             "'card' shows your card, 'numbers' the drum so far.")
+
+    COLUMNS: tuple[tuple[str, int, int], ...] = (
+        ("B", 1, 15), ("I", 16, 30), ("N", 31, 45),
+        ("G", 46, 60), ("O", 61, 75),
+    )
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
+        pool = list(range(1, 76))
+        rng.shuffle(pool)
+        return {"cards": {}, "drawn": [], "pool": pool,
+                "done": False, "winner_key": None, "lines": {},
+                "variant": (variant or "").strip().lower(),
+                "jackpot_contrib": 10}
+
+    def load_shared(self, db, room):
+        # the progressive jackpot standing in this chat, shown at
+        # setup so the blackout has a number on it.
+        try:
+            from ..deepening import jackpot_pot
+            pot = jackpot_pot(db, room.chat_key, "bingo")
+            if pot:
+                room.state["jackpot"] = pot
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _pattern_complete(card: list[list[int | None]],
+                          drawn: set[int], pattern: str) -> bool:
+        if pattern == "x":
+            return (all(BingoGame._is_marked(card, drawn, i, i)
+                        for i in range(5))
+                    and all(BingoGame._is_marked(card, drawn, i, 4 - i)
+                            for i in range(5)))
+        if pattern == "blackout":
+            return all(BingoGame._is_marked(card, drawn, r, c)
+                       for r in range(5) for c in range(5))
+        return BingoGame._line_count(card, drawn) > 0
+
+    def _pattern_progress(self, card, drawn, pattern: str) -> str:
+        if pattern == "x":
+            d1 = sum(1 for i in range(5)
+                     if self._is_marked(card, drawn, i, i))
+            d2 = sum(1 for i in range(5)
+                     if self._is_marked(card, drawn, i, 4 - i))
+            return f" — X: {d1}/5 + {d2}/5"
+        if pattern == "blackout":
+            marked = sum(1 for r in range(5) for c in range(5)
+                         if self._is_marked(card, drawn, r, c))
+            return f" — blackout: {marked}/25"
+        lines = self._line_count(card, drawn)
+        return f" — {lines} line{'s' if lines != 1 else ''} complete" \
+            if lines else ""
+
+    @classmethod
+    def _make_card(cls, rng: random.Random) -> list[list[int | None]]:
+        card: list[list[int | None]] = []
+        for _ in range(5):
+            card.append([None] * 5)
+        for col, (_letter, lo, hi) in enumerate(cls.COLUMNS):
+            nums = rng.sample(range(lo, hi + 1), 5)
+            for row in range(5):
+                card[row][col] = nums[row]
+        card[2][2] = None  # FREE centre
+        return card
+
+    def setup(self, room, mind):
+        s = room.state
+        rng = room.rng()
+        for p in room.players:
+            s["cards"][p.key] = self._make_card(rng)
+        cur = room.players[0] if room.players else None
+        who = cur.name if cur is not None else "the table"
+        variant = s.get("variant") or ""
+        pattern = ""
+        if variant == "x":
+            pattern = " — X-pattern: both diagonals win"
+        elif variant == "blackout":
+            pattern = " — blackout: the full card wins"
+        jackpot = s.get("jackpot")
+        pot_line = (f" 💰 progressive jackpot: {jackpot} 🪙 "
+                    "(blackout takes it)" if jackpot else "")
+        return (f"🎱 bingo — {len(room.players)} cards dealt, drum "
+                f"shuffled (75 numbers){pattern}.{pot_line} {who}, say "
+                "'draw' to pull the first number. 'card' shows your "
+                "card.")
+
+    @staticmethod
+    def _is_marked(card: list[list[int | None]], drawn: set[int],
+                   row: int, col: int) -> bool:
+        cell = card[row][col]
+        return cell is None or cell in drawn
+
+    @classmethod
+    def _line_count(cls, card: list[list[int | None]],
+                    drawn: set[int]) -> int:
+        lines = 0
+        for i in range(5):
+            if all(cls._is_marked(card, drawn, i, c) for c in range(5)):
+                lines += 1
+            if all(cls._is_marked(card, drawn, r, i) for r in range(5)):
+                lines += 1
+        if all(cls._is_marked(card, drawn, i, i) for i in range(5)):
+            lines += 1
+        if all(cls._is_marked(card, drawn, i, 4 - i)
+               for i in range(5)):
+            lines += 1
+        return lines
+
+    def _render_card(self, room, player) -> str:
+        card = room.state["cards"].get(player.key)
+        if card is None:
+            return "you have no card at this table."
+        drawn = set(room.state.get("drawn", []))
+        head = "  " + "  ".join(letter for letter, _, _ in self.COLUMNS)
+        rows = [head]
+        for r in range(5):
+            cells = []
+            for c in range(5):
+                cell = card[r][c]
+                if cell is None:
+                    cells.append("★ ")
+                elif cell in drawn:
+                    cells.append(f"[{cell}]")
+                else:
+                    cells.append(f" {cell} ")
+            rows.append(" ".join(cells))
+        tail = self._pattern_progress(
+            card, drawn, room.state.get("variant") or "")
+        return (f"🎱 {player.name}'s card{tail}:\n" + "\n".join(rows))
+
+    def _draw(self, room, player) -> list[str]:
+        s = room.state
+        if not s.get("pool"):
+            s["done"] = True
+            return ["the drum is empty — no bingo. the game is a draw."]
+        num = s["pool"].pop()
+        s["drawn"].append(num)
+        letter = next(l for l, lo, hi in self.COLUMNS if lo <= num <= hi)
+        out = [f"🎱 {letter}-{num} drawn "
+               f"({len(s['drawn'])}/75)."]
+        holders = [p for p in room.players
+                   if self._pattern_complete(
+                       s["cards"].get(p.key) or [],
+                       set(s["drawn"]), s.get("variant") or "")]
+        if holders:
+            names = ", ".join(p.name for p in holders)
+            out.append(f"👀 {names} hold{'s' if len(holders) == 1 else ''} "
+                       "a line — shout 'bingo' on your turn!")
+        if not s.get("pool"):
+            s["done"] = True
+            out.append("that was the last number in the drum.")
+        return out
+
+    def _call_bingo(self, room, player) -> list[str]:
+        s = room.state
+        card = s["cards"].get(player.key) or []
+        pattern = s.get("variant") or ""
+        complete = self._pattern_complete(card, set(s.get("drawn", [])),
+                                          pattern)
+        lines = self._line_count(card, set(s.get("drawn", [])))
+        if not complete:
+            need = ("full card" if pattern == "blackout" else
+                    ("X-pattern" if pattern == "x" else
+                     "full line"))
+            return [f"{player.name} shouts bingo — but the card holds "
+                    f"no {need} yet. False shout: the turn passes."]
+        s["done"] = True
+        s["winner_key"] = player.key
+        s["lines"][player.key] = lines
+        # blackout takes the progressive jackpot — the finish hook
+        # pays the pot out of the shared pool.
+        if pattern == "blackout":
+            s["jackpot_win"] = True
+        what = ("the full card" if pattern == "blackout" else
+                ("the X-pattern" if pattern == "x" else
+                 f"{lines} line{'s' if lines != 1 else ''}"))
+        return [f"🎉 BINGO! {player.name} holds {what} — the game is "
+                "theirs!"]
+
+    def on_move(self, room, player, text, mind):
+        s = room.state
+        if s.get("done"):
+            return ["the game is over — start a new one with /game bingo"]
+        t = text.strip().lower()
+        if t == "card":
+            return [self._render_card(room, player)]
+        if t in {"numbers", "drawn", "drum"}:
+            drawn = s.get("drawn", [])
+            if not drawn:
+                return ["nothing drawn yet — say 'draw'."]
+            return [f"numbers drawn ({len(drawn)}): "
+                    + ", ".join(str(n) for n in drawn)]
+        if t == "draw":
+            return self._draw(room, player)
+        if t == "bingo":
+            return self._call_bingo(room, player)
+        return ["say 'draw' to pull a number, 'bingo' to claim a line, "
+                "'card' to see your card, 'numbers' for the drum."]
+
+    def ai_turn(self, room, mind):
+        s = room.state
+        me = room.current
+        if me is None or s.get("done"):
+            return []
+        card = s["cards"].get(me.key) or []
+        # pattern-aware: the AI shouts only when the table's
+        # pattern (line / X / blackout) is actually complete —
+        # a line shout in a blackout game would be a false call.
+        pattern = s.get("variant") or ""
+        if self._pattern_complete(card, set(s.get("drawn", [])),
+                                  pattern):
+            return self._call_bingo(room, me)
+        return self._draw(room, me)
+
+    def describe_options(self, room) -> list[str]:
+        if room.state.get("done"):
+            return []
+        return ["draw", "bingo", "card", "numbers"]
+
+    def is_over(self, room):
+        return room.state.get("done", False)
+
+    def winner(self, room):
+        key = room.state.get("winner_key")
+        if not key:
+            return "draw" if room.state.get("done") else None
+        return room.player(key)
+
+    def score(self, room, player):
+        s = room.state
+        card = s["cards"].get(player.key) or []
+        lines = self._line_count(card, set(s.get("drawn", [])))
+        pts = lines * 10
+        if s.get("winner_key") == player.key:
+            pts += 50
+        return pts
+
+    def describe_state(self, room):
+        s = room.state
+        drawn = s.get("drawn", [])
+        last = f"last: {drawn[-1]} · " if drawn else ""
+        return (f"bingo · {last}{len(drawn)}/75 drawn · "
+                f"{len(s.get('pool', []))} left in the drum")
+
+
 WILD_GAMES: tuple[MultiGame, ...] = (
     PokerGame(), TicTacToeGame(), BullsCowsGame(), CrapsGame(),
-    ConcentrationGame(), MinesweeperGame(), WordleGame(),
+    ConcentrationGame(), MinesweeperGame(), WordleGame(), BingoGame(),
 )

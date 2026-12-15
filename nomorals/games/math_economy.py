@@ -35,6 +35,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from .limits import alt_flag_threshold as _alt_flag_threshold
+from .limits import teach_upvote_cap_from_env as _teach_upvote_cap_from_env
 from .reward_ladder import FIRST_CLEAR_CHEST, reward_for
 
 _log = get_logger(__name__)
@@ -63,8 +65,11 @@ MATH_EARN_CAPS: dict[str, int] = {"daily": 500, "weekly": 2000}
 #: per explanation. (coins, xp)
 TEACH_UPVOTE_BONUS: tuple[int, int] = (5, 10)
 #: Legacy per-explanation teaching-bonus cap. The live cap is the
-#: instance's ``teach_upvote_cap`` — None (unlimited) by default.
+#: instance's ``teach_upvote_cap`` — None (unlimited) by default,
+#: or ``NM_GAMES_TEACH_UPVOTE_CAP`` when set (0 = unlimited).
+#: 10 is the legacy value an owner can opt back into via the knob.
 TEACH_UPVOTE_CAP = 10
+
 
 #: Creator bonus: a solver failing your problem pays this base amount,
 #: decaying per previous fail on the same problem.
@@ -72,7 +77,8 @@ CREATOR_BASE_BONUS: tuple[int, int] = (8, 15)
 CREATOR_DECAY = 0.8
 
 #: Alt-account detection: this many accounts sharing one fingerprint
-#: raises a flag. Record-only — never an auto-ban.
+#: raises a flag. Record-only — never an auto-ban. The live value is
+#: env-driven (``NM_GAMES_ALT_FLAG_THRESHOLD``, 0 = never flag).
 ALT_FLAG_THRESHOLD = 3
 
 
@@ -141,9 +147,13 @@ class MathEconomy:
         self.db = db
         # Caps are per-instance and unlimited by default (None):
         # pass {"daily": 500} to opt a group back into a cap. The
-        # module constants above are legacy defaults only.
+        # module constants above are legacy defaults only. An explicit
+        # argument wins; otherwise NM_GAMES_TEACH_UPVOTE_CAP (when
+        # set) supplies the cap, else unlimited.
         self.earn_caps: dict[str, int] | None = earn_caps
-        self.teach_upvote_cap: int | None = teach_upvote_cap
+        self.teach_upvote_cap: int | None = (
+            teach_upvote_cap if teach_upvote_cap is not None
+            else _teach_upvote_cap_from_env())
         self._entries: list[MathLedgerEntry] = []
         self._verified: dict[str, dict[str, Any]] = {}
         self._fingerprints: dict[str, list[str]] = {}  # fp -> players
@@ -164,7 +174,8 @@ class MathEconomy:
         holders = self._fingerprints.setdefault(fp, [])
         if player not in holders:
             holders.append(player)
-        if len(holders) >= ALT_FLAG_THRESHOLD and fp:
+        _threshold = _alt_flag_threshold()
+        if _threshold and len(holders) >= _threshold and fp:
             for holder in holders:
                 self._flag(holder, "alt_accounts",
                             f"{len(holders)} verified accounts share one "

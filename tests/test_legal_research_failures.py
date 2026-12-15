@@ -25,9 +25,9 @@ from unittest import mock
 from nomorals.legal import failures as lf
 from nomorals.legal.contracts import DISCLAIMER
 from nomorals.legal.research import (
-    Citation,
     Evidence,
     LegalResearch,
+    ResearchCitation,
     ResearchResult,
     expand_query,
     format_research,
@@ -62,7 +62,7 @@ def test_323_verify_citations_failure_clears_unverified_evidence():
                          evidence=[Evidence(doc_id="d1", title="T",
                                             section="S", snippet=123,
                                             score=1.0)],
-                         citations=[Citation(doc_id="d1", title="T",
+                         citations=[ResearchCitation(doc_id="d1", title="T",
                                              section="S", snippet="123")])
     out = verify_citations(res, {"d1": ("T", "S", "some body text")})
     assert out is res

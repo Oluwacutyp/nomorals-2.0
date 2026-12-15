@@ -64,9 +64,11 @@ What is stored (payload ``media.explore.v1``, version 1):
   coverage over exactly this log; P3's surfacing adds its own
   deliveries through the same method when it lands.
 
-Ring caps keep the persisted payload bounded; eviction drops the
-OLDEST records first and never rewrites what remains — history here
-is append-only by construction.
+Ring caps keep the persisted payload bounded when the owner sets
+them (``NM_EXPLORE_STORE_MAX_*`` env knobs in ``media/caps``,
+0 = keep all, the default); eviction drops the OLDEST records
+first and never rewrites what remains — history here is
+append-only by construction.
 """
 
 from __future__ import annotations
@@ -76,9 +78,30 @@ import time
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ..caps import (max_explore_store_claim_outcomes,
+                    max_explore_store_claims,
+                    max_explore_store_candidates,
+                    max_explore_store_delivery_log,
+                    max_explore_store_eliminated_branches,
+                    max_explore_store_evidence_per_candidate,
+                    max_explore_store_niche_proposals,
+                    max_explore_store_observations,
+                    max_explore_store_shed,
+                    max_explore_store_sweeps)
 from ..failures import record_failure
 
 _log = get_logger(__name__)
+
+
+def _tail(rows: list, cap: int) -> list:
+    """Keep the newest ``cap`` rows; ``cap`` <= 0 keeps all.
+
+    The store's ring caps are env-configurable knobs (``media/caps``,
+    ``NM_EXPLORE_STORE_MAX_*``) defaulting to unlimited — the old
+    hard constants silently dropped history.
+    """
+    cap = int(cap or 0)
+    return rows if cap <= 0 else rows[-cap:]
 
 __all__ = ["ExploreStore", "PERSIST_KEY"]
 
@@ -119,16 +142,10 @@ ELIM_SUPERSEDED = "superseded"
 ELIM_SHED = "shed"
 ELIM_DECLINED = "declined"
 
-_MAX_SWEEPS = 60
-_MAX_OBSERVATIONS = 500
-_MAX_CANDIDATES = 200
-_MAX_SHED = 50
-_MAX_CLAIMS = 300
-_MAX_CLAIM_OUTCOMES = 300
-_MAX_NICHE_PROPOSALS = 100
-_MAX_ELIMINATED_BRANCHES = 300
-_MAX_DELIVERY_LOG = 2000
-_MAX_EVIDENCE_PER_CANDIDATE = 10
+#: Ring caps used to be hard constants here (60 sweeps, 500
+#: observations, …) that silently dropped history. They are now env
+#: knobs in ``media/caps`` (``NM_EXPLORE_STORE_MAX_*``, 0 = keep
+#: all, the default) read through :func:`_tail` at every trim site.
 #: A shed candidate is not re-intaken for a week — no flap loop
 #: (mirrors the source registry's shed discipline).
 _SHED_REINTAKE_S = 7 * 86400.0
@@ -304,17 +321,19 @@ class ExploreStore:
                                 int(data.get("obs_seq") or 0))
             self._elim_seq = max(self._elim_seq,
                                  int(data.get("elim_seq") or 0))
-            self._sweeps = self._sweeps[-_MAX_SWEEPS:]
-            self._observations = self._observations[-_MAX_OBSERVATIONS:]
-            self._claims = self._claims[-_MAX_CLAIMS:]
-            self._claim_outcomes = \
-                self._claim_outcomes[-_MAX_CLAIM_OUTCOMES:]
-            self._niche_proposals = \
-                self._niche_proposals[-_MAX_NICHE_PROPOSALS:]
-            self._eliminated = \
-                self._eliminated[-_MAX_ELIMINATED_BRANCHES:]
-            self._delivery_log = self._delivery_log[-_MAX_DELIVERY_LOG:]
-            self._shed = self._shed[-_MAX_SHED:]
+            self._sweeps = _tail(self._sweeps, max_explore_store_sweeps())
+            self._observations = _tail(self._observations,
+                                max_explore_store_observations())
+            self._claims = _tail(self._claims, max_explore_store_claims())
+            self._claim_outcomes = _tail(
+                self._claim_outcomes, max_explore_store_claim_outcomes())
+            self._niche_proposals = _tail(
+                self._niche_proposals, max_explore_store_niche_proposals())
+            self._eliminated = _tail(
+                self._eliminated, max_explore_store_eliminated_branches())
+            self._delivery_log = _tail(self._delivery_log,
+                               max_explore_store_delivery_log())
+            self._shed = _tail(self._shed, max_explore_store_shed())
         except Exception:  # noqa: BLE001
             _log.debug("explore store load failed", exc_info=True)
 
@@ -342,7 +361,7 @@ class ExploreStore:
             "results": 0,
             "new_candidates": 0,
         })
-        self._sweeps = self._sweeps[-_MAX_SWEEPS:]
+        self._sweeps = _tail(self._sweeps, max_explore_store_sweeps())
         self._persist()
         return sweep_id
 
@@ -390,7 +409,8 @@ class ExploreStore:
         row["obs_id"] = f"obs-{self._obs_seq}"
         row.setdefault("at", time.time())
         self._observations.append(row)
-        self._observations = self._observations[-_MAX_OBSERVATIONS:]
+        self._observations = _tail(self._observations,
+                                max_explore_store_observations())
         sweep_id = row.get("sweep_id") or ""
         for sweep in self._sweeps:
             if sweep.get("sweep_id") == sweep_id:
@@ -499,8 +519,9 @@ class ExploreStore:
                     existing["beats"].append(beat)
                 if evidence:
                     existing["evidence"].append(evidence)
-                    existing["evidence"] = \
-                        existing["evidence"][-_MAX_EVIDENCE_PER_CANDIDATE:]
+                    existing["evidence"] = _tail(
+                        existing["evidence"],
+                        max_explore_store_evidence_per_candidate())
                 self._persist()
                 return False
             for entry in self._shed:
@@ -508,7 +529,8 @@ class ExploreStore:
                         and now - float(entry.get("at") or 0) \
                         < _SHED_REINTAKE_S:
                     return False
-            if len(self._candidates) >= _MAX_CANDIDATES:
+            _cand_cap = max_explore_store_candidates()
+            if _cand_cap and len(self._candidates) >= _cand_cap:
                 oldest_key = min(
                     self._candidates,
                     key=lambda k: float(
@@ -569,7 +591,7 @@ class ExploreStore:
             return False
         self._shed.append({"key": key, "name": row.get("name") or "",
                            "reason": reason, "at": now})
-        self._shed = self._shed[-_MAX_SHED:]
+        self._shed = _tail(self._shed, max_explore_store_shed())
         self._persist()
         return True
 
@@ -617,7 +639,7 @@ class ExploreStore:
         row = dict(claim)
         row.setdefault("recorded_at", time.time())
         self._claims.append(row)
-        self._claims = self._claims[-_MAX_CLAIMS:]
+        self._claims = _tail(self._claims, max_explore_store_claims())
         self._persist()
         return dict(row)
 
@@ -650,8 +672,8 @@ class ExploreStore:
                     return False
             row.setdefault("recorded_at", time.time())
             self._claim_outcomes.append(row)
-            self._claim_outcomes = \
-                self._claim_outcomes[-_MAX_CLAIM_OUTCOMES:]
+            self._claim_outcomes = _tail(
+                self._claim_outcomes, max_explore_store_claim_outcomes())
             self._persist()
             return True
         except Exception as e:  # noqa: BLE001
@@ -686,7 +708,8 @@ class ExploreStore:
                 self._persist()
                 return dict(row)
         self._niche_proposals.append(row)
-        while len(self._niche_proposals) > _MAX_NICHE_PROPOSALS:
+        _prop_cap = max_explore_store_niche_proposals()
+        while _prop_cap and len(self._niche_proposals) > _prop_cap:
             drop = next(
                 (i for i, r in enumerate(self._niche_proposals)
                  if r.get("status") != NICHE_ADOPTED), 0)
@@ -793,8 +816,8 @@ class ExploreStore:
             row["branch_id"] = f"elim-{self._elim_seq}"
             row.setdefault("eliminated_at", time.time())
             self._eliminated.append(row)
-            self._eliminated = \
-                self._eliminated[-_MAX_ELIMINATED_BRANCHES:]
+            self._eliminated = _tail(
+                self._eliminated, max_explore_store_eliminated_branches())
             self._persist()
             return dict(row)
         except Exception as e:  # noqa: BLE001
@@ -828,7 +851,8 @@ class ExploreStore:
             "beat": beat, "sweep_id": sweep_id, "at": at or time.time(),
             "delivered": int(delivered), "channel": channel,
         })
-        self._delivery_log = self._delivery_log[-_MAX_DELIVERY_LOG:]
+        self._delivery_log = _tail(self._delivery_log,
+                               max_explore_store_delivery_log())
         self._persist()
 
     def deliveries(self, *, beat: str = "") -> list[dict[str, Any]]:

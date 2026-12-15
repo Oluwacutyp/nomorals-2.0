@@ -74,6 +74,22 @@ group's `growth` block (`/gsettings growth [key value]`, caps take
   default visibility is `unlisted`, never published by surprise.
 - `/motw` — member-of-the-week windowed standings; crowned once per
   ISO week on the group rhythm tick (quiet groups included).
+- Events pay the earn table (slice 16): `/cgroup event summary` and
+  the new `/cgroup event close <id> [summary]` pay the host
+  `event_host` (+40) and every yes-RSVP member `event_attend` (+10)
+  through the same activity seam parties use — which is what lets
+  the welcome chain's "Show Up" step complete via a real event.
+  Payout is idempotent per member (a retry after a partial failure
+  pays only the members it missed); with no economy wired it says
+  so instead of pretending it paid. Unverified members earn nothing
+  (the economy's own rule) and are named in the reply.
+- `/cgroup league [YYYY-QN]` / `league history` (slice 16) — the
+  cross-group liveliness board: one season's standings scored from
+  the signals the system already records (messages, active members,
+  events/parties held, event attendance, quests, joins), on the
+  economy's quarterly seasons, with movement vs the previous
+  season. Weights are data (`LEAGUE_POINTS` in
+  `nomorals/community/liveliness.py`), overridable per call.
 - `/addbot [minimal|recommended|full]` — Telegram startgroup links
   with admin-rights presets (a request, never a grant). WhatsApp:
   add the number to the group.

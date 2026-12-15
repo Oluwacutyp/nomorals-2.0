@@ -54,7 +54,7 @@ __all__ = [
     "Finished",
     "Job",
     "PickedChoice",
-    "Plan",
+    "ConsentRequest", "Plan",
     "RoleReady",
     "RoleStatus",
 ]
@@ -131,7 +131,7 @@ class PickedChoice:
         self.by = by
 
 
-class Plan:
+class ConsentRequest:
     """A checked request waiting for consent. Holds no secret."""
 
     def __init__(self, connection, model, request: object,
@@ -163,6 +163,11 @@ class Plan:
 
     def model(self):
         return self._model
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses ConsentRequest; the old name stays importable.
+Plan = ConsentRequest
 
 
 class Finished:
@@ -228,7 +233,7 @@ class _Recorder:
     """The history lines for one run: a start line, then an end line
     when the job ends, is refused, or is given up on."""
 
-    def __init__(self, history_file: HistoryFile, plan: Plan,
+    def __init__(self, history_file: HistoryFile, plan: ConsentRequest,
                  run: str, estimate, keep_prompts: bool) -> None:
         self._file = history_file
         self._run = run
@@ -567,7 +572,7 @@ class AiClient:
 
     # ── plan / start ────────────────────────────────────────────
 
-    def plan(self, role: Role, request) -> Plan:
+    def plan(self, role: Role, request) -> ConsentRequest:
         """Resolve the role and check the request. Sends nothing and
         reads no key."""
         if request.capability != role.capability:
@@ -587,10 +592,10 @@ class AiClient:
             raise AiError.unsupported(NO_ADAPTER)
         disclosure = Disclosure.for_request(
             self.app, resolved.connection, request)
-        return Plan(resolved.connection, resolved.model.id, request,
+        return ConsentRequest(resolved.connection, resolved.model.id, request,
                     disclosure, role.id, role.label, self.app)
 
-    def start(self, plan: Plan, ledger: ConsentLedger | None = None
+    def start(self, plan: ConsentRequest, ledger: ConsentLedger | None = None
               ) -> Job:
         """Start the job. Refuses with consent_required if ``ledger``
         does not cover the plan's disclosure. A plan for another app
@@ -623,7 +628,7 @@ class AiClient:
                                  self._keep_prompts)
         return Job(provider, job_id, recorder)
 
-    def _prepare(self, plan: Plan):
+    def _prepare(self, plan: ConsentRequest):
         # Without an adapter there is nothing to give the key to, so
         # do not fetch it.
         if not self.factory.knows(plan.connection.provider):
@@ -631,7 +636,7 @@ class AiClient:
         secret = secret_for(self.secrets, plan.connection)
         return self.factory.build(plan.connection, secret)
 
-    def _log_refused(self, plan: Plan, run: str, estimate, error: AiError
+    def _log_refused(self, plan: ConsentRequest, run: str, estimate, error: AiError
                      ) -> None:
         if self._history is None:
             return

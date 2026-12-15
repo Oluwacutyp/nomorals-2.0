@@ -782,8 +782,67 @@ class ScavengerHuntGame:
         self.state.updated_ts = time.time()
         return True, f"🧭 {name} joined the hunt ({len(self.state.players)} in)"
 
+    #: Words in a hunt item that carry no evidence on their own
+    #: ("a", "photo of", …) — a text proof must name at least one of
+    #: the item's remaining content words to count as evidence.
+    _PROOF_STOPWORDS = frozenset({
+        "a", "an", "the", "of", "and", "or", "my", "your", "his", "her",
+        "its", "this", "that", "with", "for", "from", "photo", "picture",
+        "screenshot", "voice", "note", "saying", "hello", "today",
+        "todays", "local", "find", "found",
+    })
+
+    @classmethod
+    def validate_proof(cls, item: str, proof: str = "",
+                       proof_kind: str = "text") -> tuple[bool, str]:
+        """Does this proof actually evidence ``item``?
+
+        Media proof (a photo / voice note / video attached — the
+        chat layer passes ``proof_kind``) is evidence in itself: the
+        attachment IS the thing found. Text proof has to earn it:
+        it must name at least one of the item's content words, or
+        be a long descriptive account (40+ chars) that plausibly
+        describes the find. Empty, one-word-generic ("found it",
+        "done", "yes") and copy-of-the-item text is rejected
+        honestly, naming what is missing — a claim is not a find.
+        """
+        kind = (proof_kind or "text").strip().lower()
+        if kind in {"photo", "image", "voice", "video", "audio",
+                    "media", "attachment"}:
+            return True, "media proof attached"
+        text = (proof or "").strip()
+        if not text:
+            return False, ("no proof — attach a photo/voice note, or "
+                           "describe where and when you found it "
+                           "(name the thing itself, not just “found it”).")
+        content = [w.strip(".,!?\"'").lower()
+                   for w in str(item).split()
+                   if w.strip(".,!?\"'").lower()
+                   and w.strip(".,!?\"'").lower()
+                   not in cls._PROOF_STOPWORDS]
+        lowered = text.lower()
+        if not content:
+            # the item is all generic words ("a voice note saying
+            # hello") — any proof that repeats one of its words
+            # and says something real about it counts.
+            item_words = {w.strip(".,!?\"'").lower()
+                          for w in str(item).split()}
+            if any(w and w in lowered for w in item_words) \
+                    and len(text) >= 8:
+                return True, "proof matches the item"
+        named = [w for w in content if w and w in lowered]
+        if named:
+            return True, f"proof names {', '.join(named)}"
+        if len(text) >= 40:
+            return True, "descriptive proof accepted"
+        return False, (f"that doesn't evidence {item!r} — the proof "
+                       f"has to name the thing ({', '.join(content) or 'describe it'}), "
+                       "attach a photo/voice note, or describe the "
+                       "find in your own words (40+ chars).")
+
     def submit(self, player: str, item: str, proof: str = "",
-               member_id: str = "") -> tuple[bool, str]:
+               member_id: str = "", proof_kind: str = "text"
+               ) -> tuple[bool, str]:
         if self.state.phase != "hunting":
             return False, f"hunt is {self.state.phase}"
         if player not in self.state.players:
@@ -794,7 +853,18 @@ class ScavengerHuntGame:
         found = self.state.state["found"].setdefault(player, [])
         if item in found:
             return False, f"{player} already found {item!r}"
+        ok, why = self.validate_proof(item, proof,
+                                      proof_kind=proof_kind)
+        if not ok:
+            return False, why
         found.append(item)
+        # the proof itself is kept on the record, so a disputed find
+        # can be audited later instead of re-argued from memory.
+        proofs = self.state.state.setdefault("proofs", {})
+        proofs.setdefault(player, {})[item] = {
+            "proof": (proof or "").strip(),
+            "kind": (proof_kind or "text").strip().lower(),
+            "why": why}
         self.state.updated_ts = time.time()
         if len(found) >= len(self.state.state["items"]):
             self.state.phase = "finished"

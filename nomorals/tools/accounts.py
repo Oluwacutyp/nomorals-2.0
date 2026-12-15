@@ -1,13 +1,316 @@
-"""Account-provisioning spine tools — temp email + temp SMS.
+"""Account-provisioning spine tools — temp email + temp SMS, plus the
+vault / creator / manager brain tool.
 
 Plain-language access to the keyless verification helpers in
 ``nomorals.accounts``: grab a temp email or phone number, wait for the
 verification code. Used by signup flows and directly by the owner.
+
+Slice 5 (census #4): the vault, the account creator and the account
+manager had a full CLI (``nm account ...``) but no brain tool — Devon
+could mint temp inboxes but could not answer "which accounts do I
+have", check their health, or create one. The ``accounts`` tool
+below is that handle, over the same classes the CLI drives. It
+never returns a secret: listings carry service/username/type only,
+rotations report the new length, never the password — and passwords
+are never accepted through the tool at all (``nm account
+store-login`` keeps the hidden prompt).
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
 from typing import Any
+
+ACCOUNTS_ACTIONS = ("status", "list", "health", "default", "create",
+                    "pending", "resume", "cancel", "rotate", "profiles",
+                    "profile", "deactivate", "delete", "identity")
+
+
+def _env_cap(name: str) -> int:
+    """Positive env cap, else 0 = unlimited (the default)."""
+    try:
+        return max(0, int(os.environ.get(name, "0") or 0))
+    except ValueError:
+        return 0
+
+
+def _vault(context: Any) -> Any:
+    """Open the vault with whatever owner credential is at hand.
+
+    Raises VaultLockedError naming every source checked — the caller
+    turns that into an honest ``ok: False`` (or a locked status).
+    """
+    from ..accounts.vault import open_vault
+
+    db = getattr(context, "db", None) if context is not None else None
+    if db is None:
+        raise ValueError("accounts tool needs a context with a database")
+    return open_vault(db, context=context, actor="accounts-tool")
+
+
+def _manager(vault: Any) -> Any:
+    from ..accounts.manager import AccountManager
+
+    return AccountManager(vault)
+
+
+def _creator(vault: Any, context: Any) -> Any:
+    from ..accounts.creator import AccountCreator
+    from .captcha import creator_solver_adapter
+
+    settings = getattr(context, "settings", None) if context else None
+    return AccountCreator(
+        vault, db=getattr(context, "db", None),
+        captcha_solver=creator_solver_adapter(
+            solver_enabled=None, settings=settings),
+        solver_enabled=None)
+
+
+def _account_row(info: Any) -> dict[str, Any]:
+    """AccountInfo → dict. No secret ever lives on this shape."""
+    return {"service": info.service, "username": info.username,
+            "credential_type": info.credential_type,
+            "is_active": info.is_active,
+            "is_expired": info.is_expired,
+            "last_used": info.last_used,
+            "use_count": info.use_count,
+            "tags": list(info.tags or [])}
+
+
+def _confirm(params: dict, action: str) -> dict[str, Any] | None:
+    """Mutating actions need an explicit confirm=true in the call."""
+    if params.get("confirm") is True:
+        return None
+    return {"ok": False,
+            "error": f"accounts {action} is a mutating action — pass "
+                     "confirm=true to run it"}
+
+
+def accounts_tool(action: str = "status",
+                  params: dict | None = None,
+                  context: Any = None,
+                  **kw: Any) -> dict[str, Any]:
+    """Direct-callable handler (the registered tool wraps this).
+
+    params: service, username, tag, email, name, phone, id
+    (checkpoint), note, length (rotate), clear (default), probe
+    (health: run the server-side probe sweep), confirm (mutating
+    actions), active_only (list).
+    """
+    from ..accounts.vault import VaultLockedError
+
+    p = dict(params or {})
+    p.update({k: v for k, v in kw.items() if v not in (None, "")})
+    action = (action or "status").strip().lower()
+    if action in ("store", "login"):
+        return {"ok": False,
+                "error": "passwords and logins never go through the "
+                         f"brain tool — use `nm account {action}` "
+                         "(store-login takes the password through a "
+                         "hidden prompt; login drives the browser)"}
+    if action not in ACCOUNTS_ACTIONS:
+        raise ValueError(f"unknown accounts action {action!r}; "
+                         f"use one of {', '.join(ACCOUNTS_ACTIONS)}")
+    if action == "status":
+        try:
+            vault = _vault(context)
+        except VaultLockedError as exc:
+            return {"ok": True, "unlocked": False,
+                    "locked_reason": str(exc)}
+        manager = _manager(vault)
+        creator = _creator(vault, context)
+        return {"ok": True, "unlocked": True,
+                "stats": manager.get_stats(),
+                "profiles": [prof.name
+                             for prof in vault.list_profiles()],
+                "pending_checkpoints": len(
+                    creator.get_pending_checkpoints())}
+    # Everything below needs the vault open.
+    try:
+        vault = _vault(context)
+    except VaultLockedError as exc:
+        return {"ok": False, "error": str(exc)}
+    manager = _manager(vault)
+    if action == "list":
+        cap = _env_cap("NM_ACCOUNTS_MAX_LIST")
+        rows = [_account_row(i) for i in manager.list_accounts(
+            service=p.get("service") or None,
+            tag=p.get("tag") or None,
+            active_only=bool(p.get("active_only", True)))]
+        truncated = bool(cap and len(rows) > cap)
+        if truncated:
+            rows = rows[:cap]
+        return {"ok": True, "accounts": rows, "count": len(rows),
+                "truncated": truncated,
+                "note": ("list truncated by NM_ACCOUNTS_MAX_LIST "
+                         "(0 = all)") if truncated else ""}
+    if action == "health":
+        if p.get("probe"):
+            from ..accounts import SessionManager, check_all_health
+
+            return {"ok": True, **check_all_health(
+                manager, SessionManager(vault))}
+        return {"ok": True, "issues": manager.health_check(),
+                "probe": False,
+                "note": "local checks only (expiry, reuse, unused) — "
+                        "pass probe=true for the server-side sweep"}
+    if action == "default":
+        service = str(p.get("service") or "").strip()
+        if not service:
+            return {"ok": False,
+                    "error": "default needs params.service"}
+        if p.get("clear"):
+            return {"ok": True, "service": service,
+                    "cleared": manager.clear_default(service)}
+        username = str(p.get("username") or "").strip()
+        if not username:
+            return {"ok": True, "service": service,
+                    "default": manager.get_default(service)}
+        manager.set_default(service, username)
+        return {"ok": True, "service": service, "default": username}
+    if action == "profiles":
+        return {"ok": True, "profiles": [
+            {"name": prof.name, "description": prof.description,
+             "credentials": [{"service": c.service,
+                              "username": c.username}
+                             for c in prof.credentials]}
+            for prof in vault.list_profiles()]}
+    if action == "profile":
+        name = str(p.get("name") or p.get("profile") or "").strip()
+        if not name:
+            return {"ok": False, "error": "profile needs params.name"}
+        prof = vault.get_profile(name)
+        return {"ok": True, "name": prof.name,
+                "description": prof.description,
+                "credentials": [{"service": c.service,
+                                 "username": c.username}
+                                for c in prof.credentials]}
+    if action == "identity":
+        creator = _creator(vault, context)
+        name = str(p.get("name") or "").strip()
+        email = str(p.get("email") or "").strip()
+        if name or email:
+            if not (name and email):
+                return {"ok": False,
+                        "error": "identity set needs both name and email"}
+            creator.set_owner_identity(
+                name, email, phone=str(p.get("phone") or "") or None)
+            return {"ok": True, "identity": {"name": name,
+                                             "email": email}}
+        return {"ok": True,
+                "identity": creator.get_owner_identity()}
+    if action == "pending":
+        creator = _creator(vault, context)
+        service = str(p.get("service") or "").strip() or None
+        return {"ok": True, "pending": [
+            c.to_dict() for c in
+            creator.get_pending_checkpoints(service)]}
+    if action == "resume":
+        refused = _confirm(p, "resume")
+        if refused:
+            return refused
+        creator = _creator(vault, context)
+        checkpoint_id = str(p.get("id") or "").strip()
+        if not checkpoint_id:
+            return {"ok": False, "error": "resume needs params.id"}
+        from ..accounts.creator import CreatedAccount
+
+        result = creator.resume_checkpoint(
+            checkpoint_id, note=str(p.get("note") or ""),
+            owner_name=str(p.get("name") or "") or None,
+            owner_email=str(p.get("email") or "") or None)
+        if isinstance(result, CreatedAccount):
+            return {"ok": True, "status": result.status,
+                    "service": result.service,
+                    "username": result.username,
+                    "email": result.email}
+        return {"ok": True, "status": "resolved",
+                "checkpoint_id": result.id}
+    if action == "cancel":
+        refused = _confirm(p, "cancel")
+        if refused:
+            return refused
+        creator = _creator(vault, context)
+        checkpoint_id = str(p.get("id") or "").strip()
+        if not checkpoint_id:
+            return {"ok": False, "error": "cancel needs params.id"}
+        cp = creator.cancel_checkpoint(checkpoint_id,
+                                       note=str(p.get("note") or ""))
+        return {"ok": True, "status": "cancelled",
+                "checkpoint_id": cp.id}
+    if action == "create":
+        refused = _confirm(p, "create")
+        if refused:
+            return refused
+        from ..accounts.creator import (
+            AccountCheckpointPending,
+            AccountExistsError,
+        )
+
+        service = str(p.get("service") or "").strip()
+        if not service:
+            return {"ok": False, "error": "create needs params.service"}
+        creator = _creator(vault, context)
+        try:
+            account = asyncio.run(creator.create_account(
+                service,
+                username=str(p.get("username") or "") or None,
+                email=str(p.get("email") or "") or None))
+        except AccountExistsError as exc:
+            return {"ok": False, "error": str(exc)}
+        except AccountCheckpointPending as pending:
+            cp = pending.checkpoint
+            return {"ok": True, "status": "checkpoint",
+                    "checkpoint_id": cp.id,
+                    "kind": cp.kind.value,
+                    "title": cp.title,
+                    "instructions": cp.instructions,
+                    "resume": f"accounts resume id={cp.id} confirm=true"}
+        return {"ok": True, "status": account.status,
+                "service": account.service,
+                "username": account.username,
+                "email": account.email,
+                "notes": account.notes}
+    if action == "rotate":
+        refused = _confirm(p, "rotate")
+        if refused:
+            return refused
+        service = str(p.get("service") or "").strip()
+        username = str(p.get("username") or "").strip()
+        if not service or not username:
+            return {"ok": False,
+                    "error": "rotate needs params.service and "
+                             "params.username"}
+        try:
+            length = int(p.get("length", 32) or 32)
+        except (TypeError, ValueError):
+            length = 32
+        cred = manager.rotate_credential_auto(service, username,
+                                              length=length)
+        return {"ok": True, "service": cred.service,
+                "username": cred.username, "rotated": True,
+                "note": "new password stored in the vault only — "
+                        "apply it on the service's own "
+                        "password-change page"}
+    if action in ("deactivate", "delete"):
+        refused = _confirm(p, action)
+        if refused:
+            return refused
+        service = str(p.get("service") or "").strip()
+        username = str(p.get("username") or "").strip()
+        if not service or not username:
+            return {"ok": False,
+                    "error": f"{action} needs params.service and "
+                             "params.username"}
+        if action == "deactivate":
+            manager.deactivate_account(service, username)
+            return {"ok": True, "service": service,
+                    "username": username, "deactivated": True}
+        manager.delete_account(service, username)
+        return {"ok": True, "service": service, "username": username,
+                "deleted": True}
+    return {"ok": False, "error": f"unhandled accounts action {action!r}"}
 
 
 def register(registry: Any) -> None:
@@ -101,3 +404,49 @@ def register(registry: Any) -> None:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
         return {"ok": bool(code), "code": code or ""}
+
+    @registry.register(
+        "accounts",
+        description=(
+            "The owner's accounts — vault, creator, manager. Actions: "
+            "status (locked/unlocked + counts + pending checkpoints); "
+            "list (service/username/type, no secrets — params.service, "
+            "tag, active_only); health (local issues; probe=true runs "
+            "the server-side sweep); default (get/set/clear the "
+            "default account for a service); create (params.service, "
+            "username, email — needs confirm=true; a CAPTCHA or "
+            "missing owner identity pauses on a checkpoint instead of "
+            "failing); pending (checkpoints waiting on the owner); "
+            "resume / cancel (params.id, confirm=true); rotate "
+            "(vault-only fresh password, confirm=true — apply it on "
+            "the site yourself); profiles / profile (named identity "
+            "profiles, no secrets); identity (show, or set with "
+            "name+email); deactivate / delete (confirm=true). "
+            "Passwords are never returned and never accepted here — "
+            "use `nm account store-login` / `nm account login` for "
+            "those. No caps by default (NM_ACCOUNTS_MAX_LIST, "
+            "0=unlimited)."
+        ),
+        capability=Capability.DB_WRITE,
+        result_protocol="dict_ok",
+        parameters={
+            "action": "str — " + " | ".join(ACCOUNTS_ACTIONS),
+            "service": "str — service name",
+            "username": "str — account username",
+            "tag": "str — list filter tag",
+            "email": "str — create / identity email",
+            "name": "str — identity name / profile name",
+            "phone": "str — identity phone (optional)",
+            "id": "str — checkpoint id (resume/cancel)",
+            "note": "str — note recorded on resume/cancel",
+            "length": "int — rotate password length (default 32)",
+            "clear": "bool — default: clear instead of set",
+            "probe": "bool — health: run the server-side sweep",
+            "confirm": "bool — required for mutating actions",
+            "active_only": "bool — list: only active accounts",
+        },
+    )
+    def accounts(action: str = "status",
+                 params: dict | None = None,
+                 **kw: Any) -> dict[str, Any]:
+        return accounts_tool(action, params, registry.context, **kw)

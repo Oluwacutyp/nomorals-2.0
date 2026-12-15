@@ -52,6 +52,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Optional
 
+from ..core.checkpoints import (
+    CheckpointKind,
+    CheckpointState,
+    DatabaseCheckpointStore,
+)
 from ..core.errors import NoMoralsError, NotFound
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
@@ -86,22 +91,12 @@ class MissingOwnerIdentity(NoMoralsError):
     checkpoint carrying that request could not be created."""
 
 
-class CheckpointKind(StrEnum):
-    """What kind of human-only step a checkpoint waits on."""
-
-    CAPTCHA = "captcha"
-    EMAIL_VERIFY = "email_verify"
-    PHONE_2FA = "phone_2fa"
-    IDENTITY = "identity"  # owner must supply their real identity info
-    TOS_ACCEPT = "tos_accept"
-    MANUAL_STEP = "manual_step"  # any other human-only step
+# Canonical home is nomorals.core.checkpoints (slice 8, census #7);
+# re-exported at the top of this module so existing imports keep working.
 
 
-class CheckpointState(StrEnum):
-    PENDING = "pending"
-    RESOLVED = "resolved"
-    EXPIRED = "expired"
-    CANCELLED = "cancelled"
+# Canonical home is nomorals.core.checkpoints (slice 8, census #7);
+# re-exported at the top of this module so existing imports keep working.
 
 
 @dataclass
@@ -158,38 +153,23 @@ class AccountCheckpointPending(NoMoralsError):
         )
 
 
-class CheckpointStore:
-    """Persisted account-flow checkpoints, backed by the app database."""
+class CheckpointStore(DatabaseCheckpointStore):
+    """Persisted account-flow checkpoints, backed by the app database.
 
-    def __init__(self, db: Database) -> None:
-        self.db = db
-        self._ensure_schema()
+    Thin subclass of :class:`nomorals.core.checkpoints.DatabaseCheckpointStore`:
+    same table, same row type, same public signatures as before the
+    slice-8 unification — the shared SQL/lifecycle lives in the base.
+    """
 
-    def _ensure_schema(self) -> None:
-        with self.db.transaction():
-            self.db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS account_checkpoints (
-                    id TEXT PRIMARY KEY,
-                    kind TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    instructions TEXT NOT NULL DEFAULT '',
-                    service TEXT NOT NULL DEFAULT '',
-                    state TEXT NOT NULL DEFAULT 'pending',
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    resolved_at REAL,
-                    resume_state TEXT NOT NULL DEFAULT '{}',
-                    result_note TEXT NOT NULL DEFAULT ''
-                )
-                """
-            )
-            self.db.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_account_checkpoints_state
-                ON account_checkpoints(state)
-                """
-            )
+    TABLE = "account_checkpoints"
+    INDEX_NAME = "idx_account_checkpoints_state"
+    SCOPE_COLUMN = "service"
+    SCOPE_COLUMN_DEF = "service TEXT NOT NULL DEFAULT ''"
+    ROW_CLASS = AccountCheckpoint
+    ERROR_CLASS = NoMoralsError
+    ID_PREFIX = "achk"
+    LOG_LABEL = "account checkpoint"
+    MISSING_MESSAGE = "no account checkpoint {checkpoint_id!r}"
 
     def create(
         self,
@@ -201,155 +181,16 @@ class CheckpointStore:
         resume_state: dict[str, Any] | None = None,
         ttl_seconds: float = 86400.0,
     ) -> AccountCheckpoint:
-        now = time.time()
-        cp = AccountCheckpoint(
-            id=new_id("achk"),
-            kind=kind,
-            title=title,
-            instructions=instructions,
-            service=service,
-            state=CheckpointState.PENDING,
-            created_at=now,
-            updated_at=now,
-            resume_state=dict(resume_state or {}),
+        cp = self._insert(
+            service, kind, title, instructions,
+            resume_state=resume_state, ttl_seconds=ttl_seconds,
         )
-        cp.resume_state.setdefault("_expires_at", now + ttl_seconds)
-        with self.db.transaction():
-            self.db.execute(
-                """
-                INSERT INTO account_checkpoints
-                (id, kind, title, instructions, service, state,
-                 created_at, updated_at, resolved_at, resume_state, result_note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    cp.id, cp.kind.value, cp.title, cp.instructions,
-                    cp.service, cp.state.value, cp.created_at, cp.updated_at,
-                    cp.resolved_at, json.dumps(cp.resume_state),
-                    cp.result_note,
-                ),
-            )
         _log.info("account checkpoint %s created: %s", cp.id, title)
         return cp
 
-    def get(self, checkpoint_id: str) -> AccountCheckpoint:
-        self.expire_stale()
-        row = self.db.query_one(
-            "SELECT * FROM account_checkpoints WHERE id = ?",
-            (checkpoint_id,),
-        )
-        if not row:
-            raise NotFound(f"no account checkpoint {checkpoint_id!r}")
-        return self._from_row(row)
-
-    def list_pending(
-        self, service: str | None = None
-    ) -> list[AccountCheckpoint]:
-        self.expire_stale()
-        if service:
-            rows = self.db.query(
-                "SELECT * FROM account_checkpoints WHERE state = 'pending' "
-                "AND service = ? ORDER BY created_at",
-                (service,),
-            )
-        else:
-            rows = self.db.query(
-                "SELECT * FROM account_checkpoints WHERE state = 'pending' "
-                "ORDER BY created_at"
-            )
-        return [self._from_row(r) for r in rows]
-
-    def resolve(
-        self, checkpoint_id: str, note: str = ""
-    ) -> AccountCheckpoint:
-        cp = self.get(checkpoint_id)
-        if cp.state != CheckpointState.PENDING:
-            raise NoMoralsError(
-                f"checkpoint {checkpoint_id} is {cp.state.value}, "
-                "not pending — nothing to resolve"
-            )
-        now = time.time()
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE account_checkpoints SET state = 'resolved', "
-                "resolved_at = ?, updated_at = ?, result_note = ? "
-                "WHERE id = ?",
-                (now, now, note, checkpoint_id),
-            )
-        cp.state = CheckpointState.RESOLVED
-        cp.resolved_at = now
-        cp.updated_at = now
-        cp.result_note = note
-        _log.info("account checkpoint %s resolved", checkpoint_id)
-        return cp
-
-    def cancel(
-        self, checkpoint_id: str, note: str = ""
-    ) -> AccountCheckpoint:
-        cp = self.get(checkpoint_id)
-        if cp.state != CheckpointState.PENDING:
-            raise NoMoralsError(
-                f"checkpoint {checkpoint_id} is {cp.state.value}, "
-                "not pending — nothing to cancel"
-            )
-        now = time.time()
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE account_checkpoints SET state = 'cancelled', "
-                "updated_at = ?, result_note = ? WHERE id = ?",
-                (now, note, checkpoint_id),
-            )
-        cp.state = CheckpointState.CANCELLED
-        cp.updated_at = now
-        cp.result_note = note
-        return cp
-
-    def expire_stale(self, now: float | None = None) -> int:
-        """Mark pending checkpoints past their ttl as expired. Returns count."""
-        now = now or time.time()
-        rows = self.db.query(
-            "SELECT id, resume_state FROM account_checkpoints "
-            "WHERE state = 'pending'"
-        )
-        expired = 0
-        for row in rows:
-            try:
-                ttl_at = float(
-                    json.loads(row["resume_state"] or "{}").get(
-                        "_expires_at", 0
-                    )
-                )
-            except (ValueError, TypeError):
-                ttl_at = 0
-            if ttl_at and ttl_at < now:
-                with self.db.transaction():
-                    self.db.execute(
-                        "UPDATE account_checkpoints SET state = 'expired', "
-                        "updated_at = ? WHERE id = ?",
-                        (now, row["id"]),
-                    )
-                expired += 1
-        return expired
-
-    @staticmethod
-    def _from_row(row: dict[str, Any]) -> AccountCheckpoint:
-        try:
-            resume_state = json.loads(row.get("resume_state") or "{}")
-        except (ValueError, TypeError):
-            resume_state = {}
-        return AccountCheckpoint(
-            id=row["id"],
-            kind=CheckpointKind(row["kind"]),
-            title=row["title"],
-            instructions=row.get("instructions") or "",
-            service=row.get("service") or "",
-            state=CheckpointState(row["state"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            resolved_at=row.get("resolved_at"),
-            resume_state=resume_state,
-            result_note=row.get("result_note") or "",
-        )
+    def list_pending(self, service: str | None = None) -> list[AccountCheckpoint]:
+        """Pending checkpoints (original signature: ``service``)."""
+        return self._list_pending(service)
 
 
 @dataclass

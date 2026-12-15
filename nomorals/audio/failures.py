@@ -30,11 +30,9 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Legacy ring size. Effective size is NM_AUDIO_FAILURE_LEDGER_MAX
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: Effective size is NM_AUDIO_FAILURE_LEDGER_MAX
 #: via :mod:`nomorals.audio.caps` — 0/unlimited by default.
-_MAX_FAILURES = 200
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
 _MAX_FAILURES = 0
 
 

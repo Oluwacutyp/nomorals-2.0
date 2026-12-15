@@ -66,9 +66,16 @@ class PersonalityTests(unittest.TestCase):
 
 class MemoryTests(unittest.TestCase):
     def test_remember_caps_at_fifty(self):
-        npc = _npc()
-        for i in range(60):
-            npc.remember(f"memory {i}", salience=i / 100.0)
+        # Slice 6: the default is unlimited (0); the 50-cap is opt-in
+        # via NM_GAMES_NPC_MAX_MEMORIES.
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ,
+                             {"NM_GAMES_NPC_MAX_MEMORIES": "50"}):
+            npc = _npc()
+            for i in range(60):
+                npc.remember(f"memory {i}", salience=i / 100.0)
         self.assertEqual(len(npc.memory), 50)
         # the lowest-salience memories fell off
         texts = [m["text"] for m in npc.memory]

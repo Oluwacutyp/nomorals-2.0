@@ -79,7 +79,7 @@ __all__ = [
     "CANONICAL_FILLERS",
     "EFFECT_PRESETS",
     "ONOMATOPOEIA",
-    "Intent",
+    "VocalIntent", "Intent",
     "PerformanceScript",
     "PerformanceTuner",
     "SegmentDirection",
@@ -172,7 +172,7 @@ _LAUGH_WORD_RE = re.compile(r"\b(haha+h?|hehe+h?|lol|lmao+|rofl)\b",
 
 
 @dataclass
-class Intent:
+class VocalIntent:
     """What a segment *is* — the tuner's read of one sentence."""
 
     kind: str = "statement"   # statement|question|exclaim|greeting|
@@ -182,12 +182,17 @@ class Intent:
     laugh: bool = False              # author typed laughter words
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses VocalIntent; the old name stays importable.
+Intent = VocalIntent
+
+
 @dataclass
 class SegmentDirection:
     """One segment of the performance with its stage directions."""
 
     text: str                    # canonical marked-up segment text
-    intent: Intent = field(default_factory=Intent)
+    intent: VocalIntent = field(default_factory=VocalIntent)
     tags: tuple[str, ...] = ()   # direction tags applied, in order
 
 
@@ -390,7 +395,7 @@ def normalize_for_speech(text: str) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 # ---------------------------------------------------------------------------
-# Intent detection — reading the line like a director reads a script
+# VocalIntent detection — reading the line like a director reads a script
 # ---------------------------------------------------------------------------
 
 _GREETING_RE = re.compile(
@@ -409,7 +414,7 @@ _STORY_RE = re.compile(
     re.IGNORECASE)
 
 
-def detect_intent(sentence: str) -> Intent:
+def detect_intent(sentence: str) -> VocalIntent:
     """Classify one sentence: kind, emotion hint, stressed words."""
     s = sentence.strip()
     bare = _TAG_RE.sub("", s)
@@ -445,7 +450,7 @@ def detect_intent(sentence: str) -> Intent:
     if (len(words) >= 3 and sum(1 for w in words if w.isupper()) >=
             len(words) * 0.7):
         kind = "shout"
-    return Intent(kind=kind, emotion=emotion, emphasis=emphasis, laugh=laugh)
+    return VocalIntent(kind=kind, emotion=emotion, emphasis=emphasis, laugh=laugh)
 
 
 # ---------------------------------------------------------------------------
@@ -587,10 +592,10 @@ class PerformanceTuner:
 
         return segment_text(text)
 
-    def detect(self, sentence: str) -> Intent:
+    def detect(self, sentence: str) -> VocalIntent:
         return detect_intent(sentence)
 
-    def route(self, intent: Intent) -> list[str]:
+    def route(self, intent: VocalIntent) -> list[str]:
         """Pick direction tags for a segment.
 
         A named ``effect`` preset wins outright; otherwise the intent's
@@ -609,7 +614,7 @@ class PerformanceTuner:
                 break
         return tags[:2]
 
-    def shape(self, sentence: str, intent: Intent, tags: list[str],
+    def shape(self, sentence: str, intent: VocalIntent, tags: list[str],
               position: int, total: int) -> tuple[str, list[str]]:
         """Apply direction tags + humanizing dice to one segment."""
         rng = self._rng
@@ -714,7 +719,7 @@ class PerformanceTuner:
             return PerformanceScript(
                 text=clean, mood=self.mood, seed=self.seed, cues=[],
                 segments=[SegmentDirection(text=clean,
-                                           intent=Intent(), tags=())])
+                                           intent=VocalIntent(), tags=())])
         normalized = self.normalize(text)
         sentences = self.segment(normalized)
         out: list[str] = []

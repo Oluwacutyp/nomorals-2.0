@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from ..caps import max_trendclip_picks
 from typing import Any
 
 __all__ = [
@@ -29,7 +30,7 @@ __all__ = [
     "validate_picks",
 ]
 
-MAX_PICKS = 3
+MAX_PICKS = 3  # legacy default; NM_MEDIA_TRENDCLIP_MAX_PICKS
 
 
 def build_pick_prompt(*, topic: str, transcript: str,
@@ -92,7 +93,8 @@ def validate_picks(data: Any,
         seen.add(n)
         picks.append({"n": n, "reason": reason,
                       "candidate": known[n], "source": "brain"})
-    return picks[:MAX_PICKS]
+    _picks_cap = max_trendclip_picks()
+    return picks if not _picks_cap else picks[:_picks_cap]
 
 
 def brain_pick_moments(pick_fn: Callable[[str], Any], *,

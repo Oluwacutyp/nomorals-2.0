@@ -99,7 +99,11 @@ def _cmd_swarm(args: argparse.Namespace, context: Any) -> int:
             return 0 if result.approved else 1
         if action == "run":
             from ...agents.blackboard import Blackboard
-            from ...agents.orchestrator import MasterOrchestrator, Plan, PlanStep
+            from ...agents.orchestrator import (
+                MasterOrchestrator,
+                OrchestratorPlan,
+                OrchestratorPlanStep,
+            )
 
             roles = [r.strip() for r in args.roles.split(",") if r.strip()]
             registry = default_registry()
@@ -113,13 +117,13 @@ def _cmd_swarm(args: argparse.Namespace, context: Any) -> int:
                 context=context)
             merged = fan_in(fanout_res.run_id, "concat_dedupe",
                             blackboard=board)
-            steps = [PlanStep(name=f"research_{i}", goal=a, role="researcher")
+            steps = [OrchestratorPlanStep(name=f"research_{i}", goal=a, role="researcher")
                      for i, a in enumerate(fanout_res.angles)]
-            steps.append(PlanStep(name="build", goal=args.goal, role="coder",
+            steps.append(OrchestratorPlanStep(name="build", goal=args.goal, role="coder",
                                   depends_on=[s.name for s in steps]))
-            steps.append(PlanStep(name="verify", goal=f"verify: {args.goal}",
+            steps.append(OrchestratorPlanStep(name="verify", goal=f"verify: {args.goal}",
                                   role="critic", depends_on=["build"]))
-            plan = Plan(goal=args.goal, steps=steps,
+            plan = OrchestratorPlan(goal=args.goal, steps=steps,
                         rationale="swarm pipeline: fan-out research → "
                                   "coder builds → critic debates")
             orch = MasterOrchestrator(context, blackboard=board,

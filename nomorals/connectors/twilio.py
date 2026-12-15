@@ -49,6 +49,16 @@ DOCS_URL = "https://www.twilio.com/docs"
 MAX_SMS_CHARS = 1600
 
 
+def _max_sms_chars() -> int:
+    """Effective SMS length guard (``NM_TWILIO_MAX_SMS_CHARS``; 0 = none).
+
+    The constant above stays as the documented default (ten segments).
+    """
+    from .limits import twilio_max_sms_chars
+
+    return twilio_max_sms_chars()
+
+
 class TwilioError(ConnectorError):
     """A Twilio REST call failed."""
 
@@ -206,10 +216,11 @@ class TwilioConnector(Connector):
             raise ConnectorError("a destination number is required")
         if not (body or ""):
             raise ConnectorError("refusing to send an empty SMS")
-        if len(body) > MAX_SMS_CHARS:
+        cap = _max_sms_chars()
+        if cap and len(body) > cap:
             raise ConnectorError(
                 f"SMS is {len(body)} chars; refusing above "
-                f"{MAX_SMS_CHARS} — it would bill as many segments"
+                f"{cap} — it would bill as many segments"
             )
         sender = from_number or ""
         confirm_or_checkpoint(

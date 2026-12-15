@@ -6,6 +6,9 @@
 - error_diagnose: diagnose pasted traceback text or the newest
   incident — root cause, fix, and the learned fix when the KB
   already knows one (the headless twin of /diagnose).
+- failure_status: one failure status across every ledger domain —
+  recent failures, counts by domain, unresolved vs auto-healed.
+  Reads the durable stores directly, so it works even before boot.
 """
 
 from __future__ import annotations
@@ -118,3 +121,24 @@ def register(registry: Any) -> None:
         if text.lower() == "last":
             return {"ok": True, "diagnosis": diagnose_last(_es(context))}
         return {"ok": True, "diagnosis": diagnose_text(text)}
+
+    @registry.register(
+        "failure_status",
+        description=(
+            "One failure status across every subsystem ledger. ('what "
+            "failed recently?', 'show failures', 'which failures are "
+            "unresolved?', 'what healed itself?'). Recent failures, "
+            "counts by domain, unresolved incidents (no verified fix) "
+            "vs auto-healed ones (verified recovery). Optional domain "
+            "filter and limit. Works even before the error system boots."
+        ),
+        capability=Capability.DB_READ,
+    )
+    def failure_status(domain: str = "", limit: int = 20) -> dict[str, Any]:
+        from ..core.failure_registry import failure_status as _status
+
+        try:
+            lim = int(limit or 20)
+        except (TypeError, ValueError):
+            lim = 20
+        return {"ok": True, **_status(limit=lim, domain=domain or "")}

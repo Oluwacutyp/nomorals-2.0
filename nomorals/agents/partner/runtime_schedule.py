@@ -299,6 +299,55 @@ class RuntimeScheduleMixin:
                       ("🗓️ Jobs", "schedule list")]])
             if verb == "cron":
                 return self._schedule_cron(parts[1:])
+            if verb == "migrate":
+                from ...scheduler.migration import migrate_legacy_jobs
+
+                dry_run = any(w.lower() in {
+                    "dry-run", "dryrun", "--dry-run", "--dryrun"}
+                    for w in parts[1:])
+                result = migrate_legacy_jobs(
+                    self.context.db, scheduler, dry_run=dry_run)
+                migrated = result.get("migrated") or []
+                already = result.get("already") or []
+                unmigrated = result.get("unmigrated") or []
+                lines = ["╭─ 🔀 legacy scheduler migration ──"]
+                if not result.get("tables_present"):
+                    lines.append("│ legacy store absent — nothing to migrate")
+                else:
+                    lines.append(
+                        f"│ live rows: {result.get('live_rows', 0)}, "
+                        f"terminal (history): "
+                        f"{result.get('terminal_rows', 0)}, already "
+                        f"migrated: {result.get('already_migrated_rows', 0)}")
+                    if dry_run:
+                        lines.append("│ DRY RUN — nothing written")
+                    lines.append(
+                        f"│ migrated: {len(migrated)}, already there: "
+                        f"{len(already)}, unmigrated: {len(unmigrated)}")
+                    for row in migrated:
+                        lines.append(
+                            f"│ ✅ {row.get('task_id')} "
+                            f"({row.get('kind')}) -> "
+                            f"{row.get('canonical_name')}")
+                    for row in already:
+                        lines.append(
+                            f"│ ➡️ {row.get('task_id')}: "
+                            f"{row.get('reason')}")
+                    for row in unmigrated:
+                        lines.append(
+                            f"│ ⚠️ {row.get('task_id')} "
+                            f"({row.get('kind')}): {row.get('reason')}")
+                    for row in result.get("caveats") or []:
+                        lines.append(f"│ ℹ️ {row.get('task_id')}: "
+                                     f"{row.get('note')}")
+                lines += ["├─ copyable commands ──",
+                          "│ `/schedule health`",
+                          "│ `/schedule list`",
+                          "╰──────────────────────"]
+                return self._sched_actionable(
+                    "\n".join(lines),
+                    [[("❤️ Health", "schedule health"),
+                      ("🗓️ Jobs", "schedule list")]])
         except AmbiguousRef as exc:
             return str(exc)
         except (LookupError, ValueError) as exc:
@@ -323,6 +372,7 @@ class RuntimeScheduleMixin:
             "│ `/schedule rm <name>`\n"
             "│ `/schedule routine <name> <on|off>`\n"
             "│ `/schedule cron <expr> [tz <IANA>] [n <k>]`\n"
+            "│ `/schedule migrate [dry-run]`\n"
             "│ when: at 2026-12-25 09:00 | every 30m | 22:00 | "
             "daily 22:00 America/New_York | cron 0 22 * * * | "
             "rrule FREQ=DAILY\n"

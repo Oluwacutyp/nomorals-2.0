@@ -65,6 +65,7 @@ __all__ = [
     "EditResult",
     "EditPlan",
     "TestResult",
+    "TestRunResult",
     "EditConflictError",
     "EditSyntaxError",
     "DiffApplyError",
@@ -80,15 +81,15 @@ _log = get_logger(__name__)
 
 
 @dataclass
-class TestResult:
+class TestRunResult:
     """Result of running tests."""
-    
+
     passed: bool
     output: str
     errors: list[str] = field(default_factory=list)
     duration: float = 0.0
     return_code: int = 0
-    
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "passed": self.passed,
@@ -96,6 +97,14 @@ class TestResult:
             "duration": self.duration,
             "return_code": self.return_code,
         }
+
+
+#: Compatibility alias (slice 14): the bare ``TestResult`` name
+#: collided with the desk-lab statistical test result
+#: (:mod:`nomorals.agents.betdesk.lab` — one named test with a
+#: statistic and p-value, a different job); the edit-loop spelling
+#: is ``TestRunResult``.
+TestResult = TestRunResult
 
 
 @dataclass
@@ -130,7 +139,7 @@ class EditResult:
     success: bool
     file_path: str
     diff: str = ""
-    test_result: Optional[TestResult] = None
+    test_result: Optional[TestRunResult] = None
     iterations: int = 0
     error: str = ""
     explanation: str = ""
@@ -924,7 +933,7 @@ class EditLoop:
         
         return results
     
-    async def run_tests(self, command: str, *, timeout: int = 600) -> TestResult:
+    async def run_tests(self, command: str, *, timeout: int = 600) -> TestRunResult:
         """Run test command and parse results.
 
         Args:
@@ -935,7 +944,7 @@ class EditLoop:
                 going, not that it hung).
 
         Returns:
-            TestResult with pass/fail and errors
+            TestRunResult with pass/fail and errors
         """
         start = time.time()
         
@@ -962,7 +971,7 @@ class EditLoop:
                 if any(marker in line.lower() for marker in ["error", "fail", "exception", "traceback"]):
                     errors.append(line.strip())
             
-            return TestResult(
+            return TestRunResult(
                 passed=passed,
                 output=output,
                 errors=errors[:10],  # Limit to 10 errors
@@ -971,7 +980,7 @@ class EditLoop:
             )
         
         except asyncio.TimeoutError:
-            return TestResult(
+            return TestRunResult(
                 passed=False,
                 output=(f"Tests stopped after {timeout}s — command was still "
                         "running (not necessarily hung); rerun with a larger "
@@ -981,7 +990,7 @@ class EditLoop:
                 return_code=-1,
             )
         except Exception as e:
-            return TestResult(
+            return TestRunResult(
                 passed=False,
                 output=str(e),
                 errors=[str(e)],

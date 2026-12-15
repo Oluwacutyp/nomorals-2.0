@@ -88,6 +88,84 @@ class RuntimeHardwareMeshMixin:
             "/kinect info\n"
             "/kinect parity")
 
+    # ── hardware: /hardware ──────────────────────────────────────
+    def _control_hardware(self, tail: str, chat_key: str,
+                          message: Any = None) -> str:
+        """The whole box — Kinect, robots, serial ports, host.
+
+        /hardware status               present vs missing, one call
+        /hardware probe [frames N]     status + a real Kinect capture probe
+        /hardware kinect               Kinect probe only
+        /hardware robot                robot daemons only
+        """
+        from ...tools.hardware import hardware_sync
+
+        parts = (tail or "").split()
+        verb = parts[0].lower() if parts else "status"
+        try:
+            if verb in ("status", "kinect", "robot"):
+                result = hardware_sync(action=verb)
+            elif verb == "probe":
+                frames = 0
+                if len(parts) > 2 and parts[1] == "frames":
+                    try:
+                        frames = int(parts[2])
+                    except ValueError:
+                        return self._control_hardware_help()
+                result = hardware_sync(action="probe",
+                                       params={"frames": frames})
+            else:
+                return self._control_hardware_help()
+            if not result.get("ok"):
+                return f"hardware: failed ({result.get('error')})"
+            host = result.get("host") or {}
+            lines = [f"hardware on {host.get('system', '?')} "
+                     f"{host.get('release', '')} "
+                     f"({host.get('machine', '?')})"]
+            if "kinect" in result:
+                k = result["kinect"]
+                lines.append(
+                    "  Kinect: "
+                    + (f"{k.get('device_count', 0)} device(s)"
+                       if k.get("sdk_present") and k.get("device_count")
+                       else "not present — "
+                       + str(k.get("sdk_error") or "no device")))
+            if "robots" in result:
+                robots = (result["robots"] or {}).get("robots", [])
+                lines.append(
+                    f"  robots: {len(robots)} daemon(s)"
+                    + (" (all simulated — no hardware attached)"
+                       if robots and all(r.get("simulated", True)
+                                         for r in robots)
+                       else (" (attached hardware)"
+                             if any(not r.get("simulated", True)
+                                    for r in robots)
+                             else " (none created yet)")))
+            if "serial" in result:
+                serial = result["serial"]
+                ports = serial.get("ports") or []
+                lines.append(
+                    "  serial: "
+                    + (f"{len(ports)} port(s): "
+                       + ", ".join(p["device"] for p in ports)
+                       if ports else (serial.get("note")
+                                      or "none found")))
+            if result.get("summary"):
+                lines.append(result["summary"])
+            return "\n".join(lines)
+        except Exception as exc:  # noqa: BLE001 - chat replies, never traces
+            record_failure(self, exc, context="hardware")
+            _log.exception("hardware command failed: %s", exc)
+            return f"hardware: failed ({exc})"
+
+    def _control_hardware_help(self) -> str:
+        return (
+            "hardware — the whole box, present vs missing:\n"
+            "/hardware status\n"
+            "/hardware probe [frames N]\n"
+            "/hardware kinect\n"
+            "/hardware robot")
+
     # ── mesh: /mesh ────────────────────────────────────────────────
     def _control_mesh(self, tail: str, chat_key: str,
                       message: Any = None) -> str:

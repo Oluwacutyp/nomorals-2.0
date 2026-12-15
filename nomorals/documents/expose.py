@@ -11,6 +11,14 @@ Output caveat, stated honestly: ``to_docx`` needs the optional
 is missing (``convert.py:380``). Every other converter is stdlib —
 including the Wave 2 ``to_xlsx`` / ``to_pptx`` writers
 (``writers.py``, stdlib ``zipfile``).
+
+Slice 12 adds the three deep capabilities on top of this facade:
+document versioning (``snapshot_document`` / ``list_document_versions``
+/ ``diff_document_versions`` / ``restore_document_version`` /
+``prune_document_versions``), citation verification
+(``verify_document_citations``), and contract review
+(``review_document_contract``, a bridge to the legal playbook) —
+plus ``convert_file``, the one-call "convert anything" entry.
 """
 
 from __future__ import annotations
@@ -18,7 +26,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from .citations import verify_citations as _verify_citations
 from .compare import compare_documents as _compare_documents
+from .contracts import review_document_contract as _review_doc_contract
+from .contracts import contract_review_available as _contract_available
 from .convert import (
     to_csv as _to_csv,
     to_csv_all as _to_csv_all,
@@ -37,6 +48,11 @@ from .parsers import _EXTENSIONS, detect_format as _detect_format
 from .parsers import parse_bytes as _parse_bytes
 from .parsers import parse_path as _parse_path
 from .summarize import summarize as _summarize
+from .versions import diff_versions as _diff_versions
+from .versions import list_versions as _list_versions
+from .versions import prune_versions as _prune_versions
+from .versions import restore_version as _restore_version
+from .versions import snapshot_document as _snapshot_document
 
 __all__ = [
     "SUPPORTED_FORMATS",
@@ -45,8 +61,16 @@ __all__ = [
     "detect_document_format",
     "read_document",
     "convert_document",
+    "convert_file",
     "summarize_document",
     "compare_document_pair",
+    "verify_document_citations",
+    "review_document_contract",
+    "snapshot_document",
+    "list_document_versions",
+    "diff_document_versions",
+    "restore_document_version",
+    "prune_document_versions",
     "document_capabilities",
 ]
 
@@ -163,6 +187,19 @@ def convert_document(doc: Document, target: str, **kw: Any) -> Any:
         f"{list(CONVERT_TARGETS)}")
 
 
+def convert_file(source: str | Path | bytes, target: str, *,
+                 filename: str = "", **kw: Any) -> Any:
+    """Detect, parse and convert in one call — the universal
+    "convert anything" entry: give it a path (or raw bytes plus a
+    ``filename`` hint) and a target, get the converted output back.
+    """
+    if isinstance(source, bytes):
+        doc = _parse_bytes(source, filename=filename)
+    else:
+        doc = _parse_path(source)
+    return convert_document(doc, target, **kw)
+
+
 def summarize_document(doc: Document, *, sentences: int = 5,
                        method: str = "tf", **kw: Any) -> Any:
     """Delegate to ``documents.summarize.summarize``."""
@@ -174,6 +211,74 @@ def compare_document_pair(old: Document, new: Document) -> Any:
     return _compare_documents(old, new)
 
 
+def verify_document_citations(doc: Document | str | Path | bytes, *,
+                              filename: str = "") -> Any:
+    """Verify a document's citations (numeric, author-year, footnotes)
+    against its bibliography. Accepts a parsed :class:`Document`, a
+    file path, raw bytes, or plain text. Returns a
+    :class:`CitationReport`; render it with ``format_citation_reply``.
+    """
+    if isinstance(doc, Document):
+        return _verify_citations(doc)
+    if isinstance(doc, str):
+        # An existing path is a file; multi-line text is text; a
+        # one-line non-path goes to the parser and fails honestly.
+        if "\n" in doc and not Path(doc).exists():
+            return _verify_citations(doc)
+        return _verify_citations(_parse_path(doc))
+    if isinstance(doc, bytes):
+        return _verify_citations(_parse_bytes(doc, filename=filename))
+    return _verify_citations(_parse_path(doc))
+
+
+def review_document_contract(doc: Document | str | Path | bytes, *,
+                             contract_type: str = "auto",
+                             filename: str = "") -> Any:
+    """Review a contract document with the legal playbook (see
+    :mod:`nomorals.documents.contracts`). Returns the legal ``Review``.
+    """
+    if isinstance(doc, Document):
+        return _review_doc_contract(doc, contract_type=contract_type)
+    if isinstance(doc, bytes):
+        return _review_doc_contract(doc, contract_type=contract_type,
+                                    filename=filename)
+    return _review_doc_contract(doc, contract_type=contract_type)
+
+
+def snapshot_document(data: Document | bytes | str | Path, *,
+                      home: str | Path | None = None,
+                      source: str = "", label: str = "",
+                      filename: str = "") -> Any:
+    """Snapshot a document as a new version; see
+    :mod:`nomorals.documents.versions`."""
+    return _snapshot_document(data, home=home, source=source, label=label,
+                              filename=filename)
+
+
+def list_document_versions(source: str, *,
+                           home: str | Path | None = None) -> list[Any]:
+    """All stored versions of ``source``, oldest first."""
+    return _list_versions(source, home=home)
+
+
+def diff_document_versions(source: str, old_id: str, new_id: str, *,
+                           home: str | Path | None = None) -> Any:
+    """Diff two stored versions of ``source``."""
+    return _diff_versions(source, old_id, new_id, home=home)
+
+
+def restore_document_version(source: str, version_id: str, *,
+                             home: str | Path | None = None) -> bytes:
+    """Raw bytes of one stored version."""
+    return _restore_version(source, version_id, home=home)
+
+
+def prune_document_versions(source: str, *, keep: int = 0,
+                            home: str | Path | None = None) -> int:
+    """Drop all but the ``keep`` newest versions (``0`` = keep all)."""
+    return _prune_versions(source, keep=keep, home=home)
+
+
 def document_capabilities() -> dict[str, Any]:
     """Capability card: formats, targets, stdlib/offline truth."""
     return {
@@ -182,6 +287,14 @@ def document_capabilities() -> dict[str, Any]:
         "convert_targets": list(CONVERT_TARGETS),
         "parse_stdlib_only": True,
         "parse_offline": True,
+        "versions": "snapshot/list/diff/restore/prune per document "
+                    "(content-addressed store, keep-all by default)",
+        "citations": "offline shape check — numeric, author-year and "
+                     "footnote citations vs the bibliography, DOI/URL "
+                     "shape, orphan report",
+        "contract_review": ("legal playbook via documents.contracts "
+                            if _contract_available() else
+                            "legal playbook unavailable"),
         "optional_deps": {
             "docx_output": "python-docx (only for convert target 'docx'; "
                            "reading .docx is stdlib)",

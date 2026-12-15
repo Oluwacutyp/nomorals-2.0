@@ -33,6 +33,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from ..core.checkpoints import (
+    CheckpointKind,
+    CheckpointState,
+    DatabaseCheckpointStore,
+)
 from ..core.errors import NotFound
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
@@ -51,21 +56,12 @@ __all__ = [
 _log = get_logger(__name__)
 
 
-class CheckpointKind(StrEnum):
-    """What kind of human-only step this checkpoint waits on."""
-
-    CAPTCHA = "captcha"
-    EMAIL_VERIFY = "email_verify"
-    PHONE_2FA = "phone_2fa"
-    TOS_ACCEPT = "tos_accept"
-    MANUAL_STEP = "manual_step"  # any other human-only step
+# Canonical home is nomorals.core.checkpoints (slice 8, census #7);
+# re-exported at the top of this module so existing imports keep working.
 
 
-class CheckpointState(StrEnum):
-    PENDING = "pending"
-    RESOLVED = "resolved"
-    EXPIRED = "expired"
-    CANCELLED = "cancelled"
+# Canonical home is nomorals.core.checkpoints (slice 8, census #7);
+# re-exported at the top of this module so existing imports keep working.
 
 
 @dataclass
@@ -119,38 +115,23 @@ class HumanCheckpointPending(ConnectorError):
         )
 
 
-class CheckpointStore:
-    """Persisted checkpoints, backed by the app database."""
+class CheckpointStore(DatabaseCheckpointStore):
+    """Persisted checkpoints, backed by the app database.
 
-    def __init__(self, db: Database) -> None:
-        self.db = db
-        self._ensure_schema()
+    Thin subclass of :class:`nomorals.core.checkpoints.DatabaseCheckpointStore`:
+    same table, same row type, same public signatures as before the
+    slice-8 unification — the shared SQL/lifecycle lives in the base.
+    """
 
-    def _ensure_schema(self) -> None:
-        with self.db.transaction():
-            self.db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS connector_checkpoints (
-                    id TEXT PRIMARY KEY,
-                    connector_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    instructions TEXT NOT NULL DEFAULT '',
-                    state TEXT NOT NULL DEFAULT 'pending',
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    resolved_at REAL,
-                    resume_state TEXT NOT NULL DEFAULT '{}',
-                    result_note TEXT NOT NULL DEFAULT ''
-                )
-                """
-            )
-            self.db.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_checkpoints_state
-                ON connector_checkpoints(state)
-                """
-            )
+    TABLE = "connector_checkpoints"
+    INDEX_NAME = "idx_checkpoints_state"
+    SCOPE_COLUMN = "connector_id"
+    SCOPE_COLUMN_DEF = "connector_id TEXT NOT NULL"
+    ROW_CLASS = HumanCheckpoint
+    ERROR_CLASS = ConnectorError
+    ID_PREFIX = "chk"
+    LOG_LABEL = "checkpoint"
+    MISSING_MESSAGE = "no checkpoint {checkpoint_id!r}"
 
     def create(
         self,
@@ -162,181 +143,45 @@ class CheckpointStore:
         resume_state: dict[str, Any] | None = None,
         ttl_seconds: float = 86400.0,
     ) -> HumanCheckpoint:
-        now = time.time()
-        cp = HumanCheckpoint(
-            id=new_id("chk"),
-            connector_id=connector_id,
-            kind=kind,
-            title=title,
-            instructions=instructions,
-            state=CheckpointState.PENDING,
-            created_at=now,
-            updated_at=now,
-            resume_state=dict(resume_state or {}),
+        cp = self._insert(
+            connector_id, kind, title, instructions,
+            resume_state=resume_state, ttl_seconds=ttl_seconds,
         )
-        # ttl rides in resume_state metadata; expiry is evaluated on read.
-        cp.resume_state.setdefault("_expires_at", now + ttl_seconds)
-        with self.db.transaction():
-            self.db.execute(
-                """
-                INSERT INTO connector_checkpoints
-                (id, connector_id, kind, title, instructions, state,
-                 created_at, updated_at, resolved_at, resume_state, result_note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    cp.id, cp.connector_id, cp.kind.value, cp.title,
-                    cp.instructions, cp.state.value, cp.created_at,
-                    cp.updated_at, cp.resolved_at,
-                    json.dumps(cp.resume_state), cp.result_note,
-                ),
-            )
         _log.info("checkpoint %s created for %s: %s", cp.id, connector_id, title)
         return cp
 
-    def get(self, checkpoint_id: str) -> HumanCheckpoint:
-        self.expire_stale()
-        row = self.db.query_one(
-            "SELECT * FROM connector_checkpoints WHERE id = ?",
-            (checkpoint_id,),
-        )
-        if not row:
-            raise NotFound(f"no checkpoint {checkpoint_id!r}")
-        return self._from_row(row)
-
-    def list_pending(
-        self, connector_id: str | None = None
-    ) -> list[HumanCheckpoint]:
-        self.expire_stale()
-        if connector_id:
-            rows = self.db.query(
-                "SELECT * FROM connector_checkpoints WHERE state = 'pending' "
-                "AND connector_id = ? ORDER BY created_at",
-                (connector_id,),
-            )
-        else:
-            rows = self.db.query(
-                "SELECT * FROM connector_checkpoints WHERE state = 'pending' "
-                "ORDER BY created_at"
-            )
-        return [self._from_row(r) for r in rows]
+    def list_pending(self, connector_id: str | None = None) -> list[HumanCheckpoint]:
+        """Pending checkpoints (original signature: ``connector_id``)."""
+        return self._list_pending(connector_id)
 
     def history(
-        self, connector_id: str | None = None, *, limit: int = 50
+        self, connector_id: str | None = None, *, limit: int | None = 50
     ) -> list[HumanCheckpoint]:
         """Resolved/cancelled/expired checkpoints, newest first.
 
         The audit trail for human-in-the-loop flows — what the owner was
         asked, what they did, and when. Pairs with :meth:`list_pending`
         (the queue) for dashboard views.
+
+        ``limit`` caps how many rows are returned (default 50);
+        ``None`` means no cap. There is no silent ceiling: the old
+        ``min(limit, 500)`` clamp is gone (slice 8, no-hard-caps rule).
         """
         self.expire_stale()
-        limit = max(1, min(limit, 500))
+        where = "WHERE state != 'pending'"
+        params: list[Any] = []
         if connector_id:
-            rows = self.db.query(
-                "SELECT * FROM connector_checkpoints "
-                "WHERE state != 'pending' AND connector_id = ? "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (connector_id, limit),
-            )
-        else:
-            rows = self.db.query(
-                "SELECT * FROM connector_checkpoints "
-                "WHERE state != 'pending' "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (limit,),
-            )
+            where += f" AND {self.SCOPE_COLUMN} = ?"
+            params.append(connector_id)
+        sql = (
+            f"SELECT * FROM {self.TABLE} {where} "
+            "ORDER BY updated_at DESC"
+        )
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(1, limit))
+        rows = self.db.query(sql, tuple(params))
         return [self._from_row(r) for r in rows]
-
-    def resolve(
-        self, checkpoint_id: str, note: str = ""
-    ) -> HumanCheckpoint:
-        cp = self.get(checkpoint_id)
-        if cp.state != CheckpointState.PENDING:
-            raise ConnectorError(
-                f"checkpoint {checkpoint_id} is {cp.state.value}, "
-                "not pending — nothing to resolve"
-            )
-        now = time.time()
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE connector_checkpoints SET state = 'resolved', "
-                "resolved_at = ?, updated_at = ?, result_note = ? "
-                "WHERE id = ?",
-                (now, now, note, checkpoint_id),
-            )
-        cp.state = CheckpointState.RESOLVED
-        cp.resolved_at = now
-        cp.updated_at = now
-        cp.result_note = note
-        _log.info("checkpoint %s resolved", checkpoint_id)
-        return cp
-
-    def cancel(self, checkpoint_id: str, note: str = "") -> HumanCheckpoint:
-        cp = self.get(checkpoint_id)
-        if cp.state != CheckpointState.PENDING:
-            raise ConnectorError(
-                f"checkpoint {checkpoint_id} is {cp.state.value}, "
-                "not pending — nothing to cancel"
-            )
-        now = time.time()
-        with self.db.transaction():
-            self.db.execute(
-                "UPDATE connector_checkpoints SET state = 'cancelled', "
-                "updated_at = ?, result_note = ? WHERE id = ?",
-                (now, note, checkpoint_id),
-            )
-        cp.state = CheckpointState.CANCELLED
-        cp.updated_at = now
-        cp.result_note = note
-        return cp
-
-    def expire_stale(self, now: float | None = None) -> int:
-        """Mark pending checkpoints past their ttl as expired. Returns count."""
-        now = now or time.time()
-        rows = self.db.query(
-            "SELECT id, resume_state FROM connector_checkpoints "
-            "WHERE state = 'pending'"
-        )
-        expired = 0
-        for row in rows:
-            try:
-                ttl_at = float(
-                    json.loads(row["resume_state"] or "{}").get(
-                        "_expires_at", 0
-                    )
-                )
-            except (ValueError, TypeError):
-                ttl_at = 0
-            if ttl_at and ttl_at < now:
-                with self.db.transaction():
-                    self.db.execute(
-                        "UPDATE connector_checkpoints SET state = 'expired', "
-                        "updated_at = ? WHERE id = ?",
-                        (now, row["id"]),
-                    )
-                expired += 1
-        return expired
-
-    @staticmethod
-    def _from_row(row: dict[str, Any]) -> HumanCheckpoint:
-        try:
-            resume_state = json.loads(row.get("resume_state") or "{}")
-        except (ValueError, TypeError):
-            resume_state = {}
-        return HumanCheckpoint(
-            id=row["id"],
-            connector_id=row["connector_id"],
-            kind=CheckpointKind(row["kind"]),
-            title=row["title"],
-            instructions=row.get("instructions") or "",
-            state=CheckpointState(row["state"]),
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            resolved_at=row.get("resolved_at"),
-            resume_state=resume_state,
-            result_note=row.get("result_note") or "",
-        )
 
 
 def request_human_action(

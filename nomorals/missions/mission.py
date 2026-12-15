@@ -43,7 +43,7 @@ __all__ = [
     "MissionStatus",
     "Mission",
     "MissionStore",
-    "Checkpoint",
+    "MissionCheckpoint", "Checkpoint",
     "MissionEffectOutcome",
     "mission_effect_outcome",
     "mission_failure_basis",
@@ -343,7 +343,7 @@ class Mission:
 
 
 @dataclass
-class Checkpoint:
+class MissionCheckpoint:
     """An immutable snapshot of mission state."""
 
     mission_id: str
@@ -362,7 +362,7 @@ class Checkpoint:
         }
 
     @classmethod
-    def from_row(cls, row: dict[str, Any]) -> "Checkpoint":
+    def from_row(cls, row: dict[str, Any]) -> "MissionCheckpoint":
         return cls(
             id=row["id"],
             mission_id=row["mission_id"],
@@ -370,6 +370,11 @@ class Checkpoint:
             state=_json(row.get("state"), {}),
             created_at=float(row.get("created_at") or 0.0),
         )
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses MissionCheckpoint; the old name stays importable.
+Checkpoint = MissionCheckpoint
 
 
 def _json(raw: Any, default: Any) -> Any:
@@ -1389,9 +1394,9 @@ class MissionStore:
 
     # ── checkpoints ──────────────────────────────────────────────────────────
 
-    def checkpoint(self, mission: Mission, *, label: str = "") -> Checkpoint:
+    def checkpoint(self, mission: Mission, *, label: str = "") -> MissionCheckpoint:
         """Append a snapshot. Never rewrites: a crash mid-write must not lose both."""
-        point = Checkpoint(
+        point = MissionCheckpoint(
             mission_id=mission.id,
             state=dict(mission.state),
             label=label,
@@ -1402,21 +1407,21 @@ class MissionStore:
         _log.debug("mission %s checkpointed (%s)", mission.id, label or "unnamed")
         return point
 
-    def latest_checkpoint(self, mission_id: str) -> Checkpoint | None:
+    def latest_checkpoint(self, mission_id: str) -> MissionCheckpoint | None:
         row = self.db.query_one(
             "SELECT * FROM mission_checkpoints WHERE mission_id = ? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (mission_id,),
         )
-        return Checkpoint.from_row(dict(row)) if row is not None else None
+        return MissionCheckpoint.from_row(dict(row)) if row is not None else None
 
-    def checkpoint_history(self, mission_id: str, *, limit: int = 20) -> list[Checkpoint]:
+    def checkpoint_history(self, mission_id: str, *, limit: int = 20) -> list[MissionCheckpoint]:
         rows = self.db.query(
             "SELECT * FROM mission_checkpoints WHERE mission_id = ? "
             "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (mission_id, limit),
         )
-        return [Checkpoint.from_row(dict(r)) for r in rows]
+        return [MissionCheckpoint.from_row(dict(r)) for r in rows]
 
     def _trim_checkpoints(self, mission_id: str) -> None:
         """Keep the newest N. Unbounded history is a disk leak on a long mission."""

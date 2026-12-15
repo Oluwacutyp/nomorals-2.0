@@ -22,6 +22,9 @@ __all__ = [
     "run_unknown_job",
 ]
 
+#: Legacy default for the conformance poll bound — the live value
+#: is env-driven (``NM_CRAFTLIBS_MAX_POLLS``, 0 = poll until the job
+#: finishes; see :mod:`nomorals.craftlibs.limits`).
 MAX_POLLS = 1000
 
 
@@ -55,9 +58,13 @@ def run_lifecycle(provider, model, request) -> Completed:
         job_id = provider.submit(model, request)
     except AiError as exc:
         raise ConformanceError(f"submit failed: {exc}") from exc
+    from ..limits import max_polls as _max_polls
+
+    _poll_cap = _max_polls()
     prev = JobState.QUEUED
     events: list = []
-    for _ in range(MAX_POLLS):
+    polls = 0
+    while True:
         try:
             snapshot = _as_snapshot(provider.poll(job_id))
         except AiError as exc:
@@ -71,6 +78,7 @@ def run_lifecycle(provider, model, request) -> Completed:
                 raise ConformanceError(f"an event repeated: {event!r}")
             events.append(event)
         prev = state
+        polls += 1
         if prev.is_terminal():
             for _ in range(2):
                 try:
@@ -85,8 +93,11 @@ def run_lifecycle(provider, model, request) -> Completed:
                     raise ConformanceError(
                         "events were repeated after the job finished")
             return Completed(prev, events)
-    raise ConformanceError(
-        f"a job did not finish in {MAX_POLLS} polls")
+        # A job that finishes exactly on the cap-th poll returns above;
+        # only a still-running job trips the cap.
+        if _poll_cap and polls >= _poll_cap:
+            raise ConformanceError(
+                f"a job did not finish in {_poll_cap} polls")
 
 
 def run_cancel(provider, model, request) -> None:
@@ -106,8 +117,12 @@ def run_cancel(provider, model, request) -> None:
         provider.cancel(job_id)
     except AiError as exc:
         raise ConformanceError(f"cancel failed: {exc}") from exc
+    from ..limits import max_polls as _max_polls
+
+    _poll_cap = _max_polls()
     last = JobState.from_dict(before.get("state"))
-    for _ in range(MAX_POLLS):
+    polls = 0
+    while True:
         try:
             snapshot = _as_snapshot(provider.poll(job_id))
         except AiError as exc:
@@ -117,8 +132,14 @@ def run_cancel(provider, model, request) -> None:
             raise ConformanceError(
                 f"illegal transition {last.kind} -> {state.kind}")
         last = state
+        polls += 1
         if last.is_terminal():
             break
+        # A job that settles exactly on the cap-th poll breaks above;
+        # only a still-running job trips the cap.
+        if _poll_cap and polls >= _poll_cap:
+            raise ConformanceError(
+                f"a job did not settle in {_poll_cap} polls after cancel")
     before_state = JobState.from_dict(before.get("state"))
     if before_state.is_terminal() or last == JobState.CANCELLED:
         return

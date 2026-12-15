@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from ..errors import DocumentError
+from ..limits import (max_package_bytes, max_part_bytes, max_xml_depth,
+                      max_xml_elements)
 
 __all__ = [
     "DocxPackage",
@@ -118,25 +120,29 @@ def parse_xml_bounded(data: bytes, what: str) -> ET.Element:
     """Parse one XML part with depth/element caps.
 
     Raises :class:`DocumentError` (kind ``parse``) on malformed XML
-    or a cap breach — never a raw ``ParseError`` leaking out.
+    or a cap breach — never a raw ``ParseError`` leaking out. The
+    depth/element bounds are read live from
+    :mod:`nomorals.documents.limits` on every call (``0`` = unlimited).
     """
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
         raise DocumentError(f"malformed XML in {what}: {exc}",
                             kind="parse") from exc
+    depth_limit = max_xml_depth()
+    element_limit = max_xml_elements()
     count = 0
     stack: list[tuple[ET.Element, int]] = [(root, 1)]
     while stack:
         element, depth = stack.pop()
-        if depth > MAX_XML_DEPTH:
+        if depth_limit and depth > depth_limit:
             raise DocumentError(
-                f"{what} nests deeper than {MAX_XML_DEPTH} levels",
+                f"{what} nests deeper than {depth_limit} levels",
                 kind="parse")
         count += 1
-        if count > MAX_XML_ELEMENTS:
+        if element_limit and count > element_limit:
             raise DocumentError(
-                f"{what} has more than {MAX_XML_ELEMENTS} elements",
+                f"{what} has more than {element_limit} elements",
                 kind="parse")
         stack.extend((child, depth + 1) for child in element)
     return root
@@ -186,10 +192,12 @@ def read_package(data: bytes) -> DocxPackage:
     """
     if not data:
         raise DocumentError("empty .docx file", kind="parse")
-    if len(data) > MAX_PACKAGE_BYTES:
+    package_limit = max_package_bytes()
+    part_limit = max_part_bytes()
+    if package_limit and len(data) > package_limit:
         raise DocumentError(
             f".docx file of {len(data)} bytes exceeds the "
-            f"{MAX_PACKAGE_BYTES} byte cap", kind="parse")
+            f"{package_limit} byte cap", kind="parse")
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -205,15 +213,15 @@ def read_package(data: bytes) -> DocxPackage:
     for info in infos:
         if info.is_dir():
             continue
-        if info.file_size > MAX_PART_BYTES:
+        if part_limit and info.file_size > part_limit:
             raise DocumentError(
                 f"part {info.filename!r} of {info.file_size} bytes "
-                f"exceeds the {MAX_PART_BYTES} byte cap", kind="parse")
+                f"exceeds the {part_limit} byte cap", kind="parse")
         total += info.file_size
-        if total > MAX_PACKAGE_BYTES:
+        if package_limit and total > package_limit:
             raise DocumentError(
                 "decompressed .docx exceeds the "
-                f"{MAX_PACKAGE_BYTES} byte cap", kind="parse")
+                f"{package_limit} byte cap", kind="parse")
         try:
             parts[info.filename] = zf.read(info.filename)
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:

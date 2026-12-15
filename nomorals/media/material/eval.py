@@ -23,6 +23,7 @@ import json
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
+from ..caps import material_cache_max_entries
 from .errors import MaterialError, MaterialErrorKind
 from .image import FloatImage
 from .model import Graph, Node
@@ -33,7 +34,7 @@ from .nodes import CookCtx, by_id, resolve_params
 #: overrides MAX_SIZE (0 = unlimited).
 PREVIEW_CAP = 512
 MAX_SIZE = 8192
-CACHE_MAX_ENTRIES = 64
+CACHE_MAX_ENTRIES = 64  # legacy default; NM_MEDIA_MATERIAL_CACHE_MAX_ENTRIES
 
 
 def _preview_cap() -> int:
@@ -60,8 +61,10 @@ def hash_of(value: object) -> str:
 class CookCache:
     """A bounded LRU cache keyed by content hash, with honest stats."""
 
-    def __init__(self, max_entries: int = CACHE_MAX_ENTRIES) -> None:
-        self.max_entries = max_entries
+    def __init__(self, max_entries: int | None = None) -> None:
+        self.max_entries = (material_cache_max_entries()
+                            if max_entries is None
+                            else max(0, int(max_entries)))
         self._entries: OrderedDict[str, FloatImage] = OrderedDict()
         self.hits = 0
         self.misses = 0
@@ -79,7 +82,7 @@ class CookCache:
     def put(self, key: str, image: FloatImage) -> None:
         self._entries[key] = image
         self._entries.move_to_end(key)
-        while len(self._entries) > self.max_entries:
+        while self.max_entries and len(self._entries) > self.max_entries:
             self._entries.popitem(last=False)
             self.evictions += 1
 
@@ -185,7 +188,12 @@ def _resolve_size(graph: Graph, node: Node,
     offset = node.base.size
     w = size[0] * (1 << offset[0]) if offset[0] >= 0 else size[0] // (1 << -offset[0])
     h = size[1] * (1 << offset[1]) if offset[1] >= 0 else size[1] // (1 << -offset[1])
-    return (max(1, min(MAX_SIZE, w)), max(1, min(MAX_SIZE, h)))
+    # Honour NM_MATERIAL_MAX_SIZE: the old code clamped to the raw
+    # MAX_SIZE constant here, so setting the knob to 0 (unlimited)
+    # still clamped at 8192.  0 = no clamp.
+    _cap = _max_size()
+    return (max(1, w if not _cap else min(_cap, w)),
+            max(1, h if not _cap else min(_cap, h)))
 
 
 def _is_generator(definition_id: str) -> bool:

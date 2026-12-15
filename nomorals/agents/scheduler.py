@@ -1159,6 +1159,7 @@ class Scheduler:
         #: alerted about them (H-25: transient vs fatal, re-queue/alert).
         self._tick_query_failures = 0
         self._tick_query_alerted = False
+        self._ensure_tables()
         self._ensure_blackout_column()
         self._ensure_routine_column()
         self._ensure_run_status_column()
@@ -1343,6 +1344,103 @@ class Scheduler:
         out = str(text or "")
         limit = int(getattr(self, "result_limit", 2000) or 0)
         return out[:limit] if limit > 0 else out
+
+    def _ensure_tables(self) -> None:
+        """Create ``schedule_jobs`` / ``schedule_runs`` if absent.
+
+        Unification (games-classes slice 2): the canonical engine is
+        now the only scheduler, so contexts that never ran the full
+        ``db.migrate()`` — a fresh ``:memory:`` DB in a trigger test,
+        a hand-built CLI/API context — must still be able to wire a
+        job. The retired legacy scheduler created its own tables
+        eagerly in ``__init__``; the canonical engine only ever added
+        columns/indexes lazily and assumed the migrations had run.
+        The DDL below is the migration chain's final column set for
+        the two tables (migrations 15/9 + the later ALTERs); the
+        ``_ensure_*_column`` helpers still add the newest columns
+        (blackout/routine/claim/policy/origin) afterwards, so an
+        older migrated DB is untouched (``IF NOT EXISTS`` skips it)
+        and a fresh one is complete. Never raises.
+        """
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS schedule_jobs ("
+                "id TEXT PRIMARY KEY, "
+                "name TEXT NOT NULL DEFAULT '', "
+                "kind TEXT NOT NULL DEFAULT '', "
+                "spec TEXT NOT NULL DEFAULT '', "
+                "payload_kind TEXT NOT NULL DEFAULT '', "
+                "payload TEXT NOT NULL DEFAULT '{}', "
+                "enabled INTEGER NOT NULL DEFAULT 1, "
+                "next_run REAL DEFAULT 0, "
+                "last_run REAL DEFAULT 0, "
+                "last_result TEXT NOT NULL DEFAULT '', "
+                "created_at REAL NOT NULL DEFAULT 0, "
+                "updated_at REAL NOT NULL DEFAULT 0, "
+                "timezone TEXT NOT NULL DEFAULT '', "
+                "depends_on TEXT NOT NULL DEFAULT '', "
+                "max_retries INTEGER NOT NULL DEFAULT 0, "
+                "retry_delay INTEGER NOT NULL DEFAULT 60, "
+                "retry_count INTEGER NOT NULL DEFAULT 0, "
+                "detached INTEGER NOT NULL DEFAULT 0, "
+                "progress_unit TEXT NOT NULL DEFAULT '', "
+                "progress_total REAL NOT NULL DEFAULT 0, "
+                "missed_fire_policy TEXT NOT NULL DEFAULT 'fire_now', "
+                "overlap_policy TEXT NOT NULL DEFAULT 'concurrent', "
+                "backoff TEXT NOT NULL DEFAULT 'exponential', "
+                "backoff_max_s REAL NOT NULL DEFAULT 3600, "
+                "backoff_jitter REAL NOT NULL DEFAULT 0.25, "
+                "run_timeout_s REAL NOT NULL DEFAULT 0, "
+                "depends_policy TEXT NOT NULL DEFAULT 'all_ok', "
+                "heavy INTEGER NOT NULL DEFAULT 0, "
+                "weight REAL NOT NULL DEFAULT 0)")
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS schedule_runs ("
+                "id TEXT PRIMARY KEY, "
+                "job_id TEXT NOT NULL, "
+                "started_at REAL NOT NULL, "
+                "finished_at REAL NOT NULL DEFAULT 0, "
+                "seconds REAL NOT NULL DEFAULT 0, "
+                "ok INTEGER NOT NULL DEFAULT 1, "
+                "result TEXT NOT NULL DEFAULT '', "
+                "retry_attempt INTEGER NOT NULL DEFAULT 0, "
+                "trigger_source TEXT NOT NULL DEFAULT 'tick')")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_enabled "
+                "ON schedule_jobs(enabled)")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_next "
+                "ON schedule_jobs(next_run)")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_runs_job "
+                "ON schedule_runs(job_id, started_at)")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_schedule_runs_started "
+                "ON schedule_runs(started_at)")
+        except Exception as exc:  # noqa: BLE001 - best-effort
+            _log.debug("scheduler table ensure failed: %s", exc)
+
+    #: Columns added after the original migrations.  Migration v96
+    #: carries them properly; this lazy path stays harmless for
+    #: databases that predate it (or were built by hand in tests).
+    _POLICY_COLUMNS = {
+        "schedule_jobs": {
+            "alert_on": "TEXT NOT NULL DEFAULT 'exhaustion'",
+            "retry_floor": "INTEGER NOT NULL DEFAULT 0",
+            "detached_retry": "INTEGER NOT NULL DEFAULT 1",
+            "depends_freshness_s": "REAL NOT NULL DEFAULT 0",
+            "enable_missed": "TEXT NOT NULL DEFAULT 'recompute'",
+            "blackout_oneshot": "TEXT NOT NULL DEFAULT 'defer'",
+            "dst_gap": "TEXT NOT NULL DEFAULT 'skip'",
+            "rrule_month_end": "TEXT NOT NULL DEFAULT 'clamp'",
+        },
+        "schedule_runs": {
+            "scheduled_for": "REAL NOT NULL DEFAULT 0",
+            "idempotency_key": "TEXT NOT NULL DEFAULT ''",
+        },
+    }
 
     #: Columns added after the original migrations.  Migration v96
     #: carries them properly; this lazy path stays harmless for
@@ -6268,6 +6366,25 @@ class Scheduler:
                     and str(j.get("last_result") or "").startswith("job failed"))]
             if out["failing"]:
                 reasons.append(f"{len(out['failing'])} job(s) failing/retrying")
+            # Unification (games-classes slice 2): the retired legacy
+            # store must be visibly empty — live rows there never fire,
+            # so a count here is a health fact on every surface (chat /
+            # CLI / brain tool all read this dict). A note, not a
+            # reason: the rows are reported, not hidden, and
+            # `nm schedule migrate` is the fix.
+            try:
+                from ..scheduler.migration import legacy_store_status
+
+                out["legacy_store"] = legacy_store_status(self.db)
+                live_legacy = int(
+                    out["legacy_store"].get("live_rows") or 0)
+                if live_legacy:
+                    out["notes"].append(
+                        f"legacy scheduler store still holds {live_legacy} "
+                        "live job(s) that never fire — run "
+                        "`nm schedule migrate`")
+            except Exception as exc:  # noqa: BLE001 - probe is best-effort
+                record_failure("scheduler.health_legacy_store", exc)
             out["ok"] = not reasons
         except Exception as exc:  # noqa: BLE001 - health must never raise
             out["ok"] = False

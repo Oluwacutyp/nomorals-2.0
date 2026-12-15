@@ -21,14 +21,23 @@ machine-checked parity TOML, SHA-256 attribution DB; see
 
 from __future__ import annotations
 
+from .citations import (BibliographyEntry, Citation, CitationReport,
+                        format_citation_reply, verify_citations)
 from .compare import (DocumentComparison, compare_documents, diff_documents,
                       render_html, render_markdown, render_terminal,
                       similarity, word_diff)
+from .contracts import (contract_review_available,
+                        diff_document_contract, format_contract_reply,
+                        review_document_contract)
 from .convert import (to_csv, to_csv_all, to_docx, to_epub, to_html, to_json,
                       to_markdown, to_pdf, to_pdf_embedded, to_pptx, to_text,
                       to_xlsx)
 from .errors import DOCUMENT_ERROR_KINDS, DocumentError
 from .index import DocumentIndex
+from .limits import (max_group_depth, max_item_depth, max_json_depth,
+                     max_ocr_pages, max_package_bytes, max_part_bytes,
+                     max_sheet_cells, max_xml_depth, max_xml_elements,
+                     max_xml_parse_depth)
 from .model import Document, Section, Table, full_text, new_document
 from .ocr import (ocr_available, ocr_image, ocr_languages, ocr_pdf,
                   ocr_pdf_hocr, ocr_pdf_words)
@@ -116,11 +125,19 @@ from .sheets import (
 from .summarize import (bullet_digest, keyphrases, keywords, summarize,
                         summarize_abstractive, summarize_query,
                         summarize_sections, summarize_text, tldr)
+from .versions import (DocumentVersion, VersionStore, diff_versions,
+                       format_versions_reply, get_version, list_versions,
+                       open_version_store, prune_versions, restore_version,
+                       snapshot_document)
 
 __all__ = [
     "DOCUMENT_ERROR_KINDS",
+    "BibliographyEntry",
+    "Citation",
+    "CitationReport",
     "Document",
     "DocumentComparison",
+    "DocumentVersion",
     "Requirement",
     "RequirementAnalysis",
     "RequirementGraph",
@@ -128,6 +145,7 @@ __all__ = [
     "RequirementStore",
     "Section",
     "Table",
+    "VersionStore",
     "WordCell",
     "WordDocument",
     "WordEditor",
@@ -227,6 +245,7 @@ __all__ = [
     "to_text",
     "to_xlsx",
     "unlock_pdf",
+    "verify_citations",
     "verify_pdfcraft_attribution",
     "verify_deckcraft_attribution",
     "verify_gridcraft_attribution",
@@ -234,4 +253,27 @@ __all__ = [
     "verify_spans",
     "word_diff",
     "write_report",
+    "contract_review_available",
+    "diff_document_contract",
+    "diff_versions",
+    "format_citation_reply",
+    "format_contract_reply",
+    "format_versions_reply",
+    "get_version",
+    "list_versions",
+    "max_group_depth",
+    "max_item_depth",
+    "max_json_depth",
+    "max_ocr_pages",
+    "max_package_bytes",
+    "max_part_bytes",
+    "max_sheet_cells",
+    "max_xml_depth",
+    "max_xml_elements",
+    "max_xml_parse_depth",
+    "open_version_store",
+    "prune_versions",
+    "restore_version",
+    "review_document_contract",
+    "snapshot_document",
 ]

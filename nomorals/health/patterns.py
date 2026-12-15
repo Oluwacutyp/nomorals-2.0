@@ -58,6 +58,17 @@ LOW_MOOD = 2            # severity <= 2 counts as a low-mood day
 GOOD_MOOD = 4           # severity >= 4 counts as a good-mood day
 SHORT_SLEEP_H = 6.0     # under 6h counts as a short night
 MIN_EVIDENCE = 3        # never claim a pattern on fewer data points
+
+
+def _min_evidence() -> int:
+    """Effective pattern minimum (``NM_HEALTH_PATTERNS_MIN_EVIDENCE``).
+
+    Floored at 1: 0 means "claim on a single point", and a correlation
+    on zero points is meaningless (and would divide by zero).
+    """
+    from .limits import patterns_min_evidence
+
+    return max(1, patterns_min_evidence())
 STRONG_MIN = 0.6        # strength threshold for proactive surfacing
 
 _HOURS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b", re.I)
@@ -138,7 +149,7 @@ def _factor_mood_pattern(kind: str, desc: str, factor_days: set[str],
     else:
         days = [m for m in moods if (m.severity or 0) >= GOOD_MOOD]
         involves_low = False
-    if len(days) < MIN_EVIDENCE:
+    if len(days) < _min_evidence():
         return None
     matched = 0
     examples: list[str] = []
@@ -146,7 +157,7 @@ def _factor_mood_pattern(kind: str, desc: str, factor_days: set[str],
         if _day(m.ts) in factor_days or _day(m.ts - 86400) in factor_days:
             matched += 1
             examples.append(_day(m.ts))
-    if matched < MIN_EVIDENCE:
+    if matched < _min_evidence():
         return None
     strength = matched / len(days)
     mood_word = "low-mood" if want == "low" else "good-mood"
@@ -187,12 +198,12 @@ def detect_lag_patterns(timeline: Any, *, days: int = 30,
                 else:
                     days_m = [m for m in moods
                               if (m.severity or 0) >= GOOD_MOOD]
-                if len(days_m) < MIN_EVIDENCE:
+                if len(days_m) < _min_evidence():
                     continue
                 matched = sum(
                     1 for m in days_m
                     if _day(m.ts - lag * 86400) in fdays)
-                if matched < MIN_EVIDENCE:
+                if matched < _min_evidence():
                     continue
                 strength = matched / len(days_m)
                 if strength < STRONG_MIN:
@@ -266,7 +277,7 @@ def _sleep_mood_pattern(moods: list[Any],
     """Low-mood days that followed short nights."""
     low = [m for m in moods
            if (m.severity or 0) > 0 and m.severity <= LOW_MOOD]
-    if len(low) < MIN_EVIDENCE:
+    if len(low) < _min_evidence():
         return None
     followed = 0
     examples: list[str] = []
@@ -276,7 +287,7 @@ def _sleep_mood_pattern(moods: list[Any],
         if hours is not None and hours < SHORT_SLEEP_H:
             followed += 1
             examples.append(_day(m.ts))
-    if followed < MIN_EVIDENCE:
+    if followed < _min_evidence():
         return None
     strength = followed / len(low)
     desc = (
@@ -293,7 +304,7 @@ def _activity_mood_pattern(moods: list[Any],
     """Good-mood days that came after active days."""
     good = [m for m in moods
             if (m.severity or 0) >= GOOD_MOOD]
-    if len(good) < MIN_EVIDENCE:
+    if len(good) < _min_evidence():
         return None
     active_days = {_day(e.ts) for e in events
                    if _ACTIVITY_RE.search(getattr(e, "text", "") or "")}
@@ -305,7 +316,7 @@ def _activity_mood_pattern(moods: list[Any],
         if prev_day in active_days:
             followed += 1
             examples.append(_day(m.ts))
-    if followed < MIN_EVIDENCE:
+    if followed < _min_evidence():
         return None
     strength = followed / len(good)
     desc = (
@@ -322,7 +333,7 @@ def _caffeine_sleep_pattern(sleeps: list[Any],
     """Short nights that followed late caffeine mentions."""
     short = [s for s in sleeps
              if (_sleep_hours(s) or 99) < SHORT_SLEEP_H]
-    if len(short) < MIN_EVIDENCE:
+    if len(short) < _min_evidence():
         return None
     caffeine_days = {_day(e.ts) for e in events
                      if _CAFFEINE_RE.search(getattr(e, "text", "") or "")}
@@ -332,7 +343,7 @@ def _caffeine_sleep_pattern(sleeps: list[Any],
         if _day(s.ts) in caffeine_days:
             followed += 1
             examples.append(_day(s.ts))
-    if followed < MIN_EVIDENCE:
+    if followed < _min_evidence():
         return None
     strength = followed / len(short)
     desc = (

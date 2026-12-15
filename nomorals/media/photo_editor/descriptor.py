@@ -18,6 +18,7 @@ one treat the block as unparsed instead of dying.
 from __future__ import annotations
 
 import struct
+from ..caps import max_photo_depth, max_photo_items
 from typing import Any
 
 __all__ = [
@@ -29,9 +30,9 @@ __all__ = [
 
 #: Maximum descriptor nesting (the spec's own recursion is shallow;
 #: 64 is far past anything Photoshop writes).
-MAX_DEPTH = 64
+MAX_DEPTH = 64  # legacy default; NM_MEDIA_PHOTO_MAX_DEPTH
 #: Backstop against absurd counts in a hostile block.
-MAX_ITEMS = 1_000_000
+MAX_ITEMS = 1_000_000  # legacy default; NM_MEDIA_PHOTO_MAX_ITEMS
 
 
 class DescError(Exception):
@@ -78,7 +79,8 @@ class _Reader:
     def ustr(self) -> str:
         """A UnicodeString: u32 unit count + UTF-16BE units."""
         count = self.u32()
-        if count > MAX_ITEMS:
+        _items_cap = max_photo_items()
+        if _items_cap and count > _items_cap:
             raise DescError(
                 f"unicode string length {count} is implausible")
         raw = self.take(2 * count)
@@ -142,12 +144,14 @@ def _short(value: Any) -> str:
 
 
 def _read_value(reader: _Reader, depth: int) -> Any:
-    if depth > MAX_DEPTH:
+    _depth_cap = max_photo_depth()
+    if _depth_cap and depth > _depth_cap:
         raise DescError("descriptor nesting too deep")
     kind = reader.take(4)
     if kind == b"obj ":
         count = reader.u32()
-        if count > MAX_ITEMS:
+        _items_cap = max_photo_items()
+        if _items_cap and count > _items_cap:
             raise DescError(f"reference count {count}")
         return ("ref", [_read_ref(reader, depth + 1)
                         for _ in range(count)])
@@ -155,7 +159,8 @@ def _read_value(reader: _Reader, depth: int) -> Any:
         return _read_desc(reader, depth + 1)
     if kind == b"VlLs":
         count = reader.u32()
-        if count > MAX_ITEMS:
+        _items_cap = max_photo_items()
+        if _items_cap and count > _items_cap:
             raise DescError(f"list length {count}")
         return [_read_value(reader, depth + 1)
                 for _ in range(count)]
@@ -167,7 +172,8 @@ def _read_value(reader: _Reader, depth: int) -> Any:
     if kind == b"UnFl":
         unit = reader.take(4).decode("latin-1")
         count = reader.u32()
-        if count > MAX_ITEMS:
+        _items_cap = max_photo_items()
+        if _items_cap and count > _items_cap:
             raise DescError(f"unit-float count {count}")
         return ("unitfloats",
                 (unit, [reader.f64() for _ in range(count)]))
@@ -185,7 +191,8 @@ def _read_value(reader: _Reader, depth: int) -> Any:
         return ("class", (reader.ustr(), reader.ident()))
     if kind in (b"alis", b"Pth ", b"tdta"):
         count = reader.u32()
-        if count > MAX_ITEMS:
+        _items_cap = max_photo_items()
+        if _items_cap and count > _items_cap:
             raise DescError(f"raw-data length {count}")
         return ("raw", (kind.decode("latin-1"),
                         reader.take(count)))
@@ -197,7 +204,8 @@ def _read_value(reader: _Reader, depth: int) -> Any:
 
 
 def _read_ref(reader: _Reader, depth: int) -> Any:
-    if depth > MAX_DEPTH:
+    _depth_cap = max_photo_depth()
+    if _depth_cap and depth > _depth_cap:
         raise DescError("descriptor nesting too deep")
     kind = reader.take(4)
     if kind == b"prop":
@@ -224,7 +232,8 @@ def _read_ref(reader: _Reader, depth: int) -> Any:
 
 
 def _read_desc(reader: _Reader, depth: int) -> Desc:
-    if depth > MAX_DEPTH:
+    _depth_cap = max_photo_depth()
+    if _depth_cap and depth > _depth_cap:
         raise DescError("descriptor nesting too deep")
     name = reader.ustr()
     class_id = reader.ident()

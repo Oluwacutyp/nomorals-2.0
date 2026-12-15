@@ -17,13 +17,20 @@ NM_HEALTH_FORM_MAX_FRAMES     default 3 (protective: each frame is a
                               vision-model call + disk; 0 = every
                               1fps frame of the video)
 NM_HEALTH_MAX_FREEZES         default 0 = unlimited streak freezes held
-NM_HEALTH_FAILURE_LEDGER_MAX  default 200 (protective: persisted ledger
-                              must not grow without bound; 0 = unlimited)
+NM_HEALTH_FAILURE_LEDGER_MAX  default 0 = unlimited (slice 7: a
+                              failure ledger must not silently drop;
+                              set a positive N to keep newest N)
 NM_HEALTH_SQUAD_MAX           default 8 (protective: squads are small
                               groups by design; 0 = unlimited)
 NM_HEALTH_SQUAD_MIN           default 3 (a squad is a group; 0/1 = solo ok)
 NM_HEALTH_MEAL_MAX_QUESTIONS  default 2 (protective: photo-meal
                               follow-ups stay short; 0 = ask all)
+NM_HEALTH_DRIFT_MIN_DAYS      default 3 (fewest days of data before
+                              a drift verdict; 0 = claim on whatever
+                              the default 3-day lookback holds)
+NM_HEALTH_PATTERNS_MIN_EVIDENCE default 3 (fewest data points before
+                              a pattern is claimed; 0 = claim on a
+                              single point)
 NM_HEALTH_FORM_VISION         auto | injected | off (default auto for
                               the service/tool/CLI/chat-control path:
                               use the real Seer vision seam; injected =
@@ -43,10 +50,12 @@ from typing import Any
 
 __all__ = [
     "KNOBS",
+    "drift_min_days",
     "max_pings_per_day",
     "form_max_frames",
     "max_freezes",
     "failure_ledger_max",
+    "patterns_min_evidence",
     "squad_max",
     "squad_min",
     "meal_max_questions",
@@ -64,12 +73,16 @@ KNOBS: dict[str, tuple[int, str]] = {
         3, "protective: each frame is a vision call + disk"),
     "NM_HEALTH_MAX_FREEZES": (0, ""),
     "NM_HEALTH_FAILURE_LEDGER_MAX": (
-        200, "protective: persisted ledger must not grow without bound"),
+        0, ""),
     "NM_HEALTH_SQUAD_MAX": (
         8, "protective: squads are small groups by design"),
     "NM_HEALTH_SQUAD_MIN": (3, "a squad is a group by definition"),
     "NM_HEALTH_MEAL_MAX_QUESTIONS": (
         2, "protective: photo-meal follow-ups stay short"),
+    "NM_HEALTH_DRIFT_MIN_DAYS": (
+        3, ""),
+    "NM_HEALTH_PATTERNS_MIN_EVIDENCE": (
+        3, ""),
 }
 
 _VISION_MODES = ("auto", "injected", "off")
@@ -120,6 +133,18 @@ def squad_min() -> int:
 def meal_max_questions() -> int:
     """Photo-meal follow-up questions; 0 = ask every applicable one."""
     return _knob("NM_HEALTH_MEAL_MAX_QUESTIONS")
+
+
+def drift_min_days() -> int:
+    """Fewest days of data before a drift verdict; 0 = no minimum count
+    (claim on whatever data the default 3-day lookback holds)."""
+    return _knob("NM_HEALTH_DRIFT_MIN_DAYS")
+
+
+def patterns_min_evidence() -> int:
+    """Fewest data points before a pattern is claimed; 0 = claim on a
+    single point (the smallest sample a correlation can use)."""
+    return _knob("NM_HEALTH_PATTERNS_MIN_EVIDENCE")
 
 
 def form_vision_mode() -> str:
@@ -181,3 +206,37 @@ def render_limits() -> str:
         " (auto|injected|off)")
     lines.append("╰──────────────────────────────────")
     return "\n".join(lines)
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). A knob registers as protective exactly when KNOBS names a
+# protective reason; NM_HEALTH_SQUAD_MIN's reason is a domain rule
+# ("a squad is a group"), not a resource guard, so it is not
+# protective. NM_HEALTH_DB (a path) and NM_HEALTH_FORM_VISION (a
+# mode) are not numeric caps and are not registered.
+for _key, (_default, _reason) in KNOBS.items():
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(
+        _key, _default, area="health",
+        what={
+            "NM_HEALTH_MAX_PINGS_PER_DAY":
+                "proactive drift pings per day",
+            "NM_HEALTH_FORM_MAX_FRAMES":
+                "frames sampled per form video",
+            "NM_HEALTH_MAX_FREEZES": "streak freezes held at once",
+            "NM_HEALTH_FAILURE_LEDGER_MAX": "failure-ledger ring size",
+            "NM_HEALTH_SQUAD_MAX": "largest squad",
+            "NM_HEALTH_SQUAD_MIN": "smallest squad",
+            "NM_HEALTH_MEAL_MAX_QUESTIONS":
+                "photo-meal follow-up questions",
+            "NM_HEALTH_DRIFT_MIN_DAYS":
+                "fewest days of data before a drift verdict",
+            "NM_HEALTH_PATTERNS_MIN_EVIDENCE":
+                "fewest data points before a pattern is claimed",
+        }[_key],
+        protective=_reason.startswith("protective"),
+    )
+del _key, _default, _reason, _register_cap

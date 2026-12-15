@@ -12,20 +12,21 @@ Jobs (single source of truth: :func:`nomorals.backup.coordinator.schedule_specs`
 * ``Restore drill (monthly)`` — 03:00 on the 1st, the restore drill over
   the latest generation via ``__backup_drill__``.
 
-Why the live agent Scheduler, not ``register_jobs``: the coordinator's
-:func:`register_jobs` installs ``UnifiedJob`` rows on a
-``SchedulerFacade`` / ``UnifiedScheduler`` store — and nothing in
-production ever fires that store (no construction of
+Why the live agent Scheduler, not ``register_jobs``'s old target: the
+coordinator's :func:`register_jobs` used to install ``UnifiedJob`` rows
+on a ``SchedulerFacade`` / ``UnifiedScheduler`` store — and nothing in
+production ever fired that store (no construction of
 ``scheduler.unified_scheduler.UnifiedScheduler`` anywhere, no
-``due_jobs`` caller, ``UnifiedJob`` referenced nowhere else). Installing
-there would record jobs that never fire: a fake fix for a backup gap,
-the exact silent failure the scheduler exists to prevent. The jobs
-below land on the durable scheduler whose tick actually fires (the
-agent ``Scheduler``, DB-backed ``schedule_jobs``), as ``tool`` payloads
-— the same shape as ``ensure_finance_jobs``. ``register_jobs`` stays
-as the unified-view API for the future consolidation; the cron specs
-and job ids here are derived from ``schedule_specs()`` so the two
-cannot drift.
+``due_jobs`` caller, ``UnifiedJob`` referenced nowhere else).
+Installing there would record jobs that never fire: a fake fix for a
+backup gap, the exact silent failure the scheduler exists to prevent.
+Unification (games-classes slice 2) repointed :func:`register_jobs`
+onto this module — the jobs below land on the durable scheduler whose
+tick actually fires (the agent ``Scheduler``, DB-backed
+``schedule_jobs``), as ``tool`` payloads — the same shape as
+``ensure_finance_jobs``. The jobs below are the single source of
+truth; ``schedule_specs()`` in the coordinator derives the same cron
+specs and job ids so the two cannot drift.
 
 Idempotent by name; no-ops when the jobs already exist.
 """

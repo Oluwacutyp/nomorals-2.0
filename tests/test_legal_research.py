@@ -211,9 +211,9 @@ def test_format_research_never_raises():
 
 
 def test_research_citations_dedupe():
-    from nomorals.legal.research import Citation, ResearchResult
+    from nomorals.legal.research import ResearchCitation, ResearchResult
     r = ResearchResult(
         query="x", answered=True, text="t",
-        citations=[Citation("a", "Doc", "Sec", "s"),
-                   Citation("b", "Doc", "Sec", "s")])
+        citations=[ResearchCitation("a", "Doc", "Sec", "s"),
+                   ResearchCitation("b", "Doc", "Sec", "s")])
     assert research_citations(r) == ["Doc — Sec"]

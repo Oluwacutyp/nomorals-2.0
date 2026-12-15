@@ -29,7 +29,7 @@ from ..core.errors import ToolError
 from ..core.http import HttpClient, default_proxy_handler
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
-from .network import dns_query, rdap_domain
+from .network import _NoRedirect, dns_query, rdap_domain  # noqa: F401  (_NoRedirect canonical: nomorals.tools.network)
 
 _log = get_logger(__name__)
 
@@ -164,10 +164,9 @@ def osint_ip(context: Any, ip: str) -> dict[str, Any]:
 
 # ── URL ─────────────────────────────────────────────────────────────────────
 
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802
-        return None
+#: ``_NoRedirect`` lives in :mod:`nomorals.tools.network` (slice 14
+#: unification: one silent redirect-refuser, not two byte-identical
+#: ones); this module re-exports it.
 
 
 def osint_url(context: Any, url: str) -> dict[str, Any]:

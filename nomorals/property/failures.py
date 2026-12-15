@@ -30,16 +30,9 @@ from nomorals.core import failure_store as _failure_store
 __all__ = ["Failure", "record_failure", "recent_failures",
            "failure_count", "clear_failures", "format_failures"]
 
-#: Ring size: enough to see a failing site's history, small enough to
-#: never grow. Oldest entries drop off silently by design. Env knob
-#: NM_PROPERTY_FAILURE_LEDGER_MAX (0 = unlimited); the 200 default is
-#: asserted by the pre-existing ledger tests, and the total failure
-#: count is never capped. Read at import — restart to change.
-from .limits import cap as _env_cap
-
-_MAX_FAILURES = _env_cap("NM_PROPERTY_FAILURE_LEDGER_MAX", 200)
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
+#: Ring size: unlimited by default (slice 7 — no silent drop).
+#: Env knob NM_PROPERTY_FAILURE_LEDGER_MAX (0 = unlimited) is honoured
+#: by the limits table; the total failure count is never capped.
 _MAX_FAILURES = 0
 
 

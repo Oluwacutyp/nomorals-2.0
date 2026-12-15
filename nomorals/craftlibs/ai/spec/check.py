@@ -15,15 +15,15 @@ from ..endpoint import Endpoint
 from ..ids import ConnectionId, ModelId
 from ..payload import validate_media_type
 from . import template as _template
-from .limits import (
-    MAX_MODELS,
-    MAX_PATH_BYTES,
-    MAX_POINTER_DEPTH,
-    MAX_SPEC_BYTES,
-    MAX_STATES,
-    MAX_TEMPLATE_BYTES,
-    SPEC_VERSION,
+from ...limits import (
+    max_models as _max_models,
+    max_path_bytes as _max_path_bytes,
+    max_pointer_depth as _max_pointer_depth,
+    max_spec_bytes as _max_spec_bytes,
+    max_states as _max_states,
+    max_template_bytes as _max_template_bytes,
 )
+from .limits import SPEC_VERSION
 from .types import Call, Extract, Flow, Spec, SpecAuth, SpecLimits, SpecModel
 
 __all__ = ["SpecError", "parse"]
@@ -67,9 +67,10 @@ def _unknown_keys(data: dict, allowed, at: str) -> None:
 def parse(text: str) -> Spec:
     """Read and check a spec. Nothing is returned that has not
     passed every rule."""
-    if len(text.encode("utf-8")) > MAX_SPEC_BYTES:
+    _spec_cap = _max_spec_bytes()
+    if _spec_cap and len(text.encode("utf-8")) > _spec_cap:
         raise _err("spec", "this spec is too large (the limit is "
-                            f"{MAX_SPEC_BYTES} bytes)")
+                            f"{_spec_cap} bytes)")
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -178,8 +179,9 @@ def _check_path(path: str) -> None:
         raise ValueError("a path cannot name another host")
     if not path.startswith("/"):
         raise ValueError("a path starts with /")
-    if len(path.encode("utf-8")) > MAX_PATH_BYTES:
-        raise ValueError("a path is too long (at most 256 bytes)")
+    _path_cap = _max_path_bytes()
+    if _path_cap and len(path.encode("utf-8")) > _path_cap:
+        raise ValueError(f"a path is too long (at most {_path_cap} bytes)")
     if "?" in path or "#" in path:
         raise ValueError("no ? or # in a path (put query values in "
                          "query)")
@@ -198,8 +200,9 @@ def _check_pointer(at: str, pointer: str) -> None:
         raise _err(at, "a pointer starts with /")
     if len(pointer) > 128 or any(ord(c) < 0x20 for c in pointer):
         raise _err(at, "a pointer is at most 128 plain characters")
-    if pointer.count("/") > MAX_POINTER_DEPTH:
-        raise _err(at, "a pointer goes at most 8 levels deep")
+    _pointer_cap = _max_pointer_depth()
+    if _pointer_cap and pointer.count("/") > _pointer_cap:
+        raise _err(at, f"a pointer goes at most {_pointer_cap} levels deep")
 
 
 def _check_call(at: str, call: Call, allow, need_job: bool) -> list:
@@ -224,7 +227,8 @@ def _check_call(at: str, call: Call, allow, need_job: bool) -> list:
         ok = (bool(key) and len(key) <= 64
               and all(c.isascii() and (c.isalnum() or c in "-_.")
                       for c in key))
-        if not ok or len(str(value)) > MAX_PATH_BYTES:
+        _query_cap = _max_path_bytes()
+        if not ok or (_query_cap and len(str(value)) > _query_cap):
             raise _err(f"{at}.query", "query names are plain, values at "
                                       "most 256 bytes")
         try:
@@ -234,9 +238,11 @@ def _check_call(at: str, call: Call, allow, need_job: bool) -> list:
     if call.body is not None:
         if call.method != "POST":
             raise _err(f"{at}.body", "only a POST has a body")
-        if len(json.dumps(call.body, ensure_ascii=False)
-               .encode("utf-8")) > MAX_TEMPLATE_BYTES:
-            raise _err(f"{at}.body", "a body template is at most 4 KiB")
+        _body_cap = _max_template_bytes()
+        if (_body_cap and len(json.dumps(call.body, ensure_ascii=False)
+               .encode("utf-8")) > _body_cap):
+            raise _err(f"{at}.body",
+                       f"a body template is at most {_body_cap} bytes")
         try:
             used.extend(_template.value_slots(call.body))
         except ValueError as exc:
@@ -253,8 +259,9 @@ def _check_call(at: str, call: Call, allow, need_job: bool) -> list:
 def _check_models(models: list) -> None:
     if not models:
         raise _err("models", "a spec offers at least one model")
-    if len(models) > MAX_MODELS:
-        raise _err("models", "a spec offers at most 16 models")
+    _models_cap = _max_models()
+    if _models_cap and len(models) > _models_cap:
+        raise _err("models", f"a spec offers at most {_models_cap} models")
     seen: set[str] = set()
     for i, model in enumerate(models):
         at = f"models[{i}]"
@@ -325,9 +332,10 @@ def _check_flow(flow: Flow) -> list:
                 True)
     _check_pointer("flow.poll.status_at", str(poll.get("status_at", "")))
     states = poll.get("states", {})
-    if len(states) > MAX_STATES:
+    _states_cap = _max_states()
+    if _states_cap and len(states) > _states_cap:
         raise _err("flow.poll.states",
-                   "a status table has at most 16 words")
+                   f"a status table has at most {_states_cap} words")
     for word in states:
         if (not word or len(word) > 64
                 or any(ord(c) < 0x20 for c in word)):

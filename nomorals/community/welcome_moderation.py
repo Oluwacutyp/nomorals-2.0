@@ -579,8 +579,15 @@ class BanList:
         a group ban for this group; a global ban with no fed
         (the owner's own scope — everywhere); a fed ban only
         when this group subscribes to that fed.  ``fed_ids`` is
-        the set of fed ids the group subscribes to."""
+        the set of fed ids the group subscribes to.  Slice 3:
+        when both a group ban and a global ban reach the group,
+        the GLOBAL one wins — a plain /ban writes both records
+        (group + fed), and the group record used to shadow the
+        fed one in dict order, so the join gate read a
+        fed-banned member as merely group-banned and let them
+        through in the very group the ban started in."""
         wanted = {str(f) for f in (fed_ids or ())}
+        group_match: Ban | None = None
         for ban in self._bans.values():
             if not ban.active or ban.user_id != user_id:
                 continue
@@ -588,9 +595,10 @@ class BanList:
                 if not ban.fed_id or ban.fed_id in wanted:
                     return ban
                 continue
-            if group_id and ban.group_id == group_id:
-                return ban
-        return None
+            if group_id and ban.group_id == group_id \
+                    and group_match is None:
+                group_match = ban
+        return group_match
 
     def sweep_expired(self, now: float | None = None
                       ) -> list[Ban]:

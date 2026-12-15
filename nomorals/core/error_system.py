@@ -194,6 +194,28 @@ class ErrorSystem:
         if snap["ok"] and not top:
             lines.append(paint("all quiet — no alerts, no incidents in 24h",
                                "ok", theme, color=color))
+        try:
+            from .failure_registry import failure_status
+            fstat = failure_status(limit=5)
+            fdomains = [d for d in fstat["domains"] if d["total"] > 0]
+            lines.append("")
+            lines.append(paint("FAILURE LEDGERS", "label", theme, color=color))
+            if fdomains:
+                top_domains = sorted(fdomains, key=lambda d: -d["total"])[:6]
+                for d in top_domains:
+                    lines.append(
+                        f"  {paint(d['namespace'], 'info', theme, color=color)}: "
+                        f"{d['total']} total, {d['recent_24h']} in 24h")
+                if fstat.get("journal") == "ok":
+                    lines.append(
+                        f"  unresolved (24h, no verified fix): "
+                        f"{fstat['unresolved_count']}; auto-healed "
+                        f"(verified): {fstat['auto_healed_count']}")
+            else:
+                lines.append(paint("  no failures recorded in any domain",
+                                   "ok", theme, color=color))
+        except Exception:  # noqa: BLE001 - ledger section never breaks health
+            pass
         return "\n".join(lines).rstrip()
 
     def boot_report(self) -> dict[str, Any]:

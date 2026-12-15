@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from .idml_values import Node
 from .idml_xml import write_properties
+from .model import ImportOptionsKind
 
 
 def _typed_list(tag, items):
@@ -89,14 +90,14 @@ def story_link_properties(w, x, s):
     if linked is not None:
         imp = linked.import_options
         if imp is not None:
-            if imp[0] == "word":
+            if imp[0] == ImportOptionsKind.WORD:
                 items = _word_items(imp[1], w.doc.version.major)
                 if items is None:
                     w.warn(f"story {s.uid}: Word import options with an "
                            f"unknown code left out")
                 else:
                     nodes.append(_typed_list("WordRTFImportPreferences", items))
-            elif imp[0] == "excel":
+            elif imp[0] == ImportOptionsKind.EXCEL:
                 items = _excel_items(imp[1])
                 if items is None:
                     w.warn(f"story {s.uid}: Excel import options with an "

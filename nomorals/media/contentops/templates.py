@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .niches import get as _get_niche
+from ..caps import max_topics_per_apply
 from .studio import StudioStore
 
 __all__ = [
@@ -43,7 +44,7 @@ __all__ = [
 
 #: The most episodes one apply queues from a single seed. A series arc
 #: has at most three parts; beyond that the caller is queueing a list.
-MAX_TOPICS_PER_APPLY = 10
+MAX_TOPICS_PER_APPLY = 10  # legacy default; NM_MEDIA_TEMPLATES_MAX_TOPICS_PER_APPLY
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,8 @@ class SeriesTemplate:
     def topics(self, seed: str, count: int = 1) -> list[str]:
         """Shape ``seed`` into episode topics (see module docstring).
 
-        Raises ValueError for an empty seed or a count outside 1–10.
+        Raises ValueError for an empty seed or a count outside
+        1–``NM_MEDIA_TEMPLATES_MAX_TOPICS_PER_APPLY`` (0 = no upper bound).
         """
         items = [s.strip() for s in re.split(r"[,;\n]+", seed or "")
                  if s.strip()]
@@ -81,9 +83,10 @@ class SeriesTemplate:
         except (TypeError, ValueError):
             raise ValueError(
                 f"count must be a whole number, got {count!r}") from None
-        if n < 1 or n > MAX_TOPICS_PER_APPLY:
-            raise ValueError(
-                f"count must be 1–{MAX_TOPICS_PER_APPLY}, got {n}")
+        _topics_cap = max_topics_per_apply()
+        if n < 1 or (_topics_cap and n > _topics_cap):
+            _top = str(_topics_cap) if _topics_cap else "unlimited"
+            raise ValueError(f"count must be 1–{_top}, got {n}")
         out: list[str] = []
         if len(items) > 1:
             for item in items[:n]:

@@ -894,6 +894,12 @@ class GroupSurface:
         # Federations (Rose build 3): the fed records beside the
         # ban list — None = a fresh in-memory store (bare rigs).
         self.feds = federations or FederationStore()
+        # Slice 3 — the automatic federation exists from the
+        # first boot: a /ban spreads to every group/channel Devon
+        # knows by default (the user rule, 2026-12-10), with no
+        # /newfed + /fedjoin setup.  An existing auto fed is
+        # returned untouched — a switched-off one stays off.
+        self.feds.ensure_auto_fed()
         # The §19 owner record (identities / sudo / deputies):
         # the pipeline reads roles from it; None = no record
         # wired (bare rigs), roles simply never resolve.
@@ -6054,11 +6060,33 @@ class GroupSurface:
     def fed_ids_for(self, group_key: str) -> frozenset[str]:
         """The fed ids this group subscribes to — the set a fed
         ban must belong to before it reaches this group (Rose
-        build 3: per-federation scope)."""
+        build 3: per-federation scope).  Slice 3: the automatic
+        federation subscribes every group/channel unless it
+        opted out, so its id is in the set for any group — a
+        fed-banned member is blocked at the join gate in a
+        group that never ran /fedjoin."""
         try:
             return frozenset(self.feds.fed_ids_for_group(group_key))
         except Exception:  # noqa: BLE001 - a store that cannot
             return frozenset()  # answer simply denies fed bans
+
+    def known_group_keys(self) -> list[str]:
+        """Every group/channel key Devon has on record — the
+        set the automatic federation covers (groups from
+        traffic, channels from note_channel_seen)."""
+        return sorted(str(k) for k in (self.store.data or {}))
+
+    def fed_groups(self, fed: Any) -> list[str]:
+        """The groups a fed actually covers: its explicit list,
+        or — for the automatic federation — every known
+        group/channel minus the opted-out ones."""
+        if fed is None:
+            return []
+        try:
+            return self.feds.effective_groups(
+                fed, self.known_group_keys())
+        except Exception:  # noqa: BLE001 - a store that cannot
+            return list(getattr(fed, "groups", None) or [])
 
     def fed_ids_for_group(self, group_key: str) -> frozenset[str]:
         """Alias of fed_ids_for — same answer, the name the

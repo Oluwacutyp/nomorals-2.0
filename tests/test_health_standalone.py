@@ -39,7 +39,7 @@ def test_limits_defaults_protective_and_unlimited(monkeypatch):
     assert limits.form_max_frames() == 3        # protective (vision cost)
     assert limits.meal_max_questions() == 2     # protective (short flow)
     assert limits.max_freezes() == 0            # unlimited by default
-    assert limits.failure_ledger_max() == 200   # protective, 0 lifts it
+    assert limits.failure_ledger_max() == 0     # unlimited by default (slice 7: a failure ledger must not silently drop; a positive N caps it)
     assert limits.squad_max() == 8              # protective, 0 lifts it
     assert limits.form_vision_mode() == "auto"
 

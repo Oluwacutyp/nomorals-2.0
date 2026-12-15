@@ -34,12 +34,17 @@ TICK_DT = 0.05  # 20 Hz tick
 
 
 @dataclass
-class PlanStep:
+class DrivePlanStep:
     """One leg of a scripted drive: motor speeds for N seconds."""
 
     m1: int
     m2: int
     seconds: float
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses DrivePlanStep; the old name stays importable.
+PlanStep = DrivePlanStep
 
 
 class RobotDaemon:
@@ -55,7 +60,7 @@ class RobotDaemon:
         self.state = RobotState(name=self.name)
         self.grid = grid or OccupancyGrid()
         self.backend: RobotBackend | None = None
-        self._plan: list[PlanStep] = []
+        self._plan: list[DrivePlanStep] = []
         self._plan_index = 0
         self._plan_elapsed = 0.0
         self._thread: threading.Thread | None = None
@@ -200,7 +205,7 @@ class RobotDaemon:
         when the leg starts, and the motors stop when the plan ends.
         The loop must be running (start it first) — a plan with no
         loop to run it is refused, not silently queued."""
-        parsed: list[PlanStep] = []
+        parsed: list[DrivePlanStep] = []
         if not isinstance(steps, list) or not steps:
             raise RobotError("bad_plan",
                              "a plan is a non-empty list of steps")
@@ -221,7 +226,7 @@ class RobotDaemon:
             if seconds <= 0:
                 raise RobotError("bad_plan",
                                  f"plan step seconds must be positive: {raw!r}")
-            parsed.append(PlanStep(m1, m2, seconds))
+            parsed.append(DrivePlanStep(m1, m2, seconds))
         with self._lock:
             self._plan = parsed
             self._plan_index = 0

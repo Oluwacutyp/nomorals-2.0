@@ -404,3 +404,16 @@ def effective_caps() -> dict[str, dict[str, Any]]:
             "description": desc,
         }
     return out
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). Only ``passage_bytes`` keeps a finite (protective) default;
+# every other knob defaults to unlimited (0).
+for _name, (_env, _default, _desc) in ALL_CAPS.items():
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_env, _default, area="books", what=_desc,
+                  protective=_name == "passage_bytes")
+del _name, _env, _default, _desc, _register_cap

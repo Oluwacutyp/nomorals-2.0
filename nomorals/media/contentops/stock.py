@@ -29,6 +29,7 @@ from typing import Any
 
 from ...core.http import HttpClient
 from ...core.logging_setup import get_logger
+from ..caps import max_clip_bytes
 
 _log = get_logger(__name__)
 
@@ -39,7 +40,7 @@ PEXELS_ENV = "NM_PEXELS_API_KEY"
 PIXABAY_ENV = "NM_PIXABAY_API_KEY"
 
 # A per-scene stock clip bigger than this is a mistake, not footage.
-MAX_CLIP_BYTES = 200_000_000
+MAX_CLIP_BYTES = 200_000_000  # legacy default; NM_MEDIA_STOCK_MAX_CLIP_BYTES
 
 # Target vertical frame for the 9:16 render.
 TARGET_W, TARGET_H = 1080, 1920
@@ -184,7 +185,7 @@ def search_pixabay(query: str, *, per_page: int = 5,
 def fetch_stock_clip(query: str, out_dir: str | Path, *,
                      prefer: str = "pexels", per_page: int = 5,
                      timeout: float = 120.0,
-                     max_bytes: int = MAX_CLIP_BYTES,
+                     max_bytes: int | None = None,
                      client: Any | None = None) -> dict[str, Any]:
     """Download the best portrait stock clip for ``query``.
 
@@ -194,6 +195,7 @@ def fetch_stock_clip(query: str, out_dir: str | Path, *,
     ...}`` or ``{"ok": False, "reason"}`` — never raises for an
     unconfigured or empty provider.
     """
+    cap = max_clip_bytes() if max_bytes is None else int(max_bytes)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     order = ["pexels", "pixabay"] if prefer != "pixabay" else [
@@ -229,9 +231,10 @@ def fetch_stock_clip(query: str, out_dir: str | Path, *,
         if not dest.exists() or dest.stat().st_size == 0:
             tried.append(f"{name}: empty download")
             continue
-        if dest.stat().st_size > max_bytes:
+        if cap and dest.stat().st_size > cap:
             dest.unlink(missing_ok=True)
-            tried.append(f"{name}: clip over {max_bytes} bytes")
+            tried.append(f"{name}: clip over {cap} bytes "
+                         "(NM_MEDIA_STOCK_MAX_CLIP_BYTES; 0 = unlimited)")
             continue
         return {"ok": True, "path": str(dest), "provider": name,
                 "source_url": clip["source_url"],

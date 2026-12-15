@@ -138,13 +138,14 @@ __all__ = [
     # board + status renders (the /craft chat surface's pages)
     "render_board", "render_capability_status",
     # graph (lazy — it composes the record organs)
-    "CraftGraph", "GraphNode", "GraphEdge", "project_graph",
+    "CraftGraph", "CraftGraphNode", "CraftGraphEdge", "GraphNode", "GraphEdge", "project_graph",
     "NODE_KINDS",
 ]
 
 
 def __getattr__(name: str):  # PEP 562 lazy graph exports
-    if name in ("CraftGraph", "GraphNode", "GraphEdge",
+    if name in ("CraftGraph", "CraftGraphNode", "CraftGraphEdge",
+                "GraphNode", "GraphEdge",
                 "project_graph", "NODE_KINDS"):
         from . import graph
         return getattr(graph, name)

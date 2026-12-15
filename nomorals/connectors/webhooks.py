@@ -36,8 +36,17 @@ __all__ = [
 
 #: Max age (seconds) for a timestamped webhook signature (Stripe scheme).
 #: Stripe's SDK defaults to 300s; captured webhooks older than this are
-#: rejected as replays.
+#: rejected as replays. The live value is env-driven (see
+#: :func:`nomorals.connectors.limits.webhooks_replay_window_s`,
+#: ``NM_WEBHOOKS_REPLAY_WINDOW_S``; 0 = no age limit).
 DEFAULT_REPLAY_WINDOW = 300.0
+
+
+def _replay_window_s() -> float:
+    """Effective replay window (``NM_WEBHOOKS_REPLAY_WINDOW_S``; 0 = none)."""
+    from .limits import webhooks_replay_window_s
+
+    return webhooks_replay_window_s()
 
 _PROVIDERS = ("stripe", "paystack", "github")
 
@@ -77,7 +86,7 @@ def _verify_stripe(
         raise ConnectorValidationError(
             "stripe webhook signature has a non-numeric timestamp"
         ) from exc
-    if abs(now - ts_f) > replay_window:
+    if abs(now - ts_f) > replay_window and replay_window:
         raise ConnectorValidationError(
             f"stripe webhook timestamp {ts} is outside the "
             f"{replay_window:.0f}s replay window — possible replay attack"
@@ -121,7 +130,7 @@ def verify_signature(
     signature: str,
     secret: str,
     *,
-    replay_window: float = DEFAULT_REPLAY_WINDOW,
+    replay_window: float | None = None,
     now: float | None = None,
 ) -> None:
     """Verify an inbound webhook signature; raises on any problem.
@@ -130,11 +139,15 @@ def verify_signature(
     ``payload`` must be the **raw request body bytes**. ``signature`` is
     the provider's signature header value. ``secret`` is the webhook
     signing secret (never logged — only presence is ever reported).
+    ``replay_window`` defaults to the env-driven
+    ``NM_WEBHOOKS_REPLAY_WINDOW_S`` (300s; 0 = no age limit).
 
     Raises :class:`ConnectorValidationError` (a ``ConnectorError``) when
     the signature is missing, malformed, stale, or mismatched. Returns
     ``None`` on success.
     """
+    if replay_window is None:
+        replay_window = _replay_window_s()
     if not secret:
         raise ConnectorError(
             f"cannot verify {provider} webhook: no signing secret configured"

@@ -34,7 +34,8 @@ from typing import Any
 
 from ...core.logging_setup import get_logger
 from . import shaping
-from .cache import DEFAULT_CAP_BYTES, RENDERER_VERSION, RenderCache
+from ..caps import font_cache_cap_bytes
+from .cache import RENDERER_VERSION, RenderCache
 from .catalogue import FontCatalogue, build_catalogue, default_roots
 from .fontlib import FontLibrary, FontNotStocked
 from .selection import Selection
@@ -53,11 +54,19 @@ def _default_store() -> Path:
 
 
 def _default_cap() -> int:
+    """Render-cache cap in bytes.
+
+    ``NM_TYPOGRAPHY_CACHE_MB`` wins when set (0 = unlimited);
+    otherwise the cache's own knob, ``NM_MEDIA_FONT_CACHE_CAP_BYTES``
+    (default 128 MiB), applies.
+    """
     raw = os.environ.get("NM_TYPOGRAPHY_CACHE_MB", "")
-    try:
-        return int(float(raw) * 1024 * 1024) if raw else DEFAULT_CAP_BYTES
-    except ValueError:
-        return DEFAULT_CAP_BYTES
+    if raw:
+        try:
+            return int(float(raw) * 1024 * 1024)
+        except ValueError:
+            pass
+    return font_cache_cap_bytes()
 
 
 class TypographyService:

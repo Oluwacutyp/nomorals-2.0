@@ -4600,6 +4600,29 @@ class PartnerRuntime(
                 # expose to agents: the cognitive loop's cost-aware cadence
                 # (wave 63) reschedules its own job through this handle
                 self.context.extras["scheduler"] = self._scheduler
+                # Scheduler unification (games-classes slice 2): move any
+                # rows the retired legacy user scheduler left in its own
+                # tables (scheduled_tasks / cron_jobs / reminders) onto
+                # this canonical engine, exactly once. Best-effort —
+                # migration never breaks boot; unmigratable rows stay
+                # listed in health (`nm schedule migrate` retries them).
+                try:
+                    from ...scheduler.migration import migrate_legacy_jobs
+
+                    _mig = migrate_legacy_jobs(
+                        self.context.db, self._scheduler)
+                    if _mig.get("migrated") or _mig.get("unmigrated"):
+                        _log.warning(
+                            "legacy scheduler migration: %d migrated, "
+                            "%d already there, %d unmigrated: %s",
+                            len(_mig.get("migrated") or []),
+                            len(_mig.get("already") or []),
+                            len(_mig.get("unmigrated") or []),
+                            [u.get("task_id") for u in
+                             _mig.get("unmigrated") or []])
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning("legacy scheduler migration failed: %s",
+                                 exc)
                 # Closed-loop self-improvement tick: ON by default
                 # (improvement.auto_tick, mode != "off"); run a cycle on a
                 # schedule. Idempotent — one durable job by name.
@@ -5319,6 +5342,11 @@ class PartnerRuntime(
                     _engine.attach_bus()
                     _engine.start()
                     self._trigger_engine = _engine
+                    # The __trigger_fire__ tool fires schedule triggers
+                    # through this live engine (its send_message /
+                    # bus bindings); a fresh engine is built only when
+                    # boot never ran (CLI/API contexts).
+                    self.context.extras["trigger_engine"] = _engine
                     self.context.extras["trigger_send_message"] = self.say
                     # /watch revival: saved-search matchers + hourly
                     # sweep on the engine scheduler, owner-DM push.
@@ -5364,9 +5392,21 @@ class PartnerRuntime(
 
                     if getattr(self, "_trigger_engine", None) is not None:
                         _cron = self._trigger_engine._ensure_scheduler()
-                        asyncio.run(_cron.cancel_cron(EMAIL_DAILY_TASK_ID))
-                        asyncio.run(
-                            _cron.cancel_cron(REDTEAM_WEEKLY_TASK_ID))
+                        if hasattr(_cron, "cancel_cron"):
+                            asyncio.run(_cron.cancel_cron(EMAIL_DAILY_TASK_ID))
+                            asyncio.run(
+                                _cron.cancel_cron(REDTEAM_WEEKLY_TASK_ID))
+                        else:
+                            # Canonical scheduler (unification slice 2):
+                            # it has no cancel_cron, and it needs none —
+                            # the boot migration already moved any live
+                            # rows for these jobs onto the canonical
+                            # engine (status 'migrated'), and legacy rows
+                            # never fire on their own, so nothing here
+                            # can double-fire.
+                            _log.debug(
+                                "legacy email triage / redteam cron rows "
+                                "already retired by boot migration")
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "legacy email triage / redteam cron rows not "
@@ -14348,6 +14388,9 @@ class PartnerRuntime(
         if kind == "fedsync":
             return self._control_fedsync(command.tail, message)
 
+        if kind == "fedauto":
+            return self._control_fedauto(command.tail, message)
+
         if kind == "pin":
             return self._control_pin(command.tail, message)
 
@@ -16079,6 +16122,8 @@ class PartnerRuntime(
             return self._control_people(command.tail or arg, chat_key=chat_key)
         if kind == "commitments":
             return self._control_commitments(command.tail or arg, chat_key=chat_key)
+        if kind == "account":
+            return self._control_account(command.tail or arg, chat_key=chat_key)
         if kind == "decisions":
             return self._control_decisions(command.tail or arg, chat_key=chat_key)
         if kind == "iddocs":
@@ -16776,6 +16821,9 @@ class PartnerRuntime(
         if kind == "kinect":
             return self._control_kinect(command.tail, chat_key,
                                         message=message)
+        if kind == "hardware":
+            return self._control_hardware(command.tail, chat_key,
+                                          message=message)
         if kind == "mesh":
             return self._control_mesh(command.tail, chat_key,
                                       message=message)

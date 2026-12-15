@@ -12,7 +12,14 @@ from .db_agent import (
     start_db_agent,
     stop_db_agent,
 )
-from .orchestrator import MasterOrchestrator, Plan, Reevaluation
+from .orchestrator import (
+    MasterOrchestrator,
+    OrchestratorPlan,
+    OrchestratorPlanStep,
+    Plan,
+    PlanStep,
+    Reevaluation,
+)
 from .runtime import ExecutionReport, HybridExecutor
 from .supervisor import Supervisor
 from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
@@ -26,7 +33,10 @@ __all__ = [
     "ExecutionReport",
     "HybridExecutor",
     "MasterOrchestrator",
+    "OrchestratorPlan",
+    "OrchestratorPlanStep",
     "Plan",
+    "PlanStep",
     "Reevaluation",
     "Supervisor",
     "Task",

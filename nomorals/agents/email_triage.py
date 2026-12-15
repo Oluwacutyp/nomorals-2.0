@@ -44,9 +44,9 @@ _log = logging.getLogger("nomorals.email_triage")
 __all__ = [
     "EmailItem",
     "TriageReport",
-    "Draft",
+    "EmailDraft", "Draft",
     "FollowUp",
-    "DraftQueue",
+    "EmailDraftQueue", "DraftQueue",
     "classify_item",
     "triage",
     "draft_reply",
@@ -178,7 +178,7 @@ class TriageReport:
 
 
 @dataclass
-class Draft:
+class EmailDraft:
     id: str
     thread_id: str
     to: str
@@ -191,7 +191,7 @@ class Draft:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Draft:
+    def from_dict(cls, data: dict[str, Any]) -> EmailDraft:
         return cls(
             id=str(data.get("id", "")),
             thread_id=str(data.get("thread_id", "")),
@@ -201,6 +201,11 @@ class Draft:
             created_ts=float(data.get("created_ts", 0.0) or 0.0),
             status=str(data.get("status", "pending") or "pending"),
         )
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses EmailDraft; the old name stays importable.
+Draft = EmailDraft
 
 
 @dataclass
@@ -385,12 +390,12 @@ def _store_path(context: Any = None) -> Path:
     return Path(os.path.expanduser("~/.devon/email_triage.json"))
 
 
-class DraftQueue:
+class EmailDraftQueue:
     """Persistent draft queue.  Drafts are never auto-sent."""
 
     def __init__(self, path: Path | None = None, context: Any = None) -> None:
         self.path = Path(path) if path else _store_path(context)
-        self._drafts: dict[str, Draft] = {}
+        self._drafts: dict[str, EmailDraft] = {}
         self._thread_activity: dict[str, float] = {}
         self._pending_send: str = ""  # draft id awaiting an explicit "send it"
         self._load()
@@ -403,7 +408,7 @@ class DraftQueue:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             for raw in data.get("drafts", []):
                 try:
-                    d = Draft.from_dict(raw)
+                    d = EmailDraft.from_dict(raw)
                     if d.id:
                         self._drafts[d.id] = d
                 except Exception:  # noqa: BLE001 - one bad draft, skip
@@ -429,8 +434,8 @@ class DraftQueue:
 
     # -- drafts ---------------------------------------------------------------
     def add(self, *, thread_id: str, to: str, subject: str,
-            body: str) -> Draft:
-        draft = Draft(
+            body: str) -> EmailDraft:
+        draft = EmailDraft(
             id="dr_" + uuid.uuid4().hex[:10],
             thread_id=thread_id or "",
             to=to or "",
@@ -441,10 +446,10 @@ class DraftQueue:
         self._save()
         return draft
 
-    def get(self, draft_id: str) -> Draft | None:
+    def get(self, draft_id: str) -> EmailDraft | None:
         return self._drafts.get(draft_id)
 
-    def pending(self) -> list[Draft]:
+    def pending(self) -> list[EmailDraft]:
         return [d for d in self._drafts.values() if d.status == "pending"]
 
     def approve(self, draft_id: str) -> bool:
@@ -557,9 +562,14 @@ class DraftQueue:
         return pending
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses EmailDraftQueue; the old name stays importable.
+DraftQueue = EmailDraftQueue
+
+
 # ── follow-up watch ──────────────────────────────────────────────────────────
 
-def followup_watch(gmail: Any, queue: DraftQueue, *,
+def followup_watch(gmail: Any, queue: EmailDraftQueue, *,
                    hours: float = 48.0,
                    now: float | None = None) -> list[FollowUp]:
     """Find threads the owner touched that went quiet.
@@ -752,7 +762,7 @@ def run_daily_triage(context: Any, *, gmail: Any = None) -> dict[str, Any]:
     if gmail is None:
         return {"ok": False, "gmail_connected": False, "unread": 0,
                 "drafts_queued": 0, "drafts_made": 0}
-    queue = DraftQueue(context=context)
+    queue = EmailDraftQueue(context=context)
     report = triage(gmail)
     made = 0
     for item in report.drafts_wanted:
@@ -852,7 +862,7 @@ def check_explicit_send(text: str, context: Any,
     """
     if not is_explicit_send(text):
         return None
-    queue = DraftQueue(context=context)
+    queue = EmailDraftQueue(context=context)
     draft_id = queue.take_pending_send()
     if not draft_id:
         return None
@@ -1032,7 +1042,7 @@ def _reply_subject(subject: str) -> str:
     return s if s.lower().startswith("re:") else f"Re: {s}"
 
 
-def _draft_preview(draft: Draft) -> str:
+def _draft_preview(draft: EmailDraft) -> str:
     return (f"📧 draft `{draft.id}` queued:\nTo: {draft.to}\n"
             f"Subject: {draft.subject}\n\n{draft.body}\n\n"
             f"`/email send {draft.id}` shows it again and arms it — "
@@ -1046,7 +1056,7 @@ def control_email(arg: str, context: Any) -> str:
     sub = (parts[0] if parts else "").lower()
     rest = parts[1] if len(parts) > 1 else ""
 
-    queue = DraftQueue(context=context)
+    queue = EmailDraftQueue(context=context)
 
     # ── local-only: the draft queue works with no mailbox connection ──
     if sub == "drafts":

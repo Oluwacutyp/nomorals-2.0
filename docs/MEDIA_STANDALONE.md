@@ -108,4 +108,66 @@ caps + sweeps/day, director script/read budgets + shot ceilings.
   guard, explore store truncation configurability, thin tests
   (film/project/trendclip/director).
 
+## Slice 11 (census #10) — status of the leftovers above
+
+- **motion_studio direct brain tool**: DONE. `motion_studio`
+  (`nomorals/media/motion_studio/__init__.py:register`, wired in
+  `nomorals/tools/registry.py` media block): status | ledger |
+  montage | lyric_video | visualizer | slideshow | trailer |
+  explainer. Bad args fail as an error dict; unknown action raises.
+- **scene-intel chat+CLI**: DONE for the highlight path. New
+  `highlight_reel` brain tool (`nomorals/tools/sceneintel.py`) —
+  MediaHub had it, no tool reached it — plus `nm media scene-intel
+  highlight <video> [--target S]` and `/media scene-intel
+  highlight <path>`. The tool refuses a missing file instead of
+  returning an empty ok reel (the underlying scorer degrades to
+  `[]` on any failure). `nm media motion …` + `/media motion`
+  (status/ledger) cover the studio side.
+- **explore store truncation configurability**: DONE. The 10 hard
+  ring caps in `explore/store.py` are now `media/caps` resolvers
+  (`NM_EXPLORE_STORE_MAX_*`, 0 = keep all, the default — the
+  slice-6 rule for silently-truncating history). 116 caps total in
+  the registry (was 106).
+- **cloudcam idle-placeholder export guard**: VERIFIED already
+  present — the `cloudcam` tool raises `no_frame` and the `nm
+  cloudcam export` CLI exits 1 on an idle session; the placeholder
+  grid stays a live-view stage only (`placeholder=True`,
+  `point_count=0`). No code change needed.
+- **vtuber `say` TTS wiring**: VERIFIED already present —
+  `ActPlayer._speak` synthesizes via `UniversalTTS` when a backend
+  is ready (`NM_VTUBER_SAY_TTS=auto|off`), `off` and no-backend
+  both return a named `audio_error`, never fake audio.
+- **sound/artist CLI**: NOT DONE — `nm media craft soundcraft`
+  covers the sound organ; the artist organ still has no craft tool
+  or dedicated CLI verb. Left for a later slice.
+- **video_watch import bug**: FIXED. `nomorals/media/video_watch.py`
+  imported `..caps` (`nomorals.caps`, which does not exist); now
+  `from .caps import max_watch_frames`. Its test file failed
+  collection on base and passes now.
+- **echelon keyframe test**: FIXED (pre-existing failure, not a
+  slice-11 regression — it failed identically on the slice-10
+  baseline). `TestToolsEmitTimelineKeyframes` built its registry
+  with a bare `FakeContext`; CR-7's deny-closed default grant
+  refused the FS_READ studio tools (`actor 'system' lacks
+  'fs.read'`), so `reg.call` returned an error outcome and the
+  assertion hit `None`. The fake context now carries
+  `capabilities = CapabilitySet.all()`, the owner-context model
+  the registry documents; the tool functions themselves were
+  verified correct by direct call.
+- **chat `/media scene-intel highlight` path case**: FIXED. The
+  handler lowercased the whole tail before splitting, so a
+  mixed-case Linux path missed the file. Subcommands still match
+  lowercased; the path now comes from a case-preserving split
+  (proven by a test with `/tmp/MyClip.MP4`).
+- **thin tests (film/project/trendclip/director)**: PARTIAL —
+  `tests/test_media_slice11.py` (31 tests) proves the slice-11
+  fixes/deepenings; the four named areas already have dedicated
+  suites (`test_film.py`, `test_motion_studio.py`,
+  `test_scene_intel.py`, `test_director_pass6.py`, …) and were not
+  re-thinned further. The honest gaps that remain are the directed
+  `expression_edit` LivePortrait wrapper (raises a named
+  `ModelUnavailable` — needs the LivePortrait repo + torch, not
+  implementable on this box) and the `imggen` torch-gated modules
+  (6 modules raise a named `ImgGenError` without torch).
+
 Next queue: #11 media_edit + audio + voice + visuals.

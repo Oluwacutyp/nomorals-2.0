@@ -45,7 +45,9 @@ def test_ledger_record_and_recent():
     assert entry.message == "boom"
 
 
-def test_ledger_bound():
+def test_ledger_bound(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("pin.site", RuntimeError("x"))
     assert failure_count() == 250

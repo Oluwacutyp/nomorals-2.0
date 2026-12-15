@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..core.tasks import Task
-from .goals import Goal, GoalSystem
+from .goals import AgentGoal, GoalSystem
 
 _log = get_logger(__name__)
 
@@ -90,13 +90,13 @@ class MissionControl:
         blocked: list[dict[str, Any]] = []
         paused: list[dict[str, Any]] = []
         done: list[dict[str, Any]] = []
-        ranked_goals: list[Goal] = []
+        ranked_goals: list[AgentGoal] = []
 
         rows = self.context.db.query(
             "SELECT * FROM goals ORDER BY priority DESC, created_at ASC "
             "LIMIT ?", (limit,))
         for r in rows:
-            g = Goal.from_row(r)
+            g = AgentGoal.from_row(r)
             g.steps = gs._steps(g.id)
             if g.status in {"active", "paused"}:
                 ranked_goals.append(g)
@@ -211,7 +211,11 @@ class MissionControl:
         routing applies. Returns a summary dict — never raises for
         execution-level issues (they land in the per-step outcomes).
         """
-        from .orchestrator import MasterOrchestrator, Plan, PlanStep
+        from .orchestrator import (
+            MasterOrchestrator,
+            OrchestratorPlan,
+            OrchestratorPlanStep,
+        )
 
         gs = self.goals
         goal = gs.get(goal_id)
@@ -233,10 +237,10 @@ class MissionControl:
                     "waiting_on": unmet}
 
         orch = orchestrator or MasterOrchestrator(self.context)
-        plan_steps: list[PlanStep] = []
+        plan_steps: list[OrchestratorPlanStep] = []
         for i, step in enumerate(pending):
             name = f"gstep-{i}"
-            plan_steps.append(PlanStep(
+            plan_steps.append(OrchestratorPlanStep(
                 name=name,
                 goal=f"{goal.title}: {step.description}",
                 role="execution",
@@ -244,7 +248,7 @@ class MissionControl:
                 payload={"goal_step_id": step.id,
                          "goal_step_position": step.position},
             ))
-        plan = Plan(goal=f"{goal.title} (goal {goal.id[:8]})",
+        plan = OrchestratorPlan(goal=f"{goal.title} (goal {goal.id[:8]})",
                     steps=plan_steps,
                     rationale="mission launch: one plan step per pending "
                               "goal step, in order")
@@ -300,7 +304,7 @@ class MissionControl:
         }
 
     # ── portfolio risk scoring (wave 64) ───────────────────────────────────
-    def _unmet_depth(self, g: Goal, cache: dict[str, int],
+    def _unmet_depth(self, g: AgentGoal, cache: dict[str, int],
                      seen: set[str]) -> int:
         """How deep this goal's chain of UNFINISHED dependencies goes
         (0 = ready to work).  Missing deps count one hop — they can never
@@ -328,7 +332,7 @@ class MissionControl:
             return max(0.0, min(1.0, priority / max_priority))
         return 0.5  # no positive priorities in the portfolio: no signal
 
-    def _step_cost(self, g: Goal) -> int:
+    def _step_cost(self, g: AgentGoal) -> int:
         """Model calls one step of this goal's linked project costs
         (wave 66): build 3, narration 1, projectless goals 0 (a
         projectless goal's steps are bookkeeping — the loop doesn't
@@ -345,7 +349,7 @@ class MissionControl:
             pass
         return per
 
-    def _est_calls(self, g: Goal, pending: int) -> int:
+    def _est_calls(self, g: AgentGoal, pending: int) -> int:
         """Estimated model calls the goal's remaining work will spend
         (wave 66): pending steps x the per-step cost of its project."""
         if pending <= 0:
@@ -395,7 +399,7 @@ class MissionControl:
         return {"fits_today": est_calls <= remaining,
                 "steps_today": steps_today, "eta_days": eta}
 
-    def _score_goal(self, g: Goal, *, max_priority: int,
+    def _score_goal(self, g: AgentGoal, *, max_priority: int,
                     depth_cache: dict[str, int]) -> dict[str, Any]:
         """Risk- and cost-adjusted expected value (0-100) + the factors."""
         pending = sum(1 for s in g.steps
@@ -440,7 +444,7 @@ class MissionControl:
         """Expected value per goal id (active/paused only; unknown ids are
         simply absent).  Used by ``mission plan`` and by the cognitive
         loop's goal ordering."""
-        goals: list[Goal] = []
+        goals: list[AgentGoal] = []
         for gid in goal_ids:
             g = self.goals.get(gid)
             if g is not None and g.status in {"active", "paused"}:
@@ -458,9 +462,9 @@ class MissionControl:
         rows = self.context.db.query(
             "SELECT * FROM goals WHERE status IN ('active','paused') "
             "ORDER BY priority DESC, created_at ASC LIMIT ?", (limit,))
-        goals: list[Goal] = []
+        goals: list[AgentGoal] = []
         for r in rows:
-            g = Goal.from_row(r)
+            g = AgentGoal.from_row(r)
             g.steps = self.goals._steps(g.id)
             goals.append(g)
         if not goals:
@@ -475,7 +479,7 @@ class MissionControl:
 
     # ── helpers ────────────────────────────────────────────────────────────
     @staticmethod
-    def _row(g: Goal) -> dict[str, Any]:
+    def _row(g: AgentGoal) -> dict[str, Any]:
         d = g.to_dict()
         d["pending_steps"] = sum(
             1 for s in g.steps if s.status in {"pending", "in_progress",

@@ -25,7 +25,7 @@ from .initiatives import Initiative, InitiativeStore
 from .failures import record_failure
 
 __all__ = [
-    "Trigger", "fire_triggers", "detect_triggers", "scan_proactive",
+    "AgencyTrigger", "Trigger", "fire_triggers", "detect_triggers", "scan_proactive",
     "load_proactive_state", "save_proactive_state",
     "LEAD_QUIET_S",
 ]
@@ -40,7 +40,7 @@ _LEAD_QUIET_STAGES = frozenset(
 
 
 @dataclass
-class Trigger:
+class AgencyTrigger:
     system: str
     kind: str
     dedupe_key: str
@@ -50,7 +50,12 @@ class Trigger:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
-def fire_triggers(store: InitiativeStore, triggers: list[Trigger],
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses AgencyTrigger; the old name stays importable.
+Trigger = AgencyTrigger
+
+
+def fire_triggers(store: InitiativeStore, triggers: list[AgencyTrigger],
                   now: float) -> list[Initiative]:
     """Turn triggers into initiatives (dedupe via store merge)."""
     out = []
@@ -67,7 +72,7 @@ def fire_triggers(store: InitiativeStore, triggers: list[Trigger],
     return out
 
 
-def scan_proactive(systems: Any, *, now: float | None = None) -> list[Trigger]:
+def scan_proactive(systems: Any, *, now: float | None = None) -> list[AgencyTrigger]:
     """Convenience: run ``systems.scan_proactive`` (ActiveSystems)."""
     return systems.scan_proactive(now=now)
 
@@ -165,7 +170,7 @@ def _sig_weather(snapshot: dict[str, Any]) -> str:
 
 def detect_triggers(system: str, source: Any, state: dict[str, Any], *,
                     now: float | None = None,
-                    places: list[str] | None = None) -> list[Trigger]:
+                    places: list[str] | None = None) -> list[AgencyTrigger]:
     """Detect new triggers for one system. Never side-effects."""
     now = time.time() if now is None else now
     fn = _DETECTORS.get(system)
@@ -179,7 +184,7 @@ def detect_triggers(system: str, source: Any, state: dict[str, Any], *,
 
 
 def _detect_deals(source: Any, state: dict, now: float,
-                  places: list[str]) -> list[Trigger]:
+                  places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     try:
@@ -195,7 +200,7 @@ def _detect_deals(source: Any, state: dict, now: float,
         if aid in seen:
             continue
         seen.add(aid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="deals", kind="price_alert",
             dedupe_key=f"deals:alert:{aid}",
             evidence=f"price alert: {alert.get('product', aid)} — "
@@ -208,7 +213,7 @@ def _detect_deals(source: Any, state: dict, now: float,
 
 
 def _detect_weather(source: Any, state: dict, now: float,
-                    places: list[str]) -> list[Trigger]:
+                    places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     bucket = state.setdefault("weather", {})
@@ -230,7 +235,7 @@ def _detect_weather(source: Any, state: dict, now: float,
             continue
         official = any(a.get("category") == "official_warning"
                        for a in (snap.get("alerts") or []))
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="weather",
             kind="official_warning" if official else "forecast_change",
             dedupe_key=f"weather:{place}:{abs(hash(sig)) % 10**8}",
@@ -243,7 +248,7 @@ def _detect_weather(source: Any, state: dict, now: float,
 
 
 def _detect_news(source: Any, state: dict, now: float,
-                 places: list[str]) -> list[Trigger]:
+                 places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     try:
@@ -259,7 +264,7 @@ def _detect_news(source: Any, state: dict, now: float,
         if not key or key in seen:
             continue
         seen.add(key)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="news", kind="new_cluster",
             dedupe_key=f"news:cluster:{abs(hash(key)) % 10**8}",
             evidence=f"new story cluster: {c.get('title', key)}",
@@ -270,7 +275,7 @@ def _detect_news(source: Any, state: dict, now: float,
 
 
 def _detect_social(source: Any, state: dict, now: float,
-                   places: list[str]) -> list[Trigger]:
+                   places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     try:
@@ -294,7 +299,7 @@ def _detect_social(source: Any, state: dict, now: float,
         was = prev.get(kind, False)
         prev[kind] = is_on
         if is_on and not was:
-            out.append(Trigger(
+            out.append(AgencyTrigger(
                 system="social", kind=kind,
                 dedupe_key=f"social:{kind}:{int(now)}",
                 evidence=f"social: {kind.replace('_', ' ')} needs action",
@@ -305,7 +310,7 @@ def _detect_social(source: Any, state: dict, now: float,
 
 
 def _detect_leads(source: Any, state: dict, now: float,
-                  places: list[str]) -> list[Trigger]:
+                  places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     try:
@@ -325,7 +330,7 @@ def _detect_leads(source: Any, state: dict, now: float,
         if lid not in seen:
             seen.add(lid)
             last_seen[lid] = now
-            out.append(Trigger(
+            out.append(AgencyTrigger(
                 system="leads", kind="new_lead",
                 dedupe_key=f"leads:new:{lid}",
                 evidence=f"new lead: {lead.get('name', lid)} ({stage})",
@@ -337,7 +342,7 @@ def _detect_leads(source: Any, state: dict, now: float,
         prev_seen = last_seen.get(lid, now)
         if stage in _LEAD_QUIET_STAGES and now - prev_seen >= LEAD_QUIET_S:
             last_seen[lid] = now  # one follow-up trigger per quiet span
-            out.append(Trigger(
+            out.append(AgencyTrigger(
                 system="leads", kind="quiet_lead",
                 dedupe_key=f"leads:quiet:{lid}:{int(now)}",
                 evidence=f"lead {lead.get('name', lid)} quiet in {stage} "
@@ -351,7 +356,7 @@ def _detect_leads(source: Any, state: dict, now: float,
 
 
 def _detect_gigs(source: Any, state: dict, now: float,
-                 places: list[str]) -> list[Trigger]:
+                 places: list[str]) -> list[AgencyTrigger]:
     if source is None:
         return []
     out = []
@@ -367,7 +372,7 @@ def _detect_gigs(source: Any, state: dict, now: float,
         if not oid or oid in seen:
             continue
         seen.add(oid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="gigs", kind="new_opportunity",
             dedupe_key=f"gigs:opp:{oid}",
             evidence=f"new opportunity: {opp.get('title', oid)}",
@@ -385,7 +390,7 @@ def _detect_gigs(source: Any, state: dict, now: float,
         if not gid or gid in seen_fu:
             continue
         seen_fu.add(gid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="gigs", kind="follow_up_due",
             dedupe_key=f"gigs:followup:{gid}",
             evidence=f"follow-up due for gig {gid}",
@@ -396,7 +401,7 @@ def _detect_gigs(source: Any, state: dict, now: float,
 
 
 def _detect_research(source: Any, state: dict, now: float,
-                     places: list[str]) -> list[Trigger]:
+                     places: list[str]) -> list[AgencyTrigger]:
     out = []
     gaps: list[Any] = []
     watches: list[Any] = []
@@ -421,7 +426,7 @@ def _detect_research(source: Any, state: dict, now: float,
         if not gid or gid in seen_g:
             continue
         seen_g.add(gid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="research", kind="new_gap",
             dedupe_key=f"research:gap:{gid}",
             evidence=f"new knowledge gap: {gap.get('question', gid) if isinstance(gap, dict) else gid}",
@@ -435,7 +440,7 @@ def _detect_research(source: Any, state: dict, now: float,
         if not wid or wid in seen_w:
             continue
         seen_w.add(wid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="research", kind="watch_due",
             dedupe_key=f"research:watch:{wid}",
             evidence=f"research watch due: {wid}",
@@ -447,7 +452,7 @@ def _detect_research(source: Any, state: dict, now: float,
 
 
 def _detect_wisdom(source: Any, state: dict, now: float,
-                   places: list[str]) -> list[Trigger]:
+                   places: list[str]) -> list[AgencyTrigger]:
     queued = 0
     if isinstance(source, dict):
         queued = int(source.get("queued", 0) or 0)
@@ -461,7 +466,7 @@ def _detect_wisdom(source: Any, state: dict, now: float,
     flagged = bucket.get("flagged", False)
     if queued > 0 and not flagged:
         bucket["flagged"] = True
-        return [Trigger(
+        return [AgencyTrigger(
             system="wisdom", kind="ingest_queue",
             dedupe_key=f"wisdom:ingest:{int(now)}",
             evidence=f"wisdom ingest queue has {queued} texts",
@@ -474,7 +479,7 @@ def _detect_wisdom(source: Any, state: dict, now: float,
 
 
 def _detect_impossible(source: Any, state: dict, now: float,
-                       places: list[str]) -> list[Trigger]:
+                       places: list[str]) -> list[AgencyTrigger]:
     queued: list[Any] = []
     if isinstance(source, dict):
         queued = list(source.get("queued") or [])
@@ -493,7 +498,7 @@ def _detect_impossible(source: Any, state: dict, now: float,
         if not cid or cid in seen:
             continue
         seen.add(cid)
-        out.append(Trigger(
+        out.append(AgencyTrigger(
             system="impossible", kind="new_claim",
             dedupe_key=f"impossible:claim:{cid}",
             evidence=f"new impossible claim queued: {cid}",
@@ -504,7 +509,7 @@ def _detect_impossible(source: Any, state: dict, now: float,
 
 
 def _detect_digestion(source: Any, state: dict, now: float,
-                      places: list[str]) -> list[Trigger]:
+                      places: list[str]) -> list[AgencyTrigger]:
     count = 0
     if isinstance(source, dict):
         count = int(source.get("knowledge_count", 0) or 0)
@@ -518,7 +523,7 @@ def _detect_digestion(source: Any, state: dict, now: float,
     last = int(bucket.get("last_count", 0) or 0)
     if count > last:
         bucket["last_count"] = count
-        return [Trigger(
+        return [AgencyTrigger(
             system="digestion", kind="knowledge_grew",
             dedupe_key=f"digestion:grew:{count}:{int(now)}",
             evidence=f"knowledge base grew {last} → {count} items",
@@ -529,7 +534,7 @@ def _detect_digestion(source: Any, state: dict, now: float,
 
 
 def _detect_planner(source: Any, state: dict, now: float,
-                    places: list[str]) -> list[Trigger]:
+                    places: list[str]) -> list[AgencyTrigger]:
     initiatives: list[Any] = []
     if isinstance(source, dict):
         initiatives = list(source.get("initiatives") or [])
@@ -555,7 +560,7 @@ def _detect_planner(source: Any, state: dict, now: float,
             iid = str(getattr(it, "id", "") or getattr(it, "dedupe_key", ""))
         if priority >= 0.8 and nxt and now - nxt > 3600 and iid not in seen:
             seen.add(iid)
-            out.append(Trigger(
+            out.append(AgencyTrigger(
                 system="planner", kind="overdue_critical",
                 dedupe_key=f"planner:overdue:{iid}",
                 evidence=f"overdue critical initiative {iid}",

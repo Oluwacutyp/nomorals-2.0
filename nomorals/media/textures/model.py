@@ -37,13 +37,15 @@ from enum import StrEnum
 from pathlib import Path
 
 from .blend import BlendMode
+from ..caps import (max_textures_dimension, max_textures_layers,
+                    max_textures_sets)
 from .errors import TextureError, TextureErrorKind
 from .patterns import Procedural
 from .tiles import TILE_AREA, TileImage
 
-MAX_DIMENSION = 8192
-MAX_SETS = 64
-MAX_LAYERS = 512
+MAX_DIMENSION = 8192  # legacy default; NM_MEDIA_TEXTURES_MAX_DIMENSION
+MAX_SETS = 64  # legacy default; NM_MEDIA_TEXTURES_MAX_SETS
+MAX_LAYERS = 512  # legacy default; NM_MEDIA_TEXTURES_MAX_LAYERS
 _FORMAT = "tcraft"
 _VERSION = 1
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
@@ -362,8 +364,10 @@ class TextureDocument:
     @classmethod
     def create_blank(cls, title: str, width: int, height: int,
                      channels: list[str] | None = None) -> TextureDocument:
-        if width <= 0 or height <= 0 or width > MAX_DIMENSION \
-                or height > MAX_DIMENSION:
+        _dim_cap = max_textures_dimension()
+        if (width <= 0 or height <= 0
+                or (_dim_cap and (width > _dim_cap
+                                  or height > _dim_cap))):
             raise TextureError(TextureErrorKind.INVALID_ARGUMENT,
                                f"bad dimensions {width}x{height}")
         channels = channels or ["base_color"]
@@ -404,18 +408,21 @@ class TextureDocument:
                                    f"version {project.get('version')!r}")
             title = str(project.get("title", "Untitled"))
             set_datas = project.get("sets") or []
-            if not set_datas or len(set_datas) > MAX_SETS:
+            _sets_cap = max_textures_sets()
+            if not set_datas or (_sets_cap and len(set_datas) > _sets_cap):
                 raise TextureError(TextureErrorKind.BAD_FORMAT,
                                    "no texture sets")
             doc_sets: list[TextureSet] = []
             for si, set_data in enumerate(set_datas):
                 tset = TextureSet.from_dict(set_data)
-                if tset.width <= 0 or tset.height <= 0 \
-                        or tset.width > MAX_DIMENSION \
-                        or tset.height > MAX_DIMENSION:
+                _dim_cap = max_textures_dimension()
+                if (tset.width <= 0 or tset.height <= 0
+                        or (_dim_cap and (tset.width > _dim_cap
+                                          or tset.height > _dim_cap))):
                     raise TextureError(TextureErrorKind.BAD_FORMAT,
                                        f"bad set size {tset.width}x{tset.height}")
-                if len(tset.layers) > MAX_LAYERS:
+                _layers_cap = max_textures_layers()
+                if _layers_cap and len(tset.layers) > _layers_cap:
                     raise TextureError(TextureErrorKind.BAD_FORMAT,
                                        "too many layers")
                 for layer in tset.layers:

@@ -21,15 +21,21 @@ __all__ = [
 ]
 
 #: The largest input the reader accepts (upstream ``MAX_INPUT_BYTES``).
+#: Legacy default — the live value is env-driven
+#: (``NM_CRAFTLIBS_MAX_INPUT_BYTES``, 0 = unlimited; see
+#: :mod:`nomorals.craftlibs.limits`).
 MAX_INPUT_BYTES = 512 * 1024 * 1024
 
 
 def check_input_size(size: int) -> None:
-    """Refuse an input over :data:`MAX_INPUT_BYTES`."""
-    if size > MAX_INPUT_BYTES:
+    """Refuse an input over the live input cap."""
+    from .limits import max_input_bytes as _max_input_bytes
+
+    _cap = _max_input_bytes()
+    if _cap and size > _cap:
         raise ValueError(
             f"PDF input is {size} bytes "
-            f"(the limit is {MAX_INPUT_BYTES})")
+            f"(the limit is {_cap})")
 
 
 def safe_url(url: str) -> bool:

@@ -55,7 +55,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..betdesk.lab import chi2_sf, normal_sf
+from ..betdesk.lab import TestResult, chi2_sf, normal_sf  # noqa: F401  (TestResult canonical: nomorals.agents.betdesk.lab)
 from .store import Candle
 
 __all__ = [
@@ -72,17 +72,9 @@ MIN_HOURLY_BARS = 300
 
 # ── results ────────────────────────────────────────────────────────────
 
-@dataclass
-class TestResult:
-    name: str
-    statistic: float = 0.0
-    p_value: float = 1.0
-    detail: str = ""
-    skipped: str = ""        # non-empty = the test honestly could not run
-
-    @property
-    def ran(self) -> bool:
-        return not self.skipped
+#: ``TestResult`` lives in :mod:`nomorals.agents.betdesk.lab` (slice 14
+#: unification: one desk-lab test result, not two byte-identical ones);
+#: this module re-exports it.
 
 
 @dataclass

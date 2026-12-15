@@ -67,13 +67,25 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_cap_enforced_on_disk(monkeypatch):
+    # Slice 7: the default is unlimited; the cap applies only when
+    # NM_CORE_FAILURES_MAX_ENTRIES sets it.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     store = fs.Store("property")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("property").load()
     assert len(entries) == 200
     assert entries[0]["site"] == "site50"
     assert entries[-1]["site"] == "site249"
+    assert total == 250
+
+
+def test_store_unlimited_by_default():
+    store = fs.Store("property")
+    assert store.save(_entries(250), 250) is True
+    entries, total = fs.Store("property").load()
+    assert len(entries) == 250
+    assert entries[0]["site"] == "site0"
     assert total == 250
 
 
@@ -190,7 +202,9 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert [f.site for f in pf.recent_failures()] == ["property.mem"]
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice 7: the cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -265,7 +279,9 @@ def test_restart_clear_is_gone(tmp_path):
     assert data["sites"] == []
 
 
-def test_restart_total_preserved_and_cap_holds(tmp_path):
+def test_restart_total_preserved_and_cap_holds(tmp_path, monkeypatch):
+    # Slice 7: the cap is opt-in; the restart subprocess inherits it.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     home = tmp_path / "home"
     assert _run_subprocess(home, _record_code(250)).returncode == 0
     proc = _run_subprocess(home, _READ_CODE)

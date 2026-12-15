@@ -17,6 +17,13 @@ four read-only views (cron / interval / mission / organ-tick) that all
 derive from the same rows, so the views can never disagree about when
 a job fires next.
 
+Unification note (games-classes slice 2): this is a VIEW library,
+not a production job store. The ONE production store is the canonical
+agent scheduler's ``schedule_jobs`` table; nothing in production
+constructs this class with a store path or drives its ``due_jobs``.
+Keep it for the timing math, the views, and the facade's
+compatibility backend — do not install production jobs here.
+
 Design rules:
 
 * **One store.** Jobs live in one JSON file (atomic write: temp file

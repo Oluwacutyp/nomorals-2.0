@@ -13,10 +13,14 @@ failures removed:
 * ``convert_to_ascii`` uses ``unidecode`` when installed and falls back to
   a stdlib NFKD strip otherwise, so the ARPA and basic pipelines run
   with no optional dependency at all.
-* ``expand_numbers`` upstream calls ``normalize_numbers``, which is never
-  imported (``text/numbers.py`` does not exist in the clone) — calling it
-  raised ``NameError``. It now raises a named error saying number
-  expansion is unavailable.
+* ``expand_numbers`` upstream calls ``normalize_numbers`` from
+  ``text/numbers.py``, which was never ported (it needs ``inflect``).
+  It is implemented here in pure stdlib instead: the same pipeline
+  shape as upstream (commas stripped, currency words, ``point`` for
+  decimals, ordinals, then digit runs to words), with a self-contained
+  number-to-words that handles arbitrarily large integers by grouping
+  (no hard cap; groups past vigintillion fall back to digit words so
+  the result stays pronounceable and never raises).
 """
 
 import re
@@ -88,12 +92,132 @@ def expand_abbreviations(text):
     return text
 
 
+# ── number expansion (upstream text/numbers.py, stdlib port) ──────────────
+# Upstream ``normalize_numbers`` is inflect-based; inflect is not vendored,
+# so the words come from here. Same pipeline order as upstream: strip
+# commas inside digit groups, turn £/$ prefixes into words, expand the
+# decimal point, expand ordinals, then expand remaining digit runs.
+
+_ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven",
+         "eight", "nine")
+_TEENS = ("ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+          "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
+         "eighty", "ninety")
+# Short scale, thousand (10^3) through vigintillion (10^63).
+_SCALES = ("", "thousand", "million", "billion", "trillion",
+           "quadrillion", "quintillion", "sextillion", "septillion",
+           "octillion", "nonillion", "decillion", "undecillion",
+           "duodecillion", "tredecillion", "quattuordecillion",
+           "quindecillion", "sexdecillion", "septendecillion",
+           "octodecillion", "novemdecillion", "vigintillion")
+
+
+def _under_thousand(n: int) -> str:
+    """0..999 in words."""
+    if n < 10:
+        return _ONES[n]
+    if n < 20:
+        return _TEENS[n - 10]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return _TENS[tens] + ("-" + _ONES[ones] if ones else "")
+    hundreds, rest = divmod(n, 100)
+    out = _ONES[hundreds] + " hundred"
+    if rest:
+        out += " " + _under_thousand(rest)
+    return out
+
+
+def _number_to_words(n: int) -> str:
+    """Any non-negative integer in words.
+
+    No magnitude cap: groups are named through vigintillion, and a
+    group past that is spelled digit by digit so the output stays
+    pronounceable instead of raising.
+    """
+    if n == 0:
+        return "zero"
+    groups: list[tuple[int, int]] = []  # (group value, group index)
+    i = 0
+    while n:
+        groups.append((n % 1000, i))
+        n //= 1000
+        i += 1
+    parts: list[str] = []
+    for value, index in reversed(groups):
+        if not value:
+            continue
+        if index < len(_SCALES):
+            words = _under_thousand(value)
+            if _SCALES[index]:
+                words += " " + _SCALES[index]
+            parts.append(words)
+        else:
+            # Past the named scales: digit words, still pronounceable.
+            parts.append(" ".join(_ONES[int(d)] for d in str(value)))
+    return " ".join(parts)
+
+
+_ORDINAL_ONES = {"one": "first", "two": "second", "three": "third",
+                 "five": "fifth", "eight": "eighth", "nine": "ninth",
+                 "twelve": "twelfth"}
+
+
+def _ordinal_to_words(n: int) -> str:
+    """1 -> 'first', 21 -> 'twenty-first', 100 -> 'one hundredth'."""
+    words = _number_to_words(n)
+    head, sep, tail = words.rpartition(" ")
+    last = tail if sep else words
+    # Hyphenated compounds ("twenty-one") ordinalize the final part.
+    pre, hsep, last_part = last.rpartition("-")
+    if last_part in _ORDINAL_ONES:
+        ordinal_part = _ORDINAL_ONES[last_part]
+    elif last_part.endswith("y"):
+        ordinal_part = last_part[:-1] + "ieth"
+    else:
+        ordinal_part = last_part + "th"
+    ordinal = (pre + hsep + ordinal_part) if hsep else ordinal_part
+    return (head + sep + ordinal) if sep else ordinal
+
+
+_comma_number_re = re.compile(r"([0-9][0-9,]+[0-9])")
+_decimal_number_re = re.compile(r"([0-9]+\.[0-9]+)")
+_pounds_re = re.compile(r"£([0-9,]*[0-9]+)")
+_dollars_re = re.compile(r"\$([0-9.,]*[0-9]+)")
+_ordinal_re = re.compile(r"([0-9]+)(st|nd|rd|th)\b")
+_number_re = re.compile(r"[0-9]+")
+
+
+def _expand_decimal_point(m: "re.Match[str]") -> str:
+    # Upstream form: the point is spelled out and each side is expanded
+    # by the later digit-run pass, so 3.50 -> "three point fifty".
+    return m.group(1).replace(".", " point ")
+
+
+def _expand_ordinal(m: "re.Match[str]") -> str:
+    return _ordinal_to_words(int(m.group(1)))
+
+
+def _expand_number(m: "re.Match[str]") -> str:
+    return _number_to_words(int(m.group(0)))
+
+
 def expand_numbers(text):
-    raise NotImplementedError(
-        "number expansion is unavailable: upstream cleaners.py calls "
-        "normalize_numbers, which is never imported (text/numbers.py does "
-        "not exist in the clone)"
-    )
+    """Expand numbers to words, upstream ``normalize_numbers`` behaviour.
+
+    ``"I have 2 apples, 3.5 kg, came 1st, paid $5"`` becomes
+    ``"I have two apples, three point five kg, came first, paid five
+    dollars"``. Pure stdlib; never raises on digit input.
+    """
+    text = re.sub(_comma_number_re, lambda m: m.group(1).replace(",", ""),
+                  text)
+    text = re.sub(_pounds_re, r"\1 pounds", text)
+    text = re.sub(_dollars_re, r"\1 dollars", text)
+    text = re.sub(_decimal_number_re, _expand_decimal_point, text)
+    text = re.sub(_ordinal_re, _expand_ordinal, text)
+    text = re.sub(_number_re, _expand_number, text)
+    return text
 
 
 def lowercase(text):

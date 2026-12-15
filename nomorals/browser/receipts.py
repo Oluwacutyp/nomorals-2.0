@@ -22,7 +22,7 @@ from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
 
-__all__ = ["ActionLedger", "Checkpoint", "LedgerRow", "ReadBackVerifier",
+__all__ = ["ActionLedger", "ReceiptCheckpoint", "Checkpoint", "LedgerRow", "ReadBackVerifier",
            "verify_consequential"]
 
 
@@ -108,7 +108,7 @@ def verify_consequential(*, order_history: Callable[[], bool],
 
 
 @dataclass
-class Checkpoint:
+class ReceiptCheckpoint:
     task: str
     step: int
     state: dict[str, Any] = field(default_factory=dict)
@@ -117,3 +117,8 @@ class Checkpoint:
     def to_dict(self) -> dict[str, Any]:
         return {"task": self.task, "step": self.step,
                 "state": dict(self.state), "at": self.at}
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses ReceiptCheckpoint; the old name stays importable.
+Checkpoint = ReceiptCheckpoint

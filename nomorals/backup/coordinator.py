@@ -21,11 +21,11 @@ Optional copy 4 = S3-compatible store (B2/R2/Wasabi) via
 ``ship_to_blob_store`` when ``s3_store`` is given.
 
 Scheduling: :func:`schedule_specs` returns the two jobs (daily backup,
-monthly drill); :func:`register_jobs` installs them on a
-:class:`SchedulerFacade` / :class:`UnifiedScheduler` via real
-``UnifiedJob`` rows. Termux-killed runs are safe: the local snapshot is
-already taken before any network work, and the outbox drains on the
-next run.
+monthly drill); :func:`register_jobs` installs them on the canonical
+agent scheduler (``schedule_jobs`` — the ONE job store) as ``tool``
+jobs via :func:`nomorals.backup.jobs.ensure_backup_jobs`. Termux-killed
+runs are safe: the local snapshot is already taken before any network
+work, and the outbox drains on the next run.
 """
 
 from __future__ import annotations
@@ -94,24 +94,52 @@ def schedule_specs(settings: Any = None) -> list[dict[str, Any]]:
 
 
 def register_jobs(facade: Any, settings: Any = None) -> list[dict[str, Any]]:
-    """Install the two jobs on a SchedulerFacade / UnifiedScheduler."""
-    from ..scheduler.unified_scheduler import UnifiedJob
+    """Install the two jobs on the canonical agent scheduler.
 
-    installed: list[dict[str, Any]] = []
-    for spec in schedule_specs(settings):
+    Unification (games-classes slice 2): this used to install
+    ``UnifiedJob`` rows on a ``SchedulerFacade`` / ``UnifiedScheduler``
+    JSON store that nothing in production ever fired — jobs that could
+    never run. It now delegates to :func:`nomorals.backup.jobs.ensure_backup_jobs`,
+    which lands the same two specs on the durable scheduler whose tick
+    actually fires (the agent ``Scheduler``, DB-backed
+    ``schedule_jobs``), as ``tool`` payloads.
+
+    ``facade`` is a ``SchedulerFacade`` built with
+    ``agent_scheduler=...`` (or a bare canonical scheduler — duck-typed
+    ``list_jobs`` / ``ensure_job`` / ``add``). A facade without an agent
+    scheduler cannot install anything that fires: the result says so
+    honestly instead of recording dead rows. Returns one dict per spec
+    (``job_id`` / ``installed`` / ``already_scheduled`` / ``status`` /
+    ``error``); idempotent — a second call installs nothing new.
+    """
+    from .jobs import ensure_backup_jobs
+
+    agent: Any = None
+    if facade is not None:
         try:
-            job = UnifiedJob(
-                job_id=spec["job_id"], kind="cron",
-                recurrence=spec["recurrence"], payload=spec["payload"],
-                name=spec["name"],
-            )
-            facade.add_job(job)
-            installed.append({"job_id": spec["job_id"], "installed": True})
-        except ValueError as exc:
-            # Already installed — idempotent re-register is not an error.
-            installed.append({"job_id": spec["job_id"], "installed": False,
-                              "reason": str(exc)[:200]})
-    return installed
+            agent = facade.agent_scheduler
+        except Exception:  # noqa: BLE001 - un-injected facade
+            agent = None
+        if agent is None and callable(getattr(facade, "add", None)):
+            agent = facade  # a bare scheduler was passed directly
+    specs = schedule_specs(settings)
+    if agent is None:
+        return [{"job_id": spec["job_id"], "installed": False,
+                 "reason": "no canonical agent scheduler — pass a "
+                           "SchedulerFacade built with agent_scheduler=..."}
+                for spec in specs]
+    installed = ensure_backup_jobs(agent, settings)
+    by_name = {str(row.get("name") or ""): row for row in installed}
+    out: list[dict[str, Any]] = []
+    for spec in specs:
+        row = by_name.get(str(spec.get("name") or ""), {})
+        out.append({"job_id": spec["job_id"],
+                    "installed": bool(row.get("scheduled")),
+                    "already_scheduled": bool(
+                        row.get("already_scheduled")),
+                    "status": row.get("status"),
+                    "error": row.get("error")})
+    return out
 
 
 def open_s3_store() -> Any | None:

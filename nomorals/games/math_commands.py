@@ -50,6 +50,9 @@ import time
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .limits import join_fail_limit as _join_fail_limit
+from .limits import math_queue_ttl_s as _math_queue_ttl_s
+from .limits import math_queue_widen_s as _math_queue_widen_s
 from .math_class import TIERS, MathClass
 from .math_economy import MATH_COINS_DISCLAIMER, MathEconomy
 from .reward_ladder import describe_reward, pool_split, reward_for
@@ -71,14 +74,21 @@ DIFFICULTY_ALIASES: dict[str, str] = {
 
 #: Matchmaking queue entries expire after this long unfilled (§13:
 #: nobody waits forever — a stale spot is dropped, with a note).
+#: The live value is env-driven (``NM_GAMES_MATH_QUEUE_TTL_S``,
+#: 0 = queue entries never expire).
 QUEUE_TTL_S = 600.0
 #: A waiting entry older than this pairs with ANY tier — the
 #: tolerance widening the engine matchmaker uses, in math clothes.
+#: The live value is env-driven (``NM_GAMES_MATH_QUEUE_WIDEN_S``,
+#: 0 = never widen).
 QUEUE_WIDEN_S = 120.0
 #: Failed /math join attempts tolerated per member per window —
 #: join codes are short by design, so guessing must stay pointless.
+#: Protective abuse guard (default 5); set
+#: ``NM_GAMES_MATH_JOIN_FAIL_LIMIT=0`` to disable the lockout.
 JOIN_FAIL_LIMIT = 5
 JOIN_FAIL_WINDOW_S = 600.0
+
 
 
 def parse_math_command(text: str) -> tuple[str, list[str]]:
@@ -275,8 +285,9 @@ class MathCommandHandler:
         via the room drain) is the caller's choice, and whichever
         path runs first consumes the close."""
         alive = []
+        _queue_ttl = _math_queue_ttl_s()
         for entry in self._duel_queue:
-            if now - float(entry.get("at") or now) > QUEUE_TTL_S:
+            if _queue_ttl and now - float(entry.get("at") or now) > _queue_ttl:
                 self._note(entry["player"], {"kind": "queue_expired"})
             else:
                 alive.append(entry)
@@ -614,8 +625,9 @@ class MathCommandHandler:
             if waiter == player:
                 continue
             waited = now - float(entry.get("at") or now)
-            if entry["tier"] == mine or waited > QUEUE_WIDEN_S \
-                    or my_wait > QUEUE_WIDEN_S:
+            _widen = _math_queue_widen_s()
+            if entry["tier"] == mine or (_widen and waited > _widen) \
+                    or (_widen and my_wait > _widen):
                 self._duel_queue.remove(entry)
                 if my_entry is not None:
                     self._duel_queue.remove(my_entry)
@@ -648,7 +660,8 @@ class MathCommandHandler:
         fails = [t for t in self._join_fails.get(player, [])
                  if now - t < JOIN_FAIL_WINDOW_S]
         self._join_fails[player] = fails
-        if len(fails) >= JOIN_FAIL_LIMIT:
+        _fail_limit = _join_fail_limit()
+        if _fail_limit and len(fails) >= _fail_limit:
             return {"ok": False, "error": "too_many_attempts",
                     "message": "Too many wrong codes — give it a few "
                                "minutes, then try the real one."}

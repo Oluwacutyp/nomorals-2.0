@@ -39,14 +39,14 @@ from .runtime import ExecutionReport, HybridExecutor
 from .supervisor import Supervisor
 from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
 
-__all__ = ["MasterOrchestrator", "Plan", "PlanStep", "OrchestrationResult",
+__all__ = ["MasterOrchestrator", "OrchestratorPlan", "Plan", "OrchestratorPlanStep", "PlanStep", "OrchestrationResult",
            "Reevaluation", "StopDirective"]
 
 _log = get_logger(__name__)
 
 
 @dataclass
-class PlanStep:
+class OrchestratorPlanStep:
     """One unit of a plan."""
 
     name: str
@@ -66,12 +66,17 @@ class PlanStep:
         }
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses OrchestratorPlanStep; the old name stays importable.
+PlanStep = OrchestratorPlanStep
+
+
 @dataclass
-class Plan:
+class OrchestratorPlan:
     """A decomposed goal."""
 
     goal: str
-    steps: list[PlanStep] = field(default_factory=list)
+    steps: list[OrchestratorPlanStep] = field(default_factory=list)
     rationale: str = ""
     model: str = ""
 
@@ -103,6 +108,11 @@ class Plan:
                 if target is not None and resolved is not None and resolved.id not in target.deps:
                     target.deps.append(resolved.id)
         return graph
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses OrchestratorPlan; the old name stays importable.
+Plan = OrchestratorPlan
 
 
 @dataclass
@@ -207,7 +217,7 @@ class Reevaluation:
 @dataclass
 class OrchestrationResult:
     goal: str
-    plan: Plan
+    plan: OrchestratorPlan
     report: ExecutionReport
     answer: str = ""
     lessons: list[str] = field(default_factory=list)
@@ -289,7 +299,7 @@ class MasterOrchestrator:
             self.blackboard = context.blackboard
         else:
             self.blackboard = Blackboard()
-        # Plan-step cap: explicit > settings.agents
+        # OrchestratorPlan-step cap: explicit > settings.agents
         # .orchestrator_max_steps > unlimited (0, the default; was a
         # hardcoded 12 that silently truncated plans).
         if max_steps is None:
@@ -318,10 +328,10 @@ class MasterOrchestrator:
         # Run-state persistence (set per run() call, not at construction).
         self._run_checkpoint_store: CheckpointStore | None = None
         self._run_id: str = ""
-        self._run_plan: Plan | None = None
+        self._run_plan: OrchestratorPlan | None = None
 
     # ── planning ─────────────────────────────────────────────────────────────
-    def plan(self, goal: str, *, context_hint: str = "") -> Plan:
+    def plan(self, goal: str, *, context_hint: str = "") -> OrchestratorPlan:
         """Ask the model for a decomposition, then validate and repair it.
 
         The repair step is not optional: models routinely emit steps that depend
@@ -377,7 +387,7 @@ class MasterOrchestrator:
         except Exception:  # noqa: BLE001 — lessons are a bonus, never fatal
             pass
 
-        plan = Plan(goal=goal)
+        plan = OrchestratorPlan(goal=goal)
         router = getattr(self.context, "router", None) if self.context is not None else None
         plan_error = ""
         if router is None:
@@ -538,14 +548,14 @@ class MasterOrchestrator:
         changes.append("added an explicit do-not-repeat list")
         return revised, changes
 
-    def _parse_plan(self, goal: str, text: str) -> Plan | None:
+    def _parse_plan(self, goal: str, text: str) -> OrchestratorPlan | None:
         data = _extract_json(text)
         if not isinstance(data, dict):
             return None
         raw_steps = data.get("steps") or []
         if not isinstance(raw_steps, list):
             return None
-        steps: list[PlanStep] = []
+        steps: list[OrchestratorPlanStep] = []
         for index, entry in enumerate(
                 raw_steps[: self.max_steps] if self.max_steps > 0
                 else raw_steps):
@@ -582,7 +592,7 @@ class MasterOrchestrator:
             if entry.get("consequential") is True:
                 payload["consequential"] = True
             steps.append(
-                PlanStep(
+                OrchestratorPlanStep(
                     name=name,
                     goal=str(entry.get("goal") or name),
                     # The brain picks the role; code never invents one.
@@ -598,30 +608,30 @@ class MasterOrchestrator:
             )
         if not steps:
             return None
-        return Plan(goal=goal, steps=steps, rationale=str(data.get("rationale") or ""))
+        return OrchestratorPlan(goal=goal, steps=steps, rationale=str(data.get("rationale") or ""))
 
-    def _fallback_plan(self, goal: str) -> Plan:
+    def _fallback_plan(self, goal: str) -> OrchestratorPlan:
         """A sane plan when no model is available. Keeps the system usable offline."""
-        return Plan(
+        return OrchestratorPlan(
             goal=goal,
             rationale="model returned no usable plan; using the default research→act→verify pipeline",
             steps=[
-                PlanStep(name="research", goal=f"Gather what is needed for: {goal}", role="research"),
-                PlanStep(
+                OrchestratorPlanStep(name="research", goal=f"Gather what is needed for: {goal}", role="research"),
+                OrchestratorPlanStep(
                     name="execute", goal=f"Produce the deliverable for: {goal}",
                     role="execution", depends_on=["research"],
                 ),
-                PlanStep(
+                OrchestratorPlanStep(
                     name="verify", goal=f"Check the result against: {goal}",
                     role="critic", depends_on=["execute"],
                 ),
             ],
         )
 
-    def _repair(self, plan: Plan) -> Plan:
+    def _repair(self, plan: OrchestratorPlan) -> OrchestratorPlan:
         """Make a model-produced plan schedulable."""
         seen: set[str] = set()
-        repaired: list[PlanStep] = []
+        repaired: list[OrchestratorPlanStep] = []
         for index, step in enumerate(plan.steps):
             name = step.name or f"step{index + 1}"
             while name in seen:
@@ -654,7 +664,7 @@ class MasterOrchestrator:
         goal: str,
         monitor: Any,
         *,
-        plan: Plan | None = None,
+        plan: OrchestratorPlan | None = None,
         base_revision: str = "",
         now: float | None = None,
     ) -> dict[str, Any]:
@@ -760,7 +770,7 @@ class MasterOrchestrator:
         self,
         goal: str,
         *,
-        plan: Plan | None = None,
+        plan: OrchestratorPlan | None = None,
         handlers: dict[str, Callable[[Task], Any]] | None = None,
         default_handler: Callable[[Task], Any] | None = None,
         budget: Budget | None = None,
@@ -912,7 +922,7 @@ class MasterOrchestrator:
         return results
 
     # ── run internals (shared by run() and resume()) ─────────────────────
-    def _begin_run_state(self, goal: str, graph: TaskGraph, plan: Plan,
+    def _begin_run_state(self, goal: str, graph: TaskGraph, plan: OrchestratorPlan,
                          store: CheckpointStore | None, run_id: str) -> None:
         """Per-run bookkeeping shared by :meth:`run` and :meth:`resume`."""
         self._settled = 0
@@ -927,7 +937,7 @@ class MasterOrchestrator:
         self,
         graph: TaskGraph,
         *,
-        plan: Plan,
+        plan: OrchestratorPlan,
         goal: str,
         dispatch: Callable[[Task], Any],
         fail_fast: bool,
@@ -1788,14 +1798,14 @@ def _plan_model_failure_reason(response: Any) -> str:
 
 
 def _plan_from_state(goal: str, raw_steps: list[Any],
-                     rationale: str = "") -> Plan:
-    """Rebuild a :class:`Plan` from a checkpoint snapshot's step dicts.
+                     rationale: str = "") -> OrchestratorPlan:
+    """Rebuild a :class:`OrchestratorPlan` from a checkpoint snapshot's step dicts.
 
     Tolerates the enriched step shape written by
     :meth:`MasterOrchestrator._persist_run_state` (name/goal/role/kind/
-    depends_on/payload) and the leaner :meth:`PlanStep.to_dict` shape.
+    depends_on/payload) and the leaner :meth:`OrchestratorPlanStep.to_dict` shape.
     """
-    steps: list[PlanStep] = []
+    steps: list[OrchestratorPlanStep] = []
     for entry in raw_steps:
         if not isinstance(entry, dict):
             continue
@@ -1806,7 +1816,7 @@ def _plan_from_state(goal: str, raw_steps: list[Any],
             kind = TaskKind.IO
         deps = entry.get("depends_on") or []
         payload = entry.get("payload")
-        steps.append(PlanStep(
+        steps.append(OrchestratorPlanStep(
             name=str(entry.get("name") or f"step{len(steps) + 1}"),
             goal=str(entry.get("goal") or ""),
             role=str(entry.get("role") or "execution"),
@@ -1814,7 +1824,7 @@ def _plan_from_state(goal: str, raw_steps: list[Any],
             depends_on=[str(d) for d in deps] if isinstance(deps, list) else [],
             payload=dict(payload) if isinstance(payload, dict) else {},
         ))
-    return Plan(goal=goal, steps=steps, rationale=rationale)
+    return OrchestratorPlan(goal=goal, steps=steps, rationale=rationale)
 
 
 def _named_step_error(task: Task, handler: Callable, cause: Any) -> NoMoralsError:

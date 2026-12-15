@@ -9,7 +9,7 @@ facts of her life (background pack), decides whether to:
   interests — never about the partner, never personal.
 
 The decision is a strategy chain, not a hardcoded if-ladder: each
-``Strategy`` (silence check-in, ambient share, group post) scores its
+``OutreachStrategy`` (silence check-in, ambient share, group post) scores its
 outreach from the live context; safety vetoes (quiet hours, daily caps,
 per-chat intervals, feature flags) apply after selection; the best
 eligible proposal above an adaptive threshold gets drafted and emitted.
@@ -118,7 +118,7 @@ class DecisionContext:
     last_chat_ts: dict[str, float]
 
 
-class Strategy:
+class OutreachStrategy:
     """One outreach strategy.  Returns scored proposals (possibly none)."""
 
     name: str = "strategy"
@@ -128,7 +128,12 @@ class Strategy:
         raise NotImplementedError
 
 
-class SilenceCheckinStrategy(Strategy):
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses OutreachStrategy; the old name stays importable.
+Strategy = OutreachStrategy
+
+
+class SilenceCheckinStrategy(OutreachStrategy):
     """A DM when the silence has run long — scored by how overdue it is
     and how much the current mood pulls toward contact."""
 
@@ -161,7 +166,7 @@ class SilenceCheckinStrategy(Strategy):
         )]
 
 
-class AmbientShareStrategy(Strategy):
+class AmbientShareStrategy(OutreachStrategy):
     """Once a day, share one small real thing from her day — only when
     her energy is up and she hasn't already DM'd today."""
 
@@ -193,7 +198,7 @@ class AmbientShareStrategy(Strategy):
         )]
 
 
-class GroupPostStrategy(Strategy):
+class GroupPostStrategy(OutreachStrategy):
     """A public group post on her own interests when the mood is social.
     One proposal per configured group chat — the per-chat interval veto
     picks which one is actually eligible."""
@@ -277,7 +282,7 @@ class AutonomyAgent:
         self.group_moods = set(group_moods or
                                {"playful", "happy", "excited", "proud", "calm"})
         #: the strategy chain, evaluated in order every tick
-        self._strategies: list[Strategy] = [
+        self._strategies: list[OutreachStrategy] = [
             SilenceCheckinStrategy(),
             AmbientShareStrategy(),
             GroupPostStrategy(),

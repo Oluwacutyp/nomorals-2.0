@@ -10,7 +10,7 @@ substitutions. ``{{`` and ``}}`` write a literal brace.
 
 from __future__ import annotations
 
-from .limits import MAX_RENDERED_BYTES
+from ...limits import max_rendered_bytes as _max_rendered_bytes
 
 __all__ = ["Slot", "render_text", "render_value", "slots",
            "value_slots"]
@@ -93,9 +93,10 @@ def value_slots(template) -> list[str]:
 def render_text(text: str, prompt: str | None = None,
                 model: str | None = None,
                 job_id: str | None = None) -> str:
-    """Render one string. Fails past
-    :data:`MAX_RENDERED_BYTES`."""
-    left = [MAX_RENDERED_BYTES]
+    """Render one string. Fails past the live render budget
+    (``NM_CRAFTLIBS_MAX_RENDERED_BYTES``, default 4 MiB, 0 =
+    unlimited)."""
+    left = [_max_rendered_bytes()]
     return _render_text_within(text, prompt, model, job_id, left)
 
 
@@ -110,9 +111,12 @@ def _render_text_within(text: str, prompt, model, job_id, left) -> str:
             if add is None:
                 raise ValueError(
                     f"{{{piece}}} is not available in this call")
-        if len(add.encode("utf-8")) > left[0]:
-            raise ValueError("a rendered template is over 4 MiB")
-        left[0] -= len(add.encode("utf-8"))
+        # left[0] == 0 means unlimited: no budget check, no decrement.
+        if left[0] and len(add.encode("utf-8")) > left[0]:
+            raise ValueError("a rendered template is over the render "
+                             "budget (NM_CRAFTLIBS_MAX_RENDERED_BYTES)")
+        if left[0]:
+            left[0] -= len(add.encode("utf-8"))
         out.append(add)
     return "".join(out)
 
@@ -120,9 +124,10 @@ def _render_text_within(text: str, prompt, model, job_id, left) -> str:
 def render_value(template, prompt: str | None = None,
                  model: str | None = None,
                  job_id: str | None = None):
-    """Render a whole JSON template value, sharing one 4 MiB
-    budget over every string."""
-    left = [MAX_RENDERED_BYTES]
+    """Render a whole JSON template value, sharing one render budget
+    over every string (``NM_CRAFTLIBS_MAX_RENDERED_BYTES``, default
+    4 MiB, 0 = unlimited)."""
+    left = [_max_rendered_bytes()]
     return _render_value_within(template, prompt, model, job_id, left)
 
 

@@ -41,6 +41,7 @@ instead of re-dissecting versions it already judged.
 """
 
 from __future__ import annotations
+from ..bisect import BisectError  # noqa: F401  (canonical: nomorals.agents.bisect)
 from .failures import record_failure
 
 import hashlib
@@ -88,8 +89,10 @@ _PREDICATE_KINDS = ("permission", "class", "tracker", "sdk",
                     "native")
 
 
-class BisectError(RuntimeError):
-    """A designed bisect refusal — names the exact cause."""
+#: ``BisectError`` lives in :mod:`nomorals.agents.bisect` (slice 14
+#: unification: one bisect-failure exception, not two same-name ones);
+#: this module re-exports it, so ``apkforge.bisect.BisectError`` keeps
+#: working and ``except BisectError`` catches both homes' raises.
 
 
 # ── predicate compiler ───────────────────────────────────────────────

@@ -2,7 +2,11 @@
 
 The constants live here, in a module with no imports, so the
 spec package and its checker can both use them without a
-circular import.
+circular import. They are the shipped defaults; the live values
+are env-driven (``NM_CRAFTLIBS_MAX_SPEC_BYTES`` etc., 0 =
+unlimited — see :mod:`nomorals.craftlibs.limits`) and enforced in
+:mod:`nomorals.craftlibs.ai.spec.check` and
+:mod:`nomorals.craftlibs.ai.spec.template`.
 """
 
 SPEC_VERSION = 1

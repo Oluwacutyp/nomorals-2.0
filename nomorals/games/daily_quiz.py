@@ -106,6 +106,7 @@ class QuizRound:
     options: list[str] = field(default_factory=list)
     answer: str = ""
     answer_letter: str = ""
+    category: str = ""              # weekday category, e.g. "science"
     posted_at: float = 0.0
     answers: dict[str, str] = field(default_factory=dict)
     correct: dict[str, int] = field(default_factory=dict)
@@ -123,6 +124,7 @@ class QuizRound:
                    options=list(d.get("options", [])),
                    answer=str(d.get("answer", "")),
                    answer_letter=str(d.get("answer_letter", "")),
+                   category=str(d.get("category", "")),
                    posted_at=float(d.get("posted_at", 0)),
                    answers={str(k): str(v)
                             for k, v in (d.get("answers") or {}).items()},
@@ -197,24 +199,114 @@ class DailyQuizStore:
 
 # ── questions ───────────────────────────────────────────────────────────────
 
+#: Weekday category rotation — the same day of the week always
+#: deals the same category, so a group knows Monday is science
+#: and Friday is music. Sunday is mixed.
+QUIZ_WEEKDAY_CATEGORIES: dict[int, str] = {
+    0: "science", 1: "history", 2: "geo", 3: "sport",
+    4: "music", 5: "tech", 6: "mixed",
+}
+
+QUIZ_CATEGORY_LABELS: dict[str, str] = {
+    "science": "🔬 science", "history": "🏛️ history", "geo": "🌍 geography",
+    "sport": "⚽ sport", "music": "🎵 music", "tech": "💻 tech",
+    "mixed": "🎲 mixed",
+}
+
+
+def quiz_category_for(date: str | None = None) -> str:
+    """The category for a date (YYYY-MM-DD, UTC) — its weekday."""
+    try:
+        from datetime import date as _date
+
+        y, m, d = (int(p) for p in (date or "").split("-"))
+        weekday = _date(y, m, d).weekday()
+    except (ValueError, TypeError):
+        from datetime import datetime, timezone
+
+        weekday = datetime.now(timezone.utc).weekday()
+    return QUIZ_WEEKDAY_CATEGORIES.get(weekday, "mixed")
+
+
+def _submitted_quiz_question(db: Any, group_id: str,
+                             date: str) -> dict[str, Any] | None:
+    """A member-submitted question for this group, if any are
+    banked. Deterministic per day: the pool rotates by date, and
+    a question is only dealt when its payload is well-formed
+    (question + exactly 4 options + an answer among them)."""
+    if db is None or not group_id:
+        return None
+    try:
+        from .deepening import daily_seed, submitted_pool
+
+        pool = submitted_pool(db, "quiz_question", group_id, limit=50)
+        if not pool:
+            return None
+        pick = pool[daily_seed("quiz_question", date) % len(pool)]
+        question = str(pick.get("question") or "").strip()
+        options = [str(o).strip() for o in (pick.get("options") or [])]
+        answer = str(pick.get("answer") or "").strip()
+        if not question or len(options) != 4 or not answer \
+                or answer not in options:
+            return None
+        rng = random.Random(daily_seed("quiz_question", date))
+        shuffled = list(options)
+        rng.shuffle(shuffled)
+        return {"question": question, "options": shuffled,
+                "answer": answer,
+                "answer_letter": QUIZ_LETTERS[shuffled.index(answer)],
+                "kind": "submitted", "category": "submitted",
+                "author": str(pick.get("author_name") or "")}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def deal_quiz_question(*, db: Any = None, seed: int | None = None,
-                       forge: Any = None) -> dict[str, Any]:
+                       forge: Any = None, group_id: str = "",
+                       date: str | None = None) -> dict[str, Any]:
     """Deal one multiple-choice question.
 
     Deals four questions from the forge (no model attached — the
     offline path), asks the first, and uses the other three answers
     as distractors, so every option is a real answer. Raises
     ``RuntimeError`` only when the forge deals nothing at all.
+
+    A member-submitted question banked for this group is dealt
+    first when one is available; otherwise the question is drawn
+    from the day's weekday category (Monday science … Sunday
+    mixed), filtered from a wider forge deal.
     """
+    if date is None:
+        from datetime import datetime, timezone
+
+        date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    submitted = _submitted_quiz_question(db, group_id, date)
+    if submitted is not None:
+        return submitted
+    category = quiz_category_for(date)
     if forge is None:
         from .trivia_forge import TriviaForge
 
         forge = TriviaForge(suggest=None, db=db,
                             seed=seed if seed is not None else None)
     rng = random.Random(seed)
-    dealt = forge.deal_detailed(4, "normal")
+    dealt = forge.deal_detailed(8 if category != "mixed" else 4,
+                                "normal")
     if not dealt:
         raise RuntimeError("the trivia forge dealt nothing")
+    if category != "mixed":
+        # Prefer a question from today's category; fall back to
+        # the forge's first deal rather than dealing nothing.
+        try:
+            from .games.easy import _trivia_category
+
+            match = next((r for r in dealt
+                          if _trivia_category(str(r.get("q", "")))
+                          == category), None)
+            if match is not None:
+                dealt = [match] + [r for r in dealt if r is not match]
+        except Exception:  # noqa: BLE001
+            pass
     # Prefer a record with real distractors (static packs, riddles,
     # library bank) — sibling answers as distractors read as a bug
     # ("which artist? A. 11 B. Mercury"). Sibling answers only top
@@ -252,7 +344,7 @@ def deal_quiz_question(*, db: Any = None, seed: int | None = None,
     letter = QUIZ_LETTERS[options.index(answer)]
     return {"question": str(head["q"]).strip(), "options": options,
             "answer": answer, "answer_letter": letter,
-            "kind": str(head.get("kind", ""))}
+            "kind": str(head.get("kind", "")), "category": category}
 
 
 def quiz_answer_buttons(round_: QuizRound) -> list[list[tuple[str, str]]]:
@@ -271,8 +363,15 @@ def quiz_answer_buttons(round_: QuizRound) -> list[list[tuple[str, str]]]:
 
 def render_quiz_post(round_: QuizRound, *, yesterday: str = "") -> str:
     """The question as posted to the group."""
-    lines = ["🧠 **daily quiz** — one question, one answer each, "
-             "first correct in the group earns a bonus."]
+    category = getattr(round_, "category", "") or ""
+    label = QUIZ_CATEGORY_LABELS.get(category, "")
+    if category == "submitted":
+        label = "✍️ member-written"
+    head = ("🧠 **daily quiz** — one question, one answer each, "
+            "first correct in the group earns a bonus.")
+    if label:
+        head += f" Today: {label}."
+    lines = [head]
     if yesterday:
         lines.append(yesterday)
         lines.append("")
@@ -549,12 +648,14 @@ def run_daily_quiz_tick_once(*, context: Any = None,
                          "error": "yesterday's round would not close: "
                                   f"{res.get('reason', 'unknown')}"})
                     continue
-            dealt = deal_quiz_question(db=db, forge=forge)
+            dealt = deal_quiz_question(db=db, forge=forge,
+                                       group_id=group_id, date=today)
             round_ = QuizRound(
                 id=new_short_id(), group_id=group_id, date=today,
                 question=dealt["question"], options=dealt["options"],
                 answer=dealt["answer"],
                 answer_letter=dealt["answer_letter"],
+                category=str(dealt.get("category", "")),
                 posted_at=now)
             chat = ChatRef.parse(group_id, kind="group")
             text = render_quiz_post(round_, yesterday=yesterday)

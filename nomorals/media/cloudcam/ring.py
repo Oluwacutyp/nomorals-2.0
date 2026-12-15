@@ -24,7 +24,8 @@ import time
 from dataclasses import dataclass, field
 
 from .errors import CloudCamError
-from .protocol import MAX_POINTS_PER_FRAME, CloudCamPoint
+from ..caps import max_points_per_frame
+from .protocol import CloudCamPoint
 
 __all__ = ["PointCloudFrame", "RingBuffer"]
 
@@ -100,10 +101,12 @@ class RingBuffer:
                   *, source: str = "") -> int:
         """Open a new frame, advancing the write index. A slot
         holding a frame no reader ever saw counts as dropped."""
-        if len(points) > MAX_POINTS_PER_FRAME:
+        _frame_cap = max_points_per_frame()
+        if _frame_cap and len(points) > _frame_cap:
             raise CloudCamError(
                 f"frame of {len(points)} points exceeds the "
-                f"{MAX_POINTS_PER_FRAME} cap",
+                f"{_frame_cap} cap (NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_FRAME; "
+                "0 = unlimited)",
                 kind="frame_too_large")
         with self._lock:
             self._seq += 1
@@ -126,11 +129,13 @@ class RingBuffer:
             current = self._slots[self._read_index]
             if current is None:
                 return self.new_frame(points, source=source)
-            if len(current.points) + len(points) > MAX_POINTS_PER_FRAME:
+            _frame_cap = max_points_per_frame()
+            if _frame_cap and len(current.points) + len(points) > _frame_cap:
                 raise CloudCamError(
                     f"appending {len(points)} points would push "
                     f"frame {current.seq} over the "
-                    f"{MAX_POINTS_PER_FRAME} cap",
+                    f"{_frame_cap} cap (NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_FRAME; "
+                    "0 = unlimited)",
                     kind="frame_too_large")
             current.points.extend(points)
             return current.seq

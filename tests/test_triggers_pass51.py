@@ -261,10 +261,14 @@ class ApiCreateParityTests(unittest.TestCase):
             principal=self.owner)
         self.assertEqual(status, 200, payload)
         tid = payload["trigger"]["id"]
+        # Unification (games-classes slice 2): a schedule trigger is
+        # wired as a canonical `__trigger_fire__` tool job, not a
+        # legacy `cron_jobs` row.
         rows = self.db.query(
-            "SELECT task_id FROM cron_jobs WHERE task_id = ?",
+            "SELECT id, payload FROM schedule_jobs WHERE name = ?",
             (f"trigger:{tid}",))
         self.assertEqual(len(rows), 1)
+        self.assertIn("__trigger_fire__", rows[0]["payload"])
 
     def test_api_create_keeps_conditions_mode_poll(self) -> None:
         status, payload = self.api.dispatch("POST", "/triggers", {

@@ -186,6 +186,30 @@ def resolve_peer(session: SyncSession, **opts: Any
 
 # ── operations (dicts; surfaces render) ──────────────────────────────
 
+def _open_conflicts_summary(session: SyncSession) -> dict[str, Any]:
+    """Open namespace conflicts, per namespace — the slice-5 addition.
+
+    Record sync is last-write-wins (conflicts resolve inside the run
+    and surface as ``conflicts_resolved``); namespace conflicts stay
+    OPEN until a human (or a merge) resolves them, so a status that
+    never names them hides live divergence. This summary is what
+    ``status`` and a finished sync run report.
+    """
+    nset = _ns_set(session)
+    per_ns: list[dict[str, Any]] = []
+    total = 0
+    for name in nset.names():
+        ns = nset.get(name)
+        if ns is None:
+            continue
+        count = len(ns.open_conflicts())
+        if count:
+            total += count
+            per_ns.append({"name": name, "kind": ns.kind,
+                           "count": count})
+    return {"count": total, "namespaces": per_ns}
+
+
 def status_op(session: SyncSession,
               peer_id: str | None = None) -> dict[str, Any]:
     from . import producers
@@ -193,10 +217,21 @@ def status_op(session: SyncSession,
     peer, resolved_id, peer_error = resolve_peer(session)
     peer_id = peer_id or resolved_id or "hub"
     st = session.engine.status(peer_id)
+    fmt = session.engine.format_status(peer_id)
+    conflicts = _open_conflicts_summary(session)
+    if conflicts["count"]:
+        detail = ", ".join(
+            f"{row['name']} ({row['count']})"
+            for row in conflicts["namespaces"])
+        fmt += (f"\n  conflicts · {conflicts['count']} open "
+                f"({detail}) — /sync ns conflicts")
+    else:
+        fmt += "\n  conflicts · none open"
     return {
         "ok": True,
         "status": st,
-        "format": session.engine.format_status(peer_id),
+        "format": fmt,
+        "open_conflicts": conflicts,
         "peer_configured": peer is not None,
         "peer_id": resolved_id or peer_id,
         "peer_error": peer_error,
@@ -243,6 +278,12 @@ def run_sync(session: SyncSession, direction: str = "both", *,
         return {**out, "ok": False, "error": str(exc)}
     out["result"] = result.to_dict()
     out["format"] = result.format()
+    # Slice 5: a sync run ends by naming what is still divergent.
+    # Record conflicts resolved inside the run are in result
+    # (conflicts_resolved); namespace conflicts stay open until
+    # resolved, so report them here too — the run's "all clear" is
+    # only honest when this count is 0.
+    out["open_conflicts"] = _open_conflicts_summary(session)
     if apply and direction in ("pull", "both"):
         out["apply"] = producers.apply_to_context(
             session.context, session.store, session.device_id)

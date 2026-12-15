@@ -30,6 +30,7 @@ import io
 from dataclasses import dataclass, field
 
 from ...core.branding import BRAND_TEXT
+from ..caps import max_code_lines, max_wrap_columns
 from . import ImgGenError
 
 __all__ = [
@@ -138,10 +139,10 @@ DEFAULT_PRESET = "carbon"
 
 #: A static image of more code than this is unreadable — the cap is
 #: a budget, named in the refusal, not a silent truncation.
-MAX_CODE_LINES = 500
+MAX_CODE_LINES = 500  # legacy default; NM_MEDIA_CODECARD_MAX_CODE_LINES
 #: Visual columns before a logical line wraps (continuation lines
 #: indent, carry no line number, and keep their token colours).
-MAX_WRAP_COLUMNS = 120
+MAX_WRAP_COLUMNS = 120  # legacy default; NM_MEDIA_CODECARD_MAX_WRAP_COLUMNS
 
 #: ANSI colour names a Pygments style may carry instead of hex —
 #: mapped to the same hues the terminal would show.
@@ -368,7 +369,11 @@ def _wrap(lines: list[list[tuple[str, str, bool, bool, str | None]]],
                                     list[tuple[str, str, bool,
                                                bool, str | None]]]]:
     """Wrap logical lines at ``width`` visual columns.
-    Returns [(line number or None for continuations, segments)]."""
+    Returns [(line number or None for continuations, segments)].
+    ``width`` <= 0 means no wrapping (unlimited)."""
+    if width <= 0:
+        return [(num, segments)
+                for num, segments in enumerate(lines, 1)]
     out: list[tuple[int | None,
                     list[tuple[str, str, bool, bool, str | None]]]] = []
     for num, segments in enumerate(lines, 1):
@@ -506,11 +511,13 @@ def render_code_image(code: str, *, language: str = "",
     # lines carry no content for a card and are not rendered.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     n_lines = len(text.rstrip("\n").split("\n")) if text.strip() else 0
-    if n_lines > MAX_CODE_LINES:
+    _lines_cap = max_code_lines()
+    if _lines_cap and n_lines > _lines_cap:
         raise CodeCardError(
-            f"code card holds at most {MAX_CODE_LINES} lines, "
+            f"code card holds at most {_lines_cap} lines, "
             f"got {n_lines} — split the snippet or render "
-            "it in parts")
+            "it in parts (NM_MEDIA_CODECARD_MAX_CODE_LINES; "
+            "0 = unlimited)")
 
     theme_name = (theme or "").strip() or DEFAULT_THEME
     spec = THEMES.get(theme_name)
@@ -537,7 +544,7 @@ def render_code_image(code: str, *, language: str = "",
         notes.append(font_note)
 
     styled = _styled_lines(text, lexer, style, default_fg)
-    visual = _wrap(styled, MAX_WRAP_COLUMNS)
+    visual = _wrap(styled, max_wrap_columns())
     n_tokens = sum(1 for _tt, _tx in _pyg_lex(text, lexer))
 
     # -- metrics (monospace: one advance for every face) ---------

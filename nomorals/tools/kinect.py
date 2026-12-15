@@ -46,10 +46,23 @@ def kinect(action: str = "status", **kwargs: Any) -> dict[str, Any]:
         out["summary"] = report.summary()
         out["simulated"] = False
         out["hardware"] = "kinect"
+        if not report.ok:
+            # The dict_ok translation at the registry boundary turns
+            # {"ok": False} into an Err carrying the dict's "error"
+            # — without it Devon only ever sees the generic "the
+            # tool reported failure" and the honest report is lost.
+            # The summary IS the report (SDK missing / no device).
+            out["error"] = report.summary()
         return out
     if action == "info":
         report = _probe(frames=0, timeout_ms=200)
-        return {
+        note = ("No Azure Kinect device connected — plug one in "
+                "and probe again." if report.sdk_present
+                and not report.devices else
+                ("No Kinect SDK installed — install the Azure "
+                 "Kinect Sensor SDK to use a device."
+                 if not report.sdk_present else ""))
+        out = {
             "ok": report.ok,
             "sdk_present": report.sdk_present,
             "sdk_path": report.sdk_path,
@@ -61,13 +74,11 @@ def kinect(action: str = "status", **kwargs: Any) -> dict[str, Any]:
             "devices": report.devices,
             "simulated": False,
             "hardware": "kinect",
-            "note": ("No Azure Kinect device connected — plug one in "
-                     "and probe again." if report.sdk_present
-                     and not report.devices else
-                     ("No Kinect SDK installed — install the Azure "
-                      "Kinect Sensor SDK to use a device."
-                      if not report.sdk_present else "")),
+            "note": note,
         }
+        if not report.ok:
+            out["error"] = report.summary()
+        return out
     # parity: binding parity over the vendored headers (no device needed).
     result = run_parity()
     if isinstance(result, dict):
@@ -102,6 +113,10 @@ def register(registry: Any) -> None:
             "drive the same probe.)"
         ),
         capability=Capability.SYS_CONFIG,
+        # Slice 5: dict_ok so a missing SDK/device reaches Devon as
+        # the honest report (sdk_present/device_count/error), not the
+        # registry's generic "the tool reported failure".
+        result_protocol="dict_ok",
     )
     def kinect_tool(action: str = "status",
                     params: dict | None = None) -> dict[str, Any]:

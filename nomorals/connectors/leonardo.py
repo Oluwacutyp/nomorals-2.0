@@ -66,6 +66,13 @@ def _max_dimension() -> int:
     return leonardo_max_dimension()
 
 
+def _min_dimension() -> int:
+    """Effective Leonardo dimension floor (``NM_LEONARDO_MIN_DIMENSION``)."""
+    from .limits import leonardo_min_dimension
+
+    return leonardo_min_dimension()
+
+
 class LeonardoError(ConnectorError):
     """A Leonardo API call failed."""
 
@@ -218,10 +225,12 @@ class LeonardoConnector(Connector):
             raise ConnectorError("a prompt is required")
         for label, value in (("width", width), ("height", height)):
             cap = _max_dimension()
-            if not (MIN_DIMENSION <= value <= cap):
+            floor = _min_dimension()
+            if (floor and value < floor) or (cap and value > cap):
+                lo = str(floor) if floor else "1"
+                hi = str(cap) if cap else "unlimited"
                 raise ConnectorError(
-                    f"{label} must be {MIN_DIMENSION}-{cap}, "
-                    f"got {value}"
+                    f"{label} must be {lo}-{hi}, got {value}"
                 )
         if not 1 <= num_images <= 8:
             raise ConnectorError(

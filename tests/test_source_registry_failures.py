@@ -87,7 +87,9 @@ def test_ledger_basics_and_format():
     assert failure_count() == 1
 
 
-def test_ledger_bound_and_unprintable():
+def test_ledger_bound_and_unprintable(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("SourceRegistry.test", RuntimeError("x"))
     assert len(recent_failures(1000)) == 200

@@ -32,6 +32,11 @@ __all__ = [
     "write_package_ordered",
 ]
 
+#: Legacy defaults for the package-format bounds (see
+#: :mod:`nomorals.craftlibs.limits` for the live, env-driven values:
+#: ``NM_CRAFTLIBS_MAX_PACKAGE_BYTES`` etc., 0 = unlimited). These
+#: bounds guard the parser against hostile files, so they keep finite
+#: defaults — still configurable, still settable to 0 = unlimited.
 MAX_PACKAGE_BYTES = 64 * 1024 * 1024
 MAX_PART_BYTES = 32 * 1024 * 1024
 MAX_JSON_DEPTH = 100
@@ -64,13 +69,18 @@ def bounded_json_loads(data: bytes):
         obj = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CodecError(f"document.json is not valid JSON: {exc}") from exc
+    from .limits import max_json_depth as _max_json_depth
+    from .limits import max_json_elements as _max_json_elements
+
+    _depth_cap = _max_json_depth()
+    _elements_cap = _max_json_elements()
     count = [0]
 
     def walk(node, depth: int) -> None:
-        if depth > MAX_JSON_DEPTH:
+        if _depth_cap and depth > _depth_cap:
             raise CodecError("document.json nests too deep")
         count[0] += 1
-        if count[0] > MAX_JSON_ELEMENTS:
+        if _elements_cap and count[0] > _elements_cap:
             raise CodecError("document.json has too many elements")
         if isinstance(node, dict):
             for value in node.values():
@@ -85,9 +95,14 @@ def bounded_json_loads(data: bytes):
 
 def read_package(data: bytes) -> dict[str, bytes]:
     """Read a package zip into {part name: bytes}."""
-    if len(data) > MAX_PACKAGE_BYTES:
+    from .limits import max_package_bytes as _max_package_bytes
+    from .limits import max_part_bytes as _max_part_bytes
+
+    _package_cap = _max_package_bytes()
+    _part_cap = _max_part_bytes()
+    if _package_cap and len(data) > _package_cap:
         raise CodecError(
-            f"package is {len(data)} bytes (max {MAX_PACKAGE_BYTES})")
+            f"package is {len(data)} bytes (max {_package_cap})")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -97,7 +112,7 @@ def read_package(data: bytes) -> dict[str, bytes]:
         for info in archive.infolist():
             if info.is_dir():
                 continue
-            if info.file_size > MAX_PART_BYTES:
+            if _part_cap and info.file_size > _part_cap:
                 raise CodecError(f"part {info.filename} is too large")
             parts[info.filename] = archive.read(info.filename)
     except CodecError:

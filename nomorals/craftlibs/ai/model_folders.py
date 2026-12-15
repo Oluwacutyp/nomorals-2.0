@@ -25,6 +25,9 @@ __all__ = [
     "validate_folders",
 ]
 
+#: Legacy defaults — the live values are env-driven
+#: (``NM_CRAFTLIBS_MAX_FOLDERS``, ``NM_CRAFTLIBS_MAX_DIRS_PER_KIND``;
+#: 0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_FOLDERS = 32
 MAX_DIRS_PER_KIND = 64
 
@@ -60,9 +63,12 @@ class FolderError(ValueError):
         self.fields = fields
 
     @classmethod
-    def too_many(cls, n: int) -> FolderError:
+    def too_many(cls, n: int, limit: int | None = None) -> FolderError:
+        from ..limits import max_folders as _max_folders
+
+        _cap = limit if limit is not None else _max_folders()
         return cls("too_many",
-                   f"{n} model folders exceeds the limit of {MAX_FOLDERS}",
+                   f"{n} model folders exceeds the limit of {_cap}",
                    count=n)
 
     @classmethod
@@ -192,8 +198,11 @@ def looks_absolute(path: str) -> bool:
 def validate_folders(folders: list) -> None:
     """Check a whole list before it is stored. Raises
     :class:`FolderError` naming the refusal."""
-    if len(folders) > MAX_FOLDERS:
-        raise FolderError.too_many(len(folders))
+    from ..limits import max_folders as _max_folders
+
+    _folders_cap = _max_folders()
+    if _folders_cap and len(folders) > _folders_cap:
+        raise FolderError.too_many(len(folders), _folders_cap)
     if sum(1 for f in folders if f.default) > 1:
         raise FolderError.several_defaults()
     for i, folder in enumerate(folders):
@@ -217,7 +226,10 @@ def validate_folders(folders: list) -> None:
         for kind, dirs in folder.kinds.items():
             if not is_kind(kind):
                 raise FolderError.bad_kind(folder_id, kind)
-            if len(dirs) > MAX_DIRS_PER_KIND:
+            from ..limits import max_dirs_per_kind as _max_dirs_per_kind
+
+            _dirs_cap = _max_dirs_per_kind()
+            if _dirs_cap and len(dirs) > _dirs_cap:
                 raise FolderError.too_many_dirs(folder_id, kind)
             for sub in dirs:
                 if not is_subfolder(sub):

@@ -35,8 +35,12 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 from ..social.chat.platforms import (
-    WHATSAPP, chunk_text, detect_platform, format_for_platform,
+    WHATSAPP,
+    chunk_text,
+    detect_platform,
+    format_for_platform,
 )
+from .limits import wa_chunk_limit as _wa_chunk_limit
 
 __all__ = [
     "WA_CHUNK_LIMIT",
@@ -55,7 +59,12 @@ __all__ = [
 ]
 
 #: Channel-safe chunk budget (WhatsApp renders very long posts poorly).
+#: The live value is env-driven (see :func:`_wa_chunk_limit`); the
+#: chunker is lossless — no text is ever dropped — so the default
+#: (3000) is preserved. ``NM_GAMES_WA_CHUNK_LIMIT=0`` sends one
+#: unsplit chunk.
 WA_CHUNK_LIMIT = 3000
+
 
 _MEDALS = ("🥇", "🥈", "🥉")
 _STAT_EMOJI = {
@@ -106,10 +115,21 @@ def format_game_text(text: str, chat_key_or_platform: Any) -> str:
         return str(text or "")
 
 
-def wa_chunks(text: str, limit: int = WA_CHUNK_LIMIT) -> list[str]:
-    """Split WhatsApp game output into channel-safe chunks. Never raises."""
+def wa_chunks(text: str, limit: int | None = None) -> list[str]:
+    """Split WhatsApp game output into channel-safe chunks. Never raises.
+
+    ``limit`` defaults to the live ``NM_GAMES_WA_CHUNK_LIMIT`` knob
+    (3000); 0 means one unsplit chunk. The chunker is lossless —
+    ``"".join(chunks) == text`` — so this is a rendering budget, never
+    a truncation.
+    """
     try:
-        return chunk_text(format_for_platform(text, WHATSAPP), limit)
+        if limit is None:
+            limit = _wa_chunk_limit()
+        formatted = format_for_platform(text, WHATSAPP)
+        if not limit:
+            return [formatted]
+        return chunk_text(formatted, limit)
     except Exception:  # noqa: BLE001
         return [str(text or "")]
 

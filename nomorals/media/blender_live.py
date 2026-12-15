@@ -36,6 +36,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .caps import max_blender_iterations
 from ..tools.mcp_client import (
     MCPClientError,
     MCPClientManager,
@@ -163,12 +164,14 @@ class BlenderLiveSession:
 
     def __init__(self, manager: MCPClientManager | None = None, *,
                  settings: Any = None,
-                 max_iterations: int = DEFAULT_MAX_ITERATIONS) -> None:
+                 max_iterations: int | None = None) -> None:
         # Shared manager: the same connections chat/brain/hub ride.
         # (from_settings(None) here made the tool dead — master switch
         # always off regardless of config.)
         self._manager = manager or MCPClientManager.shared(settings)
-        self.max_iterations = max(1, int(max_iterations))
+        self.max_iterations = (max_blender_iterations()
+                             if max_iterations is None
+                             else max(0, int(max_iterations)))
         self.connected = False
         self.server_info: dict[str, Any] = {}
         self.tools: list[str] = []
@@ -344,18 +347,22 @@ class BlenderLiveSession:
         ``score_fn(scene_summary, screenshot, motion_target)`` when
         given, else the built-in scene-summary check. The loop stops
         early at :data:`GOAL_SCORE_THRESHOLD` and never exceeds
-        ``max_iterations`` (default the session's cap). Returns the
+        ``max_iterations`` (default the session's cap; 0 = no cap).
+        Returns the
         passes, the final score, the last screenshot, and whether the
         goal was met.
         """
-        limit = self.max_iterations if max_iterations is None else max(1, int(max_iterations))
+        limit = (self.max_iterations if max_iterations is None
+                 else max(0, int(max_iterations)))
         target = self.motion_target(goal, suggest) if suggest is not None else None
         passes: list[dict[str, Any]] = []
         feedback = ""
         final_score = 0.0
         last_shot: dict[str, Any] = {}
         last_summary = ""
-        for number in range(1, limit + 1):
+        number = 0
+        while limit == 0 or number < limit:
+            number += 1
             code = code_fn(goal, feedback, target)
             run = self.run_code(code, user_prompt=goal)
             shot = self.screenshot()

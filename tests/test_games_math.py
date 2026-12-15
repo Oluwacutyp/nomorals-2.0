@@ -270,11 +270,21 @@ class MathEconomyTest(unittest.TestCase):
         self.assertIsNone(eco.reverse(entry.id, "again"))
         self.assertIsNone(eco.reverse(rev.id, "reverse the reversal"))
 
-    def test_earn_caps_enforced(self):
+    def test_earn_caps_enforced_only_when_opted_in(self):
+        # The default is unlimited (no-caps rule): even above the old
+        # legacy daily cap of 500, an earn lands.
         eco = self._verified()
         now = 1_700_000_000.0
-        self.assertIsNone(eco.credit("ada", MATH_EARN_CAPS["daily"] + 1, 0, "too much", now=now))
-        ok = eco.credit("ada", MATH_EARN_CAPS["daily"], 0, "at cap", now=now)
+        over = eco.credit("ada", MATH_EARN_CAPS["daily"] + 1, 0,
+                          "above the old cap", now=now)
+        self.assertIsNotNone(over)
+        # Opting a cap back in restores the bound — and only then.
+        capped = MathEconomy(earn_caps={"daily": MATH_EARN_CAPS["daily"]})
+        capped.verify_member("ada")
+        self.assertIsNone(capped.credit(
+            "ada", MATH_EARN_CAPS["daily"] + 1, 0, "too much", now=now))
+        ok = capped.credit("ada", MATH_EARN_CAPS["daily"], 0, "at cap",
+                           now=now)
         self.assertIsNotNone(ok)
 
     def test_teaching_upvotes_pay_author(self):

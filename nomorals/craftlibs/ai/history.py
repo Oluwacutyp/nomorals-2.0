@@ -26,6 +26,10 @@ __all__ = [
 ]
 
 HISTORY_SCHEMA = 1
+#: Legacy default — the live value is env-driven
+#: (NM_CRAFTLIBS_MAX_PROMPT_CHARS) and defaults to unlimited (0),
+#: because the old silent clip was the bug; see
+#: :mod:`nomorals.craftlibs.limits` and :func:`clip_prompt`.
 MAX_PROMPT_CHARS = 2000
 
 
@@ -285,6 +289,11 @@ def merge(records, skipped: int = 0) -> HistoryLog:
 
 
 def clip_prompt(prompt: str) -> str:
-    """Clip a stored prompt to :data:`MAX_PROMPT_CHARS`
-    characters, on a character boundary."""
-    return prompt[:MAX_PROMPT_CHARS]
+    """Clip a stored prompt to the live prompt cap, on a character
+    boundary. The old behaviour clipped silently at 2000 chars, so
+    the default is unlimited (``NM_CRAFTLIBS_MAX_PROMPT_CHARS=0``);
+    set the knob to opt back into a clip."""
+    from ..limits import max_prompt_chars as _max_prompt_chars
+
+    _cap = _max_prompt_chars()
+    return prompt if not _cap else prompt[:_cap]

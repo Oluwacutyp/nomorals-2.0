@@ -56,8 +56,8 @@ from .seed import SEED_DOMAINS
 
 __all__ = [
     "NODE_KINDS",
-    "GraphNode",
-    "GraphEdge",
+    "CraftGraphNode", "GraphNode",
+    "CraftGraphEdge", "GraphEdge",
     "CraftGraph",
     "project_graph",
 ]
@@ -73,7 +73,7 @@ NODE_KINDS: tuple[str, ...] = (
 
 
 @dataclass
-class GraphNode:
+class CraftGraphNode:
     """One node: a key, a kind, a human label, and the **source**
     naming the record it resolves to (a store, a registry, a file).
     ``detail`` carries only facts that record itself states."""
@@ -90,8 +90,13 @@ class GraphNode:
                 "detail": dict(self.detail)}
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses CraftGraphNode; the old name stays importable.
+GraphNode = CraftGraphNode
+
+
 @dataclass
-class GraphEdge:
+class CraftGraphEdge:
     """One directed edge between two node keys.  Edges exist only
     between nodes the projection actually holds — no dangling
     references to records that were not read."""
@@ -106,30 +111,35 @@ class GraphEdge:
                 "detail": dict(self.detail)}
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses CraftGraphEdge; the old name stays importable.
+GraphEdge = CraftGraphEdge
+
+
 class CraftGraph:
     """An immutable snapshot of one projection run."""
 
-    def __init__(self, nodes: tuple[GraphNode, ...],
-                 edges: tuple[GraphEdge, ...],
+    def __init__(self, nodes: tuple[CraftGraphNode, ...],
+                 edges: tuple[CraftGraphEdge, ...],
                  source_notes: tuple[str, ...] = ()) -> None:
         self.nodes = nodes
         self.edges = edges
         self.source_notes = source_notes
         self._by_key = {node.key: node for node in nodes}
 
-    def node(self, key: str) -> GraphNode | None:
+    def node(self, key: str) -> CraftGraphNode | None:
         return self._by_key.get(key)
 
-    def by_kind(self, kind: str) -> list[GraphNode]:
+    def by_kind(self, kind: str) -> list[CraftGraphNode]:
         return [node for node in self.nodes if node.kind == kind]
 
-    def edges_from(self, key: str) -> list[GraphEdge]:
+    def edges_from(self, key: str) -> list[CraftGraphEdge]:
         return [edge for edge in self.edges if edge.src == key]
 
-    def edges_to(self, key: str) -> list[GraphEdge]:
+    def edges_to(self, key: str) -> list[CraftGraphEdge]:
         return [edge for edge in self.edges if edge.dst == key]
 
-    def neighbours(self, key: str) -> list[GraphNode]:
+    def neighbours(self, key: str) -> list[CraftGraphNode]:
         keys = {edge.dst for edge in self.edges_from(key)}
         keys |= {edge.src for edge in self.edges_to(key)}
         return [self._by_key[k] for k in sorted(keys)
@@ -157,17 +167,17 @@ def _slug(text: str) -> str:
 
 class _Builder:
     def __init__(self) -> None:
-        self.nodes: dict[str, GraphNode] = {}
-        self.edges: list[GraphEdge] = []
+        self.nodes: dict[str, CraftGraphNode] = {}
+        self.edges: list[CraftGraphEdge] = []
         self._edge_keys: set[tuple[str, str, str]] = set()
         self.notes: list[str] = []
 
     def add_node(self, key: str, kind: str, label: str, source: str,
-                 detail: dict[str, Any] | None = None) -> GraphNode:
+                 detail: dict[str, Any] | None = None) -> CraftGraphNode:
         existing = self.nodes.get(key)
         if existing is not None:
             return existing
-        node = GraphNode(key=key, kind=kind, label=label,
+        node = CraftGraphNode(key=key, kind=kind, label=label,
                          source=source, detail=dict(detail or {}))
         self.nodes[key] = node
         return node
@@ -180,7 +190,7 @@ class _Builder:
         if marker in self._edge_keys:
             return
         self._edge_keys.add(marker)
-        self.edges.append(GraphEdge(kind=kind, src=src, dst=dst,
+        self.edges.append(CraftGraphEdge(kind=kind, src=src, dst=dst,
                                     detail=dict(detail or {})))
 
     def build(self) -> CraftGraph:

@@ -13,16 +13,17 @@ and nomorals/games/fresh_start.py:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from unittest import mock
 
-from nomorals.games import early_quests
+from nomorals.games import early_quests, onboarding
 from nomorals.games import fresh_start as fresh
-from nomorals.games import onboarding
 from nomorals.storage.db import Database
 
-T0 = datetime(2026, 10, 16, 12, 0, tzinfo=timezone.utc).timestamp()
+T0 = datetime(2026, 10, 16, 12, 0, tzinfo=UTC).timestamp()
 DAY = 86400
 
 
@@ -81,19 +82,45 @@ class BoostLengthTests(unittest.TestCase):
         self.assertEqual(out8["total_coins"], 100)
         self.assertEqual(out8["bonus_xp"], 0)
 
-    def test_decaying_daily_cap_bounds_bonus_not_base(self):
-        # Day 1 bonus cap 1000; day 7 bonus cap 400.
+    def test_decaying_schedule_is_the_opt_in_preset_not_the_default(self):
+        # The legacy schedule survives as the "decay" preset: day 1
+        # bonus cap 1000; day 7 bonus cap 400; day 8: 0 (no boost).
         self.assertEqual(onboarding.daily_boost_cap_xp(1), 1000)
         self.assertEqual(onboarding.daily_boost_cap_xp(7), 400)
         self.assertEqual(onboarding.daily_boost_cap_xp(8), 0)
+        self.assertEqual(onboarding.daily_boost_cap_coins(1), 500)
+        self.assertEqual(onboarding.daily_boost_cap_coins(7), 200)
+        # But the live default is unlimited: a huge base pays its
+        # full x2 bonus, nothing held back, nothing truncated.
         out = onboarding.apply_boost(100_000, 100_000, day=1)
-        self.assertEqual(out["bonus_xp"], 1000)
-        self.assertEqual(out["total_xp"], 100_000 + 1000)
-        out7 = onboarding.apply_boost(100_000, 100_000, day=7)
+        self.assertEqual(out["bonus_xp"], 100_000)
+        self.assertEqual(out["bonus_coins"], 50_000)
+        self.assertEqual(out["total_xp"], 200_000)
+        self.assertEqual(out["capped_xp"], 0)
+        self.assertEqual(out["capped_coins"], 0)
+        self.assertIsNone(out["cap_xp"])
+        self.assertIsNone(out["cap_coins"])
+        self.assertFalse(out["cap_applied"])
+        # Opting the decay preset back in restores the old bound —
+        # and the held-back amount is reported, never silent.
+        out_decay = onboarding.apply_boost(100_000, 100_000, day=1,
+                                           cap_xp="decay",
+                                           cap_coins="decay")
+        self.assertEqual(out_decay["bonus_xp"], 1000)
+        self.assertEqual(out_decay["bonus_coins"], 500)
+        self.assertEqual(out_decay["capped_xp"], 100_000 - 1000)
+        self.assertTrue(out_decay["cap_applied"])
+        out7 = onboarding.apply_boost(100_000, 100_000, day=7,
+                                      cap_xp="decay")
         self.assertEqual(out7["bonus_xp"], 400)
-        # Cap already partly consumed today reduces the room left.
+        # A flat int cap binds the same way, and room already used
+        # today reduces what is left.
+        out_flat = onboarding.apply_boost(100, 100, day=1, cap_xp=50)
+        self.assertEqual(out_flat["bonus_xp"], 50)
+        self.assertEqual(out_flat["capped_xp"], 50)
         out_used = onboarding.apply_boost(100, 100, day=1,
-                                           already_boosted_xp=950)
+                                          already_boosted_xp=950,
+                                          cap_xp="decay")
         self.assertEqual(out_used["bonus_xp"], 50)
 
     def test_first_win_of_day_once_per_day_only_while_boosted(self):
@@ -202,13 +229,17 @@ class StarterPackTests(unittest.TestCase):
 # ── tutorial chain ──────────────────────────────────────────────────────────
 
 class TutorialTests(unittest.TestCase):
-    def test_order_is_math_mix_duel_party_quest(self):
+    def test_order_is_math_mix_duel_party_quest_starter_quiz(self):
         steps = onboarding.tutorial_steps()
         self.assertEqual([s["step_id"] for s in steps],
                          ["tutorial_math", "tutorial_mix", "tutorial_duel",
-                          "tutorial_party", "tutorial_quest"])
+                          "tutorial_party", "tutorial_quest",
+                          "tutorial_starter_coins", "tutorial_daily_quiz"])
         self.assertEqual([s["command"] for s in steps],
-                         ["/math", "/mix", "duel", "party", "quest"])
+                         ["/math", "/mix", "duel", "party", "quest",
+                          "/game casino", "/game quiz"])
+        self.assertEqual([s["position"] for s in steps],
+                         [1, 2, 3, 4, 5, 6, 7])
 
     def test_out_of_order_refused(self):
         db = make_db()
@@ -286,7 +317,7 @@ class ProfileLineTests(unittest.TestCase):
         onboarding.start_boost(db, "telegram:1", now=T0)
         summary = onboarding.onboarding_status(db, "telegram:1", now=T0)
         self.assertIn("Day 1/7 boost", summary["profile_line"])
-        self.assertEqual(summary["tutorial"]["remaining"], 5)
+        self.assertEqual(summary["tutorial"]["remaining"], 7)
         self.assertTrue(summary["free_reroll_available"])
         self.assertFalse(summary["starter_gear_granted"])
 
@@ -451,6 +482,271 @@ class FreshStartTests(unittest.TestCase):
         check = fresh.verify_clean(db)
         self.assertFalse(check["ok"])
         self.assertTrue(any("imported_from" in r for r in check["reasons"]))
+
+
+# ── cap knob: unlimited by default, opt-in only ───────────────────────────
+
+class CapKnobTests(unittest.TestCase):
+    def test_env_unset_is_unlimited(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NM_GAMES_ONBOARDING_BOOST_CAP_XP", None)
+            os.environ.pop("NM_GAMES_ONBOARDING_BOOST_CAP_COINS", None)
+            self.assertIsNone(onboarding.resolve_boost_cap(
+                "NM_GAMES_ONBOARDING_BOOST_CAP_XP"))
+            self.assertIsNone(onboarding.boost_cap_xp(1))
+            self.assertIsNone(onboarding.boost_cap_coins(1))
+
+    def test_env_values(self):
+        cases = [
+            ("unlimited", None), ("0", None), ("", None),
+            ("decay", "decay"), ("500", 500), ("-3", None),
+            ("banana", None),
+        ]
+        for raw, want in cases:
+            with mock.patch.dict(
+                    os.environ,
+                    {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": raw}):
+                self.assertEqual(
+                    onboarding.resolve_boost_cap(
+                        "NM_GAMES_ONBOARDING_BOOST_CAP_XP"),
+                    want, f"env {raw!r}")
+
+    def test_env_cap_binds_apply_boost(self):
+        with mock.patch.dict(
+                os.environ,
+                {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": "500"}):
+            out = onboarding.apply_boost(10_000, 0, day=1)
+            self.assertEqual(out["bonus_xp"], 500)
+            self.assertEqual(out["capped_xp"], 10_000 - 500)
+            self.assertTrue(out["cap_applied"])
+        with mock.patch.dict(
+                os.environ,
+                {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": "decay"}):
+            out = onboarding.apply_boost(10_000, 0, day=1)
+            self.assertEqual(out["bonus_xp"], 1000)
+
+    def test_per_call_cap_beats_env(self):
+        # Explicit None on the call means unlimited even when the
+        # env opts a cap in — the caller in front of the player wins.
+        with mock.patch.dict(
+                os.environ,
+                {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": "100"}):
+            out = onboarding.apply_boost(10_000, 0, day=1, cap_xp=None)
+            self.assertEqual(out["bonus_xp"], 10_000)
+            self.assertEqual(out["capped_xp"], 0)
+
+    def test_cap_never_touches_base_earnings(self):
+        # Even with a cap opted in, the base is paid in full — only
+        # the bonus is bounded, and the held-back part is reported.
+        out = onboarding.apply_boost(100_000, 100_000, day=1,
+                                     cap_xp="decay", cap_coins="decay")
+        self.assertEqual(out["base_xp"], 100_000)
+        self.assertEqual(out["total_xp"], 100_000 + 1000)
+        self.assertEqual(out["total_coins"], 100_000 + 500)
+
+    def test_boost_for_player_honours_cap_across_payouts(self):
+        db = make_db()
+        onboarding.start_boost(db, "telegram:1", now=T0)
+        first = onboarding.apply_boost_for_player(
+            db, "telegram:1", 600, 0, now=T0, cap_xp=500)
+        self.assertEqual(first["bonus_xp"], 500)
+        # Second payout the same day: the 500 already banked leaves
+        # no room — the bonus is 0, the base still pays in full.
+        second = onboarding.apply_boost_for_player(
+            db, "telegram:1", 600, 0, now=T0 + 60, cap_xp=500)
+        self.assertEqual(second["bonus_xp"], 0)
+        self.assertEqual(second["total_xp"], 600)
+        self.assertEqual(second["capped_xp"], 600)
+        # Unlimited default: the same sequence pays everything.
+        db2 = make_db()
+        onboarding.start_boost(db2, "telegram:1", now=T0)
+        a = onboarding.apply_boost_for_player(db2, "telegram:1", 600, 0,
+                                              now=T0)
+        b = onboarding.apply_boost_for_player(db2, "telegram:1", 600, 0,
+                                              now=T0 + 60)
+        self.assertEqual(a["bonus_xp"], 600)
+        self.assertEqual(b["bonus_xp"], 600)
+
+    def test_get_boost_reports_live_cap_state(self):
+        db = make_db()
+        onboarding.start_boost(db, "telegram:1", now=T0)
+        boost = onboarding.get_boost(db, "telegram:1", now=T0)
+        assert boost is not None
+        self.assertIsNone(boost["boost_cap_xp"])
+        self.assertIsNone(boost["boost_cap_coins"])
+        with mock.patch.dict(
+                os.environ,
+                {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": "decay"}):
+            boost2 = onboarding.get_boost(db, "telegram:1", now=T0)
+            assert boost2 is not None
+            self.assertEqual(boost2["boost_cap_xp"], 1000)
+
+
+# ── tutorial actions: the journey completes itself ─────────────────────────
+
+class TutorialActionTests(unittest.TestCase):
+    def test_note_completes_only_the_next_step(self):
+        db = make_db()
+        calls, reward = make_rewards()
+        # Duel is step 3 — noting it first does nothing.
+        res = onboarding.note_onboarding_action(db, "telegram:1", "duel",
+                                                reward, now=T0)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "not_next")
+        self.assertEqual(res["expected"], "tutorial_math")
+        self.assertEqual(calls, [])
+        # Math (step 1) completes and pays.
+        res = onboarding.note_onboarding_action(db, "telegram:1", "math",
+                                                reward, now=T0)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["step_id"], "tutorial_math")
+        self.assertEqual(len(calls), 1)
+
+    def test_note_unknown_action_refused(self):
+        db = make_db()
+        res = onboarding.note_onboarding_action(db, "telegram:1", "fly")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "unknown_action")
+
+    def test_normalize_step_id(self):
+        self.assertEqual(onboarding.normalize_step_id("math"),
+                         "tutorial_math")
+        self.assertEqual(onboarding.normalize_step_id("tutorial_math"),
+                         "tutorial_math")
+        self.assertEqual(onboarding.normalize_step_id("/math"),
+                         "tutorial_math")
+        self.assertEqual(onboarding.normalize_step_id("starter_coins"),
+                         "tutorial_starter_coins")
+        self.assertEqual(onboarding.normalize_step_id("/game quiz"),
+                         "tutorial_daily_quiz")
+        self.assertIsNone(onboarding.normalize_step_id("nope"))
+        self.assertIsNone(onboarding.normalize_step_id(""))
+
+    def test_earn_path_steps_pay_like_the_rest(self):
+        db = make_db()
+        calls, reward = make_rewards()
+        for step in onboarding.tutorial_steps():
+            res = onboarding.complete_tutorial_step(
+                db, "telegram:1", step["step_id"], reward, now=T0)
+            self.assertTrue(res["ok"], step["step_id"])
+        self.assertEqual(len(calls), 7)
+        progress = onboarding.tutorial_progress(db, "telegram:1")
+        self.assertTrue(progress["done"])
+        self.assertEqual(progress["total"], 7)
+
+
+# ── persistence: progress survives restarts ────────────────────────────────
+
+class PersistenceTests(unittest.TestCase):
+    def _file_db(self, tmp):
+        from pathlib import Path
+        path = Path(tmp) / "game.db"
+        return path, Database(str(path))
+
+    def test_tutorial_boost_and_ledger_survive_reopen(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path, db = self._file_db(tmp)
+            onboarding.start_boost(db, "telegram:1", now=T0)
+            calls, reward = make_rewards()
+            onboarding.complete_tutorial_step(
+                db, "telegram:1", "tutorial_math", reward, now=T0)
+            onboarding.complete_tutorial_step(
+                db, "telegram:1", "tutorial_mix", reward, now=T0)
+            onboarding.claim_first_win_of_day(db, "telegram:1", reward,
+                                              now=T0)
+            db.close()
+            # A fresh Database on the same file: everything is back.
+            db2 = Database(str(path))
+            try:
+                boost = onboarding.get_boost(db2, "telegram:1", now=T0)
+                assert boost is not None
+                self.assertTrue(boost["active"])
+                self.assertEqual(boost["day"], 1)
+                progress = onboarding.tutorial_progress(db2, "telegram:1")
+                self.assertEqual(progress["completed"],
+                                 ["tutorial_math", "tutorial_mix"])
+                self.assertEqual(progress["next_step_id"], "tutorial_duel")
+                self.assertEqual(progress["remaining"], 5)
+                self.assertTrue(onboarding.first_win_claimed_today(
+                    db2, "telegram:1", now=T0))
+                entries = onboarding.ledger_entries(db2, "telegram:1")
+                self.assertEqual(len(entries), 3)
+                status = onboarding.onboarding_status(db2, "telegram:1",
+                                                      now=T0)
+                self.assertEqual(status["ledger_totals"]["entries"], 3)
+                self.assertGreater(status["ledger_totals"]["xp"], 0)
+            finally:
+                db2.close()
+
+    def test_replay_after_reopen_pays_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path, db = self._file_db(tmp)
+            calls, reward = make_rewards()
+            onboarding.complete_tutorial_step(
+                db, "telegram:1", "tutorial_math", reward, now=T0)
+            db.close()
+            db2 = Database(str(path))
+            try:
+                calls2, reward2 = make_rewards()
+                again = onboarding.complete_tutorial_step(
+                    db2, "telegram:1", "tutorial_math", reward2, now=T0)
+                self.assertFalse(again["ok"])
+                self.assertEqual(again["reason"], "already_completed")
+                self.assertEqual(calls2, [])
+            finally:
+                db2.close()
+
+
+# ── honest status view ─────────────────────────────────────────────────────
+
+class StatusTextTests(unittest.TestCase):
+    def test_status_names_boost_tutorial_and_earn_paths(self):
+        db = make_db()
+        onboarding.start_boost(db, "telegram:1", now=T0)
+        text = onboarding.onboarding_status_text(db, "telegram:1", now=T0)
+        self.assertIn("Day 1/7 boost", text)
+        self.assertIn("uncapped", text)
+        self.assertIn("tutorial 0/7", text)
+        self.assertIn("Learn /math", text)
+        self.assertIn("Claim starter coins", text)
+        self.assertIn("Play the daily quiz", text)
+        self.assertIn("/game casino", text)
+        self.assertIn("/game quiz", text)
+        self.assertIn("/game quests", text)
+        self.assertIn("next: Learn /math", text)
+        self.assertIn("0 XP and 0 🪙 so far", text)
+
+    def test_status_shows_cap_when_one_is_opted_in(self):
+        db = make_db()
+        onboarding.start_boost(db, "telegram:1", now=T0)
+        with mock.patch.dict(
+                os.environ,
+                {"NM_GAMES_ONBOARDING_BOOST_CAP_XP": "500"}):
+            text = onboarding.onboarding_status_text(db, "telegram:1",
+                                                     now=T0)
+        self.assertIn("bonus capped at 500 XP/day", text)
+        self.assertNotIn("uncapped", text)
+
+    def test_status_tracks_progress_and_totals(self):
+        db = make_db()
+        onboarding.start_boost(db, "telegram:1", now=T0)
+        calls, reward = make_rewards()
+        onboarding.complete_tutorial_step(
+            db, "telegram:1", "tutorial_math", reward, now=T0)
+        text = onboarding.onboarding_status_text(db, "telegram:1", now=T0)
+        self.assertIn("tutorial 1/7", text)
+        self.assertIn("✅ 1. Learn /math", text)
+        self.assertIn("👉 2. Learn /mix", text)
+        self.assertIn("next: Learn /mix", text)
+        self.assertIn("20 XP and 10 🪙 so far", text)
+
+    def test_status_without_boost_is_honest_too(self):
+        db = make_db()
+        text = onboarding.onboarding_status_text(db, "telegram:1", now=T0)
+        self.assertIn("No new-player boost yet", text)
+        self.assertIn("tutorial 0/7", text)
 
 
 if __name__ == "__main__":

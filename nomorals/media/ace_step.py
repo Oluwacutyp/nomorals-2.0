@@ -44,6 +44,7 @@ from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.profile import detect_profile
 from . import caps
+from .stems import ProbeResult  # noqa: F401  (canonical: nomorals.media.stems)
 
 _log = get_logger(__name__)
 
@@ -90,13 +91,10 @@ class ACEModelUnavailable(RuntimeError):
     """Raised when ACE-Step can't run here — always with the reason."""
 
 
-@dataclass
-class ProbeResult:
-    available: bool
-    reason: str = ""          # human-readable when not available
-    detail: str = ""          # extra context (paths, versions)
-    profile: str = ""
-    variant: str = ""         # "turbo" | "full" when available
+#: ``ProbeResult`` lives in :mod:`nomorals.media.stems` (slice 14
+#: unification: the ACE-Step spelling only added a ``variant`` field,
+#: which the canonical class now carries too); this module re-exports
+#: it.
 
 
 @dataclass

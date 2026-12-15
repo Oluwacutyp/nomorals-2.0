@@ -275,7 +275,7 @@ from ..storage.rowstore import attached_rows
 from .classes import ClassProgress, register_progress_provider
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a cycle
-    from ..finance.goals import Goal as SavingsGoal
+    from ..finance.goals import FinanceGoal as SavingsGoal
     from . import Goal
 
 _log = get_logger(__name__)

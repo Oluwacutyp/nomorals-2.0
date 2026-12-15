@@ -461,9 +461,13 @@ class AsyncGameFlowTests(unittest.TestCase):
             again = rehydrate_async_game(
                 active_async_game(store, G1, "scavenger_hunt"))
             self.assertFalse(again.submit("Ada", "nope")[0])
-            self.assertTrue(again.submit("Ada", "cat")[0])
-            self.assertFalse(again.submit("Ada", "cat")[0])  # dup
-            ok, msg = again.submit("Ada", "proverb")
+            self.assertTrue(again.submit(
+                "Ada", "cat", proof="a photo of my cat")[0])
+            self.assertFalse(again.submit(
+                "Ada", "cat", proof="a photo of my cat")[0])  # dup
+            ok, msg = again.submit(
+                "Ada", "proverb",
+                proof="a local proverb my grandmother told me")
             self.assertTrue(ok)
             self.assertEqual(again.state.phase, "finished")
             self.assertEqual(async_settle_results(again),
@@ -667,11 +671,13 @@ class ControlGameTests(unittest.TestCase):
         out = _text(h._control_game("hunt start cat, proverb", G1,
                                     player=ada, kind="group"))
         self.assertIn("scavenger hunt is on", out)
-        out = _text(h._control_game("hunt found cat", G1, player=ada,
+        out = _text(h._control_game("hunt found cat my cat on the sofa",
+                                    G1, player=ada,
                                     kind="group"))
         self.assertIn("found 'cat'", out)
-        out = _text(h._control_game("hunt found proverb", G1, player=ada,
-                                    kind="group"))
+        out = _text(h._control_game(
+            "hunt found proverb the old proverb about rain", G1,
+            player=ada, kind="group"))
         self.assertIn("hunt complete", out)
         out = _text(h._control_game("election start captain", G1,
                                     player=ada, kind="group"))
@@ -831,8 +837,11 @@ class AsyncSeasonPayoutTests(unittest.TestCase):
             hunt = ScavengerHuntGame(
                 G1, ["Ada", "Bob"], items=["cat", "proverb"],
                 members={"Ada": "telegram:111", "Bob": "telegram:222"})
-            hunt.submit("Ada", "cat", member_id="telegram:111")
-            hunt.submit("Ada", "proverb", member_id="telegram:111")
+            hunt.submit("Ada", "cat", proof="a photo of my cat",
+                        member_id="telegram:111")
+            hunt.submit("Ada", "proverb",
+                        proof="the old proverb about rain",
+                        member_id="telegram:111")
             self.assertEqual(hunt.state.phase, "finished")
             paid, summary = self._settle_and_tick(
                 ctx, root, async_settle_results(hunt))

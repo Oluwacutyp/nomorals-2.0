@@ -51,6 +51,7 @@ from .alerts import (
     KIND_BILL_DUE,
 )
 from .goals import (
+    FinanceGoal,
     Goal,
     GoalStore,
     create_goal,
@@ -144,7 +145,7 @@ __all__ = [
     "Alert", "AlertStore", "add_alert", "evaluate_alerts",
     "sync_bill_alerts", "render_alerts", "KIND_BILL_DUE",
     # goals
-    "Goal", "GoalStore", "create_goal", "goal_progress",
+    "FinanceGoal", "Goal", "GoalStore", "create_goal", "goal_progress",
     "contribution_streak", "monthly_need", "render_goals",
     "GOAL_TARGET", "GOAL_MONTHLY", "GOAL_BY_DATE",
     # guard

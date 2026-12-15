@@ -69,8 +69,16 @@ _METHODS = (METHOD_MESSAGE, METHOD_PENDING)
 PENDING_TTL_S = 600.0
 
 #: A label is a personal name for a place ("hostel", "mama's
-#: shop"); generous for real names, fatal for payloads.
+#: shop"); generous for real names, fatal for payloads. The live
+#: value is env-driven (``NM_MAPS_MAX_LABEL_CHARS``, 0 = unlimited).
 MAX_LABEL_CHARS = 80
+
+
+def _max_label_chars() -> int:
+    """Effective mark-label ceiling (``NM_MAPS_MAX_LABEL_CHARS``)."""
+    from .limits import max_label_chars
+
+    return max_label_chars()
 
 _DDL_MARKS = (
     "CREATE TABLE IF NOT EXISTS map_marks ("
@@ -98,9 +106,10 @@ def normalize_label(label: Any) -> str:
     text = " ".join(str(label or "").split())
     if not text:
         raise MarkError("a mark needs a label — /map mark <label>")
-    if len(text) > MAX_LABEL_CHARS:
+    cap = _max_label_chars()
+    if cap and len(text) > cap:
         raise MarkError(
-            f"mark label too long ({len(text)} > {MAX_LABEL_CHARS} "
+            f"mark label too long ({len(text)} > {cap} "
             "characters) — give the place a shorter name")
     return text
 

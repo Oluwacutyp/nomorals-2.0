@@ -45,6 +45,13 @@ def _max_file_bytes() -> int:
 
     return audd_max_file_bytes()
 
+
+def _min_file_bytes() -> int:
+    """Effective AudD file floor (``NM_AUDD_MIN_FILE_BYTES``; 0 = none)."""
+    from .limits import audd_min_file_bytes
+
+    return audd_min_file_bytes()
+
 API_URL = "https://api.audd.io/"
 KEY_ENV = "AUDD_API_TOKEN"
 DASHBOARD_URL = "https://dashboard.audd.io"
@@ -265,10 +272,15 @@ class AudDConnector(Connector):
                         "shorter clip or raise the cap."
                     ),
                 }
-            if size < MIN_FILE_BYTES:
+            floor = _min_file_bytes()
+            if floor and size < floor:
                 return {
                     "ok": False,
-                    "reason": "audio is too short to fingerprint — send a longer clip",
+                    "reason": (
+                        "audio is too short to fingerprint — send a "
+                        f"longer clip (below the {floor}-byte minimum, "
+                        "NM_AUDD_MIN_FILE_BYTES; 0 = no minimum)"
+                    ),
                 }
             data = self._api_post(
                 cred.password,

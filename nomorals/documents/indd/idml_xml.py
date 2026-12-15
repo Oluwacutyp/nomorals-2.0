@@ -15,7 +15,7 @@ import io
 import struct
 
 from .idml_values import Node
-from .model import civil_from_days, day_of_year
+from .model import FrameGridColor, civil_from_days, day_of_year
 from .model import idml_num as num
 from .object import builtin_key
 
@@ -415,9 +415,10 @@ def frame_grid_color(c):
     if c is None:
         return None
     kind, rgb = c
-    if kind == "rgb":
+    if kind == FrameGridColor.RGB:
         return ui_color_property("BaselineFrameGridColor", rgb)
-    name = {"charcoal": "Charcoal", "light_blue": "LightBlue"}.get(kind)
+    name = {FrameGridColor.CHARCOAL: "Charcoal",
+            FrameGridColor.LIGHT_BLUE: "LightBlue"}.get(kind)
     if name is None:
         return None
     return _ui_color_node("BaselineFrameGridColor", name)

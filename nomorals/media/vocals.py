@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .stems import ProbeResult  # noqa: F401  (canonical: nomorals.media.stems)
+
 _log = logging.getLogger(__name__)
 
 __all__ = [
@@ -78,12 +80,9 @@ class VocalModelUnavailable(RuntimeError):
     """A vocal stage can't run here — install recipe attached."""
 
 
-@dataclass
-class ProbeResult:
-    available: bool
-    reason: str = ""
-    detail: str = ""
-    profile: str = ""
+#: ``ProbeResult`` lives in :mod:`nomorals.media.stems` (slice 14
+#: unification: one media-probe result dataclass, not two byte-identical
+#: ones); this module re-exports it.
 
 
 @dataclass

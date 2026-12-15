@@ -86,7 +86,7 @@ class SessionRecord:
 
 
 @dataclass
-class SessionManager:
+class ComputerSessionManager:
     """Owns session records, driver clients, and the control gate."""
 
     brain_probe: Callable[[], bool] | None = None
@@ -492,6 +492,11 @@ class SessionManager:
         folder = self.root / "frames" / session_id
         frames = sorted(folder.glob("*.png"))
         return frames[-1] if frames else None
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses ComputerSessionManager; the old name stays importable.
+SessionManager = ComputerSessionManager
 
 
 def _display_number(display: str) -> int:

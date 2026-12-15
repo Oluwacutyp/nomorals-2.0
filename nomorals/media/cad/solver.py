@@ -33,6 +33,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from ..caps import (max_cad_constraints, max_cad_eval_work,
+                    max_cad_iter, max_cad_null_cols, max_cad_params,
+                    max_cad_rank_work, max_cad_rows)
 from .errors import CadError
 from .geom import (
     TAU,
@@ -76,13 +79,13 @@ __all__ = [
     "validate_constraint",
 ]
 
-MAX_PARAMS = 4000
-MAX_ROWS = 800
-MAX_CONSTRAINTS = 5000
-MAX_ITER = 200
-MAX_EVAL_WORK = 2e9
-MAX_NULL_COLS = 600
-MAX_RANK_WORK = 4e8
+MAX_PARAMS = 4000  # legacy default; NM_MEDIA_CAD_MAX_PARAMS
+MAX_ROWS = 800  # legacy default; NM_MEDIA_CAD_MAX_ROWS
+MAX_CONSTRAINTS = 5000  # legacy default; NM_MEDIA_CAD_MAX_CONSTRAINTS
+MAX_ITER = 200  # legacy default; NM_MEDIA_CAD_MAX_ITER
+MAX_EVAL_WORK = 2e9  # legacy default; NM_MEDIA_CAD_MAX_EVAL_WORK
+MAX_NULL_COLS = 600  # legacy default; NM_MEDIA_CAD_MAX_NULL_COLS
+MAX_RANK_WORK = 4e8  # legacy default; NM_MEDIA_CAD_MAX_RANK_WORK
 TOL = 1e-9
 RANK_TOL = 1e-7
 COL_NOISE = 1e-6
@@ -138,7 +141,8 @@ class Model:
             shape = model._add(entity, off)
             if shape is None:
                 continue
-            if len(model.x0) > MAX_PARAMS or any(
+            _params_cap = max_cad_params()
+            if (_params_cap and len(model.x0) > _params_cap) or any(
                     not math.isfinite(v) for v in model.x0[off:]):
                 del model.x0[off:]
                 continue
@@ -163,7 +167,8 @@ class Model:
         if isinstance(entity, Polyline):
             if len(entity.vertices) < 2:
                 return None
-            if off + len(entity.vertices) * 2 > MAX_PARAMS:
+            _params_cap = max_cad_params()
+            if _params_cap and off + len(entity.vertices) * 2 > _params_cap:
                 return None
             for v in entity.vertices:
                 self.x0.extend([v[0], v[1]])
@@ -183,7 +188,8 @@ class Model:
             pts = entity.points
             if not (2 <= len(pts) <= 500):
                 return None
-            if off + len(pts) * 2 > MAX_PARAMS:
+            _params_cap = max_cad_params()
+            if _params_cap and off + len(pts) * 2 > _params_cap:
                 return None
             for p in pts:
                 self.x0.extend([p[0], p[1]])
@@ -1441,7 +1447,8 @@ def lm_solve(f, x0, free, weights, tol: float,
     rows = len(r)
     if rows == 0 or _max_abs(r) <= tol:
         return {"x": x, "converged": True}
-    if not free or rows > MAX_ROWS:
+    _rows_cap = max_cad_rows()
+    if not free or (_rows_cap and rows > _rows_cap):
         return {"x": x, "converged": False}
     nf = len(free)
     winv = [1.0 / max(weights[j] if j < len(weights) else 1.0, 1e-12)
@@ -1450,7 +1457,7 @@ def lm_solve(f, x0, free, weights, tol: float,
     cost = _norm2(r)
     it = 0
     rn: list[float] = []
-    while it < max_iter:
+    while max_iter == 0 or it < max_iter:
         it += 1
         jac = jacobian(f, x, free, rows)
         a = [0.0] * (rows * rows)
@@ -1527,7 +1534,8 @@ class Comp:
     def run(self, skip: int | None = None) -> dict:
         free = self.free(skip)
         rows = self.rows(skip)
-        if rows > MAX_ROWS:
+        _rows_cap = max_cad_rows()
+        if _rows_cap and rows > _rows_cap:
             return {"x": list(self.model.x0), "converged": False}
         # Assemble the full vector: model params + aux params.
         x0 = list(self.model.x0)
@@ -1538,7 +1546,8 @@ class Comp:
         eval_work = rows * nf * (1.0 + sum(
             self.model.spline_reconstruct_cost(s.handle)
             for s in self.model.slots))
-        if eval_work > MAX_EVAL_WORK:
+        _eval_cap = max_cad_eval_work()
+        if _eval_cap and eval_work > _eval_cap:
             return {"x": list(self.model.x0), "converged": False}
         weights = list(self.weights)
         while len(weights) < len(x0):
@@ -1548,7 +1557,8 @@ class Comp:
             out.clear()
             self.eval(xx, out, skip)
 
-        outcome = lm_solve(f, x0, free, weights, self.tol, MAX_ITER)
+        outcome = lm_solve(f, x0, free, weights, self.tol,
+                         max_cad_iter())
         return outcome
 
 
@@ -1721,10 +1731,12 @@ def solve(doc: CadDocument, *, tol: float = TOL,
           hold: set[str] | None = None) -> dict:
     """Solve every constraint component; write solved geometry
     back. Returns a SolveReport dict."""
-    if len(doc.constraints) > MAX_CONSTRAINTS:
+    _constraints_cap = max_cad_constraints()
+    if _constraints_cap and len(doc.constraints) > _constraints_cap:
         raise CadError(
             f"too many constraints ({len(doc.constraints)} > "
-            f"{MAX_CONSTRAINTS})", kind="solve")
+            f"{_constraints_cap}) (NM_MEDIA_CAD_MAX_CONSTRAINTS; "
+            "0 = unlimited)", kind="solve")
     comps, skipped = build(doc, list(doc.constraints), hold)
     moved: list[str] = []
     conflicts: list[int] = []
@@ -1785,14 +1797,17 @@ def dof_report(doc: CadDocument,
         nf = len(free)
         unknown = {"dof": None, "redundant": 0,
                    "objects": [None] * len(comp.model.slots)}
-        if rows > MAX_ROWS or (rows * nf * min(rows, nf)
-                              > MAX_RANK_WORK):
+        _rows_cap = max_cad_rows()
+        _rank_cap = max_cad_rank_work()
+        if (_rows_cap and rows > _rows_cap) or (
+                _rank_cap and rows * nf * min(rows, nf) > _rank_cap):
             analysis = unknown
         else:
             eval_work = rows * nf * (1.0 + sum(
                 comp.model.spline_reconstruct_cost(s.handle)
                 for s in comp.model.slots))
-            if eval_work > MAX_EVAL_WORK:
+            _eval_cap = max_cad_eval_work()
+            if _eval_cap and eval_work > _eval_cap:
                 analysis = unknown
             else:
                 def f(xx, out, _comp=comp):
@@ -1800,7 +1815,8 @@ def dof_report(doc: CadDocument,
                     _comp.eval(xx, out)
 
                 jac = jacobian(f, comp.model.x0, free, rows)
-                if nf > MAX_NULL_COLS:
+                _null_cap = max_cad_null_cols()
+                if _null_cap and nf > _null_cap:
                     rank = rank_qr(jac, rows, nf)
                     analysis = {"dof": nf - min(rank, nf),
                                 "redundant": rows - rank,

@@ -42,6 +42,18 @@ DOCS_URL = "https://docs.x.com"
 MAX_TWEET_CHARS = 280
 
 
+def _max_tweet_chars() -> int:
+    """Effective tweet ceiling (``NM_X_MAX_TWEET_CHARS``).
+
+    0 = no client-side ceiling (X's API still rejects over-long
+    posts); the constant above stays as the documented provider
+    default.
+    """
+    from .limits import x_max_tweet_chars
+
+    return x_max_tweet_chars()
+
+
 class XError(ConnectorError):
     """An X API v2 call failed."""
 
@@ -323,10 +335,11 @@ class XConnector(Connector):
         text = text or ""
         if not text.strip():
             raise ConnectorError("refusing to post an empty tweet")
-        if len(text) > MAX_TWEET_CHARS:
+        cap = _max_tweet_chars()
+        if cap and len(text) > cap:
             raise ConnectorError(
                 f"tweet is {len(text)} chars; X caps tweets at "
-                f"{MAX_TWEET_CHARS} — shorten it first"
+                f"{cap} — shorten it first"
             )
         confirm_or_checkpoint(
             self,

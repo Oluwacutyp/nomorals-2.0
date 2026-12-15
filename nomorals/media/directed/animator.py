@@ -60,8 +60,7 @@ def _require_pil() -> None:
 from .pose_rig import PoseTrack, render_pose_video
 
 
-class ModelUnavailable(RuntimeError):
-    """Raised when a neural backend isn't installed. Carries the fix."""
+from ..errors import ModelUnavailable  # noqa: F401  (canonical: nomorals.media.errors)
 
 
 @dataclass

@@ -20,6 +20,9 @@ import os
 import statistics
 import tempfile
 
+from ...core.limits import tail
+from ..caps import max_timing_samples
+
 from . import checkpoint_dir
 from .failures import record_failure
 
@@ -42,7 +45,7 @@ SLOW_LOCAL_P50_S = 120.0
 
 #: Ring cap — 50 renders is plenty for a stable median and keeps the
 #: file a few hundred bytes.
-MAX_SAMPLES = 50
+MAX_SAMPLES = 50  # legacy default; NM_MEDIA_TIMING_MAX_SAMPLES (0 = keep all)
 
 _TIMINGS_FILENAME = "render_timings.json"
 
@@ -79,11 +82,12 @@ class RenderTimingStore:
         return out
 
     def record(self, seconds: float) -> None:
-        """Append one duration, capped at ``MAX_SAMPLES``. Never raises."""
+        """Append one duration, capped at
+        ``NM_MEDIA_TIMING_MAX_SAMPLES`` (0 = keep all). Never raises."""
         try:
             durations = self.durations()
             durations.append(float(seconds))
-            durations = durations[-MAX_SAMPLES:]
+            durations = tail(durations, max_timing_samples())
             directory = os.path.dirname(self.path)
             if directory:
                 os.makedirs(directory, exist_ok=True)

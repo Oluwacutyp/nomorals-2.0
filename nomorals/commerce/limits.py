@@ -281,3 +281,46 @@ def effective_caps() -> dict[str, Any]:
             loyalty_thank_you_window_days(),
         "NM_COMMERCE_CARE_LOG_LIMIT": care_log_limit(),
     }
+
+
+# ── central cap registry (hard-cap sweep, slice 13) ──────────────────
+# The knobs above were already env-driven; registering the specs here
+# makes them visible in the caps-status view (/core caps, nm core
+# caps). ``NM_COMMERCE_DUNNING_SCHEDULE_DAYS`` is deliberately not
+# registered: it is a CSV schedule (``1,3,7``), not a single numeric
+# cap, so the registry's numeric default cannot describe it. The
+# SLA/TAX tables are per-priority/per-code lookup tables, not single
+# knobs, and are likewise out of scope for the registry.
+_COMMERCE_CAP_SPECS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_COMMERCE_CART_MAX_MESSAGES", 3,
+     "recovery messages per cart", True),
+    ("NM_COMMERCE_CART_MAX_RETRIES", 2,
+     "send attempts per cart step", True),
+    ("NM_COMMERCE_CART_RETRY_BACKOFF_S", 900,
+     "seconds before a cart send retry", False),
+    ("NM_COMMERCE_CART_EXTRA_STEP_INTERVAL_S", 259200,
+     "gap seconds for cart steps past the base 3", False),
+    ("NM_COMMERCE_CART_EXPIRE_GRACE_DAYS", 7.0,
+     "expire_dead_carts grace, days", False),
+    ("NM_COMMERCE_DUNNING_MAX_RETRIES", 3,
+     "failed-charge retries before past_due", True),
+    ("NM_COMMERCE_DUNNING_JOURNAL_LIMIT", 50,
+     "default dunning journal page", False),
+    ("NM_COMMERCE_MEDUSA_HTTP_TIMEOUT_S", 15.0,
+     "Medusa/Woo HTTP timeout, seconds", False),
+    ("NM_COMMERCE_PRICE_HISTORY_DAYS", 60,
+     "default price history/chart window, days", False),
+    ("NM_COMMERCE_TICKET_PREVIEW_CHARS", 60,
+     "ticket list message preview, chars", False),
+    ("NM_COMMERCE_ERROR_PAYLOAD_CHARS", 200,
+     "provider error payload echoed, chars", False),
+    ("NM_COMMERCE_STOREFRONT_TAGS", 4,
+     "tags named in a storefront cover brief", False),
+)
+
+for _key, _default, _what, _protective in _COMMERCE_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="commerce", what=_what,
+                  protective=_protective)
+del _key, _default, _what, _protective, _register_cap

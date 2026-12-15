@@ -28,6 +28,7 @@ import math
 
 import numpy as np
 
+from ..caps import max_photo_reach
 from .adjust import _spline_eval
 from .blend import (
     TEXT_GAMMA,
@@ -63,7 +64,7 @@ from .gradient import (
 __all__ = ["composite_with_effects", "effect_margin",
            "parse_effects", "parse_lfx2", "parse_lrfx"]
 
-MAX_REACH = 512.0
+MAX_REACH = 512.0  # legacy default; NM_MEDIA_PHOTO_MAX_REACH
 BEVEL_H_EPS = 1e-5
 STROKE_CHAMFER_MAX = 20.0
 
@@ -698,7 +699,9 @@ def effect_margin(effects: dict | None) -> int:
             reach = 0.0
         if math.isfinite(reach):
             margin = max(margin, reach)
-    return int(math.ceil(min(max(margin, 0.0), MAX_REACH))) + 2
+    _reach_cap = max_photo_reach()
+    return int(math.ceil(min(max(margin, 0.0), _reach_cap)
+                         if _reach_cap else max(margin, 0.0))) + 2
 
 
 # ------------------------------------------------------------------ blur
@@ -710,7 +713,8 @@ def _box_geom(w: float) -> tuple[int, float, float]:
     ``f``."""
     if math.isnan(w):
         w = 1.0
-    w = min(max(w, 1.0), MAX_REACH)
+    _reach_cap = max_photo_reach()
+    w = min(max(w, 1.0), _reach_cap) if _reach_cap else max(w, 1.0)
     half = w / 2.0
     r = int(math.ceil(half - 0.5))
     if r < 0:
@@ -1642,7 +1646,9 @@ def _stroke_frame(shape: np.ndarray,
     ys, xs = np.where(shape > INSIDE_EPS)
     if len(xs) == 0:
         return big
-    grow = max(int(math.ceil(min(out_w, MAX_REACH))) - 1, 0) \
+    _reach_cap = max_photo_reach()
+    grow = max(int(math.ceil(min(out_w, _reach_cap)
+                             if _reach_cap else out_w)) - 1, 0) \
         if math.isfinite(out_w) else 0
     return (big[0] + int(xs.min()) - grow,
             big[1] + int(ys.min()) - grow,

@@ -40,7 +40,7 @@ __all__ = [
     "AutonomyLevel",
     "BrowserDriver",
     "CdpDriver",
-    "Decision",
+    "BrowserDecision", "Decision",
     "Observation",
     "Page",
     "Strategy",
@@ -147,7 +147,7 @@ class Observation:
 
 
 @dataclass
-class Decision:
+class BrowserDecision:
     """A decided action, with why, and whether it is hard to undo."""
 
     action: Action
@@ -163,6 +163,11 @@ class Decision:
         if self.action.kind in CONSEQUENTIAL_KINDS:
             return True
         return autonomy in (OBSERVE, PROPOSE)
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses BrowserDecision; the old name stays importable.
+Decision = BrowserDecision
 
 
 class BrowserDriver(Protocol):
@@ -323,7 +328,7 @@ class CdpDriver:
             pass
 
 
-Strategy = Callable[[Observation], Decision | None]
+Strategy = Callable[[Observation], BrowserDecision | None]
 strategies: dict[str, Strategy] = {}
 
 
@@ -331,7 +336,7 @@ def register_strategy(name: str, fn: Strategy) -> None:
     strategies[name.lower()] = fn
 
 
-def _heuristic_strategy(obs: Observation) -> Decision | None:
+def _heuristic_strategy(obs: Observation) -> BrowserDecision | None:
     """Conservative fallback: never spends, never deletes, never posts.
 
     Prefers free gains (claim/collect/daily) and otherwise returns None —
@@ -345,7 +350,7 @@ def _heuristic_strategy(obs: Observation) -> Decision | None:
         if any(k in label for k in avoid):
             continue
         if any(k in label for k in gain):
-            return Decision(Action(kind="click", target=str(el.get("id", "")),
+            return BrowserDecision(Action(kind="click", target=str(el.get("id", "")),
                                    label=str(el.get("label", ""))),
                             reason="heuristic: free gain", confidence=0.6)
     return None
@@ -376,17 +381,17 @@ class AgentTrace:
 class AgentLoop:
     """observe -> decide -> act -> verify -> record.
 
-    ``decide_llm`` is an injected callable (Observation -> Decision|None).
+    ``decide_llm`` is an injected callable (Observation -> BrowserDecision|None).
     When it returns None, the heuristic fallback runs; when that returns
     None, the loop stops honestly. No LLM is imported here — the caller
     supplies the brain.
     """
 
     def __init__(self, driver: BrowserDriver, *,
-                 decide_llm: Callable[[Observation], Decision | None] | None = None,
+                 decide_llm: Callable[[Observation], BrowserDecision | None] | None = None,
                  strategy: str = "",
                  autonomy: AutonomyLevel = PROPOSE,
-                 approve: Callable[[Decision, Observation], bool] | None = None,
+                 approve: Callable[[BrowserDecision, Observation], bool] | None = None,
                  verify: Callable[[Action, Page, Page], bool] | None = None,
                  dry_run: bool = False,
                  max_steps: int | None = None,
@@ -439,7 +444,7 @@ class AgentLoop:
         self.trace: list[AgentTrace] = []
         self.stopped_reason = ""
 
-    def _decide(self, obs: Observation) -> Decision | None:
+    def _decide(self, obs: Observation) -> BrowserDecision | None:
         if self.strategy and self.strategy in strategies:
             got = strategies[self.strategy](obs)
             if got is not None:
@@ -452,7 +457,7 @@ class AgentLoop:
 
     def _escalate_if_needed(
             self, obs: Observation,
-            decision: Decision | None) -> tuple[Decision | None, Observation]:
+            decision: BrowserDecision | None) -> tuple[BrowserDecision | None, Observation]:
         """Vision escalation inside the observe step.
 
         When the escalator's own rules fire (target not found, the
@@ -527,7 +532,7 @@ class AgentLoop:
                 self._note_vision_use(obs, TIER_SOM_VISION, answer)
                 marked = esc.parse_mark(answer, overlay.marks)
                 if marked is not None and marked.selector:
-                    return Decision(
+                    return BrowserDecision(
                         Action(kind="click", target=marked.selector,
                                label=marked.label),
                         reason=(f"vision escalation: the model picked "

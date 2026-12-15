@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..caps import max_actors as max_actors_cap
 from ..mocap.bvh import parse_bvh, skeleton_to_dict
 from .scene3d import (
     Light,
@@ -71,7 +72,7 @@ SPAWN_KINDS = ("prop", "character", "sound", "light")
 CHARACTER_BODY = "cylinder"
 
 #: Default per-scene actor budget.
-DEFAULT_MAX_ACTORS = 32
+DEFAULT_MAX_ACTORS = 32  # legacy default; NM_MEDIA_SPAWN_MAX_ACTORS
 
 #: Default lifetime for a spawned actor when the request names none
 #: (``None`` = lives until despawned). The clone's destroy timer was
@@ -449,22 +450,25 @@ class SceneSpawner:
     """
 
     def __init__(self, scene: Scene3D, *,
-                 max_actors: int = DEFAULT_MAX_ACTORS) -> None:
+                 max_actors: int | None = None) -> None:
         if not isinstance(scene, Scene3D):
             raise SpawnError(
                 f"SceneSpawner needs a Scene3D, got {type(scene).__name__}")
         self.scene = scene
-        self.max_actors = int(max_actors)
-        if self.max_actors <= 0:
-            raise SpawnError(
-                f"max_actors must be > 0, got {max_actors}")
+        if max_actors is None:
+            self.max_actors = max_actors_cap()
+        else:
+            if int(max_actors) < 0:
+                raise SpawnError(
+                    f"max_actors must be >= 0, got {max_actors}")
+            self.max_actors = int(max_actors)
         self._actors: dict[str, ActorState] = {}
         self._seq = 0
 
     # -- construction ------------------------------------------------
     @classmethod
     def from_scene(cls, scene: Scene3D, *,
-                   max_actors: int = DEFAULT_MAX_ACTORS) -> SceneSpawner:
+                   max_actors: int | None = None) -> SceneSpawner:
         """Rebuild a spawner for a loaded scene: nodes carrying a
         ``spawn`` provenance block in ``extras`` become live actors
         again (status ``spawned`` until the first tick)."""
@@ -493,7 +497,8 @@ class SceneSpawner:
     def budget(self) -> dict[str, Any]:
         return {"max_actors": self.max_actors,
                 "alive": self.alive_count,
-                "free": self.max_actors - self.alive_count}
+                "free": (None if not self.max_actors
+                         else self.max_actors - self.alive_count)}
 
     def state(self, name: str) -> ActorState:
         try:
@@ -587,11 +592,12 @@ class SceneSpawner:
         """
         if not isinstance(request, SpawnRequest):
             request = SpawnRequest.from_dict(dict(request))
-        if self.alive_count >= self.max_actors:
+        if self.max_actors and self.alive_count >= self.max_actors:
             raise SpawnBudgetError(
                 f"scene {self.scene.title!r} already has "
                 f"{self.alive_count} actors (cap {self.max_actors}) — "
-                f"despawn one before spawning another")
+                f"despawn one before spawning another "
+                "(NM_MEDIA_SPAWN_MAX_ACTORS; 0 = unlimited)")
         name = request.name or self._next_name(request.kind)
         if name in self._actors \
                 and self._actors[name].status != "despawned":
@@ -777,7 +783,7 @@ def _load(path: str | os.PathLike) -> Scene3D:
 
 def spawn_into_file(scene_path: str | os.PathLike,
                     request: SpawnRequest | dict[str, Any], *,
-                    max_actors: int = DEFAULT_MAX_ACTORS,
+                    max_actors: int | None = None,
                     now: float | None = None) -> dict[str, Any]:
     """Load a scene3d document, spawn one actor, save it sealed.
     Returns the actor state plus the scene path and budget."""

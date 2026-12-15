@@ -66,7 +66,16 @@ _log = get_logger(__name__)
 #: Attribution the open.er-api terms require (docs carry the link too).
 ER_API_ATTRIBUTION = "https://www.exchangerate-api.com"
 
-CACHE_TTL_S = 24 * 3600  # 24 h ceiling when no next-update is given
+#: 24 h ceiling when no next-update is given. The live value is
+#: env-driven (``NM_FINANCE_FX_CACHE_TTL_S``, 0 = cache forever).
+CACHE_TTL_S = 24 * 3600
+
+
+def _fx_cache_ttl_s() -> float:
+    """Effective FX cache TTL (``NM_FINANCE_FX_CACHE_TTL_S``; 0 = forever)."""
+    from .limits import fx_cache_ttl_s
+
+    return fx_cache_ttl_s()
 HTTP_TIMEOUT_S = 8.0
 
 #: Major fiat codes shown by ``/fx list`` when no rate table has ever
@@ -136,7 +145,8 @@ class RatesTable:
         now = time.time() if now is None else now
         if self.next_update is not None:
             return now < self.next_update
-        return (now - self.fetched_at) < CACHE_TTL_S
+        ttl = _fx_cache_ttl_s()
+        return ttl == 0 or (now - self.fetched_at) < ttl
 
     def to_dict(self) -> dict[str, Any]:
         return {"base": self.base, "rates": self.rates,

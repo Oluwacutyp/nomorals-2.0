@@ -73,7 +73,7 @@ TEMPLATE_MARGIN = 8
 #: hard cap on tracked frames per mask (2 min at 30 fps): beyond
 #: it the render layer holds instead of tracking (named, in the
 #: effect record) rather than paying unbounded extraction cost.
-MAX_TRACK_FRAMES = 1800
+MAX_TRACK_FRAMES = 1800  # legacy default; NM_MEDIA_EDIT_MAX_TRACK_FRAMES
 
 
 @dataclass

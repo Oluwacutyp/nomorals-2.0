@@ -32,7 +32,7 @@ from .caller import Caller
 from .engine import CallOptions, CraftEngine
 from .specs import EFFECTS_TABLE
 
-__all__ = ["PlanStep", "Plan", "CraftAgent"]
+__all__ = ["CraftPlanStep", "PlanStep", "CraftPlan", "Plan", "CraftAgent"]
 
 #: How many steps one plan may hold (upstream's turn budget, deterministic).
 MAX_STEPS = 12
@@ -57,7 +57,7 @@ _PATH_SUFFIXES = (
 
 
 @dataclass
-class PlanStep:
+class CraftPlanStep:
     """One step of a plan: a tool call with its rationale."""
 
     tool: str
@@ -66,13 +66,23 @@ class PlanStep:
     effects: list[str] = field(default_factory=list)
 
 
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses CraftPlanStep; the old name stays importable.
+PlanStep = CraftPlanStep
+
+
 @dataclass
-class Plan:
+class CraftPlan:
     """A decomposed goal: steps in run order, plus warnings."""
 
     goal: str
-    steps: list[PlanStep] = field(default_factory=list)
+    steps: list[CraftPlanStep] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+
+
+# Compatibility alias (slice 8, census #7): the pre-rename name stays
+# importable so existing callers keep working. new code uses CraftPlan; the old name stays importable.
+Plan = CraftPlan
 
 
 class CraftAgent:
@@ -110,9 +120,9 @@ class CraftAgent:
                 found.append(token)
         return found
 
-    def plan(self, goal: str) -> Plan:
+    def plan(self, goal: str) -> CraftPlan:
         """Decompose a goal into tool calls, in run order."""
-        plan = Plan(goal=goal)
+        plan = CraftPlan(goal=goal)
         text = goal.lower()
         paths = self._paths_in(goal)
         # A path token is not a tool mention: a directory named after a
@@ -138,13 +148,13 @@ class CraftAgent:
                     for m in re.finditer(
                         rf"\b{re.escape(action)}\b", text)]
             if not hits:
-                plan.steps.append(PlanStep(
+                plan.steps.append(CraftPlanStep(
                     tool=tool, params={"action": "inspect"},
                     rationale=f"look at the {tool} document first",
                     effects=["idempotent"]))
                 continue
             for _, action in sorted(hits):
-                plan.steps.append(PlanStep(
+                plan.steps.append(CraftPlanStep(
                     tool=tool, params={"action": action},
                     rationale=f"{tool} {action} (named in the goal)",
                     effects=_effects.effect_names(
@@ -170,7 +180,7 @@ class CraftAgent:
         mask = action_effects(tool, action)
         return mask if mask is not None else 0
 
-    def _fill_params(self, plan: Plan, paths: list[str]) -> None:
+    def _fill_params(self, plan: CraftPlan, paths: list[str]) -> None:
         """Fill sources/output on each step and thread the document.
 
         Rules, in order: a step's ``sources`` is the first input path
@@ -220,7 +230,7 @@ class CraftAgent:
                     step.params["sources"] = [produced[tool]]
 
     # ── running ───────────────────────────────────────────────────────
-    def run(self, plan: Plan,
+    def run(self, plan: CraftPlan,
             opts: CallOptions | None = None) -> dict[str, Any]:
         """Run a plan step by step through the engine, verifying each.
 

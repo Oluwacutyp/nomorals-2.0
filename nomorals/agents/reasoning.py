@@ -41,6 +41,7 @@ from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..llm.base import Message, SamplingParams
 from ..llm.brain import brain_for
+from ..research.pipeline import _BudgetExhausted  # noqa: F401  (canonical: nomorals.research.pipeline)
 from ..storage.kv import KVStore
 from .failures import record_failure
 
@@ -785,8 +786,9 @@ class ReasoningEngine:
         return answer, confidence
 
 
-class _BudgetExhausted(Exception):
-    pass
+#: ``_BudgetExhausted`` lives in :mod:`nomorals.research.pipeline`
+#: (slice 14 unification: one LLM-budget-exhausted sentinel, not two
+#: same-name ones); this module re-exports it.
 
 
 # ── built-in eval (the seed of the agent benchmark) ─────────────────────────

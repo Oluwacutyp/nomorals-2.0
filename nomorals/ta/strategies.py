@@ -36,8 +36,7 @@ from .indicators import supertrend as _supertrend
 # numpy/pandas are optional. The package imports without them; functions
 # that need them raise TAError with a clear install hint.
 
-class TAError(Exception):
-    """Raised when a TA operation cannot be completed."""
+from .errors import TAError  # noqa: F401  (canonical: nomorals.ta.errors)
 
 try:
     import numpy as _np

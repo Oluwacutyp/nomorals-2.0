@@ -55,7 +55,9 @@ def test_ledger_basics_and_format():
     assert "x: ValueError: boom" in format_failures()
 
 
-def test_ledger_bound_keeps_newest():
+def test_ledger_bound_keeps_newest(monkeypatch):
+    # Slice 7: the ring cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         record_failure(f"s{i}", RuntimeError("r"))
     assert failure_count() == 250

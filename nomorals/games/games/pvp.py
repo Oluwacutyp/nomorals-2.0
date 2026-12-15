@@ -90,6 +90,20 @@ class _ArenaCombat:
         )
         s.setdefault("base", {})[key] = {
             "atk": f["atk"], "def": f["def"], "max_hp": f["max_hp"]}
+        # RPG loot rides into the fight — but only for the player
+        # whose sheet it is (the host's sheet is the one the engine
+        # loads; it never leaks onto the other fighter).
+        sheet = s.get("rpg_sheet") or {}
+        if sheet and s.get("rpg_host_key") == key:
+            items = set(sheet.get("items") or [])
+            if "iron sword" in items:
+                f["atk"] += 2
+                s["base"][key]["atk"] += 2
+            if "oak shield" in items:
+                f["max_hp"] += 5
+                s["base"][key]["max_hp"] += 5
+            if "lucky amulet" in items:
+                f["potions"] = int(f.get("potions", 0)) + 1
         s.setdefault("fighters", {})[key] = f
         s.setdefault("skill_cd", {})[key] = {}
         s.setdefault("skill_used", {})[key] = []
@@ -674,17 +688,27 @@ class DuelGame(_ArenaCombat, MultiGame):
              "\u00b7 skill <name> \u00b7 combo <a> + <b> \u00b7 item <gear>.\n"
              "120s per move — stall twice: auto-guard. Third stall: forfeit.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    def load_history(self, store, player):
+        prof = store.get(player.key)
+        if prof is None:
+            return {}
+        return dict(prof.per_game.get("rpg", {}) or {})
+
+    def new_state(self, rng: random.Random,
+                  history: dict | None = None) -> dict[str, Any]:
         return {"fighters": {}, "base": {}, "skill_cd": {},
                 "skill_used": {}, "crit_bonus": {}, "dmg": {},
                 "misses": {}, "set_bonus": {}, "gear_wear": {},
                 "consumed": {}, "gear_equipped": {},
-                "done": False, "winner_key": None, "lobby": True}
+                "done": False, "winner_key": None, "lobby": True,
+                "rpg_sheet": history or {}}
 
     def _ready(self, room: Room) -> bool:
         return len(room.humans) >= 2
 
     def setup(self, room: Room, mind: GameMind) -> str:
+        room.state["rpg_host_key"] = \
+            room.players[0].key if room.players else ""
         for p in room.humans:
             self._build_fighter(room, p)
         if not self._ready(room):
@@ -696,11 +720,57 @@ class DuelGame(_ArenaCombat, MultiGame):
         a, b = room.humans[0], room.humans[1]
         return self._intro(room, a, b)
 
+    #: weight classes by arena level — a two-class gap hands the
+    #: lighter fighter an underdog bonus.
+    WEIGHT_CLASSES = ("Feather", "Light", "Middle", "Heavy")
+
+    @staticmethod
+    def _weight_class(level: int) -> str:
+        if level < 5:
+            return "Feather"
+        if level < 10:
+            return "Light"
+        if level < 20:
+            return "Middle"
+        return "Heavy"
+
+    def _weight_lines(self, room: Room, a: Player, b: Player) -> str:
+        """Weight classes + the underdog bonus, applied once."""
+        s = room.state
+        if s.get("underdog_applied"):
+            return s.get("weight_line", "")
+        s["underdog_applied"] = True
+        prog = s.get("progression", {})
+        la = int(prog.get(a.key, {}).get("level", 1) or 1)
+        lb = int(prog.get(b.key, {}).get("level", 1) or 1)
+        ca, cb = self._weight_class(la), self._weight_class(lb)
+        s["weight_classes"] = {a.key: ca, b.key: cb}
+        line = f"⚖️ weight: {a.name} {ca} (lvl {la}) vs {b.name} {cb} (lvl {lb})."
+        ia, ib = self.WEIGHT_CLASSES.index(ca), self.WEIGHT_CLASSES.index(cb)
+        if abs(ia - ib) >= 2:
+            light, light_key = (a, a.key) if ia < ib else (b, b.key)
+            f = s["fighters"].get(light_key)
+            if f is not None:
+                f["atk"] = int(f.get("atk", 0)) + 2
+                s.setdefault("base", {}).setdefault(light_key, {})["atk"] = \
+                    int(s["base"][light_key].get("atk", 0)) + 2
+            s["underdog"] = light_key
+            line += (f" {light.name} is two classes lighter — underdog "
+                     "+2 atk.")
+        s["weight_line"] = line
+        return line
+
     def _intro(self, room: Room, a: Player, b: Player) -> str:
+        weight = self._weight_lines(room, a, b)
+        # the rivalry: this pair's head-to-head is recorded at the
+        # finish (see the deepening hook).
+        room.state["rivalry"] = {"a": a.key, "b": b.key,
+                                 "a_name": a.name, "b_name": b.name}
         return (
             f"⚔️ DUEL — {a.name} vs {b.name}!\n"
             f"{self._fighter_line(room, a)}\n"
             f"{self._fighter_line(room, b)}\n"
+            f"{weight}\n"
             f"{MOVE_HELP}\n{a.name} moves first — 120s on the clock.")
 
     def _fighter_line(self, room: Room, p: Player) -> str:
@@ -890,8 +960,12 @@ class RaidGame(_ArenaCombat, MultiGame):
              "defend · potion · skill <name> · combo <a> + <b> · item <gear> — everything "
              "hits the boss. It slams back after every full round, "
              "cleaves the whole party every 3rd round, and ENRAGES at "
-             "30% HP. Bring friends: the boss scales with party size, "
-             "and loot splits by damage dealt. 120s per move.")
+             "30% HP. At 50% HP it enters PHASE 2 and sweeps two random "
+             "hunters. Bring friends: the boss scales with party size, "
+             "and loot splits by damage dealt. 120s per move. "
+             "/game raid weekly: this week's world boss — a named beast "
+             "with an affix (molten cleaves every 2nd round, frozen hits "
+             "softer but armours up, storm enrages at 40%).")
     howto = ("\U0001f432 Raid boss is live — /game join to fight (up to 6).\n"
              "Everyone hits the boss: attack \u00b7 focus \u00b7 fury \u00b7 defend "
              "\u00b7 potion \u00b7 skill <name> \u00b7 combo <a> + <b>.\n"
@@ -899,12 +973,40 @@ class RaidGame(_ArenaCombat, MultiGame):
              "Loot splits by damage dealt.\n"
              "120s per move.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: the weekly world-boss variant.
+    variants = {
+        "weekly": "this week's world boss — named, affixed, tracked",
+    }
+
+    def load_history(self, store, player):
+        prof = store.get(player.key)
+        if prof is None:
+            return {}
+        return dict(prof.per_game.get("rpg", {}) or {})
+
+    def load_shared(self, db, room):
+        # the group's kills of this week's world boss, shown at
+        # setup so the hunt carries its history.
+        if room.state.get("variant") != "weekly":
+            return
+        try:
+            from ..deepening import weekly_boss, weekly_boss_kills
+            info = weekly_boss()
+            kills = weekly_boss_kills(db, room.chat_key,
+                                      info["week"], info["name"])
+            room.state["weekly_kills"] = int(kills)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def new_state(self, rng: random.Random,
+                  history: dict | None = None,
+                  variant: str = "") -> dict[str, Any]:
         return {"fighters": {}, "base": {}, "skill_cd": {},
                 "skill_used": {}, "crit_bonus": {}, "dmg": {},
                 "misses": {}, "set_bonus": {}, "gear_wear": {},
                 "consumed": {}, "gear_equipped": {},
-                "round": 0, "round_moves": 0, "done": False, "won": None}
+                "round": 0, "round_moves": 0, "done": False, "won": None,
+                "variant": variant or "", "rpg_sheet": history or {}}
 
     def _boss_for(self, n: int, rng: random.Random,
                   difficulty: str = "normal") -> dict[str, Any]:
@@ -927,21 +1029,53 @@ class RaidGame(_ArenaCombat, MultiGame):
         boss["difficulty"] = difficulty
         return boss
 
+    def _weekly_boss(self, room: Room) -> dict[str, Any]:
+        """This week's world boss: a named beast with an affix that
+        changes how it fights."""
+        from ..deepening import weekly_boss
+        info = weekly_boss()
+        n = max(1, len(room.humans))
+        boss = self._boss_for(n, self.rng(room),
+                              difficulty=str(room.state.get("_difficulty")
+                                            or "normal").lower())
+        boss["name"] = info["name"]
+        affix = info.get("affix", "")
+        boss["affix"] = affix
+        boss["blurb"] = info.get("blurb", "")
+        if affix == "frozen":
+            boss["atk"] = max(1, int(boss["atk"]) - 2)
+            boss["def"] = int(boss["def"]) + 3
+        room.state["weekly_boss"] = {"week": info["week"],
+                                     "boss": info["name"],
+                                     "affix": affix}
+        return boss
+
     def setup(self, room: Room, mind: GameMind) -> str:
         s = room.state
+        s["rpg_host_key"] = room.players[0].key if room.players else ""
         for p in room.humans:
             self._build_fighter(room, p)
         difficulty = str(s.get("_difficulty") or "normal").lower()
         s["difficulty"] = difficulty
-        s["fighters"]["boss"] = self._boss_for(
-            len(room.humans), self.rng(room), difficulty=difficulty)
+        if s.get("variant") == "weekly":
+            s["fighters"]["boss"] = self._weekly_boss(room)
+        else:
+            s["fighters"]["boss"] = self._boss_for(
+                len(room.humans), self.rng(room), difficulty=difficulty)
         b = s["fighters"]["boss"]
         party = ", ".join(p.name for p in room.humans)
         diff_note = (f" 🎯 {difficulty} — a meaner beast."
                      if difficulty in ("hard", "expert") else "")
+        affix_note = ""
+        if b.get("affix"):
+            affix_note = (f" · {b['affix'].upper()} — {b.get('blurb', '')}")
+        kills = s.get("weekly_kills")
+        kills_note = (f"\n🏆 the group has felled {b['name']} "
+                      f"{kills} time(s) this week."
+                      if kills else "")
         return (
             f"🐲 RAID — {b['name']} rises! "
-            f"({b['hp']} HP · {b['atk']} atk · {b['def']} def){diff_note}\n"
+            f"({b['hp']} HP · {b['atk']} atk · {b['def']} def){diff_note}{affix_note}{kills_note}\n"
             f"party: {party} — more hunters can /game join, "
             f"but the boss grows with them.\n"
             f"{MOVE_HELP} — everything hits the boss.\n"
@@ -996,6 +1130,11 @@ class RaidGame(_ArenaCombat, MultiGame):
         if b["hp"] <= 0:
             s["done"] = True
             s["won"] = True
+            if s.get("variant") == "weekly":
+                # the deepening hook records this week's kill.
+                wb = s.get("weekly_boss") or {}
+                s["weekly_boss_kill"] = {"week": wb.get("week", ""),
+                                         "boss": wb.get("boss", "")}
             out.append(f"🏁 {b['name']} falls! the raid is victorious!")
             return out
         alive = self._alive(room)
@@ -1024,11 +1163,25 @@ class RaidGame(_ArenaCombat, MultiGame):
         b = s["fighters"]["boss"]
         s["round"] = int(s.get("round", 0)) + 1
         rnd = s["round"]
-        # enrage: once, at 30% HP
-        if not b.get("enraged") and b["hp"] <= b["max_hp"] * 0.3:
+        # enrage: once, at 30% HP — storm-affixed weekly bosses at 40%.
+        threshold = 0.4 if b.get("affix") == "storm" else 0.3
+        if not b.get("enraged") and b["hp"] <= b["max_hp"] * threshold:
             b["enraged"] = True
             b["atk"] = int(round(b["atk"] * 1.5))
             out.append(f"😡 {b['name']} ENRAGES — its attacks surge!")
+        # PHASE 2: at 50% HP the boss sweeps two random hunters.
+        if not b.get("phase2") and b["hp"] <= b["max_hp"] * 0.5:
+            b["phase2"] = True
+            alive = self._alive(room)
+            if alive:
+                out.append(f"🌀 PHASE 2 — {b['name']} sweeps the party!")
+                for target in self.rng(room).sample(
+                        alive, min(2, len(alive))):
+                    msg, _rep = self._strike_msg(
+                        room, mind, "boss", target.key, b["name"],
+                        target.name, atk_key=None, dfn_key=target.key,
+                        mult=1.0)
+                    out.append(msg)
         alive = self._alive(room)
         if not alive:
             return
@@ -1042,7 +1195,9 @@ class RaidGame(_ArenaCombat, MultiGame):
             discover_counter_for,
         )
         known = s.setdefault("counters_known", {})
-        if rnd % 3 == 0:
+        # molten affix: the cleave comes every 2nd round, not 3rd.
+        cleave_every = 2 if b.get("affix") == "molten" else 3
+        if rnd % cleave_every == 0:
             kind = boss_attack_kind("cleave")
             tell = boss_attack_tell(kind)
             if tell:

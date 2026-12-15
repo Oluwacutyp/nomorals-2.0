@@ -137,6 +137,8 @@ class SyncConfig:
     def tombstone_grace_s(self) -> float:
         return self.tombstone_grace_days * 86400.0
 
+
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "push_max_bytes": self.push_max_bytes,
@@ -159,3 +161,36 @@ class SyncConfig:
             "autosync_backoff_max_s": self.autosync_backoff_max_s,
             "device_id": self.device_id,
         }
+
+# ── caps registry (hard-cap sweep) ─────────────────────────────────────
+# Every knob above is already env-driven via from_env(); registering
+# the specs here (no resolution — from_env() stays the reader) makes
+# them visible in the caps-status view (/core caps, nm core caps).
+# Batching/paging defaults keep one request or one screen bounded;
+# none of them limits what may replicate, so none is protective.
+# Deliberately NOT registered: NM_SYNC_TIMEOUT_S (0 = "use the hub
+# setting", not unlimited) and NM_SYNC_AUTOSYNC_INTERVAL_S (a cadence
+# floored at 1.0s in from_env(), not a cap) — neither has 0 =
+# unlimited semantics, so the caps view must not claim they do.
+_SYNC_CAP_SPECS: tuple[tuple[str, int | float, str], ...] = (
+    ("NM_SYNC_PUSH_MAX_BYTES", 512 * 1024, "max JSON bytes per push batch"),
+    ("NM_SYNC_PULL_LIMIT", 500, "records per pull page"),
+    ("NM_SYNC_PREVIEW_KEY_CAP", 50, "keys shown in a preview"),
+    ("NM_SYNC_CHUNK_SIZE", 500, "records per push chunk"),
+    ("NM_SYNC_TOMBSTONE_GRACE_DAYS", 90.0, "tombstone grace, days"),
+    ("NM_SYNC_RETRIES", 3, "push/pull retries"),
+    ("NM_SYNC_RETRY_BASE_S", 1.0, "retry backoff base, seconds"),
+    ("NM_SYNC_RETRY_MAX_S", 60.0, "retry backoff ceiling, seconds"),
+    ("NM_SYNC_HISTORY_LIMIT", 20, "history entries shown"),
+    ("NM_SYNC_KEYS_DISPLAY", 20, "keys shown on screen"),
+    ("NM_SYNC_VALUE_DISPLAY", 4000, "value chars shown on screen"),
+    ("NM_SYNC_AUTOSYNC_DEBOUNCE_S", 2.0, "autosync debounce, seconds"),
+    ("NM_SYNC_AUTOSYNC_BACKOFF_BASE_S", 5.0, "autosync backoff base, seconds"),
+    ("NM_SYNC_AUTOSYNC_BACKOFF_MAX_S", 900.0, "autosync backoff ceiling, seconds"),
+)
+
+for _key, _default, _what in _SYNC_CAP_SPECS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_key, _default, area="sync", what=_what)
+del _key, _default, _what, _register_cap

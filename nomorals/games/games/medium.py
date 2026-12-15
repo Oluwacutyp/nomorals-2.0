@@ -621,6 +621,27 @@ def _word_of(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower().strip(".!?"))
 
 
+#: Talk openers for the mafia day phase — each is a legal talk move
+#: (free text) on its own, so the talk phase gets real buttons.
+MAFIA_TALK_CHIPS: tuple[str, ...] = (
+    "I trust the table — for now.",
+    "Who was last at the vault?",
+    "I saw nothing, but I heard everything.",
+    "Let's hear from everyone before we vote.",
+)
+
+#: Sentence starters for the story chain — each is a legal story
+#: line on its own (≥8 chars), so the story phase gets real buttons.
+STORY_CHIPS: tuple[str, ...] = (
+    "Suddenly, the door creaked open.",
+    "But nobody believed her.",
+    "Then the lights went out.",
+    "A stranger arrived with a letter.",
+    "The wind carried a name nobody had spoken.",
+    "And that was when the map changed.",
+)
+
+
 # ── 9. mafia / werewolf ──────────────────────────────────────────────────────
 
 class MafiaGame(MultiGame):
@@ -650,7 +671,12 @@ class MafiaGame(MultiGame):
              "The town wins by surviving five nights or exposing every "
              "mafia seat; the mafia wins when the table stops trusting "
              "itself. It's a social game — argue, misdirect, survive. "
-             "Best with 3+ humans — /game join to sit down.")
+             "Best with 3+ humans — /game join to sit down. /game mafia "
+             "roles deals a detective and a doctor among the humans "
+             "(+ a jester at 5+ humans): the detective investigates by "
+             "day ('investigate <name>', reported at dawn, unnamed), "
+             "the doctor protects ('protect <name>'); a voted-out "
+             "jester wins on the spot.")
     howto = ("🔪 Mafia is live — /game join to sit at the table.\n"
              "The house plays the mafia; you're all town. Each night it "
              "claims one of you.\n"
@@ -658,11 +684,19 @@ class MafiaGame(MultiGame):
              "suspect (or 'skip').\n"
              "Survive 5 nights. Argue, misdirect, live.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: roles mode: detective + doctor among the humans, jester at 5+.
+    variants = {
+        "roles": "detective + doctor among the humans (+ jester at 5+)",
+    }
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
         ai = [p for p in [] ]  # filled in setup
         return {"night": 0, "nights": 5, "phase": "setup",
                 "roles": {}, "alive": [], "kills": 0,
-                "votes": {}, "spoke": [], "suspicion": {}}
+                "votes": {}, "spoke": [], "suspicion": {},
+                "variant": variant or "", "night_actions": {},
+                "detective_hits": 0, "doctor_saves": 0}
 
     def setup(self, room, mind):
         s = room.state
@@ -675,9 +709,26 @@ class MafiaGame(MultiGame):
             s["roles"][p.key] = "mafia" if p.key in mafia else "town"
             s["suspicion"][p.key] = 0.0
         s["mafia"] = mafia
+        # roles mode: a detective and a doctor walk among the humans
+        # (and a jester when the table is big enough). Each human
+        # learns their own role from their private view.
+        roles_line = ""
+        if s.get("variant") == "roles":
+            humans = [p for p in room.players if not p.is_ai]
+            mind.rng.shuffle(humans)
+            if humans:
+                s["roles"][humans[0].key] = "detective"
+            if len(humans) >= 2:
+                s["roles"][humans[1].key] = "doctor"
+            if len(humans) >= 5:
+                s["roles"][humans[2].key] = "jester"
+            roles_line = (" roles are dealt — a detective and a doctor "
+                          "walk among you"
+                          + (" (and a jester)" if len(humans) >= 5 else "")
+                          + ".")
         s["phase"] = "night"
-        return ("mafia — the house is in the wall. you're the town. "
-                "night falls…")
+        return ("mafia — the house is in the wall. you're the town."
+                f"{roles_line} night falls…")
 
     def _alive(self, room: Room) -> list[Player]:
         return [room.player(k) for k in room.state["alive"]
@@ -718,7 +769,52 @@ class MafiaGame(MultiGame):
         s = room.state
         if player.key not in s.get("alive", []):
             return ["you're out of this one — watch from the sidelines."]
+        if s["phase"] == "night":
+            # the night belongs to the house — a human tap here is
+            # the "let the night pass" move: the engine advances the
+            # turn and the mafia AI takes its kill.
+            return ["🌙 night falls — the house is moving…"]
         if s["phase"] == "talk":
+            # roles mode: the detective and doctor submit their night
+            # action by day — it counts as their talk turn, and the
+            # action lands on the coming night. Only the role-holder
+            # can use it; everyone else gets told plainly.
+            t = text.strip().lower()
+            if s.get("variant") == "roles":
+                role = s["roles"].get(player.key, "town")
+                for verb in ("investigate", "protect"):
+                    if t.startswith(verb + " "):
+                        if role != ("detective" if verb == "investigate"
+                                    else "doctor"):
+                            return [f"only the {verb}er can {verb} — "
+                                    "and you're not them."]
+                        target = None
+                        for k in s["alive"]:
+                            p = room.player(k)
+                            if p is not None and p.key != player.key and \
+                                    (p.name.lower() in t
+                                     or t in p.name.lower()):
+                                target = k
+                                break
+                        if target is None:
+                            names = ", ".join(room.player(k).name
+                                              for k in s["alive"]
+                                              if k != player.key)
+                            return [f"{verb} one of the living: {names}."]
+                        s.setdefault("night_actions", {})[verb] = target
+                        s.setdefault("night_actions", {})[
+                            verb + "_by"] = player.key
+                        s["spoke"].append(player.key)
+                        out = [f"{player.name} files a {verb} — the "
+                               f"night will tell."]
+                        if len(s["spoke"]) >= len(self._alive(room)):
+                            s["phase"] = "vote"
+                            s["votes"] = {}
+                            s["spoke"] = []
+                            out.append("the talk is done. voting — name "
+                                       "who you think is the mafia "
+                                       "(or 'skip').")
+                        return out
             s["spoke"].append(player.key)
             s["suspicion"][player.key] = \
                 min(1.0, s["suspicion"].get(player.key, 0.0) + 0.02)
@@ -780,6 +876,17 @@ class MafiaGame(MultiGame):
                     s["suspicion"][k] = min(1.0, s["suspicion"].get(k, 0) + 0.15)
             else:
                 exposed = leaders[0]
+                if s["roles"].get(exposed) == "jester":
+                    # the jester WANTS to be voted out — it wins on
+                    # the spot, and the town's day is ruined.
+                    s["done"] = True
+                    s["jester_won"] = exposed
+                    jp = room.player(exposed)
+                    out = [f"🏁 {jp.name if jp else 'the jester'} was "
+                           "voted out — and they were the JESTER. the "
+                           "jester wins on the spot. the town played "
+                           "itself."]
+                    return out
                 if s["roles"].get(exposed) == "mafia":
                     # the voters who named a mafia seat are hunters.
                     hunters = s.setdefault("mafia_hunters", [])
@@ -836,8 +943,14 @@ class MafiaGame(MultiGame):
                 # the mafia preys on the quiet townsfolk first: AI
                 # town seats are valid victims and are taken before
                 # any named human, so a small table is survivable.
-                town = [k for k in s["alive"]
-                        if s["roles"].get(k, "town") == "town"]
+                # In roles mode every non-mafia seat is a valid
+                # victim — detective, doctor and jester included.
+                if s.get("variant") == "roles":
+                    town = [k for k in s["alive"]
+                            if k not in mafia]
+                else:
+                    town = [k for k in s["alive"]
+                            if s["roles"].get(k, "town") == "town"]
                 if not town:
                     return []
                 ai_town = [k for k in town if k.startswith("ai:")]
@@ -851,7 +964,32 @@ class MafiaGame(MultiGame):
                     if room.player(k).name.lower() in pick.lower():
                         target = k
                         break
-                out = self._kill(room, target)
+                actions = s.get("night_actions") or {}
+                out: list[str] = []
+                # the doctor's protection lands before the kill.
+                if actions.get("protect") == target:
+                    s["doctor_saves"] = int(s.get("doctor_saves", 0)) + 1
+                    out.append("morning. the mafia came for "
+                               f"{room.player(target).name} — and found "
+                               "the doctor already there. no kill "
+                               "tonight. 🩺")
+                    s["night"] = s["kills"]
+                else:
+                    out = self._kill(room, target)
+                # the detective's report is read at dawn — the
+                # detective is never named, only the finding.
+                if actions.get("investigate"):
+                    ikey = actions["investigate"]
+                    ip = room.player(ikey)
+                    if ip is not None:
+                        is_mafia = s["roles"].get(ikey) == "mafia"
+                        if is_mafia:
+                            s["detective_hits"] = \
+                                int(s.get("detective_hits", 0)) + 1
+                        out.append(f"🕵️ the detective's report: "
+                                   f"{ip.name} is "
+                                   f"{'MAFIA' if is_mafia else 'town'}.")
+                s["night_actions"] = {}
                 if not s.get("done"):
                     if s["kills"] >= s["nights"]:
                         s["done"] = True
@@ -919,6 +1057,25 @@ class MafiaGame(MultiGame):
                     for k in room.state.get("alive", [])
                     if room.player(k) is not None]
             return opts + ["skip"]
+        if room.state.get("phase") == "talk":
+            # roles mode: the night-action verbs for every living
+            # seat, first — the buttons are the same for everyone
+            # (they can't be personalised by secret role), and
+            # on_move refuses a non-holder plainly. Then the talk
+            # openers, each a legal talk move on its own.
+            opts: list[str] = []
+            if room.state.get("variant") == "roles":
+                for k in room.state.get("alive", []):
+                    p = room.player(k)
+                    if p is None:
+                        continue
+                    opts.append(f"investigate {p.name}")
+                    opts.append(f"protect {p.name}")
+            return opts + list(MAFIA_TALK_CHIPS)
+        if room.state.get("phase") == "night":
+            # the night belongs to the house; the human move is to
+            # let it pass so the mafia acts.
+            return ["🌙 let the night pass"]
         return []
 
     def is_over(self, room):
@@ -927,6 +1084,10 @@ class MafiaGame(MultiGame):
     def winner(self, room):
         if not room.state.get("done"):
             return None
+        if room.state.get("jester_won"):
+            # the jester won alone — the town's day is ruined.
+            jp = room.player(room.state["jester_won"])
+            return jp if jp is not None else "draw"
         humans_alive = any(k in room.state["alive"]
                            for k in room.state["alive"]
                            if not k.startswith("ai:"))
@@ -941,12 +1102,21 @@ class MafiaGame(MultiGame):
         s = room.state
         if player.is_ai:
             return 0
+        if s.get("jester_won") == player.key:
+            return 150  # the jester won on the spot
         nights = int(s.get("kills", 0))
         pts = nights * 20
         if player.key in s.get("alive", []):
             pts += 100  # survived to the end
         if player.key in (s.get("mafia_hunters") or []):
             pts += 50  # named a mafia seat that got exposed
+        # roles mode: the detective's correct calls and the
+        # doctor's saves pay — only the role-holder earns them.
+        roles = s.get("roles") or {}
+        if roles.get(player.key) == "detective":
+            pts += 20 * int(s.get("detective_hits", 0))
+        if roles.get(player.key) == "doctor":
+            pts += 30 * int(s.get("doctor_saves", 0))
         return pts
 
     def describe_state(self, room):
@@ -980,17 +1150,37 @@ class KingOfHillGame(MultiGame):
     rules = ("15 quick challenges, everyone in turn each round. "
              "Correct: +1 (streaks pay +2). The house answers at 80% "
              "and keeps its own score — the hill goes to whoever holds "
-             "the most at the end.")
+             "the most at the end. The hill has a REIGN: win it and "
+             "you're king until someone dethrones you — every defense "
+             "pays +25, every takeover is recorded.")
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"challenges": rng.sample(list(CHALLENGES), 15),
                 "round": 0, "points": {}, "streak": {},
                 "king": None, "total": 15}
 
+    def load_shared(self, db, room):
+        # the reign: who holds the hill in this chat, and how many
+        # defenses they've survived — named at setup so the climb
+        # has a name on it.
+        try:
+            from ..deepening import reign_holder
+            holder = reign_holder(db, room.chat_key, "king")
+            if holder:
+                room.state["reign"] = holder
+        except Exception:  # noqa: BLE001
+            pass
+
     def setup(self, room, mind):
         c = room.state["challenges"][0]
+        reign = room.state.get("reign") or {}
+        reign_line = ""
+        if reign.get("name"):
+            reign_line = (f"\n👑 reigning king: {reign['name']} "
+                          f"({reign.get('defenses', 0)} defenses) — "
+                          "dethrone them and the hill is yours.")
         return (f"king of the hill — {len(room.players)} climb, "
-                f"{self.total_rounds(room)} rounds.\n"
+                f"{self.total_rounds(room)} rounds.{reign_line}\n"
                 f"R1: {c[0]}\n({c[2]})")
 
     @staticmethod
@@ -1015,6 +1205,18 @@ class KingOfHillGame(MultiGame):
 
     def on_move(self, room, player, text, mind):
         s = room.state
+        if text.strip().lower() in {"skip", "pass"}:
+            # a real move: give up this challenge — streak resets,
+            # the hill moves on to the next round.
+            s["streak"][player.key] = 0
+            out = [f"{player.name} skips the challenge."]
+            self._check_king(room)
+            line = self._next(room)
+            if s.get("done"):
+                self._crown(room, out)
+            else:
+                out.append(line)
+            return out
         c = s["challenges"][s["round"]]
         guess = _word_of(text)
         right = c[1] in guess or guess in c[1]
@@ -1074,10 +1276,27 @@ class KingOfHillGame(MultiGame):
         best = max(room.state.get("points", {}).items(),
                    key=lambda kv: kv[1], default=("", 0))
         w = room.player(best[0]) if best[0] else None
-        return w if (w and best[1] > 0) else "draw"
+        if not (w and best[1] > 0):
+            return "draw"
+        # reign: a human win either defends the crown (same king)
+        # or takes it over — the finish hook records it.
+        if room.state.get("done") and not w.is_ai:
+            reign = room.state.get("reign") or {}
+            if reign.get("key") == w.key:
+                room.state["reign_defense"] = True
+            elif reign.get("key"):
+                room.state["reign_takeover"] = True
+            else:
+                room.state["reign_takeover"] = True
+        return w
 
     def score(self, room, player):
-        return int(room.state.get("points", {}).get(player.key, 0))
+        pts = int(room.state.get("points", {}).get(player.key, 0))
+        # defending the crown pays +25 on top of the climb.
+        if room.state.get("reign_defense") and \
+                (room.state.get("reign") or {}).get("key") == player.key:
+            pts += 25
+        return pts
 
     def describe_state(self, room):
         s = room.state
@@ -1087,9 +1306,12 @@ class KingOfHillGame(MultiGame):
                 f"scores: {s['points'] or '—'}")
 
     def describe_options(self, room) -> list[str]:
-        # no buttons — the move is the free-text ANSWER to the
-        # challenge on the hill. A button can't answer for you.
-        return []
+        # the move is the free-text ANSWER to the challenge — no
+        # button can carry it — but skipping is a real move, so it
+        # gets the button.
+        if room.state.get("done"):
+            return []
+        return ["skip"]
 
 
 # ── 11. story chain ──────────────────────────────────────────────────────────
@@ -1104,19 +1326,98 @@ class StoryChainGame(MultiGame):
     rules = ("I open the story. You each add one sentence, in turn — "
              "it must continue from the last line. Two loops around the "
              "table and I close it. The longest, most-woven line gets "
-             "the weaver's bonus.")
+             "the weaver's bonus. Every 4th line draws a TWIST card — "
+             "a word the next sentence must include (+50 letters toward "
+             "the weaver's bonus). /game story scifi|mystery|fantasy|"
+             "comedy opens in that genre.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: genre openers + twist-card words.
+    variants = {
+        "scifi": "science-fiction opening",
+        "mystery": "mystery opening",
+        "fantasy": "fantasy opening",
+        "comedy": "comedy opening",
+    }
+    GENRE_OPENERS: dict[str, tuple[str, ...]] = {
+        "scifi": (
+            "The colony ship's AI woke up one passenger early — "
+            "because the stars had moved.",
+            "The time machine only worked on Tuesdays, and it was "
+            "already Wednesday somewhere.",
+            "The last human on Mars found a door in the dust that had "
+            "her name on it.",
+        ),
+        "mystery": (
+            "The detective found the victim's watch still ticking — "
+            "three hours ahead of the crime.",
+            "Every guest at the manor had an alibi. Every alibi was "
+            "the same sentence.",
+            "The letter arrived a week before the sender wrote it.",
+        ),
+        "fantasy": (
+            "The dragon owed the village a debt, and it had come to "
+            "collect in kind.",
+            "The wizard's apprentice found a spell that worked — "
+            "on the wizard.",
+            "The sword in the stone was gone. In its place: a receipt.",
+        ),
+        "comedy": (
+            "The cat had filed a formal complaint with the household, "
+            "and it was not wrong.",
+            "The wedding was perfect except for the goat, which had "
+            "opinions.",
+            "The office printer had started printing fortunes, and "
+            "they were all accurate.",
+        ),
+    }
+    TWIST_WORDS: tuple[str, ...] = (
+        "a storm", "a stranger", "a key", "a betrayal", "a map",
+        "a fire", "a letter", "a door", "a secret", "a clock",
+        "a mirror", "a storm at sea",
+    )
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
+        genre = (variant or "").strip().lower()
+        if genre not in ("scifi", "mystery", "fantasy", "comedy"):
+            genre = "mixed"
         return {"lines": [], "loops": 2, "line_count": 0,
-                "lengths": {}, "done": False}
+                "lengths": {}, "done": False, "genre": genre,
+                "twist": None, "twists_hit": {}}
 
     def setup(self, room, mind):
-        opener = mind.choice(list(STORY_OPENERS), "story opener")
+        genre = room.state.get("genre", "mixed")
+        pool = self.GENRE_OPENERS.get(genre) or STORY_OPENERS
+        opener = mind.choice(list(pool), "story opener")
         room.state["lines"] = [opener]
         room.state["opening"] = opener
-        return (f"story chain — {len(room.players)} writers.\n"
+        tag = f" — {genre}" if genre != "mixed" else ""
+        return (f"story chain{tag} — {len(room.players)} writers.\n"
                 f"“{opener}”\n"
                 f"{room.players[0].name}, one sentence, continue it.")
+
+    def _twist_check(self, room: Room, player: Player,
+                     sentence: str) -> list[str]:
+        # twist cards: every 4th line draws a twist word; the next
+        # sentence must include it for +50 letters toward the
+        # weaver's bonus.
+        s = room.state
+        out: list[str] = []
+        twist = s.get("twist")
+        if twist and twist.lower() in sentence.lower():
+            s["lengths"][player.key] = \
+                int(s["lengths"].get(player.key, 0)) + 50
+            th = s.setdefault("twists_hit", {})
+            th[player.key] = int(th.get(player.key, 0)) + 1
+            s["twist"] = None
+            out.append(f"🌀 {player.name} weaves in the twist "
+                       f"“{twist}” (+50).")
+        if s["line_count"] > 0 and s["line_count"] % 4 == 0 \
+                and not s.get("twist"):
+            s["twist"] = room.rng().choice(self.TWIST_WORDS)
+            out.append(f"🌀 TWIST CARD: the next sentence must include "
+                       f"“{s['twist']}”.")
+        return out
 
     def on_move(self, room, player, text, mind):
         s = room.state
@@ -1130,6 +1431,7 @@ class StoryChainGame(MultiGame):
             len(t)
         s["line_count"] += 1
         out = [f"{player.name}: “{t}”"]
+        out.extend(self._twist_check(room, player, t))
         if s["line_count"] >= (len(room.players) * s["loops"] - 1):
             s["done"] = True
             out.extend(self._close(room, mind))
@@ -1139,11 +1441,16 @@ class StoryChainGame(MultiGame):
         s = room.state
         last = s["lines"][-1] if s["lines"] else ""
         line = mind.story_sentence(last)
+        # the house weaves the active twist card in, too.
+        twist = s.get("twist")
+        if twist and twist.lower() not in line.lower():
+            line = line.rstrip(".") + f", {twist}."
         s["lines"].append(line)
         s["lengths"][room.current.key] = \
             int(s["lengths"].get(room.current.key, 0)) + len(line)
         s["line_count"] += 1
         out = [f"house: “{line}”"]
+        out.extend(self._twist_check(room, room.current, line))
         if s["line_count"] >= (len(room.players) * s["loops"] - 1):
             s["done"] = True
             out.extend(self._close(room, mind))
@@ -1175,9 +1482,14 @@ class StoryChainGame(MultiGame):
         return int(room.state.get("lengths", {}).get(player.key, 0))
 
     def describe_options(self, room) -> list[str]:
-        # no buttons — the move is the next SENTENCE of the story,
-        # and it has to be yours. A button can't write it.
-        return []
+        # the move is the next SENTENCE of the story, and it has to
+        # be yours — so the buttons are sentence starters, each a
+        # legal line on its own (≥8 chars, continues the story).
+        if room.state.get("done"):
+            return []
+        n = int(room.state.get("line_count", 0))
+        return [STORY_CHIPS[(n + i) % len(STORY_CHIPS)]
+                for i in range(3)]
 
 
 # ── 12. rpg adventure (the AI as game master) ────────────────────────────────
@@ -1195,15 +1507,105 @@ class RpgAdventureGame(MultiGame):
              "start at 30 HP with 1 potion. Survive 16 scenes, earn "
              "XP, level up. At 0 HP you're out of the story.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
-        return {"scene": 0, "scenes": len(RPG_SCENES), "sheets": {}, "d": {}}
+    #: campaign loot: items found in the field, kept on the sheet.
+    RPG_LOOT: tuple[tuple[str, str], ...] = (
+        ("iron sword", "+2 on every roll"),
+        ("oak shield", "+5 max HP"),
+        ("lucky amulet", "+1 potion"),
+        ("healing herb", "+1 potion right now"),
+    )
+
+    def new_state(self, rng: random.Random,
+                  history: dict[str, Any] | None = None) -> dict[str, Any]:
+        # history is the player's persistent sheet (level/xp/gold/
+        # items) from load_history — applied in setup.
+        return {"scene": 0, "scenes": len(RPG_SCENES), "sheets": {},
+                "d": {}, "saved_sheet": history or {},
+                "loot": {}, "loot_bonus": {}}
+
+    # ── persistent sheets (per-player history via the engine) ─────
+    def load_history(self, store, player):
+        """Load this player's persistent RPG sheet."""
+        try:
+            prof = store.get(player.key)
+            hist = (prof.per_game or {}).get("rpg")
+            if isinstance(hist, dict):
+                return {"level": int(hist.get("level") or 1),
+                        "xp": int(hist.get("xp") or 0),
+                        "gold": int(hist.get("gold") or 0),
+                        "items": list(hist.get("items") or [])}
+        except Exception as e:  # noqa: BLE001
+            _log.debug("rpg sheet for %s unreadable: %s", player.key, e)
+        return {"level": 1, "xp": 0, "gold": 0, "items": []}
+
+    def save_history(self, store, player, state):
+        """Fold this campaign into the player's persistent sheet.
+
+        The engine loads history for the host only, so the saved
+        sheet in state is the HOST's — a non-host player merges
+        only their own campaign, never the host's level or loot.
+        """
+        host_key = state.get("sheet_host_key")
+        saved = state.get("saved_sheet") or {}
+        if host_key is not None and player.key != host_key:
+            saved = {}
+        sheet = (state.get("sheets") or {}).get(player.key) or {}
+        loot = (state.get("loot") or {}).get(player.key) or []
+        items = list(saved.get("items") or [])
+        for it in loot:
+            if it not in items:
+                items.append(it)
+        merged = {
+            "level": max(int(saved.get("level") or 1),
+                         int(sheet.get("level") or 1)),
+            "xp": int(saved.get("xp") or 0) + int(sheet.get("xp") or 0),
+            "gold": int(saved.get("gold") or 0) + 10 * int(sheet.get("level") or 1),
+            "items": items,
+        }
+        try:
+            prof = store.get(player.key, name=player.name,
+                             platform=player.platform)
+            per_game = prof.per_game or {}
+            per_game["rpg"] = merged
+            prof.per_game = per_game
+            store._upsert(prof)  # same package; no public per-game setter
+        except Exception as e:  # noqa: BLE001
+            _log.warning("could not persist rpg sheet for %s: %s",
+                         player.key, e)
+        return merged
 
     def setup(self, room, mind):
+        saved = room.state.get("saved_sheet") or {}
+        # the engine loads history for the host only — the saved
+        # sheet is the HOST's. It applies to the host alone; every
+        # other hero starts fresh at level 1 with empty hands.
+        host_key = room.players[0].key if room.players else ""
+        room.state["sheet_host_key"] = host_key
         for p in room.players:
-            room.state["sheets"][p.key] = {"hp": 30, "max_hp": 30,
-                                           "xp": 0, "level": 1,
-                                           "potions": 1, "out": False}
-        return self._scene_text(room)
+            if p.key == host_key:
+                lvl = int(saved.get("level") or 1)
+                items = list(saved.get("items") or [])
+            else:
+                lvl, items = 1, []
+            # a returning hero keeps their level and their loot:
+            # level raises max HP, the sword sharpens rolls, the
+            # shield hardens the body, the amulet adds a potion.
+            bonus = 2 if "iron sword" in items else 0
+            max_hp = 30 + 5 * (lvl - 1) + (5 if "oak shield" in items else 0)
+            potions = 1 + (1 if "lucky amulet" in items else 0)
+            room.state["sheets"][p.key] = {"hp": max_hp, "max_hp": max_hp,
+                                           "xp": 0, "level": lvl,
+                                           "potions": potions, "out": False}
+            room.state.setdefault("loot_bonus", {})[p.key] = bonus
+        hero = ""
+        if int(saved.get("level") or 1) > 1 or saved.get("items"):
+            host = room.players[0] if room.players else None
+            who = host.name if host else "the host"
+            hero = (f" — returning hero {who}: level "
+                    f"{saved.get('level')}, "
+                    f"{saved.get('xp', 0)} XP banked, carrying "
+                    f"{', '.join(saved.get('items') or ['nothing'])}")
+        return self._scene_text(room) + hero
 
     def _scene_text(self, room: Room) -> str:
         s = room.state
@@ -1252,6 +1654,17 @@ class RpgAdventureGame(MultiGame):
         out = [f"{p.name}: {text}"]
         if dhp:
             out.append(f"  (HP {sh['hp']}/{sh['max_hp']}, XP {sh['xp']})")
+        # loot: a clean success sometimes turns up something worth
+        # keeping — it goes on the persistent sheet at the end.
+        if success and idx != 3 and room.rng().random() < 0.15:
+            item, blurb = room.rng().choice(self.RPG_LOOT)
+            loot = s.setdefault("loot", {}).setdefault(p.key, [])
+            if item not in loot:
+                loot.append(item)
+            if item == "healing herb":
+                sh["potions"] = int(sh.get("potions", 0)) + 1
+            out.append(f"  🎒 loot: **{item}** ({blurb}) — kept for "
+                       "the next campaign.")
         if sh["hp"] <= 0:
             sh["out"] = True
             out.append(f"{p.name} is out of the story.")
@@ -1300,7 +1713,8 @@ class RpgAdventureGame(MultiGame):
             idx = 3
         if idx is None:
             return ["1, 2, 3, or d — or 'potion' if you're hurt."]
-        roll = self._roll(room, 2)
+        bonus = int(s.get("loot_bonus", {}).get(player.key, 0))
+        roll = self._roll(room, 2 + bonus)
         out = self._apply(room, player, roll >= 10, idx)
         out.extend(self._advance(room))
         return out
@@ -1370,24 +1784,58 @@ class MarketGame(MultiGame):
              "3 buyers with offers. 'buy 1–3', 'sell 1–3' (from your "
              "goods), or 'wait'. Prices drift every round. After 10 "
              "rounds the richest ledger wins — and the house is "
-             "trading too, and it's good at it.")
+             "trading too, and it's good at it. 'tip' costs 🪙 5 and "
+             "reveals the best buy of the round. /game market events: "
+             "a market event hits every round — crash, boom, or a free "
+             "tip.")
 
-    def new_state(self, rng: random.Random) -> dict[str, Any]:
+    #: events mode: a market event hits every round.
+    variants = {
+        "events": "crash, boom or a free tip every round",
+    }
+    MARKET_EVENTS: tuple[tuple[str, str], ...] = (
+        ("crash", "📉 CRASH — all prices −30% this round"),
+        ("boom", "📈 BOOM — all prices +30% this round"),
+        ("tip", "💡 TIP — the best buy is whispered free this round"),
+        ("calm", "🌤️ a calm market — prices drift as usual"),
+    )
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "") -> dict[str, Any]:
         return {"round": 1, "rounds": 10, "wallets": {}, "goods": {},
-                "market": [], "buyers": [], "done": False}
+                "market": [], "buyers": [], "done": False,
+                "variant": variant or "", "event": None, "tip": None}
 
     def setup(self, room, mind):
         for p in room.players:
             room.state["wallets"][p.key] = 100
             room.state["goods"][p.key] = []
         self._market(room, mind.rng)
-        return (f"market — 10 rounds, 🪙 100 each. "
+        events = (" — events mode: a market event hits every round"
+                  if room.state.get("variant") == "events" else "")
+        return (f"market — 10 rounds, 🪙 100 each.{events} "
                 f"{self._market_text(room)}\n"
                 f"{room.players[0].name}: 'buy N', 'sell N', or 'wait'.")
 
     def describe_options(self, room) -> list[str]:
-        return ["buy 1", "buy 2", "buy 3",
+        opts = ["buy 1", "buy 2", "buy 3",
                 "sell 1", "sell 2", "sell 3", "wait"]
+        if room.state.get("variant") == "events":
+            opts.append("tip")
+        return opts
+
+    def _best_buy(self, room: Room) -> str | None:
+        # the good on sale furthest below its fair value.
+        s = room.state
+        fair = dict(SHOP_GOODS)
+        best = None
+        best_ratio = 1.0
+        for name, price in s["market"]:
+            f = fair.get(name)
+            if f and price / f < best_ratio:
+                best_ratio = price / f
+                best = name
+        return best
 
     def _market(self, room: Room, rng: random.Random) -> None:
         s = room.state
@@ -1398,10 +1846,27 @@ class MarketGame(MultiGame):
                              if g[0] not in [m[0] for m in s["market"]]], 3)
         s["buyers"] = [(n, int(f * rng.uniform(0.7, 1.5)))
                        for n, f in buyers]
+        # events mode: one market event per round.
+        s["event"] = None
+        s["tip"] = None
+        if s.get("variant") == "events":
+            kind, _blurb = rng.choice(self.MARKET_EVENTS)
+            s["event"] = kind
+            if kind == "crash":
+                s["market"] = [(n, int(p * 0.7)) for n, p in s["market"]]
+            elif kind == "boom":
+                s["market"] = [(n, int(p * 1.3)) for n, p in s["market"]]
+            elif kind == "tip":
+                s["tip"] = self._best_buy(room)
 
     def _market_text(self, room: Room) -> str:
         s = room.state
         lines = [f"round {s['round']}/{s['rounds']} — for sale:"]
+        if s.get("event"):
+            blurb = dict(self.MARKET_EVENTS).get(s["event"], "")
+            lines.append(f"  {blurb}")
+            if s.get("tip"):
+                lines.append(f"  💡 best buy: {s['tip']}")
         for i, (n, p) in enumerate(s["market"], 1):
             lines.append(f"  buy {i}: {n} — 🪙 {p}")
         lines.append("buyers (sell goods you hold):")
@@ -1427,6 +1892,7 @@ class MarketGame(MultiGame):
                 return [f"{name} is 🪙 {price} — you have 🪙 {wallet}. "
                         "sell something or wait."]
             wallet -= price
+            s["wallets"][p.key] = wallet
             goods.append(name)
             s["market"][n] = (name, int(price * rng.uniform(0.9, 1.3)))
             return [f"bought {name} for 🪙 {price}. "
@@ -1440,16 +1906,40 @@ class MarketGame(MultiGame):
                         f"{self._holdings(room, p.key)}"]
             goods.remove(name)
             wallet += offer
+            s["wallets"][p.key] = wallet
             s["buyers"][n] = (name, int(offer * rng.uniform(0.7, 1.1)))
             return [f"sold {name} for 🪙 {offer}. "
                     f"(wallet 🪙 {wallet}, goods: {self._holdings(room, p.key)})"]
         if t in {"wait", "hold", "pass"}:
             return [f"{p.name} waits. (wallet 🪙 {wallet}, goods: "
                     f"{self._holdings(room, p.key)})"]
-        return ["'buy 1–3', 'sell 1–3', or 'wait'."]
+        if t == "tip":
+            # a tip costs 5 gold and reveals the best buy — free
+            # while the tip event is running.
+            if s.get("event") == "tip" and s.get("tip"):
+                return [f"💡 the tip event whispers it free: buy "
+                        f"**{s['tip']}** — furthest below fair value."]
+            if wallet < 5:
+                return ["a tip costs 🪙 5 — you don't have it."]
+            wallet -= 5
+            s["wallets"][p.key] = wallet
+            best = self._best_buy(room)
+            if best is None:
+                return ["💡 nothing is below fair value this round — "
+                        "the 🪙 5 buys you that knowledge."]
+            return [f"💡 tip (−🪙 5): buy **{best}** — furthest below "
+                    f"fair value. (wallet 🪙 {wallet})"]
+        return ["'buy 1–3', 'sell 1–3', 'wait', or 'tip'."]
 
     def on_move(self, room, player, text, mind):
         s = room.state
+        # a tip is information, not a turn: it never advances the
+        # round or the house — the tip you just paid for stays
+        # actionable on the same board.
+        if (text or "").strip().lower() == "tip":
+            out = self._trade(room, player, text, mind.rng)
+            out.append(self._market_text(room))
+            return out
         out = self._trade(room, player, text, mind.rng)
         # the house trades every round too — a real opponent ledger
         house = [p for p in room.players if p.is_ai]
@@ -1556,8 +2046,25 @@ class QuizDuelGame(MultiGame):
 
     def setup(self, room, mind):
         q, _ = room.state["questions"][0]
-        return (f"quiz duel — first to 5, 15s a shot.\n"
+        rating = room.state.get("rating") or {}
+        rating_line = ""
+        if rating:
+            rating_line = (f" — your duel rating: {rating.get('rating', 1000)} "
+                           f"({rating.get('wins', 0)}W–{rating.get('losses', 0)}L; "
+                           "win +16, loss −8)")
+        return (f"quiz duel — first to 5, 15s a shot.{rating_line}\n"
                 f"Q: {q}")
+
+    def load_shared(self, db, room):
+        # the ranked ladder: this player's duel rating against the
+        # house, shown at setup so every duel has stakes.
+        try:
+            from ..deepening import duel_rating
+            host = room.players[0] if room.players else None
+            if host is not None:
+                room.state["rating"] = duel_rating(db, host.key, "duel")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _next(self, room: Room) -> str | None:
         s = room.state
@@ -1583,6 +2090,24 @@ class QuizDuelGame(MultiGame):
 
     def on_move(self, room, player, text, mind):
         s = room.state
+        if text.strip().lower() in {"skip", "pass"}:
+            # a real move: give up this question — streak resets, no
+            # point either way, the next question deals.
+            s["streak"][player.key] = 0
+            out = [f"{player.name} skips — no point, streak reset."]
+            win = self._check_win(room)
+            if win:
+                out.append(win)
+                return out
+            line = self._next(room)
+            if line is None:
+                s["done"] = True
+                best = max(s["points"].items(), key=lambda kv: kv[1])
+                out.append(f"the questions ran out — {best[1]} to "
+                           f"{s['points'].get('ai:duel:0', 0)}.")
+            else:
+                out.append(line)
+            return out
         q, a = s["questions"][s["idx"]]
         right = a.lower() in text.lower() or text.lower().strip() in a.lower()
         out: list[str] = []
@@ -1650,9 +2175,12 @@ class QuizDuelGame(MultiGame):
         return out
 
     def describe_options(self, room) -> list[str]:
-        # no buttons — the move is the free-text ANSWER to the
-        # duel question. A button can't answer a quiz for you.
-        return []
+        # the move is the free-text ANSWER to the duel question —
+        # no button can carry it — but skipping is a real move, so
+        # it gets the button.
+        if room.state.get("done"):
+            return []
+        return ["skip"]
 
     def is_over(self, room):
         return room.state.get("done", False)
@@ -1661,7 +2189,13 @@ class QuizDuelGame(MultiGame):
         best = max(room.state.get("points", {}).items(),
                    key=lambda kv: kv[1], default=("", 0))
         w = room.player(best[0]) if best[0] else None
-        return w if (w and best[1] > 0) else "draw"
+        if not (w and best[1] > 0):
+            return "draw"
+        # ranked ladder: every finished duel moves the rating —
+        # the finish hook records it (win +16, loss −8).
+        if room.state.get("done"):
+            room.state["ladder"] = True
+        return w
 
     def score(self, room, player):
         return int(room.state.get("points", {}).get(player.key, 0))
@@ -1680,6 +2214,8 @@ class InvestigationGame(MultiGame):
     max_players = 6
     ai_seats = 1
     move_timeout = 180
+    #: timed countdown mode, honoured via new_state **kw.
+    supports_timed = True
     #: the DM narrates the closed case (or the one that went cold)
     dm_finale = True
     rules = ("I open a case with four suspects — 52 hand-written cases "
@@ -1695,7 +2231,82 @@ class InvestigationGame(MultiGame):
              "clue; sharp ones get extra red herrings. Start with "
              "'/game case timed' for a countdown with a speed bonus. "
              "Solve streaks multiply your score. The house investigates "
-             "alongside you — sometimes it accuses first.")
+             "alongside you — sometimes it accuses first. Write your own "
+             "case with 'submit <story> | <s1, s2, s3, s4> | <culprit>' — "
+             "the table plays it next. Detectives earn rank from solves: "
+             "Rookie → Sleuth (3) → Detective (8) → Inspector (15) → "
+             "Chief (25), each rank paying a score bonus.")
+
+    #: detective ranks by total solves (name, score bonus on a solve).
+    DETECTIVE_RANKS: tuple[tuple[int, str, int], ...] = (
+        (0, "Rookie", 0), (3, "Sleuth", 5), (8, "Detective", 10),
+        (15, "Inspector", 15), (25, "Chief", 25),
+    )
+
+    @staticmethod
+    def _rank(solved: int) -> tuple[str, int]:
+        name, bonus = "Rookie", 0
+        for need, rank, pay in InvestigationGame.DETECTIVE_RANKS:
+            if solved >= need:
+                name, bonus = rank, pay
+        return name, bonus
+
+    @staticmethod
+    def _build_submitted_case(payload: dict[str, Any]) -> dict[str, Any]:
+        # a player-submitted case becomes a playable file: the
+        # culprit's statement contradicts the doorkeeper's clue, so
+        # the case is solvable by interviewing, not by guessing.
+        story = str(payload.get("story") or "")
+        suspects = list(payload.get("suspects") or [])
+        culprit = str(payload.get("culprit") or "")
+        others = [s for s in suspects if s != culprit]
+        statements: dict[str, str] = {}
+        for i, s in enumerate(suspects):
+            if s == culprit:
+                statements[s] = "I never left my room all evening."
+            elif i % 2 == 0 and others:
+                statements[s] = (f"I was with {others[0]} all evening — "
+                                 "ask them.")
+            else:
+                statements[s] = "I was at the market until late."
+        return {
+            "id": "submitted:" + str(abs(hash(story)) % 10 ** 8),
+            "tier": "medium", "generated": True,
+            "story": story, "suspects": suspects, "culprit": culprit,
+            "clues": [
+                "the timeline puts everyone at the scene — except the "
+                "one who claims they never left.",
+                # the doorkeeper's clue names no one: the market
+                # alibi is the red herring, the "never left my room"
+                # claim is the real contradiction.
+                "the market stallholder says the market closed at "
+                "dusk — nobody stayed until late.",
+                "one statement contradicts the evidence — find the liar.",
+            ],
+            "statements": statements,
+        }
+
+    def load_shared(self, db, room):
+        # the group's submitted cases: one of them becomes today's
+        # file, so the table plays its own mysteries.
+        try:
+            from ..deepening import daily_day, submitted_pool
+            pool = submitted_pool(db, "case", room.chat_key, limit=20)
+            if not pool:
+                return
+            day = daily_day()
+            pick = pool[abs(hash((room.chat_key, day))) % len(pool)]
+            # submitted_pool returns the payload merged with the
+            # row's metadata — the story/suspects/culprit live on
+            # the entry itself, not under a "payload" key.
+            payload = pick
+            if not payload.get("story") or not payload.get("suspects"):
+                return
+            room.state["case"] = self._build_submitted_case(payload)
+            room.state["tier"] = "medium"
+            room.state["submitted_case"] = True
+        except Exception:  # noqa: BLE001
+            pass
 
     def new_state(self, rng, **kw):
         """Deal a case for this player.
@@ -1776,13 +2387,21 @@ class InvestigationGame(MultiGame):
         timed = " ⏱ timed" if s.get("timed") else ""
         streak_bit = (f" · 🔥 streak {s['streak_in']}"
                       if s.get("streak_in") else "")
+        hist = s.get("history") or {}
+        solved_total = sum(int(v) for v in
+                           (hist.get("solved") or {}).values())
+        rank, _bonus = self._rank(solved_total)
+        rank_bit = f" · 🕵️ {rank} ({solved_total} solved)"
         lines = [
             f"the case [{tier}]{timed}{fresh} — {c['story']}",
             f"suspects: {', '.join(c['suspects'])}.",
             (f"'clue' for evidence · 'ask <name>' to interview · "
              f"'hint' (−{HINT_COST} pts) · 'accuse <name>' when you're sure."),
-            f"3 wrong names and the culprit walks.{streak_bit}",
+            f"3 wrong names and the culprit walks.{streak_bit}{rank_bit}",
         ]
+        if s.get("submitted_case"):
+            lines.append("📝 a case the group wrote — the table plays its "
+                         "own mystery today.")
         if s.get("reshuffled"):
             lines.append("🔀 the case pool reshuffled — fresh faces again.")
         if s.get("timed"):
@@ -1812,6 +2431,9 @@ class InvestigationGame(MultiGame):
             opts.append("hint")
         opts += [f"ask {name}" for name in suspects
                  if name not in asked][:4]
+        # a real, complete example submit — the button IS the move.
+        opts.append("submit the vase broke at midnight | "
+                    "ana, bo, cy, de | ana")
         return opts[:6]
 
     def _reveal_clue(self, room):
@@ -1893,6 +2515,28 @@ class InvestigationGame(MultiGame):
 
     def on_move(self, room, player, text, mind):
         t = (text or "").strip().lower()
+        if t.startswith("submit "):
+            # author a case for the group's pool: 'submit <story> |
+            # <s1, s2, s3, s4> | <culprit>' — the finish hook saves it
+            # and the table plays it next.
+            parts = [x.strip() for x in t[7:].split("|") if x.strip()]
+            if len(parts) != 3:
+                return ["submit a case like this: 'submit <story> | "
+                        "<s1, s2, s3, s4> | <culprit>'."]
+            story, suspects_raw, culprit = parts
+            suspects = [x.strip() for x in suspects_raw.split(",")
+                        if x.strip()]
+            if len(suspects) != 4:
+                return ["exactly 4 suspects, separated by commas."]
+            if culprit not in suspects:
+                return ["the culprit has to be one of the 4 suspects."]
+            room.state.setdefault("submitted", []).append(
+                {"kind": "case",
+                 "payload": {"story": story, "suspects": suspects,
+                             "culprit": culprit},
+                 "author_key": player.key, "author_name": player.name})
+            return [f"📝 noted — your case “{story[:60]}…” joins the "
+                    "group's pool. the table plays it next."]
         if t in ("clue", "evidence", "look"):
             return self._reveal_clue(room)
         if t.startswith("ask"):
@@ -1901,7 +2545,8 @@ class InvestigationGame(MultiGame):
             return self._hint(room)
         if t.startswith("accuse"):
             return self._accuse(room, t[6:], player)
-        return ["say 'clue', 'ask <name>', 'hint', or 'accuse <name>'."]
+        return ["say 'clue', 'ask <name>', 'hint', 'accuse <name>', or "
+                "'submit <story> | <suspects> | <culprit>'."]
 
     def ai_turn(self, room, mind):
         c = room.state["case"]
@@ -1956,8 +2601,14 @@ class InvestigationGame(MultiGame):
         if not s.get("solved"):
             # show up: 1 if they interviewed, else 0
             return 1 if s.get("asked") else 0
-        return score_solve(tier, s.get("strikes", 0), s.get("hints_used", 0),
+        base = score_solve(tier, s.get("strikes", 0), s.get("hints_used", 0),
                            s.get("streak_in", 0), s.get("time_bonus", 0))
+        # detective rank pays on a solve: the rank you walk in with.
+        hist = s.get("history") or {}
+        solved_total = sum(int(v) for v in
+                           (hist.get("solved") or {}).values())
+        _rank, bonus = self._rank(solved_total)
+        return base + bonus
 
     def describe_state(self, room):
         s = room.state

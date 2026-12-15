@@ -120,7 +120,7 @@ class Columns:
     gutter: float = 12.0
     positions: list[float] | None = None
 
-    MAX_COLUMNS = 216
+    MAX_COLUMNS = 216  # legacy default; NM_MEDIA_LAYOUT_MAX_COLUMNS (0 = no limit)
     POSITION_TOLERANCE = 0.01
 
     def to_dict(self) -> dict:
@@ -139,10 +139,13 @@ class Columns:
         """The custom positions when they are usable for a margin
         box ``margin_width`` wide, else ``None`` (upstream
         ``Columns::valid_positions``)."""
+        from ..caps import max_layout_columns
+
         positions = self.positions
         if positions is None:
             return None
-        if not (1 <= self.count <= self.MAX_COLUMNS):
+        _col_cap = max_layout_columns()
+        if self.count < 1 or (_col_cap and self.count > _col_cap):
             return None
         if len(positions) != 2 * self.count:
             return None

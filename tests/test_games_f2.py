@@ -70,8 +70,10 @@ class GomokuPlayTests(unittest.TestCase):
         return room
 
     def test_counts(self):
-        # 45 after §3C.5 registered the laser-asteroids game.
-        self.assertEqual(len(self.engine.games), 45)
+        # 45 after §3C.5 registered the laser-asteroids game;
+        # 46 when slice 1 added bingo; 48 when slice 15 added
+        # party + predict.
+        self.assertEqual(len(self.engine.games), 48)
 
     def test_move_and_house_replies(self):
         room = self._start()
@@ -354,7 +356,10 @@ class InboxAsyncTests(unittest.TestCase):
                         # sudoku is a slow puzzle (no per-turn clock),
                         # so it brings its own longer TTL like the
                         # inbox games do
-                        "sudoku"):
+                        "sudoku",
+                        # predict is a slow arena: an unresolved
+                        # prediction stays open 3 days, then closes
+                        "predict"):
                 continue
             self.assertIsNone(g.idle_ttl, name)
 
@@ -457,7 +462,7 @@ class StructuralGateTests(unittest.TestCase):
     # Games deliberately reachable ONLY via "/game <name>": their bare
     # "/<name>" form is a reserved system command.  ("arena" is the
     # self-improvement arena — the arena game is /game arena.)
-    GAME_ONLY_VIA_SLASH_GAME = frozenset({"arena"})
+    GAME_ONLY_VIA_SLASH_GAME = frozenset({"arena", "party", "predict"})
 
     def test_control_commands_cover_every_game(self):
         # every engine game is triggerable outside the owner's DM: either
@@ -495,8 +500,10 @@ class QuitClearsEveryGameTests(unittest.TestCase):
     def test_registry_count(self):
         engine, _db, _sent = make_engine()
         try:
-            # 45 after §3C.5 registered the laser-asteroids game.
-            self.assertEqual(len(engine.games), 45)
+            # 45 after §3C.5 registered the laser-asteroids game;
+            # 46 when slice 1 added bingo; 48 when slice 15 added
+            # party + predict.
+            self.assertEqual(len(engine.games), 48)
         finally:
             engine.shutdown()
 
@@ -532,7 +539,13 @@ class QuitClearsEveryGameTests(unittest.TestCase):
                     # fresh start works on a brand-new table
                     room2, _ = engine.start(chat, name, ADA, kind=kind)
                     self.assertNotEqual(room2.id, room_id)
-                    self.assertEqual(room2.status, "active")
+                    # a fresh table is live — "waiting" is the lobby
+                    # a multi-human game opens with one player seated
+                    # (mafia needs 3 humans before the table opens),
+                    # not a leak. live() only returns active rooms,
+                    # so the lobby is checked in the room index.
+                    self.assertIn(room2.status, ("active", "waiting"))
+                    self.assertIn(room2.id, engine._by_id)
                     engine.quit(chat)
                     self.assertIsNone(engine.live(chat))
         finally:
