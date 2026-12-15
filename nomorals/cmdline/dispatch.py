@@ -272,7 +272,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as e:
-        return e.code if isinstance(e.code, int) else 2
+        code = e.code if isinstance(e.code, int) else 2
+        if code == 2:
+            # Slice 18: argparse rejects an unknown top-level verb
+            # before _dispatch() runs, so the "did you mean" branch
+            # in _dispatch() was unreachable for typos — `nm statuss`
+            # dumped the whole 350-choice usage and nothing else.
+            # Append the suggestion here, after argparse's own error.
+            words = [a for a in (argv or []) if not str(a).startswith("-")]
+            if words:
+                suggestions = _suggest_command(words[0])
+                if suggestions:
+                    did = ", ".join(suggestions)
+                    print(f"did you mean: {did}?", file=sys.stderr)
+        return code
     if getattr(args, "no_color", False):
         _style.set_no_color(True)
     setup_logging(args.log_level or "INFO", force=True)

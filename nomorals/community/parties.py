@@ -164,7 +164,10 @@ def _manager_for_search(search: Callable[[str, int], Any]) -> Any:
     key = id(search)
     manager = _RADIO_MANAGERS.get(key)
     if manager is None:
-        manager = RadioManager(search=search)
+        # Memory-only: the party persists through PartyStore, and a
+        # second manager must never share the shared manager's state
+        # file (two writers, last-writer-wins, stations lost).
+        manager = RadioManager(search=search, state_path="")
         _RADIO_MANAGERS[key] = manager
     return manager
 

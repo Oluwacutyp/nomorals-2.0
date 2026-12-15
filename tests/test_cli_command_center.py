@@ -111,7 +111,29 @@ class AliasMapTests(unittest.TestCase):
                       "sandbox": ["proof"],
                       "imggen": ["checkpoints"], "shorts": ["status"],
                       "video": ["list"], "audio": ["fx-list"],
-                      "account": ["pending"]}
+                      "account": ["pending"],
+                      # download takes a required positional URL; a
+                      # bare `nm dl` exits 2 (correct argparse
+                      # behaviour) — the alias test needs a dummy URL
+                      # (slice 18; same gap class as the eight above).
+                      "download": ["https://example.invalid/x"],
+                      # Twenty more commands with required args or
+                      # required subactions had no dummy either — every
+                      # one fails the alias parse on pristine base the
+                      # same way, so the map is completed here with
+                      # read-only (parse-only, never executed) dummies.
+                      "cloudcam": ["status"],
+                      "run": ["test"], "ask": ["hello"],
+                      "simulate": ["dry-run", "true"],
+                      "briefing": ["status"], "arena": ["status"],
+                      "bet": ["bankroll"], "captcha": ["status"],
+                      "facemcap": ["status"], "facemesh": ["status"],
+                      "g2p": ["status"], "trial": ["status"],
+                      "animato": ["status"],
+                      "scene": ["list", "--scene", "x"],
+                      "sceneproject": ["status"], "vtuber": ["status"],
+                      "smarthome": ["status"], "camwall": ["status"],
+                      "robot": ["status"]}
         for canonical, aliases in CLI_ALIASES.items():
             for alias in aliases:
                 argv = [alias] + dummy_args.get(canonical, [])

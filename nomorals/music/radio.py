@@ -20,17 +20,25 @@ Nothing here talks to the network itself — the caller injects the
 search function, so tests run with fakes and production runs with
 the real :class:`~nomorals.music.search.UnifiedSearch`.
 
-Chat wiring (follow-up hook, not done here — see the module
-footer): the ``/play`` dispatcher should send
-``/play radio <seed>`` to :func:`parse_radio_command` and route the
-result through :class:`RadioManager`; the button payloads come from
-:meth:`RadioStation.actions`.
+Persistence (slice 17): a station used to live only in memory, so a
+restart lost the seed, the direction, the theme and everything the
+chat had already heard — the radio would happily replay the seed.
+:class:`RadioManager` now persists stations to JSON (default
+``$NM_HOME/data/music-radio.json``, overridable with
+``NM_MUSIC_RADIO_STATE``) and restores them on start, so the
+no-repeat memory survives a restart. A corrupt state file never
+breaks playback: it is quarantined and the manager starts empty.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 import threading
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from .themes import (
@@ -42,13 +50,39 @@ from .themes import (
 )
 from .track import Track, normalize_text
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
     "RadioStation", "RadioManager", "RadioCommand",
     "parse_radio_command", "similarity_score", "shared_radio_manager",
+    "default_radio_state_path",
 ]
 
 #: How many candidates each similarity query may bring back.
 _SEARCH_LIMIT = 8
+
+#: Env knob for the radio state file. "off"/"none"/"" disables
+#: persistence; any other value is the file path.
+_RADIO_STATE_ENV = "NM_MUSIC_RADIO_STATE"
+
+
+def default_radio_state_path() -> Path | None:
+    """Where radio stations persist, or None for memory-only.
+
+    ``NM_MUSIC_RADIO_STATE`` wins when set (a path, or "off" to
+    disable). Otherwise ``$NM_HOME/data/music-radio.json`` when a
+    Devon home exists; with no home at all the radio stays in-memory
+    so tests and bare runs never write into a real home directory.
+    """
+    raw = (os.environ.get(_RADIO_STATE_ENV) or "").strip()
+    if raw:
+        if raw.lower() in ("off", "none", "0"):
+            return None
+        return Path(raw).expanduser()
+    home = (os.environ.get("NM_HOME") or "").strip()
+    if not home:
+        return None
+    return Path(home).expanduser() / "data" / "music-radio.json"
 
 SearchFn = Callable[[str, int], list[Track]]
 ListFn = Callable[[], list[Track]]
@@ -174,6 +208,55 @@ class RadioStation:
     theme_no_match: bool = False
     history: list[str] = field(default_factory=list)
     pool_exhausted: bool = False
+    #: Persistence hook: the owning manager sets this to its save
+    #: function; every state-changing method calls it afterwards.
+    #: Never serialized (see :meth:`to_dict`).
+    _on_change: Any = field(default=None, repr=False, compare=False)
+
+    def _notify(self) -> None:
+        hook = self._on_change
+        if callable(hook):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - a save never breaks playback
+                _log.warning("radio state save failed", exc_info=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serializable station state (seed/current as track dicts)."""
+        return {
+            "chat_id": self.chat_id,
+            "seed": self.seed.to_dict() if self.seed else None,
+            "current": self.current.to_dict() if self.current else None,
+            "direction": self.direction,
+            "playing": self.playing,
+            "theme": self.theme,
+            "theme_unmapped": self.theme_unmapped,
+            "theme_no_match": self.theme_no_match,
+            "history": list(self.history),
+            "pool_exhausted": self.pool_exhausted,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], *,
+                  search: SearchFn | None = None,
+                  personal_list: ListFn | None = None) -> "RadioStation":
+        """Restore a station; a bad record raises ValueError."""
+        if not isinstance(data, dict) or not data.get("chat_id"):
+            raise ValueError("bad radio station record")
+        station = cls(chat_id=str(data["chat_id"]), search=search,
+                      personal_list=personal_list)
+        if isinstance(data.get("seed"), dict):
+            station.seed = Track.from_dict(data["seed"])
+        if isinstance(data.get("current"), dict):
+            station.current = Track.from_dict(data["current"])
+        station.direction = str(data.get("direction") or "like")
+        station.playing = bool(data.get("playing"))
+        station.theme = str(data.get("theme") or "")
+        station.theme_unmapped = bool(data.get("theme_unmapped"))
+        station.theme_no_match = bool(data.get("theme_no_match"))
+        station.history = [str(k) for k in (data.get("history") or [])]
+        station.pool_exhausted = bool(data.get("pool_exhausted"))
+        return station
 
     # -- lifecycle -------------------------------------------------
 
@@ -188,6 +271,7 @@ class RadioStation:
         self.direction = "like"
         self.playing = True
         self.pool_exhausted = False
+        self._notify()
         return self.seed
 
     def stop(self) -> None:
@@ -200,12 +284,14 @@ class RadioStation:
         self.theme = ""
         self.theme_unmapped = False
         self.theme_no_match = False
+        self._notify()
 
     def steer(self, direction: str) -> str:
         """``like`` (more of the same) or ``different`` (discover)."""
         if direction not in ("like", "different"):
             raise ValueError(f"unknown radio direction: {direction!r}")
         self.direction = direction
+        self._notify()
         return direction
 
     def set_theme(self, theme: str) -> bool:
@@ -219,6 +305,7 @@ class RadioStation:
         self.theme = name
         self.theme_unmapped = bool(name) and resolve_theme(name) is None
         self.theme_no_match = False
+        self._notify()
         return True if not name else not self.theme_unmapped
 
     @property
@@ -264,10 +351,12 @@ class RadioStation:
                 key=lambda st: (-st[0], st[1].display))
             self.pool_exhausted = True
             if not ranked:
+                self._notify()
                 return None
         pick = ranked[0][1]
         self.current = pick
         self.history.append(pick.key)
+        self._notify()
         return pick
 
     def _suggest_ranked(self, pool: list[Track], base: Track,
@@ -444,25 +533,120 @@ _SHARED_LOCK = threading.Lock()
 
 
 def shared_radio_manager(search: SearchFn | None = None,
-                         personal_list: ListFn | None = None) -> "RadioManager":
-    """The process-wide radio manager (one station per chat)."""
+                         personal_list: ListFn | None = None,
+                         state_path: str | Path | None = None
+                         ) -> "RadioManager":
+    """The process-wide radio manager (one station per chat).
+
+    ``state_path`` overrides the persisted-state location (see
+    :func:`default_radio_state_path`); when the singleton already
+    exists and has no state file yet, a path offered here is adopted
+    so the first caller that knows where home is wins.
+    """
     global _SHARED_MANAGER
     with _SHARED_LOCK:
         if _SHARED_MANAGER is None:
             _SHARED_MANAGER = RadioManager(
-                search=search, personal_list=personal_list)
+                search=search, personal_list=personal_list,
+                state_path=state_path)
+        else:
+            _SHARED_MANAGER.adopt_state_path(state_path)
         return _SHARED_MANAGER
 
 
 class RadioManager:
-    """Every chat's radio, keyed by chat id.  No cap on stations."""
+    """Every chat's radio, keyed by chat id.  No cap on stations.
+
+    ``state_path``: where stations persist (None = resolve the
+    default; "" = memory-only even when a default exists).
+    """
 
     def __init__(self, search: SearchFn | None = None,
-                 personal_list: ListFn | None = None) -> None:
+                 personal_list: ListFn | None = None,
+                 state_path: str | Path | None = None) -> None:
         self._search = search
         self._personal_list = personal_list
         self._stations: dict[str, RadioStation] = {}
         self._lock = threading.Lock()
+        self._state_path: Path | None = None
+        self._persistence_off = False
+        if state_path == "":
+            self._persistence_off = True
+        elif state_path is not None:
+            self._state_path = Path(state_path).expanduser()
+        else:
+            self._state_path = default_radio_state_path()
+        if self._state_path is not None:
+            self._load()
+
+    # -- persistence -------------------------------------------------
+    def adopt_state_path(self, state_path: str | Path | None) -> None:
+        """Adopt a state file when this manager has none yet.
+
+        Used by :func:`shared_radio_manager`: the singleton is built
+        by the first caller, which may not have known where home is;
+        a later caller that does can still attach persistence.
+        """
+        if (self._state_path is not None or self._persistence_off
+                or not state_path):
+            return
+        self._state_path = Path(state_path).expanduser()
+        self._load()
+
+    @property
+    def state_path(self) -> Path | None:
+        """The state file, or None when this manager is memory-only."""
+        return self._state_path
+
+    def _load(self) -> None:
+        """Restore stations from the state file, if it reads."""
+        if self._state_path is None:
+            return
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except Exception:  # noqa: BLE001 - corrupt state never breaks radio
+            _log.warning("radio state %s unreadable; starting empty",
+                         self._state_path, exc_info=True)
+            try:
+                stamp = time.strftime("%Y%m%d%H%M%S", time.gmtime())
+                self._state_path.replace(self._state_path.with_name(
+                    f"{self._state_path.name}.corrupt-{stamp}"))
+            except OSError:
+                pass
+            return
+        stations = raw.get("stations") if isinstance(raw, dict) else None
+        if not isinstance(stations, dict):
+            return
+        for chat_id, record in stations.items():
+            try:
+                station = RadioStation.from_dict(
+                    record, search=self._search,
+                    personal_list=self._personal_list)
+            except Exception:  # noqa: BLE001 - one bad record ≠ no radio
+                _log.warning("radio state: skipping bad station %r",
+                             chat_id, exc_info=True)
+                continue
+            station._on_change = self._save
+            self._stations[str(chat_id)] = station
+
+    def _save(self) -> None:
+        """Persist every station (atomic replace; never raises)."""
+        if self._state_path is None:
+            return
+        try:
+            payload = {"version": 1,
+                       "stations": {cid: s.to_dict()
+                                    for cid, s in self._stations.items()}}
+            tmp = self._state_path.with_name(
+                self._state_path.name + ".tmp")
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(self._state_path)
+        except Exception:  # noqa: BLE001 - a save never breaks playback
+            _log.warning("radio state save failed", exc_info=True)
 
     def station_for(self, chat_id: str) -> RadioStation:
         """The station for a chat, creating it on first use."""
@@ -473,6 +657,7 @@ class RadioManager:
                     chat_id=str(chat_id), search=self._search,
                     personal_list=self._personal_list)
                 self._stations[str(chat_id)] = station
+            station._on_change = self._save
             return station
 
     def stop(self, chat_id: str) -> bool:

@@ -17,10 +17,20 @@ exactly ONE archive semantics in the system:
   silently, and the good entries still land. The whole archive is
   refused only when nothing in it could be extracted, or when a
   zip-bomb shape trips a cap: entry count / declared total size are
-  pre-flighted (``NM_ARCHIVE_MAX_EXTRACT_MB``, default 2048;
-  ``NM_ARCHIVE_MAX_EXTRACT_FILES``, default 10000 — both also
-  monkeypatchable module constants for tests) and the byte budget is
-  enforced live while streaming, since zip header sizes can be lies.
+  pre-flighted (``NM_ARCHIVE_MAX_EXTRACT_MB`` /
+  ``NM_ARCHIVE_MAX_EXTRACT_FILES`` — both default 0 = unlimited, and
+  both registered caps; set e.g. ``NM_ARCHIVE_MAX_EXTRACT_FILES=10000``
+  and ``NM_ARCHIVE_MAX_EXTRACT_MB=2048`` to opt back into the old
+  protective bounds) and the byte budget is enforced live while
+  streaming, since zip header sizes can be lies. The ``0`` default is
+  deliberate (slice 21): the Archivist engine underneath already
+  treats 0 as unlimited at every enforcement point (``if max_files
+  and ...`` / ``if max_bytes and ...``), and this module's own
+  comment always said 0 = unlimited — the preflight here was the
+  sole outlier, refusing every non-empty archive at the default
+  because its guards lacked the ``> 0`` check. Zip-slip protection
+  (unsafe entries skipped and reported) is independent of the caps
+  and is unaffected by 0.
   Entries stream in chunks, never read() whole into memory. Because
   the engine identifies by magic bytes, a ``.zip`` path holding a
   tarball now extracts as what it really is.
@@ -38,13 +48,13 @@ rest of the bot uses, with its auto-compression for large files.
 
 from __future__ import annotations
 
-import os
 import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from .filesystem import safe_path
@@ -59,20 +69,31 @@ __all__ = [
     "register",
 ]
 
-
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int(float(os.environ.get(name, default)))
-    except (TypeError, ValueError):
-        return default
-
-
 #: refuse to extract archives whose total uncompressed size exceeds this
 #: (env-overridable; also enforced live while writing, since the declared
-#: per-entry sizes in a zip header can be lies)
-MAX_EXTRACT_BYTES = _env_int("NM_ARCHIVE_MAX_EXTRACT_MB", 0) * 1024 * 1024  # 0 = unlimited
-#: refuse archives with more entries than this (zip-bomb guard)
-MAX_EXTRACT_FILES = _env_int("NM_ARCHIVE_MAX_EXTRACT_FILES", 0)  # 0 = unlimited
+#: per-entry sizes in a zip header can be lies). 0 = unlimited (the
+#: default): set NM_ARCHIVE_MAX_EXTRACT_MB=2048 to opt back into the
+#: old protective 2 GiB bound. Registered cap (slice 21); the module
+#: constant stays monkeypatchable for tests.
+MAX_EXTRACT_BYTES = (
+    register_cap(
+        "NM_ARCHIVE_MAX_EXTRACT_MB",
+        0,
+        area="archive",
+        what="most uncompressed bytes one archive extraction may land (0 = unlimited)",
+    )
+    * 1024
+    * 1024
+)
+#: refuse archives with more entries than this (zip-bomb guard).
+#: 0 = unlimited (the default): set NM_ARCHIVE_MAX_EXTRACT_FILES=10000
+#: to opt back into the old protective bound. Registered cap (slice 21).
+MAX_EXTRACT_FILES = register_cap(
+    "NM_ARCHIVE_MAX_EXTRACT_FILES",
+    0,
+    area="archive",
+    what="most entries one archive extraction may land (0 = unlimited)",
+)
 #: how many extracted files one unzip_send call will forward
 DEFAULT_MAX_SEND_FILES = 10
 
@@ -158,12 +179,14 @@ def _preflight_bomb_shapes(archive: Path) -> None:
         raise ToolError(f"unzip: {archive.name} is not a zip archive")
     with zipfile.ZipFile(archive, "r") as zf:
         infos = zf.infolist()
-    if len(infos) > MAX_EXTRACT_FILES:
+    # 0 = unlimited (slice 21): without the ``> 0`` check the default
+    # refused every archive with >= 1 entry / >= 1 byte.
+    if MAX_EXTRACT_FILES > 0 and len(infos) > MAX_EXTRACT_FILES:
         raise ToolError(
             f"unzip: archive has {len(infos)} entries — over the "
             f"{MAX_EXTRACT_FILES} file cap (zip-bomb guard); refusing to extract")
     total = sum(info.file_size for info in infos)
-    if total > MAX_EXTRACT_BYTES:
+    if MAX_EXTRACT_BYTES > 0 and total > MAX_EXTRACT_BYTES:
         raise ToolError(
             f"unzip: archive would extract {total} bytes — over the "
             f"{MAX_EXTRACT_BYTES}-byte cap (zip-bomb guard); refusing to extract")

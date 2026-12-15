@@ -1010,6 +1010,146 @@ class NovelEngine:
                         "members": members}
         return {"id": "", "name": "", "members": []}
 
+    def universe_graph(self, slug: str = "") -> dict[str, Any]:
+        """The shared-universe graph: members + what actually links them.
+
+        ``novel_universe`` only names the members. The graph shows the
+        links a reader cares about: which characters appear in more than
+        one member's bible (``shared_cast``), which open threads run
+        across books (``shared_threads``, matched by content-word
+        overlap), which world rules the books share, and the member↔member
+        ``edges`` those links imply. ``slug`` narrows to the one universe
+        holding that novel; empty lists every universe. A member with no
+        bible yet is listed with ``bible: False`` and no cast — the graph
+        never invents links for unread books.
+        """
+        registry = self._load_universes()
+        universes = registry.get("universes") or []
+        if slug:
+            try:
+                slug, _story = self._resolve(slug)
+            except Exception:  # noqa: BLE001 - match the raw slug
+                slug = (slug or "").strip()
+            universes = [u for u in universes
+                         if slug in (u.get("members") or [])]
+            if not universes:
+                return {"ok": False, "slug": slug,
+                        "reason": f"{slug!r} is not in any shared universe — "
+                                  "link it first (novel_link_universe)"}
+        graphs: list[dict[str, Any]] = []
+        for u in universes:
+            members: list[dict[str, Any]] = []
+            bibles: dict[str, Any] = {}
+            for member in u.get("members") or []:
+                try:
+                    _s, story = self._resolve(member)
+                    title, author = story.title, story.author
+                except Exception:  # noqa: BLE001 - unresolvable member
+                    title, author = member, ""
+                try:
+                    mode = self.default_mode(member)
+                except Exception:  # noqa: BLE001 - mode is best-effort
+                    mode = ""
+                state = self._load_state(member)
+                bible = self.bibles.load(member)
+                if bible is not None:
+                    bibles[member] = bible
+                members.append({
+                    "slug": member, "title": title, "author": author,
+                    "mode": mode,
+                    "direction": str(state.get("direction") or ""),
+                    "chapters_digested": (
+                        bible.chapters_digested if bible is not None
+                        else None),
+                    "bible": bible is not None,
+                    "cast": [c.name for c in (bible.characters[:8]
+                                               if bible is not None else [])],
+                    "open_threads": [
+                        t.summary for t in sorted(
+                            bible.open_threads(),
+                            key=lambda x: x.heat, reverse=True)[:3]
+                    ] if bible is not None else [],
+                })
+            # -- shared cast: a name in two or more members' bibles ----
+            cast_homes: dict[str, list[str]] = {}
+            for member, bible in bibles.items():
+                for c in bible.characters:
+                    key = (c.name or "").strip().lower()
+                    if key and member not in cast_homes.setdefault(key, []):
+                        cast_homes[key].append(member)
+            shared_cast: list[dict[str, Any]] = []
+            for key, homes in sorted(cast_homes.items()):
+                if len(homes) < 2:
+                    continue
+                display = next(
+                    (c.name for c in bibles[homes[0]].characters
+                     if c.name.strip().lower() == key), key)
+                shared_cast.append({"name": display, "members": homes})
+            # -- shared threads: content-word overlap across bibles ----
+            def _key_words(summary: str) -> set[str]:
+                return {w for w in re.findall(r"[a-z]+", summary.lower())
+                        if len(w) >= 4}
+
+            thread_rows: list[dict[str, Any]] = []
+            for member, bible in bibles.items():
+                for t in bible.open_threads():
+                    thread_rows.append({"member": member,
+                                        "summary": t.summary,
+                                        "words": _key_words(t.summary)})
+            shared_threads: list[dict[str, Any]] = []
+            seen_pairs: set[tuple[str, str]] = set()
+            for i, a in enumerate(thread_rows):
+                for b in thread_rows[i + 1:]:
+                    if a["member"] == b["member"]:
+                        continue
+                    pair = tuple(sorted((a["member"], b["member"])))
+                    union = a["words"] | b["words"]
+                    overlap = (len(a["words"] & b["words"]) / len(union)
+                               if union else 0.0)
+                    if overlap >= 0.5 and pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        shared_threads.append({
+                            "summary": a["summary"],
+                            "also_in": b["member"],
+                            "members": [a["member"], b["member"]],
+                            "overlap": round(overlap, 2),
+                        })
+            # -- shared world rules: exact matches across bibles -------
+            rule_homes: dict[str, list[str]] = {}
+            for member, bible in bibles.items():
+                for rule in bible.world_rules or []:
+                    key = (rule or "").strip()
+                    if key and member not in rule_homes.setdefault(key, []):
+                        rule_homes[key].append(member)
+            shared_rules = [
+                {"rule": rule, "members": homes}
+                for rule, homes in sorted(rule_homes.items())
+                if len(homes) >= 2
+            ]
+            # -- edges: member↔member, labelled by what links them -----
+            edges: list[dict[str, Any]] = []
+            for row in shared_cast:
+                for i, a in enumerate(row["members"]):
+                    for b in row["members"][i + 1:]:
+                        edges.append({"from": a, "to": b,
+                                      "via": f"character:{row['name']}"})
+            for row in shared_threads:
+                edges.append({"from": row["members"][0],
+                              "to": row["members"][1],
+                              "via": f"thread:{row['summary'][:60]}"})
+            graphs.append({
+                "id": u.get("id", ""), "name": u.get("name", ""),
+                "linked_at": u.get("linked_at", ""),
+                "members": members,
+                "shared_cast": shared_cast,
+                "shared_threads": shared_threads,
+                "shared_rules": shared_rules,
+                "edges": edges,
+            })
+        return {"ok": True, "slug": slug or "",
+                "universes": graphs,
+                "universe_count": len(graphs)}
+
     def _sibling_bibles(self, slug: str) -> list[tuple[str, StoryBible]]:
         out = []
         for member in self.universe(slug)["members"]:

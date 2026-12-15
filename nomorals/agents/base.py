@@ -18,14 +18,19 @@ from ..core.errors import BudgetExceeded, DeadlineExceeded
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
+from .limits import limit as _agent_limit
 
 __all__ = ["Agent", "AgentResult", "AgentState", "Budget", "DEFAULT_COST_USD"]
 
-#: Default per-agent cost ceiling (H-10). 0.0 used to mean "unlimited",
-#: so a runaway agent that never charged itself never tripped the
-#: cost wall. A finite default bounds the bill; callers that genuinely
-#: need more pass an explicit Budget(cost_usd=...).
-DEFAULT_COST_USD = 10.0
+#: Default per-agent cost ceiling (was H-10: a finite $10 default so a
+#: runaway agent could not run up an unbounded bill). Slice 17 routes
+#: the default through :mod:`nomorals.agents.limits` instead: the live
+#: default is ``NM_AGENTS_DEFAULT_COST_USD`` and it is **0.0 = unlimited**
+#: unless the owner opts a finite ceiling back in (owner rule: no hard
+#: caps; any limit configurable with unlimited as the default). This
+#: name stays importable as the unset-env default; :class:`Budget`
+#: reads the env at construction time, never this snapshot.
+DEFAULT_COST_USD = 0.0
 
 _log = get_logger(__name__)
 
@@ -40,18 +45,38 @@ class AgentState:
 
 @dataclass
 class Budget:
-    """Resource ceilings for one agent, inherited downward by intersection."""
+    """Resource ceilings for one agent, inherited downward by intersection.
 
-    wall_seconds: float = 3600.0
-    tokens: int = 2_000_000
-    children: int = 256
-    cost_usd: float = DEFAULT_COST_USD  # 0 = unlimited (explicit opt-in only)
+    Every ceiling defaults to ``None`` → resolved at construction from
+    :mod:`nomorals.agents.limits` (``NM_AGENTS_DEFAULT_*``), whose
+    defaults are all ``0`` = unlimited (owner rule). An explicit value
+    always wins over the env. ``0`` on any field means that ceiling is
+    off — ``check()`` skips it — so a caller that passes 0 opts that
+    agent out of that bound entirely.
+    """
+
+    wall_seconds: float | None = None
+    tokens: int | None = None
+    children: int | None = None
+    cost_usd: float | None = None  # None → env default; 0 = unlimited
     started_at: float = field(default_factory=time.monotonic)
 
     spent_wall: float = 0.0
     spent_tokens: int = 0
     spawned_children: int = 0
     spent_cost: float = 0.0
+
+    def __post_init__(self) -> None:
+        # Resolve None -> env default at construction (call time, never
+        # cached at import). Explicit values — including 0 — are kept.
+        if self.wall_seconds is None:
+            self.wall_seconds = _agent_limit("default_wall_s")
+        if self.tokens is None:
+            self.tokens = int(_agent_limit("default_tokens"))
+        if self.children is None:
+            self.children = int(_agent_limit("default_children"))
+        if self.cost_usd is None:
+            self.cost_usd = _agent_limit("default_cost_usd")
 
     def elapsed(self) -> float:
         return time.monotonic() - self.started_at
@@ -90,8 +115,14 @@ class Budget:
         self.spawned_children += 1
 
     def check(self) -> None:
-        """Raise :class:`BudgetExceeded` if any ceiling has been passed."""
-        if self.elapsed() > self.wall_seconds:
+        """Raise :class:`BudgetExceeded` if any ceiling has been passed.
+
+        A ceiling of ``0`` is unlimited and is skipped — including the
+        wall clock: an unlimited wall never trips ``DeadlineExceeded``
+        (before this guard, ``wall_seconds=0`` meant "already expired"
+        because ``elapsed() > 0`` is immediately true).
+        """
+        if self.wall_seconds and self.elapsed() > self.wall_seconds:
             raise DeadlineExceeded(
                 f"wall budget {self.wall_seconds:.0f}s exceeded ({self.elapsed():.0f}s)",
                 kind="wall",
@@ -114,11 +145,15 @@ class Budget:
 
         Halving by default means a depth-N spawn chain consumes at most the
         parent's budget, no matter how deep it goes — the geometric series bounds
-        it. That is what makes unbounded recursive spawning safe.
+        it. That is what makes unbounded recursive spawning safe. An
+        unlimited (0) parent ceiling stays unlimited in the child — the
+        old ``max(1.0, ...)`` floor used to turn an unlimited wall into a
+        1-second child deadline.
         """
         fraction = min(1.0, max(0.01, fraction))
         return Budget(
-            wall_seconds=max(1.0, self.remaining_wall() * fraction),
+            wall_seconds=(0.0 if not self.wall_seconds else
+                          max(1.0, self.remaining_wall() * fraction)),
             tokens=max(1, int(max(0, self.tokens - self.spent_tokens) * fraction)) if self.tokens else 0,
             children=max(1, int(self.children * fraction)) if self.children else 0,
             cost_usd=self.cost_usd * fraction if self.cost_usd else 0.0,

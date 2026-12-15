@@ -490,10 +490,27 @@ _ALREADY_CONVERTED_SPECS: tuple[tuple[str, int | float, str], ...] = (
     ("NM_TYPOGRAPHY_CACHE_MB", 128.0,
      "typography render cache cap, MiB (wins over "
      "NM_MEDIA_FONT_CACHE_CAP_BYTES when set)"),
+    # Slice 20: chat-conversion + pipeline knobs whose resolvers live
+    # in other modules (social/chat/media_convert.py,
+    # tools/media_pipeline.py) but belong to the media area. The
+    # pipeline size gate (NM_MEDIA_MAX_MB, default 200 MiB) is
+    # protective: it refuses multi-GB sends; slice 20 also taught
+    # run_pipeline that 0 = unlimited (gate lifted), so the registry
+    # contract holds. The optional 4th element is the protective flag.
+    ("NM_MEDIA_CONVERT_MAX_INPUT_BYTES", 0,
+     "most input bytes accepted for a chat conversion"),
+    ("NM_MEDIA_CONVERT_TIMEOUT_S", 0.0,
+     "seconds before one chat conversion is killed"),
+    ("NM_MEDIA_MAX_MB", 200.0,
+     "largest pipeline input, MiB (0 = unlimited; protective: "
+     "refuses multi-GB sends)", True),
 )
 
-for _key, _default, _what in _ALREADY_CONVERTED_SPECS:
+for _spec in _ALREADY_CONVERTED_SPECS:
     from ..core.limits import register_cap as _register_cap
 
-    _register_cap(_key, _default, area="media", what=_what)
-del _key, _default, _what, _register_cap
+    _key, _default, _what = _spec[:3]
+    _protective = _spec[3] if len(_spec) > 3 else False
+    _register_cap(_key, _default, area="media", what=_what,
+                  protective=_protective)
+del _spec, _key, _default, _what, _protective, _register_cap

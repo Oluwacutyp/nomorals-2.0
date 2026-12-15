@@ -121,12 +121,43 @@ def test_rule4_survey_fails_closed():
     assert isinstance(bd.pending_brain_kinds(), list)
 
 
-# ── budget / supervisor (H-10) ─────────────────────────────────────────────
+# ── budget / supervisor (H-10, re-ruled slice 17) ───────────────────────
+# The old H-10 test pinned a finite $10 default. Slice 17 re-rules it per
+# the owner's standing rule (no hard caps; unlimited as the default):
+# the default cost ceiling is 0 = unlimited, and a finite ceiling is
+# opted back in via NM_AGENTS_DEFAULT_COST_USD. The spend guard still
+# works when set — see test_budget_env_finite_cost_enforced.
 
-def test_budget_default_cost_is_nonzero():
+def test_budget_default_cost_is_unlimited(monkeypatch):
     from nomorals.agents.base import DEFAULT_COST_USD, Budget
-    assert DEFAULT_COST_USD == 10.0
-    assert Budget().cost_usd == 10.0
+    for key in ("NM_AGENTS_DEFAULT_COST_USD", "NM_AGENTS_DEFAULT_WALL_S",
+                "NM_AGENTS_DEFAULT_TOKENS", "NM_AGENTS_DEFAULT_CHILDREN"):
+        monkeypatch.delenv(key, raising=False)
+    assert DEFAULT_COST_USD == 0.0
+    budget = Budget()
+    assert budget.cost_usd == 0.0
+    assert budget.wall_seconds == 0.0
+    assert budget.tokens == 0
+    assert budget.children == 0
+    budget.check()  # unlimited wall must not trip DeadlineExceeded
+    assert budget.child_budget().wall_seconds == 0.0
+    assert budget.child_budget().cost_usd == 0.0
+
+
+def test_budget_env_finite_cost_enforced(monkeypatch):
+    from nomorals.agents.base import Budget
+    from nomorals.core.errors import BudgetExceeded
+    monkeypatch.setenv("NM_AGENTS_DEFAULT_COST_USD", "5")
+    budget = Budget()
+    assert budget.cost_usd == 5.0
+    budget.charge_cost(6.0)
+    with pytest.raises(BudgetExceeded):
+        budget.check()
+    # Explicit values win over the env; 0 opts out entirely.
+    assert Budget(cost_usd=0.0).cost_usd == 0.0
+    assert Budget(cost_usd=2.0).cost_usd == 2.0
+    monkeypatch.setenv("NM_AGENTS_DEFAULT_COST_USD", "bogus")
+    assert Budget().cost_usd == 0.0
 
 
 def test_charge_llm_response_populates_cost():

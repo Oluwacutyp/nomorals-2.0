@@ -42,7 +42,7 @@ __all__ = [
     "webhook_event_retention_days", "watch_ttl_days", "watch_cadence",
     "watch_check_cron", "watch_search_limit", "watch_min_cadence_s",
     "truncate",
-    "truncate_tail", "all_caps",
+    "truncate_tail", "all_caps", "TRIGGER_CAPS",
 ]
 
 
@@ -248,3 +248,87 @@ def all_caps() -> dict[str, Any]:
         "watch_cadence": watch_cadence(),
         "watch_check_cron": watch_check_cron(),
     }
+
+
+# ── caps registry (hard-cap sweep, slice 20) ─────────────────────────
+# Every numeric ``NM_TRIGGER_*`` knob above, registered so ``/core
+# caps`` lists it. Registration only — the resolvers keep their own
+# env reads, so behaviour is unchanged. Defaults are read off the
+# resolvers (verified against the enforcement points in
+# docs/CAPS_SWEEP_SLICE20.md); ``0`` means unlimited / no floor at
+# every enforcement site (``> 0`` guards in sources.py, store.py,
+# engine.py, models.py, saved_search.py, failures.py, and
+# ``truncate``/``truncate_tail`` above).
+#
+# Deliberately NOT here (see the slice-20 doc):
+# - ``NM_TRIGGER_WATCH_SEARCH_LIMIT`` — the resolver clamps with
+#   ``max(1, ...)`` and the value is a search page size, not a cap
+#   on matches kept, so 0 does not mean unlimited (slice-13
+#   finance / slice-19 egress-redirects precedent).
+# - ``NM_TRIGGER_WATCH_CADENCE`` / ``NM_TRIGGER_WATCH_CHECK_CRON``
+#   — cadence / cron strings, not numeric caps (slice-19
+#   smart-crop-mode precedent).
+TRIGGER_CAPS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_TRIGGER_URL_MAX_BYTES", 0,
+     "most bytes fetched for a url watch", False),
+    ("NM_TRIGGER_FILE_HASH_MAX_BYTES", 0,
+     "most bytes hashed for a file watch", False),
+    ("NM_TRIGGER_HISTORY_RETENTION_DAYS", 0.0,
+     "days of trigger history kept (0 = forever)", False),
+    ("NM_TRIGGER_DIGEST_RETENTION_DAYS", 0.0,
+     "days of digest buffer kept (0 = forever)", False),
+    ("NM_TRIGGER_WEBHOOK_EVENT_RETENTION_DAYS", 0.0,
+     "days of webhook dedup rows kept (0 = keep)", False),
+    ("NM_TRIGGER_EVIDENCE_MAX_CHARS", 0,
+     "most evidence chars rendered", False),
+    ("NM_TRIGGER_DIGEST_MAX_CHARS", 0,
+     "most chars in a combined digest", False),
+    ("NM_TRIGGER_COMMAND_TAIL_CHARS", 0,
+     "most chars of command output tail kept", False),
+    ("NM_TRIGGER_RESULT_MAX_CHARS", 0,
+     "most chars of an action result kept", False),
+    ("NM_TRIGGER_SNIPPET_MAX_CHARS", 0,
+     "most chars in a match snippet", False),
+    ("NM_TRIGGER_MATCHED_MAX_CHARS", 0,
+     "most chars of matched text kept", False),
+    ("NM_TRIGGER_BUS_DATA_MAX_KEYS", 0,
+     "most event-data keys carried in bus evidence", False),
+    ("NM_TRIGGER_HISTORY_DETAIL_MAX_CHARS", 0,
+     "most chars in a history detail value", False),
+    ("NM_TRIGGER_FAILURE_LEDGER_MAX", 0,
+     "most entries in the trigger failure ledger", False),
+    ("NM_TRIGGER_BUS_MAX_DEPTH", 8,
+     "deepest bus trigger chain (0 = unlimited; recursion guard)",
+     True),
+    ("NM_TRIGGER_DIGEST_MIN_EVERY_S", 60.0,
+     "smallest digest cadence allowed, seconds (0 = no floor)", False),
+    ("NM_TRIGGER_DIGEST_DEFAULT_EVERY_S", 3600.0,
+     "default digest cadence, seconds (0 = flush every sweep)", False),
+    ("NM_TRIGGER_DIGEST_DEFAULT_MAX", 25,
+     "default digest batch size (0 = no minimum batch)", False),
+    ("NM_TRIGGER_URL_TIMEOUT_MIN_S", 1.0,
+     "smallest url timeout allowed, seconds (0 = no floor)", False),
+    ("NM_TRIGGER_URL_TIMEOUT_MAX_S", 300.0,
+     "largest url timeout allowed, seconds (0 = unlimited)", True),
+    ("NM_TRIGGER_STALE_AFTER_MIN_S", 60.0,
+     "smallest schedule stale-after allowed, seconds (0 = no floor)",
+     False),
+    ("NM_TRIGGER_POLL_MIN_S", 1.0,
+     "smallest engine poll interval, seconds (0 = no floor)", True),
+    ("NM_TRIGGER_WEBHOOK_EVENT_TTL_S", 86400.0,
+     "webhook replay-dedup window, seconds (0 = dedup forever)", False),
+    ("NM_TRIGGER_WATCH_TTL_DAYS", 14,
+     "default watch lifetime, days (0 = never expires)", False),
+    ("NM_TRIGGER_WATCH_MIN_CADENCE_S", 60,
+     "smallest interval between checks of one watch, seconds "
+     "(0 = every sweep)", False),
+    ("NM_TRIGGER_WATCH_DIGEST_MAX_LINES", 0,
+     "most lines in a watch digest (0 = all)", False),
+)
+
+from ..core.limits import register_cap as _register_cap
+
+for _env, _default, _what, _protective in TRIGGER_CAPS:
+    _register_cap(_env, _default, area="trigger", what=_what,
+                  protective=_protective)
+del _env, _default, _what, _protective, _register_cap

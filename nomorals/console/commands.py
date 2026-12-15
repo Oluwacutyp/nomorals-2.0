@@ -33,15 +33,25 @@ SnapshotProvider = Callable[[], dict[str, Any]]
 _CLEAR_SEQ = "\033[2J\033[H"
 
 #: All console commands + aliases, for completion and help.
+#: This dict is the SINGLE source of truth for the console surface:
+#: :func:`complete`, :meth:`ConsoleCommands.highlight`,
+#: :meth:`ConsoleCommands._handle_help`, the rendered help text
+#: (:data:`_HELP_TEXT`, generated below — never hand-edited), and
+#: :mod:`nomorals.console.discovery` all read it.  Every name the
+#: dispatcher handles must appear here — including aliases — or
+#: completion/help silently drop a working command (slice 18: the
+#: ``schedule`` → jobs and ``cls`` → clear aliases were handled by
+#: ``_dispatch`` but invisible to completion and ``help``).
 _COMMANDS: dict[str, tuple[str, ...]] = {
     "dashboard": ("dashboard [--watch [secs]]", "full status · live split-pane with --watch"),
     "dash": ("dashboard [--watch [secs]]", "alias for dashboard"),
     "console": ("console", "god-tier fullscreen interactive console"),
     "status": ("status", "one-line compact status"),
     "jobs": ("jobs", "scheduled background jobs and next run times"),
+    "schedule": ("jobs", "alias for jobs"),
     "theme": ("theme [name]", "show/switch palette"),
     "palette": ("palette [name]", "swatch card for a theme"),
-    "banner": ("banner [style]", "re-show the startup banner"),
+    "banner": ("banner [style]", "re-show the startup banner (block · slant · mini · pixel)"),
     "tip": ("tip", "a random tip of the day"),
     "uptime": ("uptime", "how long the bot has been running"),
     "errors": ("errors [n]", "recent errors from the debug telemetry"),
@@ -51,33 +61,47 @@ _COMMANDS: dict[str, tuple[str, ...]] = {
     "export": ("export <file>", "save the dashboard snapshot to a file"),
     "history": ("history", "commands typed this session"),
     "clear": ("clear", "clear the terminal"),
+    "cls": ("clear", "alias for clear"),
     "help": ("help [command]", "this list · or help for one command"),
 }
 
-_HELP_TEXT = """console commands (local terminal only):
-  console                    god-tier fullscreen interactive console
-  dashboard [--watch [secs]]   full status · live split-pane with --watch
-                               (in watch: 1=status 2=games 3=jobs 4=brain
-                                5=adapters 6=health d=debug, :=cmd, /=filter,
-                                ?=help, t=theme, j/k=scroll, q=quit)
-  status          one-line compact status
-  jobs            scheduled background jobs and next run times
-  banner [style]  re-show the startup banner (block · slant · mini · pixel)
-  theme [name]    show/switch palette
-  palette [name]  swatch card for a theme
-  uptime          how long the bot has been running
-  errors [n]      recent errors from the debug telemetry
-  slow [n]        slowest recorded operations
-  llm [n]         recent LLM provider call traces
-  log [level] [n] tail captured logs (e.g. 'log error 20')
-  export <file>   save the dashboard snapshot to a file
-  history         commands typed this session
-  tip             a random tip of the day
-  clear           clear the terminal
-  help [command]  this list · or help for one command
+#: Keys shown in watch mode (dashboard --watch) — the dashboard's own
+#: key legend, kept next to the generated help so the two cannot drift.
+_WATCH_KEYS = ("in watch: 1=status 2=games 3=jobs 4=brain "
+               "5=adapters 6=health d=debug, :=cmd, /=filter, "
+               "?=help, t=theme, j/k=scroll, q=quit")
 
-anything else is sent to Devon as chat.
-"""
+
+def _build_help_text() -> str:
+    """Render :data:`_HELP_TEXT` from :data:`_COMMANDS`.
+
+    Generated, never hand-written: a hand-maintained help string drifts
+    from the command table (aliases go missing, descriptions go stale).
+    Width is aligned to the longest usage so the list stays readable.
+    Aliases share their canonical command's usage, so each usage is
+    listed once with its aliases noted (``also: dash``) instead of
+    repeating the row.
+    """
+    groups: dict[str, list[str]] = {}
+    descs: dict[str, str] = {}
+    for name, (usage, desc) in _COMMANDS.items():
+        groups.setdefault(usage, []).append(name)
+        descs.setdefault(usage, desc)
+    width = max(len(u) for u in groups)
+    lines = ["console commands (local terminal only):"]
+    for usage, names in groups.items():
+        desc = descs[usage]
+        if len(names) > 1:
+            desc = f"{desc}  (also: {', '.join(names[1:])})"
+        lines.append(f"  {usage:<{width}}  {desc}")
+        if usage.startswith("dashboard"):
+            lines.append(f"  {'':<{width}}  ({_WATCH_KEYS})")
+    lines.append("")
+    lines.append("anything else is sent to Devon as chat.")
+    return "\n".join(lines)
+
+
+_HELP_TEXT = _build_help_text()
 
 
 def complete(prefix: str) -> list[str]:

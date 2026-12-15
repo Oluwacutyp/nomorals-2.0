@@ -431,13 +431,19 @@ def run_pipeline(
         raise ToolError("pipeline needs a chat_id")
     if max_mb is None:
         max_mb = _env_float("NM_MEDIA_MAX_MB", DEFAULT_MAX_MB)
-    if max_mb <= 0:
-        raise ToolError(f"pipeline max_mb must be positive, got {max_mb}")
+    # 0 (or negative) = unlimited (caps sweep slice 20): the size
+    # gate is lifted, exactly as size_policy=none lifts it. The old
+    # code raised ToolError here, so the knob could never opt out of
+    # the 200 MiB default.
+    unlimited = max_mb <= 0
+    if unlimited:
+        max_mb = 0.0
     # Unified size vocabulary: the pipeline gate is size_policy=shrink
     # (one shrink, then refuse) at max_mb by default; size_policy=none
     # lifts the gate entirely (unlimited), document/platform send
     # over-cap files as documents instead of refusing.
-    policy = (size_policy or "shrink").strip().lower().replace("-", "_")
+    policy = "none" if unlimited else (
+        (size_policy or "shrink").strip().lower().replace("-", "_"))
 
     started_all = time.perf_counter()
     stages: list[dict[str, Any]] = []

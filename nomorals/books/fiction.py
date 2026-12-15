@@ -410,6 +410,15 @@ class MysteryEngine(GenreEngine):
     rejects any chapter that spends solution facts before they are planted.
     """
 
+    #: Method words that are not solution facts: ordinary glue words the
+    #: fair-play check must never count as "the method surfacing".
+    _METHOD_STOPWORDS = frozenset({
+        "only", "from", "with", "that", "this", "into", "over", "under",
+        "after", "before", "about", "which", "their", "there", "when",
+        "while", "would", "could", "should", "through", "between",
+        "then", "than", "them", "they", "been", "were", "have", "has",
+    })
+
     name = "mystery"
 
     _CRIMES = ["a locked-room murder", "a vanished heirloom",
@@ -417,7 +426,7 @@ class MysteryEngine(GenreEngine):
                "a forged will", "a disappearance from a sealed train"]
 
     def plan_arcs(self, premise: str, state: StoryState) -> list[Arc]:
-        crime = self._crimes[0] if "murder" in premise.lower() else \
+        crime = self._CRIMES[0] if "murder" in premise.lower() else \
             self.rng.choice(self._CRIMES)
         cast = self._cast(premise, 5, ["detective", "suspect", "suspect",
                                        "suspect", "suspect"])
@@ -508,13 +517,46 @@ class MysteryEngine(GenreEngine):
         must_not = [f"do NOT reveal the culprit ({ledger['culprit']}) or the "
                     f"method before chapter {reveal}"]
         if arc.name == "The Crime":
-            plant = [c["text"] for c in unplanted_true[:2]]
+            # Slice 17: the brief used to be identical for every chapter
+            # of the arc (discovery + introduce, three times) — a rewrite
+            # could never land "first interviews" or "the first lie".
+            # Briefs now progress by position within the arc.
+            offset = (chapter_no - 1) % max(1, arc.chapters_planned)
             detective = (state.characters[0]["name"]
                          if state.characters else "the detective")
-            suspects = [s["name"] for s in ledger["suspects"][:2]]
-            must_happen = [f"the discovery of {ledger['crime']}",
-                           f"introduce {detective} and suspects "
-                           + ", ".join(suspects)]
+            suspects = [s["name"] for s in ledger["suspects"]]
+            if offset == 0:
+                plant = [c["text"] for c in unplanted_true[:2]]
+                must_happen = [f"the discovery of {ledger['crime']}",
+                               f"introduce {detective} and suspects "
+                               + ", ".join(suspects[:2])]
+            elif offset == 1:
+                # Interviews begin; keep the red-herring ratio ≤ 40%.
+                planted = [c for c in ledger["clues"] if c["planted_ch"]]
+                red_ratio = (sum(1 for c in planted if c["red_herring"]) /
+                             max(1, len(planted)))
+                if red_ratio > 0.4:
+                    plant = [c["text"] for c in unplanted_true[:2]]
+                else:
+                    plant = ([c["text"] for c in unplanted_true[:1]] +
+                             [c["text"] for c in unplanted_red[:1]])
+                suspect = next((s for s in ledger["suspects"]
+                                if not s["interviewed"]), None)
+                if suspect:
+                    must_happen = [
+                        f"interview {suspect['name']} — their alibi "
+                        "cracks slightly"]
+                else:
+                    must_happen = ["first interviews, first lies"]
+            else:
+                plant = [c["text"] for c in unplanted_true[:1]]
+                liar = next((s for s in ledger["suspects"]
+                             if not s["interviewed"]), None)
+                liar_name = liar["name"] if liar else (
+                    suspects[0] if suspects else "a suspect")
+                must_happen = ["the first lie surfaces",
+                               f"{liar_name} contradicts the evidence",
+                               f"{detective}'s working theory forms"]
         elif arc.name == "The Investigation":
             # keep red-herring ratio ≤ 40% of planted clues
             planted = [c for c in ledger["clues"] if c["planted_ch"]]
@@ -553,13 +595,25 @@ class MysteryEngine(GenreEngine):
         reveal = self._reveal_chapter(state)
         culprit = ledger["culprit"].lower()
         # fair-play: the culprit's name + method must not appear as the
-        # solution before the reveal chapter
+        # solution before the reveal chapter. Two guards keep this from
+        # misfiring on ordinary prose: method bits drop stopwords
+        # ("only", "from", "that" are not solution facts), and a single
+        # shared word is a coincidence, not a leak — the method only
+        # counts as surfaced when TWO distinctive method words appear
+        # alongside the culprit. (Before slice 17, "only" alone counted,
+        # so the engine's own "their alibi cracks slightly" brief
+        # wording could trip its own validator.)
         if brief.chapter_no < reveal:
-            method_bits = set(re.findall(r"[a-z]{4,}", ledger["method"].lower()))
-            if culprit in low and method_bits & set(re.findall(r"[a-z]+", low)):
+            method_bits = {
+                w for w in re.findall(r"[a-z]{4,}",
+                                      ledger["method"].lower())
+                if w not in self._METHOD_STOPWORDS}
+            surfaced = method_bits & set(re.findall(r"[a-z]+", low))
+            if culprit in low and len(surfaced) >= 2:
                 problems.append(
                     f"fair-play violation: culprit+method surface in ch"
-                    f"{brief.chapter_no}, before reveal ch{reveal}")
+                    f"{brief.chapter_no}, before reveal ch{reveal} "
+                    f"({sorted(surfaced)})")
         # every planted clue the brief demanded should appear
         for clue in brief.plant:
             key = set(re.findall(r"[a-z]{4,}", clue.lower()))

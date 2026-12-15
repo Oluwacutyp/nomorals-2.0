@@ -74,6 +74,37 @@ _CAPS: list[tuple[str, str, str]] = [
     ("model-file ingest bytes", "NM_VOICE_MAX_MODEL_BYTES", "protective default 2GiB; 0 = unlimited"),
 ]
 
+# ── central cap registry (caps sweep, slice 21) ───────────────────────
+# The 11 knobs in _CAPS above, registered so they show up in the
+# caps-status view. Registration only — the enforcement points keep
+# their own resolution (``cache.py`` ``> 0`` guards, ``efficiency.py``
+# / ``failures.py`` / ``livekit_call.py`` / ``longform.py`` /
+# ``pingpong.py`` / ``tts.py`` 0-means-unlimited readers,
+# ``lifecycle.py:187`` ``max_loaded > 0``, ``model_files.py:200``
+# ``if max_bytes and size > max_bytes``), so behaviour is unchanged.
+# Defaults read off the enforcement points: 0 = unlimited everywhere
+# except the two protective ingest ceilings (256 MiB / 2 GiB).
+_VOICE_CAP_DEFAULTS: dict[str, tuple[int, bool]] = {
+    "NM_VOICE_CACHE_MAX_ENTRIES": (0, False),
+    "NM_VOICE_CACHE_MAX_BYTES": (0, False),
+    "NM_VOICE_SEGMENT_CACHE_MAX_ENTRIES": (0, False),
+    "NM_VOICE_FAILURE_LEDGER_MAX": (0, False),
+    "NM_VOICE_LONGFORM_MAX_CHARS": (0, False),
+    "NM_VOICE_LONGFORM_TARGET_CHARS": (0, False),
+    "NM_VOICE_NOTE_MAX_CHARS": (0, False),
+    "NM_VOICE_LIVEKIT_VIDEO_QUEUE_FRAMES": (0, False),
+    "NM_VOICE_PIPER_MAX_LOADED": (0, False),
+    "NM_VOICE_MAX_AUDIO_BYTES": (256 * 1024 * 1024, True),
+    "NM_VOICE_MAX_MODEL_BYTES": (2 * 1024 * 1024 * 1024, True),
+}
+for _what, _env, _rule in _CAPS:
+    from ..core.limits import register_cap as _register_cap
+
+    _default, _protective = _VOICE_CAP_DEFAULTS[_env]
+    _register_cap(_env, _default, area="voice", what=_what,
+                  protective=_protective)
+del _what, _env, _rule, _default, _protective, _register_cap
+
 
 def _spec(name: str) -> bool:
     if not name:

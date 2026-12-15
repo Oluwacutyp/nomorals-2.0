@@ -195,11 +195,44 @@ class SizeCapTests(unittest.TestCase):
                 )
         self.assertIn("NM_MEDIA_MAX_MB", str(cm.exception))
 
-    def test_non_positive_max_mb_rejected(self) -> None:
+    def test_zero_max_mb_means_unlimited(self) -> None:
+        # Caps sweep slice 20: 0 (or negative) = unlimited — the size
+        # gate is lifted, exactly as size_policy=none lifts it. The
+        # old behaviour (ToolError "must be positive") made the knob
+        # unable to opt out of the 200 MiB default.
         ctx = _context()
-        with self.assertRaises(ToolError):
-            P.run_pipeline(ctx, "http://example.invalid/x.jpg", "telegram",
-                           "123", max_mb=0)
+        root = Path(ctx.settings.workspace_dir)
+        fixture = root / "doc.pdf"
+        fixture.write_bytes(b"%PDF-1.4 fake " + b"x" * 5000)  # ~5 KB
+        captured: list = []
+        for max_mb in (0, -1):
+            report = P.run_pipeline(
+                ctx, "http://example.invalid/doc.pdf", "telegram", "123",
+                max_mb=max_mb,
+                downloader=_make_downloader(fixture),
+                sender=_make_sender(captured),
+            )
+            self.assertTrue(report["ok"])
+            # 0 lifts the gate: the run reports the none policy and
+            # no shrink happened.
+            self.assertEqual(report["size_policy"], "none")
+            self.assertFalse(report["size_gate_shrunk"])
+        self.assertEqual(len(captured), 2)
+
+    def test_zero_max_mb_env_means_unlimited(self) -> None:
+        ctx = _context()
+        root = Path(ctx.settings.workspace_dir)
+        fixture = root / "doc.pdf"
+        fixture.write_bytes(b"%PDF-1.4 fake " + b"x" * 5000)
+        captured: list = []
+        with mock.patch.dict(os.environ, {"NM_MEDIA_MAX_MB": "0"}):
+            report = P.run_pipeline(
+                ctx, "http://example.invalid/doc.pdf", "telegram", "123",
+                downloader=_make_downloader(fixture),
+                sender=_make_sender(captured),
+            )
+        self.assertTrue(report["ok"])
+        self.assertEqual(len(captured), 1)
 
 
 # ── 2. per-kind compress defaults ────────────────────────────────────────────
@@ -514,8 +547,12 @@ class ZipBombTests(unittest.TestCase):
                 self.assertEqual(mod.MAX_EXTRACT_BYTES, 1024 * 1024)
         finally:
             importlib.reload(A)  # restore real env-derived constants
-        self.assertEqual(A.MAX_EXTRACT_FILES, 10_000)
-        self.assertEqual(A.MAX_EXTRACT_BYTES, 2048 * 1024 * 1024)
+        # Slice 21: the defaults are 0 = unlimited (the preflight used
+        # to refuse every non-empty archive at the default because its
+        # guards lacked the ``> 0`` check; the old 10000 / 2048 MiB
+        # bounds are now an opt-in, not the default).
+        self.assertEqual(A.MAX_EXTRACT_FILES, 0)
+        self.assertEqual(A.MAX_EXTRACT_BYTES, 0)
 
 
 # ── 7. hygiene ───────────────────────────────────────────────────────────────

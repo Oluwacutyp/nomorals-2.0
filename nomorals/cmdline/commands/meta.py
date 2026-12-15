@@ -90,20 +90,56 @@ def _commands_parity(args: argparse.Namespace, context: Any) -> int:
         CONTROL_COMMANDS, GAME_COMMANDS, PUBLIC_COMMANDS,
     )
     from ..dispatch import _COMMANDS
+    from ..parser import CLI_ALIASES
 
     brain: list[str] = []
     failed: list[Any] = []
-    tools = getattr(context, "tools", None)
+    undescribed: list[str] = []
+    tools = getattr(context, "tools", None) if context is not None else None
     if tools is not None:
         registry = tools.register_builtins()
-        brain = [s["name"] for s in registry.schemas()]
+        schemas = registry.schemas()
+        brain = [s["name"] for s in schemas]
         failed = registry.failed_modules()
+        undescribed = sorted(
+            s["name"] for s in schemas
+            if not str(s.get("description") or "").strip())
+    # Slice 18 — parser↔dispatch drift, computed live from the built
+    # parser (not from source text: loop-generated subcommands like
+    # ledger/commerce/marketing/property only exist after _parser()
+    # runs, and a static scan misses them).  Any non-empty bucket here
+    # is a verb the user can type but dispatch never sees, or a
+    # handler nothing can reach.
+    drift: dict[str, list[str]] = {
+        "missing_from_parser": [],
+        "missing_from_dispatch": [],
+        "aliases_missing_from_parser": [],
+        "aliases_colliding_with_canonical": [],
+    }
+    sub = _cli_subparsers()
+    if sub is not None:
+        seen: set[int] = set()
+        parser_canonical: set[str] = set()
+        for target in sub.choices.values():
+            if id(target) in seen:
+                continue
+            seen.add(id(target))
+            parser_canonical.add(target.prog.split()[-1])
+        drift["missing_from_parser"] = sorted(set(_COMMANDS) - parser_canonical)
+        drift["missing_from_dispatch"] = sorted(parser_canonical - set(_COMMANDS))
+        all_aliases = {a for vs in CLI_ALIASES.values() for a in vs}
+        drift["aliases_missing_from_parser"] = sorted(
+            all_aliases - set(sub.choices))
+        drift["aliases_colliding_with_canonical"] = sorted(
+            all_aliases & set(CLI_ALIASES))
     inv = inventory(
         cli_commands=set(_COMMANDS),
         chat_commands=(set(PUBLIC_COMMANDS) | set(GAME_COMMANDS)
                        | set(CONTROL_COMMANDS)),
         brain_tools=brain)
     inv["failed_tool_modules"] = failed
+    inv["parser_dispatch_drift"] = drift
+    inv["tools_without_description"] = undescribed
     counts = inv["counts"]
     lines = [
         "command parity — CLI vs chat vs brain tools",
@@ -117,9 +153,23 @@ def _commands_parity(args: argparse.Namespace, context: Any) -> int:
         f"  CLI-only:       {counts['cli_only']}",
         f"  chat-only:      {counts['chat_only']}",
     ]
+    drifted = [f"{k}: {', '.join(v)}" for k, v in drift.items() if v]
+    if drifted:
+        lines.append("  ⚠ parser↔dispatch drift:")
+        lines.extend(f"    {d}" for d in drifted)
+    else:
+        lines.append("  parser↔dispatch: in sync "
+                     f"({counts['cli']} verbs, "
+                     f"{sum(len(v) for v in CLI_ALIASES.values())} aliases)")
     if failed:
         lines.append(f"  ⚠ {len(failed)} tool module(s) failed to register: "
                      + ", ".join(str(f.get('module')) for f in failed))
+    if undescribed:
+        lines.append(f"  ⚠ {len(undescribed)} tool(s) without a description: "
+                     + ", ".join(undescribed[:10])
+                     + (" …" if len(undescribed) > 10 else ""))
+    elif brain:
+        lines.append(f"  every brain tool has a description ({len(brain)})")
     lines.append("  full lists: `nm commands --parity --json`")
     _emit(args, inv, "\n".join(lines))
     return 0

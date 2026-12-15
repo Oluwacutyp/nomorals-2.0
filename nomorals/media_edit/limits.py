@@ -37,7 +37,7 @@ __all__ = [
     "max_audio_bytes", "ffmpeg_timeout_s", "job_wait_timeout_s",
     "avatar_timeout_s", "caption_max_words", "caption_max_event_s",
     "smart_crop_mode", "check_file_size", "limits_status",
-    "SMART_CROP_MODES",
+    "SMART_CROP_MODES", "MEDIA_EDIT_CAPS",
 ]
 
 SMART_CROP_MODES = ("edge", "saliency", "center")
@@ -174,3 +174,35 @@ def limits_status() -> dict[str, Any]:
                             "set": bool(_raw("NM_MEDIA_EDIT_SMART_CROP_MODE")),
                             "modes": list(SMART_CROP_MODES)},
     }
+
+
+# ── cap registry (caps sweep slice 19) ─────────────────────────────────
+# The eight numeric knobs above, registered so ``/core caps`` /
+# ``nm core caps`` lists them. Registration only — the resolvers keep
+# their own (stricter: invalid input raises) env reads, so behaviour
+# is unchanged. ``NM_MEDIA_EDIT_SMART_CROP_MODE`` is deliberately not
+# registered: it is a mode string, not a numeric cap.
+MEDIA_EDIT_CAPS: tuple[tuple[str, int | float, str], ...] = (
+    ("NM_MEDIA_EDIT_MAX_VIDEO_BYTES", 0,
+     "most bytes accepted for a video input"),
+    ("NM_MEDIA_EDIT_MAX_IMAGE_BYTES", 0,
+     "most bytes accepted for an image input"),
+    ("NM_MEDIA_EDIT_MAX_AUDIO_BYTES", 0,
+     "most bytes accepted for an audio input"),
+    ("NM_MEDIA_EDIT_FFMPEG_TIMEOUT_S", 0.0,
+     "seconds before one ffmpeg run is killed"),
+    ("NM_MEDIA_EDIT_JOB_WAIT_TIMEOUT_S", 0.0,
+     "seconds MediaJobQueue.wait() may block"),
+    ("NM_MEDIA_EDIT_AVATAR_TIMEOUT_S", 0.0,
+     "seconds before a talking-head backend run is killed"),
+    ("NM_MEDIA_EDIT_CAPTION_MAX_WORDS", 4,
+     "words per caption event (style rule; 0 disables it)"),
+    ("NM_MEDIA_EDIT_CAPTION_MAX_EVENT_S", 2.0,
+     "seconds per caption event (style rule; 0 disables it)"),
+)
+
+from ..core.limits import register_cap as _register_cap
+
+for _env, _default, _desc in MEDIA_EDIT_CAPS:
+    _register_cap(_env, _default, area="media", what=_desc)
+del _env, _default, _desc, _register_cap

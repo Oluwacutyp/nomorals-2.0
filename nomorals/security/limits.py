@@ -169,3 +169,55 @@ def knob_status() -> dict[str, dict[str, Any]]:
                "protective": protective}
         for name, default, protective in KNOBS
     }
+
+
+# ── caps registry (hard-cap sweep, slice 20) ─────────────────────────
+# Every knob in KNOBS above, registered so ``/core caps`` lists it.
+# Registration only — the resolvers (env_int / cap_seq / cap_text /
+# sample_cap / own_sample_cap) keep their own env reads, so behaviour
+# is unchanged. Defaults come from _DEFAULTS (0 = unlimited where
+# the knob has no named finite default); protective flags come from
+# KNOBS. The 0 semantics were verified per key against the
+# enforcement points in docs/CAPS_SWEEP_SLICE20.md.
+_SECURITY_CAP_WHAT: dict[str, str] = {
+    "NM_SECURITY_EVIDENCE_ITEMS_MAX":
+        "most items in an evidence list rendering",
+    "NM_SECURITY_EVIDENCE_TEXT_MAX":
+        "most chars of an evidence text excerpt",
+    "NM_SECURITY_SCAN_TEXT_MAX":
+        "most chars of body text scanned for markers/secrets",
+    "NM_SECURITY_SAMPLE_MAX":
+        "most third-party audit sample rows (proof, not extraction)",
+    "NM_SECURITY_OWN_SAMPLE_MAX":
+        "most own-asset audit sample rows",
+    "NM_SECURITY_AUDIT_MAX_FILES":
+        "most files a repo audit walks",
+    "NM_SECURITY_AUDIT_MAX_FILE_BYTES":
+        "largest file a repo audit reads, bytes",
+    "NM_SECURITY_AUDIT_HISTORY_COMMITS":
+        "most git-history commits a repo audit walks",
+    "NM_SECURITY_AUDIT_HISTORY_BYTES":
+        "largest per-commit diff window, bytes",
+    "NM_SECURITY_AUDIT_DEPS_MAX":
+        "most dependencies sent to the advisory feed",
+    "NM_SECURITY_AUDIT_WEB_MAX_REQUESTS":
+        "most requests one exposure scan may make",
+    "NM_SECURITY_VERDICT_MAX_CONTENT_BYTES":
+        "largest verdict fetch/read, bytes",
+    "NM_SECURITY_VERDICT_TEXT_SCAN_BYTES":
+        "most bytes of verdict content pattern-scanned",
+    "NM_SECURITY_HACKERONE_MAX_LIMIT":
+        "most HackerOne results kept per call",
+    "NM_SECURITY_HACKERONE_MAX_PAGES":
+        "most HackerOne pages walked (0 = until exhausted)",
+    "NM_SECURITY_BUGHUNTER_MEMORY_MAX_BYTES":
+        "largest bughunter memory file before rotation, bytes",
+}
+
+from ..core.limits import register_cap as _register_cap
+
+for _name, _default_desc, _protective in KNOBS:
+    _register_cap(_name, _DEFAULTS.get(_name, 0), area="security",
+                  what=_SECURITY_CAP_WHAT[_name],
+                  protective=_protective)
+del _name, _default_desc, _protective, _register_cap

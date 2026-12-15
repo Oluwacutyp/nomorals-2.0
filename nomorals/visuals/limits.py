@@ -143,3 +143,30 @@ def visuals_limits() -> dict[str, Any]:
                        if k["kind"] == "cap"
                        and isinstance(k["value"], (int, float))
                        and k["value"] > 0]}
+# ── caps registry (hard-cap sweep, slice 20) ─────────────────────────
+# Every LIMIT_SPECS entry that is a cap/floor/value with a defined
+# 0 meaning, registered so ``/core caps`` lists it. Registration
+# only — env_float()/env_int() keep their own reads, so behaviour is
+# unchanged. Defaults are read off LIMIT_SPECS; ``NM_VISUALS_CODEGRAPH_DEPTH``
+# is protective (0 = exhaust the whole call graph).
+#
+# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE20.md):
+# - ``NM_VISUALS_BRIDGE_PORT`` (18723) — a listen port, not a cap.
+# - ``NM_VISUALS_FLIGHT_ARC_FRACTION`` (0.2) — an arc-lift ratio;
+#   0 means a flat flight, not unlimited.
+# - ``NM_VISUALS_IDLE_SECONDS`` (3.0) — an idle-detection threshold;
+#   0 means "idle immediately", not unlimited/disabled.
+_VISUALS_CAP_EXCLUDED = (
+    "NM_VISUALS_BRIDGE_PORT",
+    "NM_VISUALS_FLIGHT_ARC_FRACTION",
+    "NM_VISUALS_IDLE_SECONDS",
+)
+
+from ..core.limits import register_cap as _register_cap
+
+for _env, _default, _kind, _meaning in LIMIT_SPECS:
+    if _env in _VISUALS_CAP_EXCLUDED:
+        continue
+    _register_cap(_env, _default, area="visuals", what=_meaning,
+                  protective=(_env == "NM_VISUALS_CODEGRAPH_DEPTH"))
+del _env, _default, _kind, _meaning, _register_cap, _VISUALS_CAP_EXCLUDED

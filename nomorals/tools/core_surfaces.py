@@ -34,6 +34,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.limits import cap_value, is_unlimited, register_cap
+
+#: How many caps the ``/core caps`` text view shows (default 40).
+#: ``0`` = show all. The data dict always carries every cap and
+#: ``nm core caps --json`` prints all of them; this knob only bounds
+#: the chat/CLI text rendering, so a long registry never silently
+#: truncates — the remainder line names the count and the escape
+#: hatch. Registered here (slice 19) so the view is honest about
+#: its own limit.
+register_cap("NM_CORE_CAPS_SHOW", 40, area="core",
+             what="caps shown in the /core caps text view (0 = all)")
+
 
 # ── data builders (shared by chat / CLI / brain) ─────────────────────
 
@@ -45,6 +57,9 @@ from typing import Any
 #: a new module's caps are converted — the slice-6 guard test fails
 #: if a ``register_cap`` call site lives in a module missing here.
 CAP_OWNER_MODULES: tuple[str, ...] = (
+    "nomorals.agents.limits",
+    "nomorals.media_edit.limits",
+    "nomorals.tools.core_surfaces",
     "nomorals.core.limits",
     "nomorals.media.caps",
     "nomorals.studio.limits",
@@ -68,6 +83,13 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.legal.limits",
     "nomorals.maps.limits",
     "nomorals.marketing.limits",
+    "nomorals.triggers.config",
+    "nomorals.security.limits",
+    "nomorals.audio.caps",
+    "nomorals.visuals.limits",
+    "nomorals.tools.archive",
+    "nomorals.context.caps",
+    "nomorals.voice.standalone",
 )
 
 
@@ -306,16 +328,20 @@ def format_core_reply(data: dict[str, Any], *, title: str = "core") -> str:
         lines.append(f"│ caps: {data.get('count', 0)} · "
                      f"unlimited: {data.get('unlimited_count', 0)} · "
                      f"protective: {data.get('protective_count', 0)}")
-        for cap in (data.get("caps") or [])[:40]:
+        entries = data.get("caps") or []
+        show = cap_value("NM_CORE_CAPS_SHOW", 40)
+        shown = entries if is_unlimited(show) else entries[:int(show)]
+        for cap in shown:
             state = ("∞ unlimited" if cap.get("unlimited")
                      else f"= {cap.get('current')}")
             prot = " 🛡" if cap.get("protective") else ""
             lines.append(f"│  {cap.get('env_key')} {state}"
                          f" (default {cap.get('default')}){prot}")
             lines.append(f"│      ↳ {cap.get('what')}")
-        if data.get("count", 0) > 40:
-            lines.append(f"│  … +{data['count'] - 40} more "
-                         "(nm core caps --json for all)")
+        if len(entries) > len(shown):
+            lines.append(f"│  … +{len(entries) - len(shown)} more "
+                         "(nm core caps --json for all, or "
+                         "NM_CORE_CAPS_SHOW=0 to show all in text)")
         for key in data.get("unavailable", [])[:10]:
             lines.append(f"│  ⚠ unavailable: {key}")
     else:

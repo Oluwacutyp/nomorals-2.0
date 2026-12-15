@@ -29,20 +29,22 @@ __all__ = ["Failure", "record_failure", "recent_failures",
 #: Ledger bound: 0 = unlimited (the default — every failure stays
 #: readable). ``NM_VOICE_FAILURE_LEDGER_MAX`` > 0 keeps only that many
 #: newest entries (oldest drop off). Read at record time so the env
-#: can change without a restart.
+#: can change without a restart. When the voice key is unset, the
+#: core-wide ``NM_CORE_FAILURES_MAX_ENTRIES`` backstop applies.
+#: (Slice 21: the core round added a second ``_max_failures``
+#: definition here that shadowed this one, so the voice key was
+#: never enforced and the ledger grew unbounded —
+#: ``test_failure_ledger_unlimited_then_bounded`` failed 6 != 2 on
+#: the pristine base.)
 def _max_failures() -> int:
-    try:
-        return max(0, int(os.environ.get(
-            "NM_VOICE_FAILURE_LEDGER_MAX", "") or 0))
-    except ValueError:
-        return 0
-#: Ring size: unlimited by default (core round — no silent drop);
-#: NM_CORE_FAILURES_MAX_ENTRIES caps it when set (>0).
-_MAX_FAILURES = 0
-
-
-def _max_failures() -> int:
+    raw = os.environ.get("NM_VOICE_FAILURE_LEDGER_MAX")
+    if raw is not None and raw.strip() != "":
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 0
     from nomorals.core.limits import env_limit
+
     return env_limit("NM_CORE_FAILURES_MAX_ENTRIES", 0)
 
 

@@ -32,22 +32,35 @@ from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 116, "books": 33, "craftlibs": 32, "browser": 29,
-    "connectors": 16, "studio": 15, "finance": 15, "sync": 14,
-    "games": 14, "commerce": 12, "documents": 10, "health": 9,
-    "marketing": 8, "legal": 4, "hub": 3, "maps": 1,
+    "media": 127, "core": 38, "books": 33, "craftlibs": 32,
+    "browser": 29, "connectors": 16, "studio": 15, "games": 15,
+    "finance": 15, "sync": 14, "commerce": 12, "documents": 10,
+    "health": 9, "marketing": 8, "agents": 4, "legal": 4,
+    "hub": 3, "maps": 1, "trigger": 26, "security": 16,
+    "audio": 10, "visuals": 12, "archive": 2, "context": 11,
+    "novel": 4, "scheduler": 7, "voice": 11,
 }
 
 
 def test_registry_totals_after_slice13():
-    """198 (slice 12) -> 331: +115 registered, +18 converted."""
+    """Registry totals, kept current by each caps slice.
+
+    Slice 13 left 331 (198 + 115 + 18). Slice 15 added the arena
+    house power cap (games 14 -> 15, total 332). Slice 19 adds the
+    CORE table (37) + the caps-view knob (1) + the agents wiring (4)
+    + the media_edit table (8): 332 -> 382. Slice 20 adds the
+    TRIGGER table (26) + SECURITY (16) + MEDIA (3) + AUDIO (10) +
+    VISUALS (12): 382 -> 449. Slice 21 adds the ARCHIVE fix (2) +
+    CONTEXT (11) + NOVEL (4) + SCHEDULER (7) + VOICE (11):
+    449 -> 484.
+    """
     import nomorals.maps.limits  # noqa: F401 — new owner module
 
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 331
-    assert data["unlimited_count"] == 96
-    assert data["protective_count"] == 142
+    assert data["count"] == 484
+    assert data["unlimited_count"] == 187
+    assert data["protective_count"] == 163
     from collections import Counter
 
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)

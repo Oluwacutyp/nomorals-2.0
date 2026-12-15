@@ -1171,6 +1171,65 @@ def register(registry: Any) -> None:
         return _novel().universe(slug)
 
     @registry.register(
+        "novel_universe_graph",
+        description=(
+            "The shared-universe graph: every linked novel with its "
+            "mode, direction and bible progress, plus what actually "
+            "links the books — characters appearing in two or more "
+            "bibles, threads running across books, shared world rules — "
+            "and the member-to-member edges those links imply. slug "
+            "narrows to one universe; empty lists them all."
+        ),
+        capability=Capability.FS_READ,
+        parameters={
+            "slug": "str (optional) — a novel slug, else all universes",
+        },
+    )
+    def novel_universe_graph(slug: str = "") -> dict[str, Any]:
+        return _novel().universe_graph(slug)
+
+    @registry.register(
+        "novel_rewrite_proof",
+        description=(
+            "Rewrite-from-start proof: hand the system chapter 1 of a "
+            "story and check the rewrite lands on the same beats, "
+            "characters and turns. Runs the genre engine's plan → brief "
+            "→ write → validate → advance loop and scores turn recall, "
+            "character recall, prose beat recall, validator silence and "
+            "clue planting. slug runs it on a followed novel (needs its "
+            "bible + cached chapters); empty runs the built-in mystery "
+            "fixture. use_model=true uses a live model when one answers; "
+            "otherwise the template composer writes and the report says so."
+        ),
+        capability=Capability.FS_READ,
+        parameters={
+            "slug": "str (optional) — followed novel slug, else the fixture",
+            "use_model": "bool (optional, false) — write with a live model",
+        },
+    )
+    def novel_rewrite_proof(slug: str = "",
+                            use_model: bool = False) -> dict[str, Any]:
+        from .rewrite_proof import (
+            RewriteProofError, build_fixture, fixture_from_novel,
+            run_rewrite_proof)
+
+        if (slug or "").strip():
+            try:
+                fixture = fixture_from_novel(
+                    context, (slug or "").strip())
+            except RewriteProofError as exc:
+                return {"ok": False, "verdict": "unbuildable",
+                        "slug": slug, "reason": str(exc)}
+        else:
+            fixture = build_fixture()
+        try:
+            return run_rewrite_proof(
+                fixture, context=context, use_model=bool(use_model))
+        except RewriteProofError as exc:
+            return {"ok": False, "verdict": "unbuildable",
+                    "slug": slug, "reason": str(exc)}
+
+    @registry.register(
         "novel_analyze",
         description=(
             "Analyze a followed novel: its themes, trajectory, "

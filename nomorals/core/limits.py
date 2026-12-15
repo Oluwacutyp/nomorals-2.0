@@ -36,6 +36,7 @@ __all__ = [
     "cap_value",
     "caps_status",
     "registered_caps",
+    "CORE_CAPS",
 ]
 
 T = TypeVar("T")
@@ -210,6 +211,105 @@ def cap_value(env_key: str, default: int | float) -> int | float:
 def registered_caps() -> list[CapSpec]:
     """Registered caps, in first-registration order."""
     return list(_CAP_REGISTRY.values())
+
+
+# ── core caps table (caps sweep slice 19) ────────────────────────────
+# Every ``NM_CORE_*`` knob that was already env-driven at its call
+# site via ``env_limit`` / ``env_float`` (verified defaults below)
+# but invisible to the caps-status view. Registration only — call
+# sites keep their own resolution, so behaviour is unchanged. The
+# table is the single source of truth for the registry default;
+# each entry's default was read off the call site it names.
+#
+# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE19.md):
+# - ``NM_CORE_DISPLAY_MAX_CHARS`` — no single default (call sites
+#   pass 300 / 500 / 0); ``NM_CORE_BARCODE_MAX_CANDIDATES`` — two
+#   per-call defaults (1000 EAN / 5000 C128); ``NM_CORE_BARCODE_MAX_C``
+#   — no code reads it at all (stale _ENV_MAP entry only);
+# - ``NM_CORE_EGRESS_MAX_REDIRECTS`` — 0 means "no redirects", not
+#   unlimited, so the registry contract would lie (slice-13 finance
+#   precedent); the knob stays env-configurable as-is.
+CORE_CAPS: tuple[tuple[str, int | float, str, bool], ...] = (
+    ("NM_CORE_ANTIVIRUS_MAX_FILES", 0,
+     "most files scanned in one directory scan", False),
+    ("NM_CORE_BARCODE_MAX_C128_ENUM", 200_000,
+     "most Code-128 hole combinations enumerated", True),
+    ("NM_CORE_BARCODE_MAX_EAN_ENUM", 1_000_000,
+     "most EAN hole combinations enumerated", True),
+    ("NM_CORE_BARCODE_MAX_HOLES", 3,
+     "most holes allowed in a Code-128 template", True),
+    ("NM_CORE_DEGRADATION_TRANSITIONS_KEPT", 0,
+     "degradation-ladder rung changes kept in history", False),
+    ("NM_CORE_EGRESS_MAX_BYTES", 10_000_000,
+     "most bytes one egress token may fetch", True),
+    ("NM_CORE_EGRESS_MAX_REQUESTS", 100,
+     "most requests one egress token may make", True),
+    ("NM_CORE_ERROR_INTELLIGENCE_BREADCRUMBS_KEPT", 0,
+     "error-intelligence breadcrumbs kept in the ring", False),
+    ("NM_CORE_ERROR_INTELLIGENCE_MAX_GROUPS", 0,
+     "most learned error groups kept", False),
+    ("NM_CORE_EVENTS_DEAD_LETTER", 0,
+     "most dead-lettered bus events kept", False),
+    ("NM_CORE_EVENTS_HISTORY", 0,
+     "most bus events kept in history", False),
+    ("NM_CORE_EVENTS_JOURNAL_BYTES", 0,
+     "most bytes in the bus journal", False),
+    ("NM_CORE_EVENTS_MAX_QUEUE", 0,
+     "most events queued on the bus", False),
+    ("NM_CORE_FAILURES_MAX_ENTRIES", 0,
+     "most failure-ledger entries kept per subsystem", False),
+    ("NM_CORE_GRANTS_MAX_EVENTS", 0,
+     "most grant events kept in the persisted grant registry", False),
+    ("NM_CORE_GRANTS_MAX_LIVE", 0,
+     "most live grant objects kept for in-process revocation", False),
+    ("NM_CORE_INFERENCE_BILLS_KEPT", 0,
+     "most inference bills kept", False),
+    ("NM_CORE_INFLIGHT_EVENTS_KEPT", 0,
+     "most inflight events kept", False),
+    ("NM_CORE_JOBS_MAX_MISSED_HEARTBEATS", 5,
+     "missed heartbeats before a job is presumed dead", False),
+    ("NM_CORE_JOBS_TERMINAL_TTL_S", 1800.0,
+     "seconds before terminal jobs are swept from the registry", False),
+    ("NM_CORE_OBSERVABILITY_HISTOGRAM_WINDOW", 0,
+     "most recent observations kept per histogram", False),
+    ("NM_CORE_OBSERVABILITY_MAX_TRACES", 0,
+     "most root spans retained by the tracer", False),
+    ("NM_CORE_OPERATIONS_MAX_SLOTS", 0,
+     "most open operation slots", False),
+    ("NM_CORE_OPERATIONS_TTL_S", 600.0,
+     "seconds before an open operation slot expires", False),
+    ("NM_CORE_OWN_PROCESSES_MAX_ENDED_ROWS", 0,
+     "most ended own-process rows kept", False),
+    ("NM_CORE_OWN_PROCESSES_MAX_EVENTS", 0,
+     "most own-process events kept", False),
+    ("NM_CORE_PDF_MAX_PAGES", 0,
+     "most PDF pages read in one call", False),
+    ("NM_CORE_POLICY_AUDIT_LIMIT", 0,
+     "most policy audit entries listed", False),
+    ("NM_CORE_PROGRESS_EVENTS_KEPT", 0,
+     "most progress events kept in memory per tracker", False),
+    ("NM_CORE_PROGRESS_MAX_ATTEMPTS_PER_SOURCE", 3,
+     "most attempts allowed per progress source", False),
+    ("NM_CORE_SHUTDOWN_HOOK_TIMEOUT_S", 10.0,
+     "seconds before one shutdown hook is cut off", False),
+    ("NM_CORE_TOOL_RENDER_MAX_DEPTH", 4,
+     "deepest nesting rendered for a tool result", False),
+    ("NM_CORE_TOOL_RENDER_MAX_FALLBACK_CHARS", 1000,
+     "most chars in the tool-render fallback string", False),
+    ("NM_CORE_TOOL_RENDER_MAX_ITEMS", 40,
+     "most items rendered from a tool-result list", False),
+    ("NM_CORE_TOOL_RENDER_MAX_LINES", 60,
+     "most lines rendered for a tool result", False),
+    ("NM_CORE_TOOL_RENDER_MAX_LINE_CHARS", 500,
+     "most chars per rendered tool-result line", False),
+    ("NM_CORE_TRUST_MAX_HOSTS", 0,
+     "most trusted hosts kept", False),
+)
+
+for _env_key, _default, _what, _protective in CORE_CAPS:
+    register_cap(_env_key, _default, area="core", what=_what,
+                 protective=_protective)
+del _env_key, _default, _what, _protective
 
 
 def caps_status() -> dict[str, Any]:

@@ -103,6 +103,143 @@ def failed_agent_modules() -> list[dict[str, str]]:
     return list(_FAILED_AGENT_MODULES)
 
 
+def _module_about(dotted: str) -> str:
+    """First line of a module's docstring, "" when unavailable."""
+    import sys
+
+    module = sys.modules.get(dotted)
+    if module is None:
+        try:
+            module = importlib.import_module(dotted)
+        except Exception:  # noqa: BLE001 - about is best-effort
+            return ""
+    doc = (getattr(module, "__doc__", "") or "").strip()
+    return doc.split("\n")[0].strip() if doc else ""
+
+
+def _build_agent_roster(registry: Any, query: str = "") -> dict[str, Any]:
+    """Which agent does what: roles + agent modules + live tools.
+
+    Built from the live registry at call time (never a stale snapshot):
+    roles come from ``agents.role_specs.BUILTIN_ROLES``, the coding
+    pipeline roster from ``agents.subagents.ROSTER``, and modules from
+    ``AGENT_TOOL_MODULES`` grouped with the tools each actually
+    registered (``spec.fn.__module__``). A module that registered no
+    tools is listed honestly as code-only, and modules that failed to
+    register are listed under ``failed_modules`` instead of vanishing.
+    ``query`` filters every section by keyword (e.g. "music", "research").
+    """
+    needle = (query or "").strip().lower()
+
+    def _hit(*texts: str) -> bool:
+        if not needle:
+            return True
+        blob = " ".join(t.lower() for t in texts if t)
+        return needle in blob
+
+    # -- roles: the locked RoleSpec contracts ---------------------------
+    roles: list[dict[str, Any]] = []
+    try:
+        from ..agents.role_specs import BUILTIN_ROLES
+    except Exception:  # noqa: BLE001 - roles are best-effort here
+        BUILTIN_ROLES = {}
+    for name in sorted(BUILTIN_ROLES):
+        spec = BUILTIN_ROLES[name]
+        try:
+            row = spec.to_dict()
+        except Exception:  # noqa: BLE001 - one bad spec ≠ no roster
+            continue
+        budget = row.get("budget") or {}
+        row["budget"] = {
+            "wall_seconds": budget.get("wall_seconds"),
+            "tokens": budget.get("tokens"),
+            "children": budget.get("children"),
+            "cost_usd": budget.get("cost_usd"),
+        }
+        if _hit(name, row.get("description") or "",
+                " ".join(row.get("tools") or [])):
+            roles.append(row)
+
+    # -- coding-pipeline roster: the L5 orchestration workers ----------
+    coding: list[dict[str, Any]] = []
+    try:
+        from ..agents import subagents as _subagents
+
+        roster = getattr(_subagents, "ROSTER", {}) or {}
+        for name in sorted(roster):
+            cls = roster[name]
+            about = (getattr(cls, "__doc__", "") or "").strip()
+            about = about.split("\n")[0].strip() if about else ""
+            if _hit(name, about, "coding subagent"):
+                coding.append({"role": name, "about": about})
+    except Exception:  # noqa: BLE001 - coding roster is best-effort
+        pass
+
+    # -- modules: live tools grouped by implementing module ------------
+    by_module: dict[str, list[dict[str, str]]] = {}
+    try:
+        names = registry.names() if hasattr(registry, "names") else []
+    except Exception:  # noqa: BLE001 - no names, no module rows
+        names = []
+    for tool_name in names:
+        try:
+            spec = registry.get(tool_name)
+            fn = getattr(spec, "fn", None)
+            dotted = getattr(fn, "__module__", "") or ""
+        except Exception:  # noqa: BLE001 - one bad spec ≠ no roster
+            continue
+        for entry in AGENT_TOOL_MODULES:
+            if dotted in (f"nomorals.agents.{entry}",
+                          f"nomorals.{entry}"):
+                by_module.setdefault(entry, []).append({
+                    "name": tool_name,
+                    "description": (getattr(spec, "description", "")
+                                    or "").split("\n")[0][:200],
+                })
+                break
+    modules: list[dict[str, Any]] = []
+    for entry in AGENT_TOOL_MODULES:
+        dotted = f"nomorals.agents.{entry}"
+        tools = sorted(by_module.get(entry, []),
+                       key=lambda t: t["name"])
+        about = _module_about(dotted) or _module_about(f"nomorals.{entry}")
+        if needle and not _hit(
+                entry, about,
+                *[f"{t['name']} {t['description']}" for t in tools]):
+            continue
+        if needle:
+            tools = [t for t in tools
+                     if _hit(t["name"], t["description"])]
+        modules.append({
+            "module": f"agents.{entry}",
+            "about": about,
+            "tools": tools,
+            "tool_count": len(tools),
+            "code_only": not tools,
+        })
+
+    failed = [dict(e) for e in failed_agent_modules()]
+    if needle:
+        failed = [e for e in failed if _hit(e.get("module", ""),
+                                            e.get("error", ""))]
+    total_tools = sum(m["tool_count"] for m in modules)
+    return {
+        "ok": True,
+        "query": query or "",
+        "roles": roles,
+        "coding_roster": coding,
+        "modules": modules,
+        "failed_modules": failed,
+        "totals": {
+            "roles": len(roles),
+            "coding_roster": len(coding),
+            "modules": len(modules),
+            "tools": total_tools,
+            "failed_modules": len(failed),
+        },
+    }
+
+
 def register(registry: Any) -> None:
     """Attach the agent-module tools to a registry.
 
@@ -136,6 +273,26 @@ def register(registry: Any) -> None:
             failed = getattr(registry, "_failed_modules", None)
             if isinstance(failed, list):
                 failed.append(entry)
+
+    # The "which agent does what" map (census §7): roles + modules +
+    # live tools in one answerable surface, read from the live registry
+    # at call time so it can never go stale.
+    @registry.register(
+        "agent_roster",
+        description=(
+            "Which agent does what: every specialist role (with its "
+            "description, tool allowlist and budget), the coding-pipeline "
+            "roster, and every agent module with the brain tools it "
+            "actually registered. query filters by keyword (e.g. "
+            "'research', 'music'). Ask this before guessing which agent "
+            "handles a job."),
+        capability="agent.subagents",
+        parameters={
+            "query": "str (optional) — keyword filter, e.g. 'research'",
+        },
+    )
+    def agent_roster(query: str = "") -> dict[str, Any]:
+        return _build_agent_roster(registry, query)
 
 
 # ── Phase C: coding role handler with locked allowlist ─────────────────────

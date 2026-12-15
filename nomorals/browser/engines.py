@@ -1247,7 +1247,14 @@ class ExternalTabAdapter:
         return ""
 
     def html(self) -> str:
-        return ""
+        # Slice 17: this used to return "" — the one silent read on a
+        # class whose every other method raises an honest EngineError.
+        # "" reads as "empty page" to solvers, which could claim a wall
+        # cleared from an unread page; docs_for_tab_checked already
+        # treats a raise as unreadable, so raising is the safe shape.
+        raise EngineError(
+            "an attached vendor browser is driven through the "
+            "Node live view — use its live view to read the page.")
 
     def reload(self) -> None:
         raise EngineError(

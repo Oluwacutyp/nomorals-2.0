@@ -633,6 +633,16 @@ class DeadlineExceeded(TaskCancelled):
     code = "task.deadline"
     retryable = False
 
+    def __init__(self, message: str = "deadline exceeded", *, kind: str = "", **kw: Any) -> None:
+        # Same ``kind`` seam as BudgetExceeded: callers raise with
+        # kind="wall" so the supervisor can tell a wall-clock stop from
+        # a cancellation. (Without this, DeadlineExceeded(..., kind=...)
+        # raised TypeError and a wall-budget trip misreported as FAILED.)
+        super().__init__(message, **kw)
+        self.kind = kind
+        if kind:
+            self.details.setdefault("kind", kind)
+
 
 class StateError(NoMoralsError):
     """Invalid internal state — a state machine received an event it cannot

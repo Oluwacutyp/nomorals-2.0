@@ -141,3 +141,34 @@ def effective_caps() -> dict[str, dict[str, Any]]:
             "set_in_env": env in os.environ,
         }
     return out
+
+
+# ── caps registry (hard-cap sweep, slice 20) ─────────────────────────
+# Every cap in CAPS above with a single numeric default, registered
+# so ``/core caps`` lists it. Registration only — cap()/cap_int()
+# keep their own env reads, so behaviour is unchanged. All ten
+# registered defaults are 0.0 = unlimited.
+#
+# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE20.md):
+# - ``NM_AUDIO_SUBPROCESS_TIMEOUT_S`` — sentinel default -1.0: each
+#   call site keeps its own protective default (30/120/300/600 s),
+#   so there is no single numeric default (slice-13 SEND_BATCH
+#   precedent).
+# - ``NM_AUDIO_SOUNDSCAPE_SLIDER_MIN_DB`` (-30.0) /
+#   ``NM_AUDIO_SOUNDSCAPE_SLIDER_MAX_DB`` (12.0) — dB range bounds
+#   that clamp slider values (render.py); 0 would raise the floor /
+#   lower the ceiling, not mean unlimited (slice-13 finance
+#   precedent).
+_AUDIO_CAP_EXCLUDED = (
+    "subprocess_timeout_s",
+    "soundscape_slider_min_db",
+    "soundscape_slider_max_db",
+)
+
+from ..core.limits import register_cap as _register_cap
+
+for _name, (_env, _default, _meaning) in CAPS.items():
+    if _name in _AUDIO_CAP_EXCLUDED:
+        continue
+    _register_cap(_env, _default, area="audio", what=_meaning)
+del _name, _env, _default, _meaning, _register_cap, _AUDIO_CAP_EXCLUDED

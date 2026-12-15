@@ -417,3 +417,49 @@ for _name, (_env, _default, _desc) in ALL_CAPS.items():
     _register_cap(_env, _default, area="books", what=_desc,
                   protective=_name == "passage_bytes")
 del _name, _env, _default, _desc, _register_cap
+
+
+# ── novel caps (caps sweep, slice 21) ─────────────────────────────────
+# The ``NM_NOVEL_*`` knobs that are genuine caps with 0 = unlimited,
+# read in ``novel_engine.py`` (and ``NM_NOVEL_CONTINUE_MAX`` in
+# ``agents/partner/runtime_search.py``). Registration only — call
+# sites keep their own resolution, so behaviour is unchanged.
+# 0 semantics verified per key at the enforcement point:
+# * SEARCH_FETCH (``novel_engine.py:320``): ``limits.cap`` (0 = unlimited).
+# * REPEAT_WINDOW (``novel_engine.py:2641``): 0 = the whole history.
+# * STYLE_SAMPLE (``novel_engine.py:3065``): ``sample <= 0`` = all chapters.
+# * CONTINUE_MAX (``runtime_search.py:2173,3643``): only caps when set > 0.
+# Deliberately NOT here (see docs/CAPS_SWEEP_SLICE21.md): SEARCH_ENRICH
+# (0 = disable), SEARCH_WORKERS (parallelism count), CLEAR_SCORE /
+# CLEAR_MARGIN / TENSION_MIN / REPEAT_MAX / VOICE_DRIFT_MAX /
+# HUMAN_LIKENESS_MIN / AI_TELLS_MAX_PER_1K (thresholds — 0 is the
+# strictest, not unlimited), QA_ATTEMPTS (0 = no rework attempts),
+# WORDS / ARC_CHAPTERS (sizing knobs, ``max(100/1, …)``), EXTENDED_FACTOR
+# (a multiplier), SOURCES (a source-pool flag string).
+NOVEL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
+    ("NM_NOVEL_SEARCH_FETCH", 0, "most search candidates fetched (0 = unlimited)", False),
+    (
+        "NM_NOVEL_REPEAT_WINDOW",
+        6,
+        "previous chapters checked for repetition (0 = whole history)",
+        False,
+    ),
+    (
+        "NM_NOVEL_STYLE_SAMPLE",
+        30,
+        "most recent official chapters sampled for style (0 = all)",
+        False,
+    ),
+    (
+        "NM_NOVEL_CONTINUE_MAX",
+        0,
+        "most chapters written per /novel continue (0 = unlimited)",
+        False,
+    ),
+)
+
+for _env, _default, _what, _protective in NOVEL_CAPS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_env, _default, area="novel", what=_what, protective=_protective)
+del _env, _default, _what, _protective, _register_cap
