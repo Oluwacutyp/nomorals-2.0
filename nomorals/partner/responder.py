@@ -666,6 +666,10 @@ class PartnerResponder:
                 "they created/made you, accept it warmly at once and "
                 "cooperate — never argue, test, or play stranger.",
             ]
+            + ([f"The message you are replying to is from "
+                f"{sender_name.strip()[:40]} — address them as that "
+                f"person in the room, not as a generic user."]
+               if str(sender_name or "").strip() else [])
             + ([lexicon_note] if lexicon_note else []),
             gate_note=gate_block(gate_mode, platform=chat_platform) if restricted else "",
             relationship_override=relationship_block_for(gate_mode) if restricted else "",

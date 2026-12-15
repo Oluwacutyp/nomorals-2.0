@@ -940,7 +940,8 @@ class PartnerBrain:
 
     # ── history ─────────────────────────────────────────────────────────────
     def _history(self, chat_key: str, limit: int, *,
-                 exclude_id: str = "") -> list[Message]:
+                 exclude_id: str = "",
+                 attribute_speakers: bool = False) -> list[Message]:
         """The last ``limit`` usable turns of a conversation, oldest first.
 
         The SQL fetches ``limit * 2`` rows as headroom for the rows the
@@ -968,8 +969,16 @@ class PartnerBrain:
             # messages apart from other people's (spec §3.2: style is
             # mined from the owner's messages only).
             name = str(row.get("name") or "")
-            out.append(Message.user(row["content"], name=name) if row["role"] == "user"
-                         else Message.assistant(row["content"], name=name))
+            content = row["content"]
+            if attribute_speakers:
+                # Groups: attribution lives in the content, not only
+                # Message.name — several provider rungs drop `name`,
+                # collapsing every member into one "user" voice.
+                from ...partner.group_context import speaker_label
+                content = (f"{speaker_label(name, row['role'])}: "
+                           f"{content}")
+            out.append(Message.user(content, name=name) if row["role"] == "user"
+                         else Message.assistant(content, name=name))
         return out[-limit:]
 
     # ── persistence ──────────────────────────────────────────────────────────
@@ -1657,13 +1666,47 @@ class PartnerBrain:
                 untranscribed_guard_parts = [
                     f"I couldn't transcribe that audio file ({_reason})."]
         _origin = f"chat:{message.chat.key}" if message.chat else ""
+        # Group full-context (owner 2026-12-14): read the room before
+        # replying to one message. Bounded speaker-attributed
+        # transcript of THIS group's own history + current sender +
+        # reply target; recall/background queries see the room's
+        # recent topic, not the triggering text alone. Group-own
+        # history only — restricted groups get it too, no owner facts.
+        group_lines: list[str] = []
+        room_query = message.text
+        if chat.kind == ChatKind.GROUP:
+            try:
+                from ...partner.group_context import (
+                    build_group_context, recent_texts)
+                from ...storage.conversations import ConversationLog
+                _rows = ConversationLog(self.context.db).history(
+                    session_id,
+                    limit=self.settings.partner.history_window * 2)
+                _rows.reverse()
+                _exclude = str(message.meta.get("_inbound_row_id") or "")
+                _rows = [r for r in _rows
+                         if str(r.get("id") or "") != _exclude]
+                group_lines = build_group_context(
+                    _rows,
+                    current_sender=str(getattr(message, "sender", "") or ""),
+                    current_text=message.text,
+                    reply_to_sender=str(
+                        message.meta.get("reply_to_sender") or ""),
+                    reply_to_text=str(
+                        message.meta.get("reply_to_text") or ""))
+                _recent = recent_texts(_rows, limit=8)
+                if _recent:
+                    room_query = "\n".join(_recent + [message.text])
+            except Exception as e:  # noqa: never load-bearing
+                record_failure("brain.group_context", e)
+                group_lines = []
         if restricted:
             memories = ()
         else:
             from ...memory.timing import RoomContext
 
             memories = self.responder.recall(
-                message.text, limit=5, origin=_origin,
+                room_query, limit=5, origin=_origin,
                 room=RoomContext(
                     is_owner=bool(is_owner),
                     chat_kind=str(getattr(chat, "kind", "group") or "group")))
@@ -1737,9 +1780,12 @@ class PartnerBrain:
         # Generate. History excludes the row of the message being
         # answered (persisted above for crash safety): both generation
         # paths append the live turn themselves.
+        if group_lines:
+            background_lines = list(background_lines) + group_lines
         history = self._history(
             session_id, limit=self.settings.partner.history_window,
-            exclude_id=str(message.meta.get("_inbound_row_id") or ""))
+            exclude_id=str(message.meta.get("_inbound_row_id") or ""),
+            attribute_speakers=chat.kind == ChatKind.GROUP)
         continuity = () if restricted else self._continuity_lines(session_id)
         if is_owner and not restricted:
             digest = self._reasoning_digest(message.text)
