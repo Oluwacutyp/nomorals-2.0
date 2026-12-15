@@ -1050,21 +1050,49 @@ class PartnerResponder:
         limit: int = 5,
         origin: str = "",
         recent_texts: list[str] | None = None,
+        room: Any = None,
     ) -> list[str]:
+        """Prompt lines for RAISE/WEAVE memories; HOLD is not injected.
+
+        Recall + the adaptive 0.5 cutoff are unchanged; the timing
+        layer (memory.timing) decides per candidate — single-candidate
+        included, no fallback-to-best at a bad moment.
+        """
+        from ..memory.timing import prompt_lines
+
+        return prompt_lines(self.recall_decisions(
+            text, limit=limit, origin=origin,
+            recent_texts=recent_texts, room=room))
+
+    def recall_decisions(
+        self,
+        text: str,
+        limit: int = 5,
+        origin: str = "",
+        recent_texts: list[str] | None = None,
+        room: Any = None,
+    ) -> list:
         if self.memory is None or not text.strip():
             return []
         try:
             result = self.memory.recall(text, limit=limit, origin=origin)
             filtered = _adaptive_filter(result.records, limit)
-            # Delivery scoring: rank by conversational appropriateness,
-            # not just relevance. This is the "read the room" layer.
-            if filtered and len(filtered) > 1:
-                scored = self._score_delivery(
-                    result.records, filtered,
-                    current_text=text, recent_texts=recent_texts,
-                )
-                return scored
-            return filtered
+            if not filtered:
+                return []
+            by_content = {r.content: r for r in result.records
+                          if r.content in filtered}
+            candidates = [by_content[c] for c in filtered if c in by_content]
+            if not candidates:
+                return []
+            from ..memory.delivery import DeliveryScorer
+            from ..memory.timing import RoomContext, decide_delivery
+
+            if self._delivery_scorer is None:
+                self._delivery_scorer = DeliveryScorer()
+            return decide_delivery(
+                candidates, scorer=self._delivery_scorer,
+                recent_texts=recent_texts, current_text=text,
+                room=room or RoomContext())
         except Exception as exc:  # noqa: BLE001 - memory must never break a reply
             _log.warning("memory recall failed: %s", exc)
             return []
@@ -1097,21 +1125,12 @@ class PartnerResponder:
         if not candidates:
             return filtered_contents
 
-        scored = scorer.score(
-            candidates, recent_texts=recent_texts, current_text=current_text
-        )
-        # Only surface memories with a reasonable delivery score.
-        # A relevant memory at the wrong moment is worse than silence.
-        good = [s for s in scored if s.score >= 0.35]
-        if not good:
-            # Fall back to the single best, rather than nothing — the
-            # adaptive filter already judged these relevant.
-            good = scored[:1]
-        scorer.mark_surfaced_many([s.memory_id for s in good])
-        id_to_content = {getattr(r, "id", ""): r.content for r in candidates}
-        # Fall back to content matching if ids are missing.
-        content_by_id = {}
-        for r in candidates:
-            rid = getattr(r, "id", "") or r.content
-            content_by_id[rid] = r.content
-        return [content_by_id.get(s.memory_id, "") for s in good if content_by_id.get(s.memory_id)]
+        # Timing layer decides; HOLD (<0.35, no direct question) is
+        # not surfaced — no fallback-to-best at a bad moment.
+        from ..memory.timing import Timing, decide_delivery
+
+        decisions = decide_delivery(
+            candidates, scorer=scorer, recent_texts=recent_texts,
+            current_text=current_text)
+        return [d.content for d in decisions
+                if d.timing is not Timing.HOLD and d.content]

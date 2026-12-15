@@ -189,7 +189,9 @@ class PartnerContextBuilder:
     def _memory_block(memories: Sequence[str]) -> str:
         if not memories:
             return ""
-        lines = ["Shared memories you hold (reference at most ONE, only when it's genuinely relevant):"]
+        lines = ["Continuity you carry (reference at most ONE, only when it's genuinely relevant; "
+                 "[raise] may be brought up plainly, [weave] only colours the answer silently; "
+                 "never announce memory mechanics):"]
         for i, text in enumerate(memories, 1):
             lines.append(f"  {i}. {text}")
         return "\n".join(lines)

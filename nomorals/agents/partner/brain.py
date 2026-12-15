@@ -1657,7 +1657,16 @@ class PartnerBrain:
                 untranscribed_guard_parts = [
                     f"I couldn't transcribe that audio file ({_reason})."]
         _origin = f"chat:{message.chat.key}" if message.chat else ""
-        memories = () if restricted else self.responder.recall(message.text, limit=5, origin=_origin)
+        if restricted:
+            memories = ()
+        else:
+            from ...memory.timing import RoomContext
+
+            memories = self.responder.recall(
+                message.text, limit=5, origin=_origin,
+                room=RoomContext(
+                    is_owner=bool(is_owner),
+                    chat_kind=str(getattr(chat, "kind", "group") or "group")))
         # Proactive recall: memories relevant enough to surface unprompted.
         # Spine-native — the loop can also call memory_recall deliberately,
         # but high-value memories shouldn't wait to be asked for.
