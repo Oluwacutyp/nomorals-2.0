@@ -36,6 +36,8 @@ import urllib.request
 from urllib.parse import urlparse
 from typing import Any, Callable, Optional
 
+from ...core.limits import register_cap
+
 from . import chain
 from .sources import DEX_PROFILES, FRONTEND_API, PUMPPORTAL_WS, SOLANA_PUBLIC_RPC
 from .wsclient import (
@@ -66,7 +68,13 @@ __all__ = [
 
 #: New mints the discovery leg spends pair lookups on per cycle
 #: (a pair read per mint; the PumpVet monitor's cap).
-DEX_DISCOVERY_MAX_NEW = 10
+#: Registered cap (slice 28); 0 = spend lookups on every new mint.
+DEX_DISCOVERY_MAX_NEW = register_cap(
+    "NM_AGENTS_PUMPDESK_DEX_DISCOVERY_MAX_NEW",
+    10,
+    area="agents",
+    what="most new mints the DexScreener discovery leg spends pair lookups on per cycle (0 = unlimited)",
+)
 
 Emit = Callable[[str, dict], None]
 

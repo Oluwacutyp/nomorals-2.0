@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.ids import new_id, new_short_id
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 
@@ -98,8 +99,12 @@ DEFAULT_DIGEST_WINDOW_S = 6 * 3600.0
 #: window auto-pauses the watcher with a single notice
 FLAP_TRANSITIONS = 4
 FLAP_WINDOW_S = 3600.0
-#: check history kept per watcher
-HISTORY_CAP = 50
+#: Check history kept per watcher. Registered cap (slice 24);
+#: 0 = unlimited (nothing pruned).
+HISTORY_CAP = register_cap(
+    "NM_AGENTS_WATCHERS_HISTORY_CAP", 50, area="agents",
+    what="most check-history rows kept per watcher (0 = unlimited)",
+)
 #: consecutive check errors before the single "watcher is erroring" notice
 _ERROR_NOTICE_STREAK = 3
 #: per-host minimum gap between URL/repo/keyword polls (rate-limit respect)
@@ -1135,7 +1140,7 @@ class WatcherStore:
                 "summary": summary[:500], "value_hash": value_hash})
             rows = checks.find({"watcher_id": watcher_id})
             rows.sort(key=lambda r: r.get("checked_at") or 0, reverse=True)
-            for stale in rows[HISTORY_CAP:]:
+            for stale in (rows[HISTORY_CAP:] if HISTORY_CAP else []):
                 checks.delete(stale["id"])
             return
         self.db.execute(
@@ -1147,7 +1152,8 @@ class WatcherStore:
             "DELETE FROM watcher_checks WHERE watcher_id=? AND id NOT IN "
             "(SELECT id FROM watcher_checks WHERE watcher_id=? "
             "ORDER BY checked_at DESC LIMIT ?)",
-            (watcher_id, watcher_id, HISTORY_CAP))
+            (watcher_id, watcher_id,
+             HISTORY_CAP if HISTORY_CAP else 1_000_000))
 
     def check_history(self, watcher_id: str,
                       limit: int = HISTORY_CAP) -> list[dict[str, Any]]:
@@ -1158,11 +1164,12 @@ class WatcherStore:
             return [{"checked_at": r["checked_at"],
                      "changed": r["changed"], "summary": r["summary"],
                      "value_hash": r["value_hash"]}
-                    for r in rows[:limit]]
+                    for r in take(rows, limit)]
         return self.db.query(
             "SELECT checked_at, changed, summary, value_hash "
             "FROM watcher_checks WHERE watcher_id=? "
-            "ORDER BY checked_at DESC LIMIT ?", (watcher_id, limit))
+            "ORDER BY checked_at DESC LIMIT ?",
+            (watcher_id, limit if limit and limit > 0 else 1_000_000))
 
     # -- alert audit log ------------------------------------------------
     def record_alert(self, watcher_id: str, *, severity: str, channel: str,

@@ -38,6 +38,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 
@@ -64,7 +65,11 @@ __all__ = [
     "run_group_ritual_tick_once",
 ]
 
-DIGEST_LIMIT = 20
+#: Most items per digest section. ``NM_COMMUNITY_DIGEST_LIMIT``;
+#: 0 = unlimited (every decision, question, mention and thread).
+DIGEST_LIMIT = register_cap(
+    "NM_COMMUNITY_DIGEST_LIMIT", 20, area="community",
+    what="most items per section of a group digest")
 
 _DECISION_RES = (
     re.compile(r"\?+\s*$"),
@@ -220,10 +225,10 @@ def build_digest(
         group_name=group_name,
         since=since if since is not None else 0.0,
         generated_at=now,
-        decisions=decisions[:limit],
-        unanswered=unanswered[:limit],
-        mentions=mentions[:limit],
-        resolved=resolved[:limit],
+        decisions=take(decisions, limit),
+        unanswered=take(unanswered, limit),
+        mentions=take(mentions, limit),
+        resolved=take(resolved, limit),
         total_messages=len(msgs),
     )
 

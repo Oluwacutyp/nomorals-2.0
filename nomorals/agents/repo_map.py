@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -24,10 +25,32 @@ _log = get_logger(__name__)
 __all__ = ["build_repo_map"]
 
 #: Hard caps: the map is planner context, not a listing.
-_DEFAULT_MAX_CHARS = 2000
-_MAX_FILES = 120
-_MAX_FILE_BYTES = 256 * 1024
-_MAX_PURPOSE_CHARS = 120
+#: Registered caps (slice 27); 0 = no bound on that axis.
+_DEFAULT_MAX_CHARS = register_cap(
+    "NM_AGENTS_REPO_MAP_DEFAULT_MAX_CHARS",
+    2000,
+    area="agents",
+    what="most chars in a built repo map (0 = unlimited)",
+)
+_MAX_FILES = register_cap(
+    "NM_AGENTS_REPO_MAP_MAX_FILES",
+    120,
+    area="agents",
+    what="most files listed in a repo map (0 = unlimited)",
+)
+_MAX_FILE_BYTES = register_cap(
+    "NM_AGENTS_REPO_MAP_MAX_FILE_BYTES",
+    256 * 1024,
+    area="agents",
+    what="most bytes in a file listed in a repo map (0 = unlimited)",
+    protective=True,
+)
+_MAX_PURPOSE_CHARS = register_cap(
+    "NM_AGENTS_REPO_MAP_MAX_PURPOSE_CHARS",
+    120,
+    area="agents",
+    what="most chars of a module purpose line in a repo map (0 = unlimited)",
+)
 
 _indexer: object | None = None  # parse-only CodeIndexer (no DB/embeddings)
 
@@ -57,7 +80,7 @@ def _module_purpose(code: str) -> str:
     if not doc:
         return ""
     first = doc.strip().splitlines()[0].strip()
-    if len(first) > _MAX_PURPOSE_CHARS:
+    if _MAX_PURPOSE_CHARS and len(first) > _MAX_PURPOSE_CHARS:
         first = first[:_MAX_PURPOSE_CHARS - 1] + "…"
     return first
 
@@ -84,14 +107,15 @@ def _build(root: Path, max_chars: int) -> str:
     candidates = sorted(
         (p for p in root.rglob("*")
          if p.is_file() and not _skipped(p)
-         and p.stat().st_size <= _MAX_FILE_BYTES),
+         and (not _MAX_FILE_BYTES
+              or p.stat().st_size <= _MAX_FILE_BYTES)),
         key=lambda p: p.relative_to(root).as_posix())
     for path in candidates:
         rel = path.relative_to(root).as_posix()
         if path.suffix != ".py":
             others += 1
             continue
-        if shown >= _MAX_FILES:
+        if _MAX_FILES and shown >= _MAX_FILES:
             others += 1
             continue
         try:
@@ -106,7 +130,7 @@ def _build(root: Path, max_chars: int) -> str:
     if others:
         lines.append(f"… +{others} more files not shown")
     text = "\n".join(lines)
-    if len(text) > max_chars:
+    if max_chars and len(text) > max_chars:
         cut = text.rfind("\n", 0, max_chars)
         text = (text[:cut] if cut > 0 else text[:max_chars]) \
             + "\n…(truncated)"

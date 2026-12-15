@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.limits import register_cap, take
 from .boards import render_board
 from .games.base import Room
 
@@ -29,7 +30,11 @@ _EVENT_GLYPHS = {
     "move": "▸", "pass": "⏭", "resign": "🏳", "forfeit": "🏳",
 }
 
-_MAX_EVENTS = 24
+#: Most journal events shown in a replay/highlight summary.
+#: ``NM_GAMES_REPLAY_MAX_EVENTS``; 0 = unlimited (show every event).
+_MAX_EVENTS = register_cap(
+    "NM_GAMES_REPLAY_MAX_EVENTS", 24, area="games",
+    what="most journal events shown in a replay summary")
 
 
 def _names(room: Room) -> dict[str, str]:
@@ -96,7 +101,7 @@ def build_replay(row: dict[str, Any],
     events.sort(key=lambda e: e[0])
     if events:
         lines.append("highlights:")
-        shown = events[:_MAX_EVENTS]
+        shown = take(events, _MAX_EVENTS)
         lines.extend(f"  {line}" for _, line in shown)
         if len(events) > len(shown):
             lines.append(f"  … (+{len(events) - len(shown)} more)")

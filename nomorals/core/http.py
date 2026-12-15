@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping, Sequence
 
 from .errors import NoMoralsError, ProviderError, RateLimited, TimeoutError_, classify
+from .limits import register_cap
 from .logging_setup import get_logger
 from .progress import observe as _observe_progress
 
@@ -60,8 +61,13 @@ DEFAULT_UA = "NoMoralsCore/0.1 (+https://github.com/Oluwacutyp/No-morals-ai)"
 #: No hard cap by default: 0 means unlimited. A caller may opt in to a
 #: cap per client via max_body_bytes / max_decompressed_bytes (0 = no
 #: cap). Previously (H-22) these defaulted to 10 MiB / 50 MiB.
-DEFAULT_MAX_BODY_BYTES = 0
-DEFAULT_MAX_DECOMPRESSED_BYTES = 0
+#: ``NM_CORE_HTTP_MAX_BODY_BYTES`` / ``NM_CORE_HTTP_MAX_DECOMPRESSED_BYTES``.
+DEFAULT_MAX_BODY_BYTES = register_cap(
+    "NM_CORE_HTTP_MAX_BODY_BYTES", 0, area="core",
+    what="most response body bytes one HTTP client call may read")
+DEFAULT_MAX_DECOMPRESSED_BYTES = register_cap(
+    "NM_CORE_HTTP_MAX_DECOMPRESSED_BYTES", 0, area="core",
+    what="most decompressed bytes one HTTP client call may produce")
 
 
 # ── Retired endpoint registry ─────────────────────────────────────────

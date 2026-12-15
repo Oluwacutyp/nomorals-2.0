@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.failures import record_failure
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .coords import BBox, validate_lat, validate_lon
 from .geojson import validate_geojson
@@ -77,8 +78,14 @@ _FEATURE_KINDS = (KIND_MARKER, KIND_POLYLINE, KIND_POLYGON)
 #: Owner-data bounds, in the M1 GeoJSON gate's spirit: generous
 #: for real layers, fatal for bombs.  Exceeding either is a
 #: validation error naming the cap, never a crash.
-MAX_OVERLAY_FEATURES = 500
-MAX_OVERLAY_POINTS = 20_000
+#: ``NM_MAPS_OVERLAYS_MAX_OVERLAY_FEATURES`` /
+#: ``NM_MAPS_OVERLAYS_MAX_OVERLAY_POINTS``; 0 = unlimited.
+MAX_OVERLAY_FEATURES = register_cap(
+    "NM_MAPS_OVERLAYS_MAX_OVERLAY_FEATURES", 500, area="maps",
+    what="most features one user overlay may hold", protective=True)
+MAX_OVERLAY_POINTS = register_cap(
+    "NM_MAPS_OVERLAYS_MAX_OVERLAY_POINTS", 20_000, area="maps",
+    what="most points one user overlay may hold", protective=True)
 
 _DDL = (
     "CREATE TABLE IF NOT EXISTS map_overlays ("
@@ -166,7 +173,7 @@ def validate_features(features: Iterable[OverlayFeature],
     feats = list(features)
     if not feats:
         errors.append("an overlay holds at least one feature")
-    if len(feats) > MAX_OVERLAY_FEATURES:
+    if MAX_OVERLAY_FEATURES and len(feats) > MAX_OVERLAY_FEATURES:
         errors.append(
             "feature count exceeds the cap of "
             + str(MAX_OVERLAY_FEATURES))
@@ -212,7 +219,7 @@ def validate_features(features: Iterable[OverlayFeature],
                     errors.append(where + " hole " + str(k)
                                   + " point " + str(j) + ": "
                                   + str(exc))
-    if total > MAX_OVERLAY_POINTS:
+    if MAX_OVERLAY_POINTS and total > MAX_OVERLAY_POINTS:
         errors.append("point count exceeds the cap of "
                       + str(MAX_OVERLAY_POINTS))
     return tuple(errors)

@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .specialists import NotEnoughData  # noqa: F401  (canonical: nomorals.llm.specialists)
 
@@ -110,14 +111,26 @@ _log = get_logger(__name__)
 DEFAULT_MIN_EXAMPLES = 8
 #: Demos in one compiled prompt. Four keeps the prompt short enough
 #: to stay useful as a few-shot block.
-DEFAULT_MAX_DEMOS = 4
+#: ``NM_PROMPT_MAX_DEMOS``; 0 = unlimited (use every positive-grade
+#: example as a demo).
+DEFAULT_MAX_DEMOS = register_cap(
+    "NM_PROMPT_MAX_DEMOS", 4, area="prompt",
+    what="most demos in one compiled prompt")
 #: Counter-examples ("avoid") in one compiled prompt.
-DEFAULT_MAX_COUNTER_EXAMPLES = 2
+#: ``NM_PROMPT_MAX_COUNTER_EXAMPLES``; 0 = unlimited (use every
+#: negative-grade example as a counter-example).
+DEFAULT_MAX_COUNTER_EXAMPLES = register_cap(
+    "NM_PROMPT_MAX_COUNTER_EXAMPLES", 2, area="prompt",
+    what="most counter-examples in one compiled prompt")
 #: Held-out fraction of the examples, mirroring the specialists split.
 DEFAULT_TEST_FRAC = 0.2
 #: A single example's output is truncated past this in the rendered
 #: prompt — a runaway journal line must not blow up the prompt.
-MAX_EXAMPLE_CHARS = 2000
+#: ``NM_PROMPT_MAX_EXAMPLE_CHARS``; 0 = unlimited (never truncate
+#: an example's output — ``_clip`` already treats ``<= 0`` as no cut).
+MAX_EXAMPLE_CHARS = register_cap(
+    "NM_PROMPT_MAX_EXAMPLE_CHARS", 2000, area="prompt",
+    what="most chars of one example's output in a rendered prompt")
 
 
 def _cap(env: str, default: int) -> int:
@@ -139,7 +152,11 @@ def max_prompt_chars() -> int:
     return _cap("NM_PROMPT_MAX_CHARS", MAX_PROMPT_CHARS)
 #: A compiled prompt is trimmed past this: counter-examples go first,
 #: then the lowest-grade demo, until it fits.
-MAX_PROMPT_CHARS = 20_000
+#: ``NM_PROMPT_MAX_CHARS``; 0 = unlimited (never trim — the trim
+#: helper already returns the text whole at ``cap <= 0``).
+MAX_PROMPT_CHARS = register_cap(
+    "NM_PROMPT_MAX_CHARS", 20_000, area="prompt",
+    what="most chars in one compiled prompt")
 
 #: Input keys a journal row may carry, in preference order. The NPC
 #: journal stores the situation; the character journal stores the
@@ -622,9 +639,9 @@ def _select_demos(train: list[GradedExample], max_demos: int,
     a demo is a GOOD example), bottom-graded as counter-examples
     (grade must be negative). Deterministic ties: grade, then id."""
     ranked = sorted(train, key=lambda e: (-e.grade, e.id))
-    demos = [e for e in ranked if e.grade > 0][:max_demos]
+    demos = take([e for e in ranked if e.grade > 0], max_demos)
     worst = sorted(train, key=lambda e: (e.grade, e.id))
-    counters = [e for e in worst if e.grade < 0][:max_counter]
+    counters = take([e for e in worst if e.grade < 0], max_counter)
     return demos, counters
 
 
@@ -746,8 +763,14 @@ def compile_prompt(signature: PromptSignature,
     train, test = _split(usable, seed=seed)
     baseline = sum(e.grade for e in usable) / max(n, 1)
     demos, counters = _select_demos(
-        train, sig.max_demos or DEFAULT_MAX_DEMOS,
-        sig.max_counter_examples or DEFAULT_MAX_COUNTER_EXAMPLES)
+        train,
+        # 0 = unlimited: pass it through instead of the ``or`` fallback
+        # (which would silently replace an explicit 0 with the default).
+        sig.max_demos if sig.max_demos is not None
+        else DEFAULT_MAX_DEMOS,
+        sig.max_counter_examples
+        if sig.max_counter_examples is not None
+        else DEFAULT_MAX_COUNTER_EXAMPLES)
     note = _refine_instruction(train)
     demo_grade = (sum(e.grade for e in demos) / len(demos)
                   if demos else None)

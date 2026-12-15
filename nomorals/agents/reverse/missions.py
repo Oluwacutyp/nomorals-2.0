@@ -46,6 +46,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from . import dynamic, provision, verify
 from .failures import record_failure
 
@@ -99,7 +100,13 @@ INTENT_SIGNALS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 #: Bounded follow-up: unknowns may re-drive the plan at most this
 #: many rounds — a mission converges or reports why it cannot.
-_MAX_REPLAN_ROUNDS = 2
+#: Registered cap (slice 27); 0 = replan until the plan converges.
+_MAX_REPLAN_ROUNDS = register_cap(
+    "NM_AGENTS_REVERSE_MISSIONS_MAX_REPLAN_ROUNDS",
+    2,
+    area="agents",
+    what="most replan rounds per reverse mission (0 = unlimited)",
+)
 
 
 def classify_question(question: str) -> list[str]:
@@ -550,7 +557,7 @@ class MissionRunner:
                        if s["status"] == "pending"]
             if pending:
                 break  # budget exhausted mid-plan; resume later
-            if rounds >= _MAX_REPLAN_ROUNDS:
+            if _MAX_REPLAN_ROUNDS and rounds >= _MAX_REPLAN_ROUNDS:
                 break
             appended = self._replan(mission_id)
             rounds += 1

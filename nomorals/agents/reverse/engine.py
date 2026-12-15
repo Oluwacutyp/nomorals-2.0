@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any
 
 from . import android_graph, dynamic, firmware, ghidra, lightbin, provision, traffic
+from ...core.limits import register_cap
 from .evidence import EvidenceStore, UnknownCloseError
 from .failures import failure_count, record_failure
 from .inspectors import PROVIDER_ID, PROVIDER_NAME, PROVIDER_VERSION, elf_info, inspect_bytes
@@ -71,7 +72,14 @@ __all__ = [
 ]
 
 #: Refuse to slurp an unbounded file into memory for a static parse.
-_MAX_INSPECT_BYTES = 256 * 1024 * 1024
+#: Registered cap (slice 28), protective; 0 = inspect files of any size.
+_MAX_INSPECT_BYTES = register_cap(
+    "NM_AGENTS_REVERSE_ENGINE_MAX_INSPECT_BYTES",
+    256 * 1024 * 1024,
+    area="agents",
+    what="largest file the static spine reads in Pass 1, bytes (0 = unlimited)",
+    protective=True,
+)
 
 
 def capability_matrix(root: Any = None) -> list[dict[str, Any]]:
@@ -343,7 +351,7 @@ class ReEngine:
         if not target.is_file():
             return {"error": f"no readable file at {path!r}"}
         size = target.stat().st_size
-        if size > _MAX_INSPECT_BYTES:
+        if _MAX_INSPECT_BYTES and size > _MAX_INSPECT_BYTES:
             return {"error": f"{target.name} is {size} bytes — the "
                              "built-in static spine reads at most "
                              f"{_MAX_INSPECT_BYTES} bytes in Pass 1"}

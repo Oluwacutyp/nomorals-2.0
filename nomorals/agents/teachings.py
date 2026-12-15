@@ -44,6 +44,8 @@ import re
 import time
 from typing import Any
 
+from ..core.limits import register_cap, tail
+
 __all__ = [
     "ITEM_COOLDOWN_S",
     "THEME_COOLDOWN_S",
@@ -131,7 +133,13 @@ def ensure_schema(db: Any) -> None:
 #: every cooldown check paid a full scan of all serves ever.  2000 covers
 #: years of serves at the morning/evening cadence, and every caller only
 #: ever needs the recent window (30-day cooldown, 7-day mix).
-_SERVED_ITEMS_LIMIT = 2000
+#: Registered cap (slice 23); 0 = unlimited (whole table).
+#: The SQL path has no unlimited sentinel (LIMIT 0 returns nothing),
+#: so 0 is translated to 1_000_000 at the query site.
+_SERVED_ITEMS_LIMIT = register_cap(
+    "NM_AGENTS_TEACHINGS_SERVED_ITEMS_LIMIT", 2000, area="agents",
+    what="most served teaching items one read returns (0 = unlimited)",
+)
 
 
 def item_key(source_type: str, source_ref: str, passage: str) -> str:
@@ -153,8 +161,12 @@ def _passage_text(raw: Any) -> str:
 
 
 #: The passage size cap (the historical 1200, now a hygiene
-#: boundary, not a slice point).
-PASSAGE_LIMIT = 1200
+#: boundary, not a slice point).  Registered cap (slice 23);
+#: 0 = unlimited (``clean_passage`` returns the passage whole).
+PASSAGE_LIMIT = register_cap(
+    "NM_AGENTS_TEACHINGS_PASSAGE_LIMIT", 1200, area="agents",
+    what="most chars of a stocked teaching passage (0 = unlimited)",
+)
 
 _SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*(?=\s|$)")
 
@@ -180,6 +192,8 @@ def clean_passage(text: Any, *, limit: int = PASSAGE_LIMIT) -> str:
     out = " ".join(str(text or "").split())
     if not out:
         return ""
+    if limit <= 0:
+        return out
     near_cap = len(out) >= limit - 100
     if len(out) <= limit and not (near_cap
                                   and not _ends_sentence(out)):
@@ -641,7 +655,7 @@ class TeachingsLedger:
                 rows = self.db.query(
                     "SELECT * FROM teachings_items "
                     "ORDER BY created_at DESC LIMIT ?",
-                    (_SERVED_ITEMS_LIMIT,)) or []
+                    (_SERVED_ITEMS_LIMIT or 1_000_000,)) or []
                 for r in rows:
                     try:
                         served = json.loads(r.get("served_json") or "[]")
@@ -665,7 +679,7 @@ class TeachingsLedger:
             # Newest first, capped like the SQL path: _mem_served is
             # appended in serve order, so the tail is the newest.
             items = [dict(it) for it in
-                     self._mem_served[-_SERVED_ITEMS_LIMIT:]]
+                     tail(self._mem_served, _SERVED_ITEMS_LIMIT)]
             items.reverse()
         out = []
         for it in items:

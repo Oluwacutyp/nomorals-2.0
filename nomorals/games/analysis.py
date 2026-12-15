@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ..core.limits import register_cap, take
+
 __all__ = ["build_analysis", "collect_usage"]
 
 #: finished room rows older than this are pruned by the engine —
@@ -22,13 +24,25 @@ __all__ = ["build_analysis", "collect_usage"]
 _HISTORY_DAYS = 30
 
 #: how many finished arena rooms to scan for one player's pattern
-_SCAN_LIMIT = 200
+#: ``NM_GAMES_ANALYSIS_SCAN_LIMIT``; 0 = unlimited (scan every
+#: finished room — the SQL LIMIT is omitted, not set to 0).
+_SCAN_LIMIT = register_cap(
+    "NM_GAMES_ANALYSIS_SCAN_LIMIT", 200, area="games",
+    what="most finished arena rooms scanned for one player's pattern")
 
 #: fights kept for the pattern aggregates
-_PATTERN_LIMIT = 50
+#: ``NM_GAMES_ANALYSIS_PATTERN_LIMIT``; 0 = unlimited (keep every
+#: fight the scan found).
+_PATTERN_LIMIT = register_cap(
+    "NM_GAMES_ANALYSIS_PATTERN_LIMIT", 50, area="games",
+    what="most fights kept for arena pattern aggregates")
 
 #: recent-form lines shown
-_FORM_LIMIT = 8
+#: ``NM_GAMES_ANALYSIS_FORM_LIMIT``; 0 = unlimited (show every
+#: decisive fight).
+_FORM_LIMIT = register_cap(
+    "NM_GAMES_ANALYSIS_FORM_LIMIT", 8, area="games",
+    what="most recent-form fights shown in arena analysis")
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -49,11 +63,19 @@ def _arena_fights(db: Any, player_key: str) -> list[dict[str, Any]]:
     if db is None:
         return []
     try:
-        rows = db.query(
-            "SELECT players, state, updated_at FROM game_rooms "
-            "WHERE game = 'arena' AND status = 'finished' "
-            "ORDER BY updated_at DESC LIMIT ?",
-            (_SCAN_LIMIT,))
+        # 0 = unlimited: the LIMIT clause is omitted, never set to 0
+        # (LIMIT 0 would return no rows at all).
+        if _SCAN_LIMIT:
+            rows = db.query(
+                "SELECT players, state, updated_at FROM game_rooms "
+                "WHERE game = 'arena' AND status = 'finished' "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (_SCAN_LIMIT,))
+        else:
+            rows = db.query(
+                "SELECT players, state, updated_at FROM game_rooms "
+                "WHERE game = 'arena' AND status = 'finished' "
+                "ORDER BY updated_at DESC")
     except Exception:  # noqa: BLE001 - no room history, no pattern
         return []
     fights: list[dict[str, Any]] = []
@@ -109,7 +131,7 @@ def _arena_fights(db: Any, player_key: str) -> list[dict[str, Any]]:
             if isinstance(state.get("combos_used"), dict) else None,
             "updated_at": row["updated_at"],
         })
-        if len(fights) >= _PATTERN_LIMIT:
+        if _PATTERN_LIMIT and len(fights) >= _PATTERN_LIMIT:
             break
     return fights
 
@@ -314,7 +336,7 @@ def build_analysis(db: Any, player_key: str,
         # recent form: the last decisive fights, newest first
         lines.append("")
         lines.append(_section("RECENT FORM"))
-        for f in decisive[:_FORM_LIMIT]:
+        for f in take(decisive, _FORM_LIMIT):
             mark = "✅ W" if f["won"] is True else "❌ L"
             lines.append(f"   {mark} vs {_name(f['house_name'])} — "
                          f"{_number(f['dmg_dealt'])} dealt, "

@@ -44,6 +44,8 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "WINDOW_DAYS",
     "churn_and_growth",
@@ -63,7 +65,11 @@ MIN_TERM_MESSAGES = 2
 #: two topics.
 MIN_CO_OCCURRENCE = 2
 #: Clusters shown, most messages first.
-CLUSTER_LIMIT = 5
+#: ``NM_COMMUNITY_GROWTH_CLUSTER_LIMIT``; 0 = unlimited (show
+#: every cluster; nothing is dropped to "unclustered" by a cap).
+CLUSTER_LIMIT = register_cap(
+    "NM_COMMUNITY_GROWTH_CLUSTER_LIMIT", 5, area="community",
+    what="most topic clusters shown per growth report")
 
 _STOPWORDS = frozenset([
     "a", "about", "above", "after", "again", "against", "all", "am",
@@ -317,10 +323,11 @@ def topic_clusters(
         })
     clusters.sort(key=lambda c: (-c["messages"], c["label"]))
     # Messages in clusters dropped by the limit are unclustered —
-    # the report never claims more than it shows.
-    dropped = clusters[limit:] if limit else clusters
+    # the report never claims more than it shows. At 0 (unlimited)
+    # no cluster is dropped.
+    dropped = clusters[limit:] if limit else []
     unclustered += sum(c["messages"] for c in dropped)
-    clusters = clusters[:limit] if limit else []
+    clusters = clusters if not limit else clusters[:limit]
     clustered = sum(c["messages"] for c in clusters)
     for cluster in clusters:
         cluster["share"] = (

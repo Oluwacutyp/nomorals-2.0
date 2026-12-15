@@ -55,6 +55,7 @@ from ..core.diff import (
     _parse_unified_diff,
 )
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..llm.brain import brain_for
 from ..scheduler.ensure import ensure_job
@@ -82,7 +83,13 @@ EXCLUDED_PATTERNS = (
     "nomorals/core/config.py",  # settings incl. secrets
 )
 
-MAX_DIFF_LINES = 60            # changed (+/-) lines per proposal
+#: Changed (+/-) lines per proposal. Registered cap (slice 24);
+#: 0 = unlimited (any size rewrite, approval mode still gates
+#: it the same way).
+MAX_DIFF_LINES = register_cap(
+    "NM_AGENTS_SKILL_EVOLUTION_MAX_DIFF_LINES", 60, area="agents",
+    what="most changed lines a skill-evolution proposal may touch (0 = unlimited)",
+)
 DEFAULT_MIN_FAILURES = 3       # failures implicating one skill to trigger
 DEFAULT_WINDOW_DAYS = 7.0
 
@@ -370,7 +377,9 @@ class SkillEvolutionLoop:
         diff = (self._proposer(skill_name, target.text, failures[:8]) or "").strip()
         diff = self._strip_fences(diff)
         changed = count_changed_lines(diff)
-        if changed > self.max_diff_lines and self.mode != "approval":
+        if (self.max_diff_lines
+                and changed > self.max_diff_lines
+                and self.mode != "approval"):
             raise SkillEvolutionError(
                 f"diff touches {changed} lines (cap {self.max_diff_lines}); "
                 "larger rewrites require approval mode even in autonomous")
@@ -406,13 +415,18 @@ class SkillEvolutionLoop:
             f"- [{f.get('source', '')}] {(f.get('summary', '') or '')[:120]}: "
             f"{(f.get('error', '') or '')[:300]}"
             for f in failures[:5]) or "(no failure details)"
+        diff_clause = (
+            f"at most {self.max_diff_lines} changed lines."
+            if self.max_diff_lines
+            else "with no line limit — change as many lines as the "
+                 "fix genuinely needs.")
         prompt = (
             f"You are improving the Devon skill '{skill_name}'. Make the "
             f"SMALLEST surgical edit that addresses these failures:\n"
             f"{evidence}\n\nCurrent skill text:\n{current_text[:6000]}\n\n"
             "Respond with ONLY a unified diff (--- / +++ headers, @@ hunks) "
-            f"against the current text, at most {self.max_diff_lines} changed "
-            "lines. No explanation, no code fences.")
+            f"against the current text, {diff_clause} "
+            "No explanation, no code fences.")
         try:
             resp = brain_for(self.context).chat([Message.user(prompt)],
                                SamplingParams(temperature=0.2, max_tokens=2000), task_kind="judge")

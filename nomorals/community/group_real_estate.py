@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .group_economy import GroupEconomy
 
@@ -164,7 +165,13 @@ MANAGER_LEVELS: dict[int, dict[str, Any]] = {
     3: {"name": "Estate Agency", "cost": 1500, "auto": True,
         "yield_pct": 30, "cap_days": 30, "repair_half": True},
 }
-BASE_CAP_DAYS = 7  # rent accrual cap with no manager
+#: Rent accrual cap with no manager, in periods.
+#: ``NM_COMMUNITY_GROUP_REAL_ESTATE_BASE_CAP_DAYS``; 0 = unlimited
+#: accrual (a managerless property accrues rent without bound).
+BASE_CAP_DAYS = register_cap(
+    "NM_COMMUNITY_GROUP_REAL_ESTATE_BASE_CAP_DAYS", 7,
+    area="community",
+    what="most rent periods a managerless property may accrue")
 
 #: Group-overridable levers (settings block ``estate``).
 ESTATE_DEFAULTS: dict[str, Any] = {
@@ -180,9 +187,18 @@ ESTATE_DEFAULTS: dict[str, Any] = {
 #: settlement +4, a district boom +60 / bust −60, and a daily
 #: drift of 1 toward par in any district that saw no trades.
 #: Clamped to [600, 2500] — prices can halve or 2.5×, no more.
+#: ``NM_COMMUNITY_GROUP_REAL_ESTATE_INDEX_MIN`` /
+#: ``NM_COMMUNITY_GROUP_REAL_ESTATE_INDEX_MAX``; 0 on either side
+#: = no bound on that side.
 INDEX_BASE = 1000
-INDEX_MIN = 600
-INDEX_MAX = 2500
+INDEX_MIN = register_cap(
+    "NM_COMMUNITY_GROUP_REAL_ESTATE_INDEX_MIN", 600,
+    area="community",
+    what="lowest market index value per district")
+INDEX_MAX = register_cap(
+    "NM_COMMUNITY_GROUP_REAL_ESTATE_INDEX_MAX", 2500,
+    area="community",
+    what="highest market index value per district")
 INDEX_BUY = 8
 INDEX_SELL = -6
 INDEX_MARKET = 4
@@ -427,8 +443,11 @@ class GroupRealEstate:
     def _bump_index(self, state: dict[str, Any], district: str,
                     delta: int, cause: str, now: float) -> int:
         row = self._index_row(state, district)
-        value = max(INDEX_MIN, min(INDEX_MAX,
-                                   int(row["value"]) + int(delta)))
+        value = int(row["value"]) + int(delta)
+        if INDEX_MIN:
+            value = max(INDEX_MIN, value)
+        if INDEX_MAX:
+            value = min(INDEX_MAX, value)
         row["value"] = value
         history = row.setdefault("history", [])
         history.append({"ts": now, "value": value,
@@ -808,7 +827,7 @@ class GroupRealEstate:
                else BASE_CAP_DAYS)
         periods = int((now - float(prop.get("anchor") or now))
                       // RENT_PERIOD_S)
-        periods = max(0, min(cap, periods))
+        periods = max(0, periods) if not cap else max(0, min(cap, periods))
         if periods <= 0:
             return 0, 0
         gems = periods * int(TIERS[str(prop["tier"])]["rent"])

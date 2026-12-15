@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ....core.limits import trim_inplace
 from .bank_meta import _BANK_META
 from .constants import HINT_COST, HISTORY_VERSION, TIER_BASE_SCORE, TIERS, _SEEN_CAP
 from .new_cases import _NEW_CASES
@@ -268,8 +269,7 @@ def record_played(history: dict[str, Any], case_id: str, tier: str,
         history["reshuffles"] = int(history.get("reshuffles") or 0) + 1
     if case_id and case_id not in seen:
         seen.append(case_id)
-        if len(seen) > _SEEN_CAP:
-            del seen[:len(seen) - _SEEN_CAP]
+        trim_inplace(seen, _SEEN_CAP)
     if solved:
         solved_map[tier] = int(solved_map.get(tier) or 0) + 1
         history["streak"] = int(history.get("streak") or 0) + 1

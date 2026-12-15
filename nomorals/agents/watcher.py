@@ -45,6 +45,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .failures import record_failure
@@ -69,7 +70,11 @@ WATCH_WRITE_TIMEOUT_S = 0.5
 MIN_STEP_HEADROOM_S = 0.00001
 
 #: Default ring-buffer capacity for recent tick reports.
-DEFAULT_HISTORY_LIMIT = 100
+#: Registered cap (slice 24); 0 = unlimited (unbounded deque).
+DEFAULT_HISTORY_LIMIT = register_cap(
+    "NM_AGENTS_WATCHER_DEFAULT_HISTORY_LIMIT", 100, area="agents",
+    what="default history entries a watcher loop keeps (0 = unlimited)",
+)
 
 
 def watch_tick_budget() -> float:
@@ -205,7 +210,8 @@ class WatchLoop:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._history: collections.deque[dict[str, Any]] = collections.deque(
-            maxlen=max(1, int(history_limit))
+            maxlen=(None if int(history_limit) <= 0
+                    else max(1, int(history_limit)))
         )
         self._circuits: dict[str, StepCircuit] = {
             name: StepCircuit(

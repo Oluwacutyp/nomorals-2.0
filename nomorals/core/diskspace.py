@@ -185,6 +185,10 @@ def evict_cache_dir(root: str | os.PathLike[str], *,
                     ) -> dict[str, Any]:
     """Bound one cache directory to ``cap_bytes``, oldest first.
 
+    ``cap_bytes`` 0 (or negative) means unlimited: nothing is
+    evicted (slice 27 — without this the sweep below would evict
+    until ``total <= 0``, i.e. every file in the directory).
+
     Files younger than ``min_age_seconds`` are evicted only when
     the older files alone cannot bring the total under the cap —
     the cap is HARD (a cache that outruns its grace window in an
@@ -213,6 +217,9 @@ def evict_cache_dir(root: str | os.PathLike[str], *,
             files.append((float(st.st_mtime), int(st.st_size), p))
             total += int(st.st_size)
     result["bytes_remaining"] = total
+    if int(cap_bytes) <= 0:
+        # 0 = unlimited: no cap, nothing to evict.
+        return result
     if total <= int(cap_bytes):
         return result
     files.sort(key=lambda f: f[0])

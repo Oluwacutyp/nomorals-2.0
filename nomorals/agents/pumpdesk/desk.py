@@ -515,7 +515,7 @@ class PumpDesk:
                 mint = cand["mint"]
                 if self.store.launch(mint) is not None:
                     continue
-                if dex_new >= _firehose.DEX_DISCOVERY_MAX_NEW:
+                if _firehose.DEX_DISCOVERY_MAX_NEW and dex_new >= _firehose.DEX_DISCOVERY_MAX_NEW:
                     break
                 dex_new += 1
                 snap = self._dex_snapshot(mint)

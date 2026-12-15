@@ -174,7 +174,7 @@ class LaserGame:
             return False
         if self.tick - self._last_fire_tick < FIRE_COOLDOWN_TICKS:
             return False
-        if len(self.bullets) >= MAX_NUM_BULLETS:
+        if MAX_NUM_BULLETS and len(self.bullets) >= MAX_NUM_BULLETS:
             return False
         color = BULLET_COLORS[self._color_index % len(BULLET_COLORS)]
         self._color_index += 1
@@ -315,7 +315,7 @@ class LaserGame:
             return events
 
         # Spawn.
-        if len(self.asteroids) < MAX_NUM_ENEMIES \
+        if (not MAX_NUM_ENEMIES or len(self.asteroids) < MAX_NUM_ENEMIES) \
                 and self.rng.randint(0, 5) == 0:
             self.spawn_enemy()
 

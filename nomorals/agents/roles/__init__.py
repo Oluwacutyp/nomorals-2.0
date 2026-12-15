@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...core.limits import register_cap
 from ...llm.brain import brain_for
 from ..base import Agent
 from ...core.tasks import Task
@@ -275,7 +276,14 @@ class ResearchAgent(RoleAgent):
 #: override either via "max_iterations" / "timeout". Token spend has
 #: NO mission default (pass #65): a payload "max_tokens" opts the
 #: step into the loop's spend cap; absent, the step runs uncapped.
-_MISSION_CODING_MAX_ITERATIONS = 5
+#: Registered cap (slice 27); 0 = keep iterating until the loop
+#: exits on green / error / cap-stop (see ``coding.py`` sentinel).
+_MISSION_CODING_MAX_ITERATIONS = register_cap(
+    "NM_AGENTS_ROLES_MISSION_CODING_MAX_ITERATIONS",
+    5,
+    area="agents",
+    what="most coding-loop iterations per mission coding step (0 = unlimited)",
+)
 _MISSION_CODING_TIMEOUT_S = 300.0
 
 
@@ -342,8 +350,12 @@ class MissionCodingAgent(RoleAgent):
         accept = str(merged.get("accept") or merged.get("accept_command") or "")
         root = merged.get("root") or None
         try:
-            max_iterations = int(merged.get("max_iterations")
-                                 or _MISSION_CODING_MAX_ITERATIONS)
+            # Slice 27: ``is not None`` — the old ``or`` coerced an
+            # explicit payload 0 (unlimited) back to the default.
+            raw_iterations = merged.get("max_iterations")
+            max_iterations = (int(raw_iterations)
+                              if raw_iterations is not None
+                              else _MISSION_CODING_MAX_ITERATIONS)
             timeout = float(merged.get("timeout")
                             or _MISSION_CODING_TIMEOUT_S)
         except (TypeError, ValueError):

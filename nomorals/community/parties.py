@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .events import EventStore
 
@@ -80,7 +81,12 @@ REHEARSAL_COUNT = 3
 #: Points for a correct trivia answer, plus streak bonus.
 TRIVIA_POINTS = 10
 STREAK_BONUS_PER = 2
-STREAK_BONUS_CAP = 10
+#: Most streak-bonus points one answer may earn.
+#: ``NM_COMMUNITY_PARTIES_STREAK_BONUS_CAP``; 0 = unlimited (the
+#: whole streak bonus is paid, however long the streak).
+STREAK_BONUS_CAP = register_cap(
+    "NM_COMMUNITY_PARTIES_STREAK_BONUS_CAP", 10, area="community",
+    what="most streak-bonus points one trivia answer may earn")
 
 PARTY_STATES = ("planned", "invited", "live", "paused", "ended")
 #: Per-member queued-track limit per party. 0 = unlimited (the
@@ -1256,7 +1262,9 @@ class PartyManager:
                 return out
             streak = party.trivia_streaks.get(member, 0) + 1
             party.trivia_streaks[member] = streak
-            bonus = min(STREAK_BONUS_CAP, (streak - 1) * STREAK_BONUS_PER)
+            bonus = ((streak - 1) * STREAK_BONUS_PER
+                     if not STREAK_BONUS_CAP else
+                     min(STREAK_BONUS_CAP, (streak - 1) * STREAK_BONUS_PER))
             points = TRIVIA_POINTS + bonus
             party.trivia_scores[member] = party.trivia_scores.get(member, 0) + points
             out = {"correct": True, "points": points, "streak": streak}

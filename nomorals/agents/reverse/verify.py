@@ -40,6 +40,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.limits import register_cap, take
 from .failures import record_failure
 
 __all__ = [
@@ -54,12 +55,43 @@ PROVIDER_VERSION = "1"
 #: Behavior claims per family are capped in the report — the
 #: reconstruction is the verified summary, not a second copy of
 #: the evidence store; the records themselves carry the full sets.
-_MAX_CALL_CLAIMS = 8
-_MAX_STRING_REF_CLAIMS = 8
-_MAX_CARVED_CLAIMS = 8
-_MAX_CONVERSATION_CLAIMS = 6
-_MAX_HTTP_CLAIMS = 6
-_MAX_TLS_CLAIMS = 4
+#: Registered caps (slice 27); 0 = report every claim.
+_MAX_CALL_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_CALL_CLAIMS",
+    8,
+    area="agents",
+    what="most call claims in a reconstruction report (0 = unlimited)",
+)
+_MAX_STRING_REF_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_STRING_REF_CLAIMS",
+    8,
+    area="agents",
+    what="most string-reference claims in a reconstruction report (0 = unlimited)",
+)
+_MAX_CARVED_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_CARVED_CLAIMS",
+    8,
+    area="agents",
+    what="most carved claims in a reconstruction report (0 = unlimited)",
+)
+_MAX_CONVERSATION_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_CONVERSATION_CLAIMS",
+    6,
+    area="agents",
+    what="most conversation claims in a reconstruction report (0 = unlimited)",
+)
+_MAX_HTTP_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_HTTP_CLAIMS",
+    6,
+    area="agents",
+    what="most HTTP claims in a reconstruction report (0 = unlimited)",
+)
+_MAX_TLS_CLAIMS = register_cap(
+    "NM_AGENTS_REVERSE_VERIFY_MAX_TLS_CLAIMS",
+    4,
+    area="agents",
+    what="most TLS claims in a reconstruction report (0 = unlimited)",
+)
 
 _REPORT_LIMITATIONS = (
     "a reconstruction claim is a synthesis over the evidence it "
@@ -370,7 +402,7 @@ def _derive_native_behavior(records: list[Any],
             calls = [c for c in (fn.get("calls") or []) if c]
             if not calls or fn.get("is_external"):
                 continue
-            if calls_made >= _MAX_CALL_CLAIMS:
+            if _MAX_CALL_CLAIMS and calls_made >= _MAX_CALL_CLAIMS:
                 break
             drafts.append(_Draft(
                 "behavior",
@@ -423,7 +455,7 @@ def _derive_native_behavior(records: list[Any],
                           if len(v) >= 6 and v in code)
             if not hits:
                 continue
-            if refs_made >= _MAX_STRING_REF_CLAIMS:
+            if _MAX_STRING_REF_CLAIMS and refs_made >= _MAX_STRING_REF_CLAIMS:
                 break
             drafts.append(_Draft(
                 "behavior",
@@ -473,7 +505,7 @@ def _derive_firmware_behavior(records: list[Any], store: Any,
             (inventory.evidence_id,), confidence=inventory.confidence))
     for carved_idx, entry in enumerate(
             res.get("carved_binaries") or []):
-        if carved_idx >= _MAX_CARVED_CLAIMS:
+        if _MAX_CARVED_CLAIMS and carved_idx >= _MAX_CARVED_CLAIMS:
             break
         sha = str(entry.get("sha256") or "")
         ids = [inventory.evidence_id]
@@ -537,7 +569,7 @@ def _derive_traffic_behavior(records: list[Any],
             (conv.result or {}).get("conversations") or [],
             key=lambda c: -((c.get("bytes_ab") or 0)
                             + (c.get("bytes_ba") or 0)))
-        for row in rows[:_MAX_CONVERSATION_CLAIMS]:
+        for row in take(rows, _MAX_CONVERSATION_CLAIMS):
             frames = (row.get("frames_ab") or 0) + (
                 row.get("frames_ba") or 0)
             drafts.append(_Draft(
@@ -565,8 +597,8 @@ def _derive_traffic_behavior(records: list[Any],
                 (dns.evidence_id,), confidence=dns.confidence))
     tls = _first(records, "traffic.tls")
     if tls is not None:
-        for session in ((tls.result or {}).get("sessions")
-                        or [])[:_MAX_TLS_CLAIMS]:
+        for session in take((tls.result or {}).get("sessions")
+                            or [], _MAX_TLS_CLAIMS):
             bits = []
             if session.get("sni"):
                 bits.append(f"SNI {session['sni']}")
@@ -582,7 +614,7 @@ def _derive_traffic_behavior(records: list[Any],
                     (tls.evidence_id,), confidence=tls.confidence))
     for http in _by_pred(records, "traffic.http"):
         exchanges = (http.result or {}).get("exchanges") or []
-        for ex in exchanges[:_MAX_HTTP_CLAIMS]:
+        for ex in take(exchanges, _MAX_HTTP_CLAIMS):
             drafts.append(_Draft(
                 "behavior",
                 f"HTTP {ex.get('method')} "

@@ -28,6 +28,7 @@ __all__ = [
     "env_float",
     "is_unlimited",
     "tail",
+    "take",
     "trim_inplace",
     "display_max_chars",
     "clip_display",
@@ -88,6 +89,19 @@ def tail(items: Sequence[T], limit: int) -> list[T]:
     if is_unlimited(limit):
         return list(items)
     return list(items[-int(limit):])
+
+
+def take(items: Sequence[T], limit: int) -> list[T]:
+    """First ``limit`` items; all of them when ``limit`` is unlimited.
+
+    The ``[:0]`` counterpart of :func:`tail`: a plain ``items[:limit]``
+    slice silently returns nothing when the limit is ``0``, so every
+    first-N enforcement site converted by the cap sweep (slice 23)
+    goes through here instead of slicing directly.
+    """
+    if is_unlimited(limit):
+        return list(items)
+    return list(items[:int(limit)])
 
 
 def trim_inplace(items: MutableSequence[Any], limit: int) -> None:

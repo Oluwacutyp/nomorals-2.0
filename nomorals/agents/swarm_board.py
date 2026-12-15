@@ -44,6 +44,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .blackboard import Blackboard
@@ -78,8 +79,15 @@ SWARM_BOARD_TOOL = "__swarm_board_tick__"
 STALL_WINDOW_S = 600.0
 #: No second wake-up inside this window after one was posted.
 WAKE_COOLDOWN_S = 600.0
-#: One verifier covers at most this many workers.
-MAX_VERIFIER_WORKERS = 4
+#: One verifier covers at most this many workers. Registered cap
+#: (slice 27); 0 = one verifier / breaker covers all workers (the
+#: old ``range(0, n, 0)`` raised ValueError at 0).
+MAX_VERIFIER_WORKERS = register_cap(
+    "NM_AGENTS_SWARM_BOARD_MAX_VERIFIER_WORKERS",
+    4,
+    area="agents",
+    what="most workers covered by one swarm verifier / breaker (0 = unlimited)",
+)
 
 MEMBER_STATES = ("active", "waiting", "killed")
 BOARD_STATES = ("active", "done", "failed")
@@ -374,8 +382,9 @@ class SwarmBoard:
             workers = [m["name"] for m in self._members.values()
                        if m["role"] == "worker"]
             verifiers: list[str] = []
-            for start in range(0, len(workers), MAX_VERIFIER_WORKERS):
-                group = workers[start:start + MAX_VERIFIER_WORKERS]
+            step = MAX_VERIFIER_WORKERS or max(len(workers), 1)
+            for start in range(0, len(workers), step):
+                group = workers[start:start + step]
                 name = f"verifier-{len(verifiers) + 1}"
                 self._verifiers[name] = list(group)
                 self.add_member(name, "verifier")
@@ -407,8 +416,9 @@ class SwarmBoard:
             workers = [m["name"] for m in self._members.values()
                        if m["role"] == "worker"]
             breakers: list[str] = []
-            for start in range(0, len(workers), MAX_VERIFIER_WORKERS):
-                group = workers[start:start + MAX_VERIFIER_WORKERS]
+            step = MAX_VERIFIER_WORKERS or max(len(workers), 1)
+            for start in range(0, len(workers), step):
+                group = workers[start:start + step]
                 name = f"breaker-{len(breakers) + 1}"
                 self._breakers[name] = list(group)
                 self.add_member(name, "breaker")

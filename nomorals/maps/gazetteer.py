@@ -91,6 +91,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..core.failures import record_failure
+from ..core.limits import register_cap
 from ..location.primitives import LatLon, haversine_m
 from .manifest import PackManifest
 from .mvt import GEOM_POINT, MvtError, decode_mvt
@@ -140,7 +141,11 @@ STATE_ABSENT = "absent"      # no complete build has ever landed
 #: Deepest zoom the index scan reads (see the module docstring:
 #: place/POI features live at z0–z14 in the pack schema; deeper
 #: tiles repeat the same labels).
-GAZETTEER_MAX_ZOOM = 14
+#: ``NM_MAPS_GAZETTEER_MAX_ZOOM``; 0 = unlimited (scan every zoom).
+GAZETTEER_MAX_ZOOM = register_cap(
+    "NM_MAPS_GAZETTEER_MAX_ZOOM", 14, area="maps",
+    what="deepest zoom the gazetteer index scan reads",
+    protective=True)
 
 #: Source layers the index reads: the style's place vocabulary
 #: (``place`` + its aliases) and the ``poi`` layer.
@@ -615,7 +620,9 @@ class Gazetteer:
         paths: list[str] = []
         for member in manifest.members:
             parsed = _parse_tile_member(member.path)
-            if parsed is None or parsed[0] > GAZETTEER_MAX_ZOOM:
+            if (parsed is None
+                    or (GAZETTEER_MAX_ZOOM
+                        and parsed[0] > GAZETTEER_MAX_ZOOM)):
                 continue
             paths.append(member.path)
         return sorted(paths)

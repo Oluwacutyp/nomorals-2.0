@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.limits import register_cap
 from .failures import record_failure
 
 __all__ = [
@@ -66,7 +67,12 @@ _AUTH_RANK = {name: len(AUTHORITIES) - i for i, name in enumerate(AUTHORITIES)}
 
 #: Raw inspector output kept on the record is capped — the record is
 #: an index into the truth, not a second copy of the artifact.
-_RAW_CAP = 20000
+#: Chars of a raw result kept in reverse evidence. Registered
+#: cap (slice 24); 0 = unlimited (the whole result kept).
+_RAW_CAP = register_cap(
+    "NM_AGENTS_REVERSE_EVIDENCE_RAW_CAP", 20000, area="agents",
+    what="most chars of a raw result kept in reverse evidence (0 = unlimited)",
+)
 
 
 def _canonical(payload: dict[str, Any]) -> str:
@@ -390,7 +396,8 @@ class EvidenceStore:
             operation=operation,
             parameters=params,
             result=dict(result or {}),
-            raw_result=str(raw_result or "")[:_RAW_CAP],
+            raw_result=(str(raw_result or "") if not _RAW_CAP
+                        else str(raw_result or "")[:_RAW_CAP]),
             confidence=confidence,
             authority=authority,
             limitations=tuple(str(x) for x in limitations),

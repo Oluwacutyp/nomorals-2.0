@@ -24,6 +24,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from .engine import GameEngine, Player, Room
 from .join_codes import new_join_code
 
@@ -32,7 +33,11 @@ __all__ = ["GameInvite", "RelayRoom", "GameRelay"]
 #: Failed invite accepts (unknown/expired code) tolerated per chat
 #: before the relay stops listening for a while. Codes are short and
 #: human by design (see join_codes) — guessing must stay pointless.
-_ACCEPT_FAIL_LIMIT = 5
+#: ``NM_GAMES_RELAY_ACCEPT_FAIL_LIMIT``; 0 = unlimited (a chat is
+#: never blocked for failed accepts).
+_ACCEPT_FAIL_LIMIT = register_cap(
+    "NM_GAMES_RELAY_ACCEPT_FAIL_LIMIT", 5, area="games",
+    what="most failed invite accepts tolerated per chat")
 _ACCEPT_FAIL_WINDOW = 600.0
 
 
@@ -259,7 +264,7 @@ class GameRelay:
         fails = [t for t in self._accept_fails.get(chat_key, [])
                  if now - t < _ACCEPT_FAIL_WINDOW]
         self._accept_fails[chat_key] = fails
-        return len(fails) >= _ACCEPT_FAIL_LIMIT
+        return bool(_ACCEPT_FAIL_LIMIT) and len(fails) >= _ACCEPT_FAIL_LIMIT
 
     def _note_accept_fail(self, chat_key: str) -> None:
         self._accept_fails.setdefault(chat_key, []).append(time.time())

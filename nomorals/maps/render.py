@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from . import pngcodec
+from ..core.limits import register_cap
 from .coords import BBox, lat_to_y_float, lon_to_x_float
 from .manifest import PackManifest, load_manifest, tile_relpath
 from .receipts import OP_RENDER, OUTCOME_OK, OUTCOME_UNAVAILABLE, MapReceipt, MapReceiptStore
@@ -45,8 +46,16 @@ NO_DATA_RGB = (26, 26, 32)
 #: Bounds: one render never composites more tiles or emits a
 #: larger image than this.  Wider views are a later pass's tiling
 #: problem, refused honestly here rather than attempted badly.
-MAX_RENDER_TILES = 256
-MAX_OUTPUT_PX = 4096
+#: ``NM_MAPS_RENDER_MAX_RENDER_TILES`` /
+#: ``NM_MAPS_RENDER_MAX_OUTPUT_PX``; 0 = unlimited.
+MAX_RENDER_TILES = register_cap(
+    "NM_MAPS_RENDER_MAX_RENDER_TILES", 256, area="maps",
+    what="most tiles one fixture render may composite",
+    protective=True)
+MAX_OUTPUT_PX = register_cap(
+    "NM_MAPS_RENDER_MAX_OUTPUT_PX", 4096, area="maps",
+    what="largest output dimension of one fixture render, px",
+    protective=True)
 
 
 @runtime_checkable
@@ -124,8 +133,9 @@ class FixtureRenderer:
                size: tuple[int, int] = (512, 512)) -> RenderResult:
         manifest = self._manifest
         out_w, out_h = int(size[0]), int(size[1])
-        if not (1 <= out_w <= MAX_OUTPUT_PX
-                and 1 <= out_h <= MAX_OUTPUT_PX):
+        if (MAX_OUTPUT_PX
+                and not (1 <= out_w <= MAX_OUTPUT_PX
+                         and 1 <= out_h <= MAX_OUTPUT_PX)):
             return self._finish(
                 OUTCOME_UNAVAILABLE,
                 "output size out of bounds: " + repr(size))
@@ -140,7 +150,7 @@ class FixtureRenderer:
                 "fixture renderer draws png packs, this pack is "
                 + repr(manifest.tile_format))
         tiles = bbox.tiles(int(zoom))
-        if len(tiles) > MAX_RENDER_TILES:
+        if MAX_RENDER_TILES and len(tiles) > MAX_RENDER_TILES:
             return self._finish(
                 OUTCOME_UNAVAILABLE,
                 "view spans " + str(len(tiles)) + " tiles, over the "

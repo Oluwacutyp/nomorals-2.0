@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "THRESHOLDS", "TIER_LADDERS", "UNLOCKS",
     "mastery_points", "mastery_tier", "mastery_progress",
@@ -91,7 +93,14 @@ _GAME_SCORE_CAPS: dict[str, int] = {
     "king": 200, "mafia": 100, "case": 500, "wordchain": 100,
     "spy": 50, "auction": 500, "story": 100, "escape": 300,
 }
-_DEFAULT_SCORE_CAP = 300
+#: Default best-score normalization cap for games without their
+#: own entry in _GAME_SCORE_CAPS.
+#: ``NM_GAMES_MASTERY_DEFAULT_SCORE_CAP``; 0 = unlimited (the raw
+#: best score itself, up to the 0–100 component range, is the
+#: score component — no normalization denominator).
+_DEFAULT_SCORE_CAP = register_cap(
+    "NM_GAMES_MASTERY_DEFAULT_SCORE_CAP", 300, area="games",
+    what="default best-score cap for mastery scoring")
 
 #: game → [(tier_index, unlock description)].  Tier 0 entries are
 #: informational (available to everyone); higher tiers are genuinely
@@ -138,7 +147,12 @@ def mastery_points(game: str, stats: dict[str, Any] | None) -> int:
     won = int(stats.get("won", 0) or 0)
     best = int(stats.get("best_score", 0) or 0)
     cap = _GAME_SCORE_CAPS.get(game, _DEFAULT_SCORE_CAP)
-    score_pts = int(100 * min(max(best, 0), cap) / cap)
+    if cap:
+        score_pts = int(100 * min(max(best, 0), cap) / cap)
+    else:
+        # No normalization denominator: the raw best score, bounded
+        # only by the 0–100 range of this component.
+        score_pts = min(100, max(best, 0))
     return won * 100 + played * 10 + score_pts
 
 

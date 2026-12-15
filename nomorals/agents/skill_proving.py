@@ -32,8 +32,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from ..llm.brain import brain_for
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -62,7 +63,12 @@ DRAFT, TESTING, ACTIVE, FLAGGED, INACTIVE, UNKNOWN = (
     "draft", "testing", "active", "flagged", "inactive", "unknown")
 
 #: cap generated test size so a runaway LLM can't bloat the run
-MAX_TEST_CHARS = 8000
+#: Chars of a generated proof test. Registered cap (slice 24);
+#: 0 = unlimited (the whole test kept).
+MAX_TEST_CHARS = register_cap(
+    "NM_AGENTS_SKILL_PROVING_MAX_TEST_CHARS", 8000, area="agents",
+    what="most chars of a generated proof test (0 = unlimited)",
+)
 
 #: sandbox timeout for one proof test
 PROOF_TIMEOUT_S = 90
@@ -175,7 +181,7 @@ def generate_test(draft: Any, llm_fn: Any = None) -> Optional[str]:
                 code = None
         if not code or "def test_" not in code:
             code = _structural_test(name, description, tools, workflow)
-        return code[:MAX_TEST_CHARS]
+        return code if not MAX_TEST_CHARS else code[:MAX_TEST_CHARS]
     except Exception as exc:  # noqa: BLE001
         _log.warning("generate_test failed: %s", exc)
         return None

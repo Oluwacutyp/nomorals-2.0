@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .error_doctor import diagnose
+from .limits import register_cap
 
 __all__ = [
     "heal_probe",
@@ -194,7 +195,13 @@ class ProbeReport:
 #   fresh probe.
 # ---------------------------------------------------------------------------
 
-_PROBE_MAX_OUTSTANDING = 4
+#: Max simultaneously-outstanding probe threads; 0 = unlimited.
+#: ``NM_HEAL_PROBE_MAX_OUTSTANDING`` (already env-driven in
+#: :func:`_probe_budget`; registered here so the caps-status view
+#: sees it).
+_PROBE_MAX_OUTSTANDING = register_cap(
+    "NM_HEAL_PROBE_MAX_OUTSTANDING", 4, area="heal",
+    what="most simultaneously-outstanding self-heal probe threads")
 _PROBE_COOLDOWN_S = 300.0
 
 _probe_lock = threading.Lock()

@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.limits import register_cap
+
 _log = logging.getLogger("nomorals.games.film")
 
 # ── constants ──────────────────────────────────────────────────────────
@@ -38,7 +40,12 @@ GAMES = ("valorant", "lol", "bgmi", "sport", "workout")
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 # Max key moments analyzed per VOD (keeps Seer calls bounded).
-_MAX_MOMENTS = 8
+#: ``NM_GAMES_FILM_MAX_MOMENTS``; 0 = unlimited (every detected
+#: scene becomes a moment; the uniform fallback extracts a frame
+#: every 30s for the whole video).
+_MAX_MOMENTS = register_cap(
+    "NM_GAMES_FILM_MAX_MOMENTS", 8, area="games",
+    what="most key moments analyzed per film VOD")
 
 # Scene-change sensitivity for the ffmpeg scene filter.
 _SCENE_THRESHOLD = 0.4
@@ -204,8 +211,8 @@ def _scenes_for(video_path: str, max_moments: int = _MAX_MOMENTS
         if not pairs:
             # No scene changes detected → uniform fallback, one per 30s.
             return _uniform_moments(video_path, tmpdir, max_moments)
-        # Cap to evenly-spread moments.
-        if len(pairs) > max_moments:
+        # Cap to evenly-spread moments (0 = keep every scene).
+        if max_moments and len(pairs) > max_moments:
             step = len(pairs) / max_moments
             pairs = [pairs[int(i * step)] for i in range(max_moments)]
         return [Moment(timestamp=t, frame_path=f) for t, f in pairs], ""
@@ -220,9 +227,13 @@ def _uniform_moments(video_path: str, tmpdir: str, max_moments: int
     try:
         ffmpeg = shutil.which("ffmpeg") or ""
         pattern = os.path.join(tmpdir, "uni_%04d.jpg")
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", video_path,
+               "-vf", "fps=1/30"]
+        if max_moments:
+            cmd += ["-frames:v", str(max_moments)]
+        cmd += [pattern]
         subprocess.run(
-            [ffmpeg, "-y", "-loglevel", "error", "-i", video_path,
-             "-vf", "fps=1/30", "-frames:v", str(max_moments), pattern],
+            cmd,
             timeout=120, check=False,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         frames = sorted(glob.glob(os.path.join(tmpdir, "uni_*.jpg")))

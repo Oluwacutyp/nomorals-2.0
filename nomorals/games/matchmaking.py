@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.limits import register_cap
+
 _log = logging.getLogger("nomorals.games.matchmaking")
 
 __all__ = [
@@ -117,7 +119,12 @@ _GLICKO_TAU = 0.5            # volatility constraint (Glickman's default)
 _GLICKO_EPS = 1e-6
 _PLACEMENT_GAMES = 5         # provisional: gains x2, never drop below start
 _RD_GROWTH_PER_DAY = 12.0    # RD inflation per idle day (rust), capped
-_RD_CAP = 350.0
+#: Cap on rating-deviation growth from idle time.
+#: ``NM_GAMES_MATCHMAKING_RD_CAP``; 0 = unlimited (phi grows
+#: unboundedly with idle days).
+_RD_CAP = register_cap(
+    "NM_GAMES_MATCHMAKING_RD_CAP", 350.0, area="games",
+    what="cap on Glicko rating-deviation growth from idle time")
 
 #: Visible rank tiers: (name, emoji, ordinal floor). Ordinal = mu − 3·sigma
 #: mapped back onto the 1000-scale. Tiers are display + matchmaking
@@ -192,8 +199,9 @@ def get_glicko(db: Any, player_key: str,
             last = float(row.get("last_played") or 0)
             if last:
                 idle_days = max(0.0, (time.time() - last) / 86400.0)
-                phi = min(_RD_CAP, _math.sqrt(
-                    phi * phi + (_RD_GROWTH_PER_DAY ** 2) * idle_days))
+                grown = _math.sqrt(
+                    phi * phi + (_RD_GROWTH_PER_DAY ** 2) * idle_days)
+                phi = grown if not _RD_CAP else min(_RD_CAP, grown)
     except Exception:  # noqa: BLE001
         _log.debug("glicko read failed", exc_info=True)
     ordinal = _from_glicko_scale(mu - 3.0 * phi)

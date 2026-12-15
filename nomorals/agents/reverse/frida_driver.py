@@ -23,6 +23,8 @@ import sys
 import time
 import warnings
 
+from ...core.limits import cap_value, register_cap
+
 # The driver forks once to start the target suspended (see
 # _start_suspended); the child execs immediately, so the
 # multi-threaded-fork warning is noise here, not a hazard.
@@ -43,12 +45,28 @@ _EXCLUDED = frozenset({
 
 #: Bounded output: a chatty target must not grow the report without
 #: limit — the trace is evidence, not a packet capture.
-_MAX_EVENTS = 5000
-_MAX_INTERCEPT = 200
+#: Registered cap (slice 27); 0 = record every event.
+_MAX_EVENTS = register_cap(
+    "NM_AGENTS_REVERSE_FRIDA_MAX_EVENTS",
+    5000,
+    area="agents",
+    what="most Frida events recorded per run (0 = unlimited)",
+)
+#: Most functions hooked per run. Registered cap (slice 28); 0 =
+#: hook every function the tracer finds. The Python constant was
+#: dead before this slice — the live bound was the ``200`` literal
+#: inside the JS template below; the template now takes the live
+#: value from :func:`_default_js` at call time.
+_MAX_INTERCEPT = register_cap(
+    "NM_AGENTS_REVERSE_FRIDA_MAX_INTERCEPT",
+    200,
+    area="agents",
+    what="most functions hooked per Frida run (0 = unlimited)",
+)
 
 _DEFAULT_JS = r"""
 "use strict";
-var MAX_INTERCEPT = 200;
+var MAX_INTERCEPT = __MAX_INTERCEPT__;
 var EXCLUDED = {
   "malloc": 1, "free": 1, "calloc": 1, "realloc": 1,
   "reallocarray": 1, "memalign": 1, "posix_memalign": 1,
@@ -108,6 +126,20 @@ try {
 }
 send({kind: "hooked", functions: hooked});
 """
+
+
+def _default_js() -> str:
+    """Default tracer script with the live intercept cap baked in.
+
+    The cap resolves at call time (``cap_value``), so an env
+    change applies without a restart. 0 = unlimited hooks: the
+    JS bound becomes ``Number.MAX_SAFE_INTEGER`` — substituting
+    a literal 0 would hook nothing, because the template checks
+    ``hooked.length >= MAX_INTERCEPT``.
+    """
+    cap = cap_value("NM_AGENTS_REVERSE_FRIDA_MAX_INTERCEPT", 200)
+    limit = "Number.MAX_SAFE_INTEGER" if not cap else str(int(cap))
+    return _DEFAULT_JS.replace("__MAX_INTERCEPT__", limit)
 
 
 def _start_suspended(argv: list[str]) -> int:
@@ -245,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cannot read --script: {exc}", file=sys.stderr)
             return 2
     else:
-        js = _DEFAULT_JS
+        js = _default_js()
     target = os.path.abspath(opts.target)
     if not os.path.isfile(target):
         print(f"no such target: {target}", file=sys.stderr)
@@ -267,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         elif kind == "error":
             errors.append(str(payload.get("message") or payload))
         elif kind in ("enter", "return"):
-            if len(events) < _MAX_EVENTS:
+            if not _MAX_EVENTS or len(events) < _MAX_EVENTS:
                 events.append(payload)
 
     started = time.monotonic()
@@ -318,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         "hooked": hooked,
         "events": events,
         "event_count": len(events),
-        "events_truncated": len(events) >= _MAX_EVENTS,
+        "events_truncated": bool(_MAX_EVENTS) and len(events) >= _MAX_EVENTS,
         "errors": errors,
         "exit_code": exit_code,
         "timed_out": timed_out,

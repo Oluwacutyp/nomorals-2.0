@@ -59,7 +59,7 @@ import time
 from typing import Any
 
 from . import failure_store as _failure_store
-from .limits import env_limit
+from .limits import env_limit, register_cap
 
 __all__ = [
     "KNOWN_LEDGERS",
@@ -136,7 +136,11 @@ KNOWN_LEDGERS: tuple[tuple[str, str], ...] = (
 )
 
 #: Default rows shown in the recent list. ``0`` = unlimited.
-_DEFAULT_LIMIT = 20
+#: ``NM_FAILURE_STATUS_LIMIT`` (already env-driven at the call
+#: site; registered here so the caps-status view sees it).
+_DEFAULT_LIMIT = register_cap(
+    "NM_FAILURE_STATUS_LIMIT", 20, area="failure",
+    what="most rows shown in the failure-status recent list")
 
 
 def _status_limit(limit: int | None) -> int:

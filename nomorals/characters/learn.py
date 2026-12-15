@@ -45,6 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .failures import record_failure
 from .voice import VoiceFingerprint, consistency, fingerprint
@@ -81,6 +82,20 @@ def max_journal_entries() -> int | None:
     except ValueError:
         return None
     return None if value == 0 else max(1, value)
+
+
+# Registration only (caps sweep slice 28): the live knob
+# ``NM_CHARACTERS_MAX_JOURNAL_ENTRIES`` was env-driven at
+# :func:`max_journal_entries` but invisible to the caps-status
+# view. Call sites keep their own resolution, so behaviour is
+# unchanged; the ``MAX_ENTRIES`` constant above stays the legacy
+# default, kept for compatibility.
+register_cap(
+    "NM_CHARACTERS_MAX_JOURNAL_ENTRIES",
+    0,
+    area="characters",
+    what="most journal entries kept per character (0 = unlimited)",
+)
 #: Floor for the batch line scorer: a character's graded lines
 #: accumulate slowly, so the floor is 30 graded rows — declared here,
 #: enforced by fit_scorer, never waived.

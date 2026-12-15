@@ -49,6 +49,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from . import provision
 from .failures import record_failure
 from .inspectors import detect_format
@@ -70,12 +71,50 @@ ENGINE_PROVIDER_NAME = "unblob (self-provisioned by Devon)"
 
 RUN_TIMEOUT_S = 600.0
 #: Extraction-bomb guards, enforced on the extracted tree.
-MAX_EXTRACT_FILES = 20_000
-MAX_EXTRACT_BYTES = 1 << 30
+#: Files extracted from one firmware blob. Registered cap
+#: (slice 24), protective: an extraction-bomb guard;
+#: 0 = unlimited.
+MAX_EXTRACT_FILES = register_cap(
+    "NM_AGENTS_REVERSE_FIRMWARE_MAX_EXTRACT_FILES", 20_000,
+    area="agents", protective=True,
+    what="most files extracted from one firmware blob (0 = unlimited)",
+)
+#: Bytes extracted from one firmware blob. Registered cap
+#: (slice 24), protective: an extraction-bomb guard;
+#: 0 = unlimited.
+MAX_EXTRACT_BYTES = register_cap(
+    "NM_AGENTS_REVERSE_FIRMWARE_MAX_EXTRACT_BYTES", 1 << 30,
+    area="agents", protective=True,
+    what="most bytes extracted from one firmware blob (0 = unlimited)",
+)
 #: What one evidence record will list vs merely count.
-MAX_INVENTORY_LISTED = 500
-MAX_TEXT_SCAN_BYTES = 256 * 1024
-MAX_GZIP_PEEK = 4 * 1024 * 1024
+#: Files listed in a firmware inventory. Registered cap
+#: (slice 24); 0 = unlimited (every file listed).
+MAX_INVENTORY_LISTED = register_cap(
+    "NM_AGENTS_REVERSE_FIRMWARE_MAX_INVENTORY_LISTED", 500,
+    area="agents",
+    what="most files listed in a firmware inventory (0 = unlimited)",
+)
+#: Largest file credential-scanned in a firmware tree. Registered
+#: cap (slice 28), protective: it bounds the read into memory;
+#: 0 = scan files of any size.
+MAX_TEXT_SCAN_BYTES = register_cap(
+    "NM_AGENTS_REVERSE_FIRMWARE_MAX_TEXT_SCAN_BYTES",
+    256 * 1024,
+    area="agents",
+    what="largest file credential-scanned in a firmware tree, bytes (0 = unlimited)",
+    protective=True,
+)
+#: Head of a gzip stream decompressed for sniffing. Registered cap
+#: (slice 28), protective: a decompression-bomb guard; 0 = decompress
+#: the whole stream head (no max_length).
+MAX_GZIP_PEEK = register_cap(
+    "NM_AGENTS_REVERSE_FIRMWARE_MAX_GZIP_PEEK",
+    4 * 1024 * 1024,
+    area="agents",
+    what="most gzip-stream head decompressed for sniffing, bytes (0 = unlimited)",
+    protective=True,
+)
 
 LIMITATIONS = (
     "static census and extraction only — nothing extracted was "
@@ -220,8 +259,13 @@ def _gzip_peek(data: bytes, offset: int) -> dict[str, Any]:
     out: dict[str, Any] = {"kind": "gzip"}
     try:
         obj = zlib.decompressobj(31)
-        head = obj.decompress(data[offset:offset + MAX_GZIP_PEEK + 64],
-                              MAX_GZIP_PEEK)
+        if MAX_GZIP_PEEK:
+            head = obj.decompress(data[offset:offset + MAX_GZIP_PEEK + 64],
+                                  MAX_GZIP_PEEK)
+        else:
+            # 0 = unlimited: no max_length, and no slice cap either
+            # (decompressing with max_length=0 would return b"").
+            head = obj.decompress(data[offset:])
     except zlib.error:
         out["readable"] = False
         return out
@@ -406,7 +450,8 @@ def extract_native(data: bytes, dest: Path, *,
                 continue
             if mode & 0o170000 == 0o120000:
                 continue  # links are inventoried, never materialized
-            if written >= max_files or total + filesize > max_bytes:
+            if ((max_files and written >= max_files)
+                    or (max_bytes and total + filesize > max_bytes)):
                 return {"extracted": True, "shape": shape + "cpio",
                         "files": written, "bytes": total,
                         "refused": "native extraction hit the cap"}
@@ -420,8 +465,9 @@ def extract_native(data: bytes, dest: Path, *,
         try:
             with tarfile.open(fileobj=io.BytesIO(blob)) as tf:
                 for member in tf.getmembers():
-                    if written >= max_files \
-                            or total + member.size > max_bytes:
+                    if ((max_files and written >= max_files)
+                            or (max_bytes
+                                and total + member.size > max_bytes)):
                         return {"extracted": True,
                                 "shape": shape + "tar",
                                 "files": written, "bytes": total,
@@ -654,7 +700,7 @@ def scan_credentials(files: list[tuple[str, Path]]) -> dict[str, Any]:
     scanned = 0
     for rel, path in files:
         try:
-            if path.stat().st_size > MAX_TEXT_SCAN_BYTES:
+            if MAX_TEXT_SCAN_BYTES and path.stat().st_size > MAX_TEXT_SCAN_BYTES:
                 continue
             raw = path.read_bytes()
         except OSError as exc:
@@ -742,7 +788,7 @@ def build_inventory(extract_root: str | Path, *,
             if kind in ("elf", "pe", "macho", "macho-fat"):
                 entry["sha256"] = hashlib.sha256(
                     path.read_bytes()).hexdigest()
-            if len(listed) < MAX_INVENTORY_LISTED:
+            if not MAX_INVENTORY_LISTED or len(listed) < MAX_INVENTORY_LISTED:
                 listed.append(entry)
             if kind == "text":
                 text_files.append((rel, path))
@@ -756,7 +802,7 @@ def build_inventory(extract_root: str | Path, *,
         "files_total": total_files,
         "bytes_total": total_bytes,
         "files_listed": listed,
-        "listing_capped": total_files > len(listed),
+        "listing_capped": bool(MAX_INVENTORY_LISTED) and total_files > len(listed),
         "type_census": dict(census_counter),
         "notable_paths": notable[:64],
         "carved_binaries": carved[:64],

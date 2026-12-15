@@ -378,6 +378,9 @@ class TradingDesk:
                 raise DeskError(
                     f"reward:risk {rr:.2f} is below the minimum {p.min_rr}")
         # Position count gate (paper + live-open paper legs).
+        # Slice 27: a 0 policy means no gate (``open_count >= 0`` is
+        # always true — the same guard shape as the consecutive-loss
+        # halt above it).
         open_count = len(self._paper_positions)
         if self.mode == "live":
             try:
@@ -385,7 +388,7 @@ class TradingDesk:
             except Exception:  # noqa: BLE001 - snapshot failure ≠ free pass
                 raise DeskError(
                     "cannot verify open position count — refusing to open")
-        if open_count >= p.max_open_positions:
+        if p.max_open_positions and open_count >= p.max_open_positions:
             raise DeskError(
                 f"already at max open positions ({p.max_open_positions})")
         # Daily loss kill switch.  An unknown day P&L (live snapshot

@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from .clock import Clock, SystemClock
 from .failures import record_failure
+from .limits import register_cap
 
 __all__ = ["IsolatedResult", "MAX_PIPE_BYTES", "run_isolated", "fork_supported"]
 
@@ -58,7 +59,11 @@ class IsolatedResult:
 #: (M-13). 0 means unlimited (the default): no hard cap is imposed, and
 #: a caller may opt in to a finite cap per call via
 #: ``run_isolated(..., max_pipe_bytes=...)``.
-MAX_PIPE_BYTES = 0
+#: ``NM_CORE_PROCESS_ISOLATION_MAX_PIPE_BYTES``; 0 = unlimited
+#: (the default): no hard cap is imposed.
+MAX_PIPE_BYTES = register_cap(
+    "NM_CORE_PROCESS_ISOLATION_MAX_PIPE_BYTES", 0, area="core",
+    what="most bytes read back through the isolated-call result pipe")
 
 
 def run_isolated(fn: Callable[..., Any], *args: Any,

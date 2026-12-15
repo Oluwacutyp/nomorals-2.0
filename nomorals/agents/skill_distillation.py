@@ -27,8 +27,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from ..llm.brain import brain_for
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..llm.brain import brain_for
 from ..skills.manifest import sanitize_description
 
 _log = get_logger(__name__)
@@ -44,7 +45,13 @@ __all__ = [
 MIN_TOOL_CALLS = 5
 
 #: cap the draft body so a runaway trace can't bloat the registry
-MAX_DRAFT_CHARS = 4000
+#: Chars of a distilled skill draft workflow. Registered cap
+#: (slice 24); 0 = unlimited (the whole workflow kept).
+MAX_DRAFT_CHARS = register_cap(
+    "NM_AGENTS_SKILL_DISTILLATION_MAX_DRAFT_CHARS", 4000,
+    area="agents",
+    what="most chars of a distilled skill draft workflow (0 = unlimited)",
+)
 
 
 @dataclass
@@ -294,7 +301,8 @@ def _parse_draft(text: str) -> Optional[SkillDraft]:
         name=f"distilled_{name}",
         description=cleaned or "distilled skill",
         tools=tools,
-        workflow="\n".join(workflow_lines)[:MAX_DRAFT_CHARS],
+        workflow=("\n".join(workflow_lines)[:MAX_DRAFT_CHARS]
+                  if MAX_DRAFT_CHARS else "\n".join(workflow_lines)),
     )
 
 

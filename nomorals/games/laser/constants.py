@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import math
 
+from ...core.limits import register_cap
+
 # ── the laser field ──────────────────────────────────────────────────────
 # Positional boundaries of the galvos, in laser units. The original
 # normally used 28000 each way and ran this game at a reduced field for
 # presentation; the reduced field is the shipped one.
+# (Slice 28: MAX_X / MAX_Y are world geometry, not caps — 0 has no
+# unlimited meaning there and breaks spawn/render math — so they stay
+# plain constants; see docs/CAPS_SWEEP_SLICE28.md.)
 MAX_X = 13000
 MIN_X = -20000
 MAX_Y = 17000
@@ -26,8 +31,22 @@ CMAX = 65535
 LASER_POWER_DENOM = 1.0
 
 # ── game parameters ──────────────────────────────────────────────────────
-MAX_NUM_ENEMIES = 3
-MAX_NUM_BULLETS = 30
+#: Most asteroids live at once. Registered cap (slice 28); 0 =
+#: spawn without a count bound.
+MAX_NUM_ENEMIES = register_cap(
+    "NM_GAMES_LASER_MAX_ENEMIES",
+    3,
+    area="games",
+    what="most asteroids live at once in Laser Asteroids (0 = unlimited)",
+)
+#: Most bullets live at once. Registered cap (slice 28); 0 = fire
+#: without a count bound.
+MAX_NUM_BULLETS = register_cap(
+    "NM_GAMES_LASER_MAX_BULLETS",
+    30,
+    area="games",
+    what="most bullets live at once in Laser Asteroids (0 = unlimited)",
+)
 
 SHIP_IS_INVINCIBLE = False
 SHIP_HEALTH_MAX = 100

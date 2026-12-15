@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ...core.limits import register_cap
 from .failures import record_failure
 
 __all__ = [
@@ -69,8 +70,24 @@ FLOWS_PROVIDER_NAME = "mitmproxy flow file (native reader)"
 ADDON_PROVIDER_ID = "devon.mitm-capture-addon"
 
 RUN_TIMEOUT_S = 120.0
-_STREAM_CAP = 256 * 1024
-_MAX_PACKETS = 2_000_000
+#: Most bytes of a reassembled stream kept for dissection.
+#: Registered cap (slice 27); 0 = keep the whole stream.
+_STREAM_CAP = register_cap(
+    "NM_AGENTS_REVERSE_TRAFFIC_STREAM_CAP",
+    256 * 1024,
+    area="agents",
+    what="most bytes of a reassembled stream kept for dissection (0 = unlimited)",
+    protective=True,
+)
+#: Most packets read from a capture file. Registered cap
+#: (slice 27); 0 = read every packet in the capture.
+_MAX_PACKETS = register_cap(
+    "NM_AGENTS_REVERSE_TRAFFIC_MAX_PACKETS",
+    2_000_000,
+    area="agents",
+    what="most packets read from a capture file (0 = unlimited)",
+    protective=True,
+)
 
 LIMITATIONS = (
     "the capture file is the whole authority — facts are what "
@@ -245,7 +262,8 @@ def _read_pcap(data: bytes) -> tuple[list[tuple[float, int, bytes]], str]:
     packets: list[tuple[float, int, bytes]] = []
     pos = 24
     scale = 1e-9 if ns else 1e-6
-    while pos + 16 <= len(data) and len(packets) < _MAX_PACKETS:
+    while pos + 16 <= len(data) and (not _MAX_PACKETS
+                                    or len(packets) < _MAX_PACKETS):
         sec, frac, incl, _orig = struct.unpack_from(en + "IIII",
                                                     data, pos)
         pos += 16
@@ -260,7 +278,8 @@ def _read_pcapng(data: bytes) -> tuple[list[tuple[float, int, bytes]], str]:
     interfaces: dict[int, dict[str, Any]] = {}
     en = "<"
     pos = 0
-    while pos + 12 <= len(data) and len(packets) < _MAX_PACKETS:
+    while pos + 12 <= len(data) and (not _MAX_PACKETS
+                                    or len(packets) < _MAX_PACKETS):
         if data[pos:pos + 4] == b"\x0a\x0d\x0d\x0a":
             # Section header: the byte-order magic inside decides the
             # section endianness BEFORE total_length can be trusted.
@@ -700,9 +719,9 @@ def _reassemble(segments: list[tuple[int, bytes]]) -> bytes:
         if not payload:
             continue
         out.extend(payload)
-        if len(out) >= _STREAM_CAP:
+        if _STREAM_CAP and len(out) >= _STREAM_CAP:
             break
-    return bytes(out[:_STREAM_CAP])
+    return bytes(out) if not _STREAM_CAP else bytes(out[:_STREAM_CAP])
 
 
 def dissect(packets: list[tuple[float, int, bytes]], fmt: str

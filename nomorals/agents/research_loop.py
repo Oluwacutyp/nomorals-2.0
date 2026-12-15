@@ -50,6 +50,7 @@ import time
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from ..storage.kv import KVStore
@@ -90,14 +91,28 @@ _TOPICS_KEY = "research_loop.topics"
 _RECENT_RUNS_WINDOW = 3
 
 #: Bounded per tick so one cycle can't eat the network budget.
-_MAX_TOPICS_PER_TICK = 2
+#: Registered cap (slice 27); 0 = pick every eligible topic.
+_MAX_TOPICS_PER_TICK = register_cap(
+    "NM_AGENTS_RESEARCH_LOOP_MAX_TOPICS_PER_TICK",
+    2,
+    area="agents",
+    what="most topics picked per research cycle (0 = unlimited)",
+)
 
 #: Default interval between cycles (hours). Env: NM_RESEARCH_LOOP_HOURS.
 _DEFAULT_HOURS = 6.0
 
 #: Default max new upgrade-queue proposals filed per cycle.
-#: Env: NM_RESEARCH_LOOP_MAX_PROPOSALS.
-_DEFAULT_MAX_PROPOSALS = 5
+#: Env: NM_RESEARCH_LOOP_MAX_PROPOSALS. Registered cap (slice 27);
+#: the key was already env-driven (and in ``_ENV_MAP``) but never
+#: registered — 0 = file every proposal (the old ``[1, 50]`` clamp
+#: forced 0 to 1).
+_DEFAULT_MAX_PROPOSALS = register_cap(
+    "NM_RESEARCH_LOOP_MAX_PROPOSALS",
+    5,
+    area="research",
+    what="most new upgrade-queue proposals filed per research cycle (0 = unlimited)",
+)
 
 #: How far back (days) the dedupe check looks for an already-filed
 #: proposal of the same finding. Env: NM_RESEARCH_LOOP_DEDUPE_DAYS.
@@ -142,7 +157,10 @@ def research_hours() -> float:
 def research_max_proposals() -> int:
     """Max new upgrade-queue proposals filed per cycle. Env
     ``NM_RESEARCH_LOOP_MAX_PROPOSALS`` (default 5), clamped to [1, 50].
-    Read per cycle so the owner can retune noise without a restart."""
+    Read per cycle so the owner can retune noise without a restart.
+    Slice 27: an explicit 0 is unlimited (file every proposal),
+    not clamped back to 1.
+    """
     raw = os.environ.get("NM_RESEARCH_LOOP_MAX_PROPOSALS", "")
     try:
         n = int(raw) if raw.strip() else _DEFAULT_MAX_PROPOSALS
@@ -150,6 +168,8 @@ def research_max_proposals() -> int:
         _log.warning("NM_RESEARCH_LOOP_MAX_PROPOSALS=%r not a number — "
                      "using %d", raw, _DEFAULT_MAX_PROPOSALS)
         n = _DEFAULT_MAX_PROPOSALS
+    if n == 0:
+        return 0
     return min(50, max(1, n))
 
 
@@ -330,7 +350,7 @@ def pick_topics(context: Any, limit: int = _MAX_TOPICS_PER_TICK) -> list[str]:
     ranked = sorted(
         candidates,
         key=lambda t: -staleness_eligibility(ages.get(t)))
-    picked = ranked[:limit]
+    picked = take(ranked, limit)
     if engine is not None:
         # Bookkeeping, not the mission: a failed note never blocks a pick.
         with contextlib.suppress(Exception):
@@ -569,14 +589,17 @@ class ResearchLoop:
                  specialists: list[str] | None = None,
                  max_proposals: int | None = None) -> None:
         self.context = context
-        self.max_topics = max(1, int(max_topics))
+        # Slice 27: the old ``max(1, ...)`` forced a 0 topic/proposal
+        # budget to 1; 0 is now honoured (unlimited) and an explicit
+        # 0 ``max_proposals`` is no longer read as "not provided".
+        self.max_topics = max(0, int(max_topics))
         self.min_confidence = min_confidence
         self.specialists = specialists
         # Per-cycle proposal cap (rate-limit the noise). None = the env
         # default NM_RESEARCH_LOOP_MAX_PROPOSALS.
-        self.max_proposals = (max(1, int(max_proposals))
-                              if max_proposals
-                              else max(1, research_max_proposals()))
+        self.max_proposals = (max(0, int(max_proposals))
+                              if max_proposals is not None
+                              else research_max_proposals())
 
     def tick(self) -> dict[str, Any]:
         """Run one cycle: gates -> topics -> pipeline -> upgrade queue ->
@@ -666,7 +689,7 @@ class ResearchLoop:
                     _log.info("research loop deduped ticket %r "
                               "(already proposed recently)", title[:80])
                     continue
-                if len(proposal_ids) >= self.max_proposals:
+                if self.max_proposals and len(proposal_ids) >= self.max_proposals:
                     capped += 1
                     _log.info("research loop dropped ticket %r: per-cycle "
                               "proposal cap (%d) reached", title[:80],
@@ -925,7 +948,10 @@ def register(registry: Any) -> None:
         action: str = "status",
         topic: str = "",
         topics: Any = None,
-        max_topics: int = 0,
+        # Slice 27: the default is the (env-driven) per-tick cap, not
+        # 0 — the old ``max_topics or _MAX_TOPICS_PER_TICK`` coerced
+        # an explicit 0 (unlimited) back to the default.
+        max_topics: int = _MAX_TOPICS_PER_TICK,
         **_: Any,
     ) -> dict[str, Any]:
         verb = (action or "status").strip().lower()
@@ -935,7 +961,7 @@ def register(registry: Any) -> None:
             return {"ok": True, "topics": owner_topics(context)}
         if verb == "suggest":
             return {"ok": True, "topics": TopicEngine(context).suggest(
-                limit=max_topics or _MAX_TOPICS_PER_TICK)}
+                limit=max_topics if max_topics is not None else _MAX_TOPICS_PER_TICK)}
         if verb == "set_topics":
             if isinstance(topics, str):
                 topics = [t.strip() for t in topics.split(",") if t.strip()]
@@ -960,7 +986,7 @@ def register(registry: Any) -> None:
             return {"ok": True, "enabled": verb == "enable", "job": row}
         if verb == "tick":
             loop = ResearchLoop(context,
-                                max_topics=max_topics or _MAX_TOPICS_PER_TICK)
+                                max_topics=max_topics if max_topics is not None else _MAX_TOPICS_PER_TICK)
             return {"ok": True, **loop.tick()}
         if verb == "run":
             return run_topic(context, topic)

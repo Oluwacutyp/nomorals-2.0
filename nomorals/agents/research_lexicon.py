@@ -46,6 +46,7 @@ from typing import Any
 
 from ..core.errors import ToolError
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -64,7 +65,11 @@ __all__ = [
 _WS = re.compile(r"\s+")
 
 #: Terms longer than this are junk, not vocabulary.
-MAX_TERM_LEN = 80
+#: Registered cap (slice 23); 0 = unlimited (no length rejection).
+MAX_TERM_LEN = register_cap(
+    "NM_AGENTS_LEXICON_MAX_TERM_LEN", 80, area="agents",
+    what="most chars of a mined lexicon term (0 = unlimited)",
+)
 
 #: Normalized edit similarity at or above this counts as a duplicate.
 FUZZY_DUPLICATE = 0.85
@@ -275,7 +280,7 @@ def mine_candidates(findings: Any, *, max_terms: int = 60) -> list[str]:
         norm = normalize_term(raw)
         if (
             not norm
-            or len(norm) > MAX_TERM_LEN
+            or (MAX_TERM_LEN and len(norm) > MAX_TERM_LEN)
             or _is_degenerate(norm)
             or norm in seen
         ):
@@ -349,9 +354,11 @@ class LexiconStore:
 
         for raw in candidates or []:
             norm = normalize_term(raw)
-            if not norm or len(norm) > MAX_TERM_LEN:
+            if not norm or (MAX_TERM_LEN and len(norm) > MAX_TERM_LEN):
                 skipped.append(
-                    {"term": str(raw or "")[:MAX_TERM_LEN], "reason": "invalid"}
+                    {"term": (str(raw or "")[:MAX_TERM_LEN]
+                             if MAX_TERM_LEN else str(raw or "")),
+                     "reason": "invalid"}
                 )
                 continue
             if norm in existing or any(

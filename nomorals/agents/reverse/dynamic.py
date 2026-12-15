@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
 from ...tools.shell import (
     SandboxLimits,
     detect_backend,
@@ -70,12 +71,30 @@ RUN_TIMEOUT_S = 120.0
 #: engine's kill lands first and its partial report survives.
 _SANDBOX_MARGIN_S = 10.0
 #: Refuse to stage an unbounded file for a dynamic run (same cap
-#: as the static spine's inspect budget).
-_MAX_DYNAMIC_BYTES = 256 * 1024 * 1024
+#: as the static spine's inspect budget). Registered cap (slice 27);
+#: 0 = stage files of any size.
+_MAX_DYNAMIC_BYTES = register_cap(
+    "NM_AGENTS_REVERSE_DYNAMIC_MAX_BYTES",
+    256 * 1024 * 1024,
+    area="agents",
+    what="most bytes in a file staged for a dynamic run (0 = unlimited)",
+    protective=True,
+)
 #: Evidence result bodies are capped — the record is an index into
-#: the truth, not a second copy of the trace.
-_MAX_FOLD_EVENTS = 200
-_MAX_FOLD_STOPS = 20
+#: the truth, not a second copy of the trace. Registered caps
+#: (slice 27); 0 = fold every event / stop into the record.
+_MAX_FOLD_EVENTS = register_cap(
+    "NM_AGENTS_REVERSE_DYNAMIC_MAX_FOLD_EVENTS",
+    200,
+    area="agents",
+    what="most events folded into a dynamic-run record (0 = unlimited)",
+)
+_MAX_FOLD_STOPS = register_cap(
+    "NM_AGENTS_REVERSE_DYNAMIC_MAX_FOLD_STOPS",
+    20,
+    area="agents",
+    what="most stops folded into a dynamic-run record (0 = unlimited)",
+)
 
 #: The limits carried on every Frida Evidence record.
 LIMITATIONS_FRIDA = (
@@ -261,7 +280,7 @@ def _stage_run(target: Path, *, root: Any,
     if not target.is_file():
         raise DynamicError(f"no readable file at {target}")
     size = target.stat().st_size
-    if size > _MAX_DYNAMIC_BYTES:
+    if _MAX_DYNAMIC_BYTES and size > _MAX_DYNAMIC_BYTES:
         raise DynamicError(
             f"{target.name} is {size} bytes — the dynamic rung "
             f"stages at most {_MAX_DYNAMIC_BYTES} bytes")
@@ -557,7 +576,7 @@ def _gdb_run(work: Path, run_path: Path, gdb: str, *,
     log = (res.get("stdout") or "") + (res.get("stderr") or "")
     parsed = _parse_gdb_log(log)
     return {
-        "stops": parsed["stops"][:_MAX_FOLD_STOPS],
+        "stops": take(parsed["stops"], _MAX_FOLD_STOPS),
         "stop_count": len(parsed["stops"]),
         "exit_code": parsed["exit_code"],
         "signal": parsed["signal"],
@@ -759,7 +778,7 @@ def fold_evidence(store: Any, *, subject_sha256: str,
             result={
                 "call_count": result.get("event_count", len(events)),
                 "unique_functions": unique,
-                "calls": events[:_MAX_FOLD_EVENTS],
+                "calls": take(events, _MAX_FOLD_EVENTS),
                 "events_truncated":
                     bool(result.get("events_truncated")),
                 "exit_code": result.get("exit_code"),
@@ -793,7 +812,7 @@ def fold_evidence(store: Any, *, subject_sha256: str,
                         "args": list(result.get("args") or [])},
             result={
                 "stop_count": result.get("stop_count", len(stops)),
-                "stops": stops[:_MAX_FOLD_STOPS],
+                "stops": take(stops, _MAX_FOLD_STOPS),
                 "exit_code": result.get("exit_code"),
                 "signal": result.get("signal"),
                 "timed_out": bool(result.get("timed_out")),

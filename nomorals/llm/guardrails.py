@@ -80,6 +80,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from .base import Message
 
@@ -104,7 +105,11 @@ TRUNCATION_NOTE = "\n\n[reply cut here — it ran past the length limit]"
 
 #: Default cap on a single reply, in characters. Generous on purpose:
 #: this rail is a backstop for runaway output, not a style limit.
-DEFAULT_MAX_OUTPUT_CHARS = 20_000
+#: ``NM_LLM_GUARDRAILS_MAX_OUTPUT_CHARS``; 0 = unlimited (the
+#: enforcement already only truncates when ``max_output_chars > 0``).
+DEFAULT_MAX_OUTPUT_CHARS = register_cap(
+    "NM_LLM_GUARDRAILS_MAX_OUTPUT_CHARS", 20_000, area="llm",
+    what="most chars in one guardrailed reply")
 #: Default repeats before the dialogue rail calls it a loop. Matches
 #: the tool loop's ``_STALL_REPEATS`` (same count, different shape).
 DEFAULT_LOOP_REPEATS = 3
@@ -112,7 +117,11 @@ DEFAULT_LOOP_REPEATS = 3
 #: acknowledgement ("ok", "done") repeating is not a loop.
 LOOP_MIN_CHARS = 40
 #: Recent findings kept in memory for /llmguard status.
-_MAX_RECENT = 20
+#: ``NM_LLM_GUARDRAILS_MAX_RECENT``; 0 = unlimited (keep every
+#: finding).
+_MAX_RECENT = register_cap(
+    "NM_LLM_GUARDRAILS_MAX_RECENT", 20, area="llm",
+    what="most recent guardrail findings kept in memory")
 
 #: Rail ids, in run order. The config section ``[guardrails]`` carries
 #: one boolean per id (plus ``enabled``, ``max_output_chars`` and
@@ -424,8 +433,8 @@ class Guardrails:
         with self._lock:
             self._count(finding.rail, finding.verdict)
             self._recent.append(finding)
-            if len(self._recent) > _MAX_RECENT:
-                self._recent = self._recent[-_MAX_RECENT:]
+            if _MAX_RECENT:
+                self._recent = tail(self._recent, _MAX_RECENT)
         bus = self._bus
         if bus is False or bus is None:
             return

@@ -77,6 +77,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..llm.base import Message, SamplingParams
 from ..tools.edit_loop import EditConflictError, EditLoop
@@ -104,7 +105,14 @@ _log = get_logger(__name__)
 #: Planner output bound default: 0 = unlimited (owner rule: no hard
 #: caps). Configurable via agents.subagent_max_plan_files; a positive
 #: PlanInput.max_files bounds that one plan. (Was a hard 12.)
-MAX_PLAN_FILES = 0
+#: Registered cap (slice 27); the 0 default already meant unlimited
+#: and the bounds logic already guards it — registration only.
+MAX_PLAN_FILES = register_cap(
+    "NM_AGENTS_SUBAGENTS_MAX_PLAN_FILES",
+    0,
+    area="agents",
+    what="most files in a subagent plan (0 = unlimited)",
+)
 
 #: Broker task-kind per roster role (small-model-per-role routing).
 ROSTER_TASK_KINDS = {

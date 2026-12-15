@@ -20,6 +20,7 @@ import json
 import time
 from typing import Any, Optional
 
+from ...core.limits import register_cap, take
 from . import chain
 from .failures import record_failure
 from .sources import RUGCHECK_API
@@ -51,7 +52,13 @@ SERIAL_RUG_RATIO = 0.67
 #: unreachable.  The reads are per-wallet RPC calls; the cap keeps
 #: a dossier build bounded, and the picture reports how many it
 #: checked — coverage is stated, never implied complete.
-HOLDER_DERIVE_MAX_WALLETS = 40
+#: Registered cap (slice 27); 0 = read every derived wallet.
+HOLDER_DERIVE_MAX_WALLETS = register_cap(
+    "NM_AGENTS_PUMPDESK_DOSSIER_HOLDER_DERIVE_MAX_WALLETS",
+    40,
+    area="agents",
+    what="most holder wallets balance-checked while deriving a dossier (0 = unlimited)",
+)
 
 LAMPORTS_PER_SOL = 1_000_000_000
 
@@ -371,7 +378,7 @@ def _holder_picture(store: Any, rpc: Any, mint: str, supply: int,
             wallets.append(user)
     if creator and creator not in seen:
         wallets.append(creator)
-    checked = wallets[:HOLDER_DERIVE_MAX_WALLETS]
+    checked = take(wallets, HOLDER_DERIVE_MAX_WALLETS)
     balances: list[int] = []
     read_error = ""
     for wallet in checked:

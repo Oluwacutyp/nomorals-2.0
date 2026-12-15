@@ -37,6 +37,7 @@ from typing import Any, Callable, Optional
 
 from ..core.errors import ToolError
 from ..core.jsonutil import extract_json as _extract_json
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..llm.base import Message, SamplingParams
@@ -107,9 +108,28 @@ def _recent_summary_failures(db: Any, head: str, *,
     return int(rows[0]["n"]) if rows else 0
 
 
-_MAX_BRANCHES = 3
-_MAX_HYPOTHESES = 4
-_MAX_CRITIQUE_ROUNDS = 2
+#: Reasoning breadth bounds. Registered caps (slice 27); 0 =
+#: unlimited on that axis (every branch / hypothesis kept, and
+#: critique rounds run until the reviewer passes).
+_MAX_BRANCHES = register_cap(
+    "NM_AGENTS_REASONING_MAX_BRANCHES",
+    3,
+    area="agents",
+    what="most reasoning branches kept per plan (0 = unlimited)",
+)
+_MAX_HYPOTHESES = register_cap(
+    "NM_AGENTS_REASONING_MAX_HYPOTHESES",
+    4,
+    area="agents",
+    what="most hypotheses kept per reasoning run (0 = unlimited)",
+)
+_MAX_CRITIQUE_ROUNDS = register_cap(
+    "NM_AGENTS_REASONING_MAX_CRITIQUE_ROUNDS",
+    2,
+    area="agents",
+    what="most critique-revise rounds per reasoning run (0 = until the reviewer passes)",
+    protective=True,
+)
 
 
 # ── trace model ──────────────────────────────────────────────────────────────
@@ -587,10 +607,12 @@ class ReasoningEngine:
         data = _extract_json(self._llm(prompt))
         hyps: list[dict[str, str]] = []
         if isinstance(data, dict):
-            hyps = [{"claim": str(h.get("claim", "")).strip(),
-                     "why": str(h.get("why", "")).strip()}
-                    for h in data.get("hypotheses", [])
-                    if str(h.get("claim", "")).strip()][:_MAX_HYPOTHESES]
+            hyps = take(
+                [{"claim": str(h.get("claim", "")).strip(),
+                  "why": str(h.get("why", "")).strip()}
+                 for h in data.get("hypotheses", [])
+                 if str(h.get("claim", "")).strip()],
+                _MAX_HYPOTHESES)
         if not hyps:
             self._step(trace, "note",
                        "hypotheses unparsable — falling back to a chain",
@@ -646,7 +668,12 @@ class ReasoningEngine:
     def _critique(self, goal: str, trace: list[ReasoningStep],
                   extra_context: str) -> tuple[str, float]:
         draft, confidence = self._cot(goal, trace, extra_context)
-        for _round in range(_MAX_CRITIQUE_ROUNDS):
+        # Slice 27: 0 = critique until the reviewer passes (the loop
+        # returns early on pass / unparsable verdict, so it still
+        # terminates — ``range(0)`` would have skipped review entirely).
+        round_no = 0
+        while not _MAX_CRITIQUE_ROUNDS or round_no < _MAX_CRITIQUE_ROUNDS:
+            round_no += 1
             prompt = (
                 "You are a harsh reviewer. Find every error, weak step, "
                 "unjustified claim, or missing case in the reasoning below. "
@@ -705,9 +732,10 @@ class ReasoningEngine:
                        "plan unparsable — falling back to a chain", 0.4)
             return self._cot(goal, trace, extra_context)
         plan = str(data.get("plan", "")).strip()[:300]
-        branches = [b for b in data.get("branches", [])
-                    if str(b.get("action", "")).strip()
-                    ][:_MAX_BRANCHES]
+        branches = take(
+            [b for b in data.get("branches", [])
+             if str(b.get("action", "")).strip()],
+            _MAX_BRANCHES)
         self._step(trace, "plan", f"plan: {plan} — "
                                   f"{len(branches)} branches", 0.6)
         scored: list[tuple[dict, float, str]] = []
@@ -1398,7 +1426,7 @@ class ReasoningAgent:
                 args = {}
             cleaned.append({"tool": tool, "args": args,
                             "why": str(item.get("why") or "reasoned")})
-        return cleaned[: max(1, limit)]
+        return take(cleaned, limit)
 
     # ── wave 78: outcome evaluation + course correction ────────────────────
     _TRACE_KEY = "reasoning.traces"

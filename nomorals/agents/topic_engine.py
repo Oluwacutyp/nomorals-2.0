@@ -53,6 +53,7 @@ import re
 import time
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..storage.kv import KVStore
 
@@ -82,7 +83,11 @@ _STORE_KEY = "topic_engine.topics"
 
 #: Bounded ledger: enough to remember a season of suggestions, small
 #: enough to stay a cheap kv read on every tick.
-LEDGER_CAP = 200
+#: Registered cap (slice 23); 0 = unlimited (whole ledger kept).
+LEDGER_CAP = register_cap(
+    "NM_AGENTS_TOPIC_LEDGER_CAP", 200, area="agents",
+    what="most entries kept in the topic ledger (0 = unlimited)",
+)
 
 #: Token overlap that marks two topics the same question.
 _DEDUP_JACCARD = 0.65
@@ -226,12 +231,12 @@ def load_ledger(context: Any) -> list[dict[str, Any]]:
 
 def save_ledger(context: Any, entries: list[dict[str, Any]]) -> bool:
     """Persist the ledger (bounded to ``LEDGER_CAP``)."""
-    return _kv_put(context, _STORE_KEY, list(entries or [])[:LEDGER_CAP])
+    return _kv_put(context, _STORE_KEY, take(entries or [], LEDGER_CAP))
 
 
 def _evict(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop the lowest-priority, oldest entries past the cap."""
-    if len(entries) <= LEDGER_CAP:
+    if not LEDGER_CAP or len(entries) <= LEDGER_CAP:
         return entries
     ranked = sorted(entries,
                     key=lambda e: (e["priority"], e["first_seen_at"]))
@@ -474,7 +479,9 @@ class TopicEngine:
             ledger,
             key=lambda e: (-e["priority"], e["times_suggested"],
                            e["first_seen_at"]))
-        return [e["text"] for e in ranked[:max(1, int(limit))]]
+        # Slice 27: take() honours limit 0 = every ranked topic; the
+        # old ``[:max(1, limit)]`` forced 0 to exactly one.
+        return take([e["text"] for e in ranked], int(limit))
 
     def note_picked(self, topics: list[str],
                     now: float | None = None) -> None:

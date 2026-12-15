@@ -23,6 +23,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
+
 __all__ = [
     "PROVIDER_ID", "PROVIDER_NAME", "GraphError", "build_graph",
     "sources_root_of", "callers", "callees", "class_profile",
@@ -33,9 +35,30 @@ PROVIDER_ID = "devon.android-graph"
 PROVIDER_NAME = "Devon Android reference graph over jadx output"
 PROVIDER_VERSION = "1"
 
-MAX_FILES = 20000
-MAX_FILE_BYTES = 2 * 1024 * 1024
-MAX_SAMPLE = 100
+#: .java files scanned when building a call graph. Registered
+#: cap (slice 24), protective: it bounds graph-building work
+#: over a hostile tree; 0 = unlimited.
+MAX_FILES = register_cap(
+    "NM_AGENTS_REVERSE_ANDROID_GRAPH_MAX_FILES", 20000,
+    area="agents", protective=True,
+    what="most .java files scanned for an Android call graph (0 = unlimited)",
+)
+#: Largest single file parsed for a call graph. Registered cap
+#: (slice 28), protective: it bounds the read into memory; 0 =
+#: parse files of any size.
+MAX_FILE_BYTES = register_cap(
+    "NM_AGENTS_REVERSE_ANDROID_GRAPH_MAX_FILE_BYTES",
+    2 * 1024 * 1024,
+    area="agents",
+    what="largest file parsed for an Android call graph, bytes (0 = unlimited)",
+    protective=True,
+)
+#: Rows sampled per callers/callees/search answer. Registered
+#: cap (slice 24); 0 = unlimited (every row sampled).
+MAX_SAMPLE = register_cap(
+    "NM_AGENTS_REVERSE_ANDROID_GRAPH_MAX_SAMPLE", 100, area="agents",
+    what="most rows sampled per call-graph answer (0 = unlimited)",
+)
 
 LIMITATIONS = (
     "references resolve by name over decompiled sources: "
@@ -148,7 +171,7 @@ def _parse_file(path: Path, rel: str) -> dict[str, Any] | None:
         raw = path.read_bytes()
     except OSError:
         return None
-    if len(raw) > MAX_FILE_BYTES:
+    if MAX_FILE_BYTES and len(raw) > MAX_FILE_BYTES:
         return None
     text = _strip_noise(raw.decode("utf-8", errors="replace"))
     pkg_match = _PACKAGE_RE.search(text)
@@ -211,7 +234,7 @@ def build_graph(sources: str | Path) -> dict[str, Any]:
     kind, count}.
     """
     root = sources_root_of(sources)
-    files = sorted(root.rglob("*.java"))[:MAX_FILES]
+    files = take(sorted(root.rglob("*.java")), MAX_FILES)
     classes: dict[str, dict[str, Any]] = {}
     by_simple: dict[str, list[str]] = {}
     for path in files:
@@ -341,10 +364,10 @@ def callers(graph: dict[str, Any], target: str) -> dict[str, Any]:
     return {
         "target": target, "resolved_class": fqcn,
         "method": method,
-        "callers": rows[:MAX_SAMPLE],
+        "callers": take(rows, MAX_SAMPLE),
         "caller_count": len(rows),
         "references": sum(e["count"] for e in rows),
-        "truncated": len(rows) > MAX_SAMPLE,
+        "truncated": bool(MAX_SAMPLE) and len(rows) > MAX_SAMPLE,
     }
 
 
@@ -358,10 +381,10 @@ def callees(graph: dict[str, Any], target: str) -> dict[str, Any]:
     return {
         "target": target, "resolved_class": fqcn,
         "method": method,
-        "callees": rows[:MAX_SAMPLE],
+        "callees": take(rows, MAX_SAMPLE),
         "callee_count": len(rows),
         "references": sum(e["count"] for e in rows),
-        "truncated": len(rows) > MAX_SAMPLE,
+        "truncated": bool(MAX_SAMPLE) and len(rows) > MAX_SAMPLE,
     }
 
 
@@ -392,9 +415,9 @@ def search(graph: dict[str, Any], text: str) -> dict[str, Any]:
         for fq, rec in graph["classes"].items()
         for name in rec["methods"] if needle in name.lower()]
     return {"text": text,
-            "classes": class_hits[:MAX_SAMPLE],
+            "classes": take(class_hits, MAX_SAMPLE),
             "class_count": len(class_hits),
-            "methods": method_hits[:MAX_SAMPLE],
+            "methods": take(method_hits, MAX_SAMPLE),
             "method_count": len(method_hits)}
 
 

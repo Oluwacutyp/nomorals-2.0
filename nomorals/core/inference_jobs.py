@@ -74,7 +74,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .errors import NoMoralsError, PaymentRequired, ValidationError
-from .limits import clip_display, env_limit, tail
+from .limits import clip_display, env_limit, register_cap, tail
 
 __all__ = [
     "CATEGORIES",
@@ -129,7 +129,10 @@ WEBHOOK_RETRY_DELAYS_S: tuple[float, ...] = (60.0, 120.0, 240.0)
 #: Attempts a job gets before it goes ``dead``. A job submitted
 #: with ``max_attempts=0`` retries without bound (never ``dead``
 #: from attempt exhaustion); the default stays 3.
-DEFAULT_MAX_ATTEMPTS = 3
+#: ``NM_CORE_INFERENCE_JOBS_MAX_ATTEMPTS``.
+DEFAULT_MAX_ATTEMPTS = register_cap(
+    "NM_CORE_INFERENCE_JOBS_MAX_ATTEMPTS", 3, area="core",
+    what="most attempts an inference job gets before it goes dead")
 
 
 def _row_max_attempts(row: dict[str, Any]) -> int:

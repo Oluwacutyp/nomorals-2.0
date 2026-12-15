@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ..core.limits import register_cap
 from .coords import validate_lat, validate_lon
 
 __all__ = [
@@ -34,8 +35,16 @@ _GEOMETRY_TYPES = frozenset(GEOJSON_TYPES) - {"Feature", "FeatureCollection"}
 
 #: Bounds for untrusted payloads: generous for real layers, fatal
 #: for bombs.  Exceeding either is a validation error, not a crash.
-MAX_FEATURES = 10_000
-MAX_POSITIONS = 100_000
+#: ``NM_MAPS_GEOJSON_MAX_FEATURES`` / ``NM_MAPS_GEOJSON_MAX_POSITIONS``;
+#: 0 = unlimited (no count bound).
+MAX_FEATURES = register_cap(
+    "NM_MAPS_GEOJSON_MAX_FEATURES", 10_000, area="maps",
+    what="most features one GeoJSON payload may hold",
+    protective=True)
+MAX_POSITIONS = register_cap(
+    "NM_MAPS_GEOJSON_MAX_POSITIONS", 100_000, area="maps",
+    what="most positions one GeoJSON payload may hold",
+    protective=True)
 
 
 @dataclass(frozen=True)
@@ -70,11 +79,13 @@ class _Walk:
     def count_position(self) -> bool:
         """Count one position; False when the cap is blown."""
         self.n_positions += 1
-        if self.n_positions > MAX_POSITIONS and not self._cap_noted:
+        if (MAX_POSITIONS and self.n_positions > MAX_POSITIONS
+                and not self._cap_noted):
             self._cap_noted = True
             self.error("$", "position count exceeds the cap of "
                        + str(MAX_POSITIONS))
-        return self.n_positions <= MAX_POSITIONS
+        return True if not MAX_POSITIONS else \
+            self.n_positions <= MAX_POSITIONS
 
     def position(self, value: Any, path: str) -> None:
         if not isinstance(value, (list, tuple)) or len(value) < 2:
@@ -134,7 +145,7 @@ class _Walk:
             self.error(path, "feature must be an object")
             return
         self.features += 1
-        if self.features > MAX_FEATURES:
+        if MAX_FEATURES and self.features > MAX_FEATURES:
             self.error(path, "feature count exceeds the cap of "
                        + str(MAX_FEATURES))
             return

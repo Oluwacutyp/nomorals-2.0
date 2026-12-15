@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from ..core.limits import register_cap
 from ..location.primitives import LatLon
 
 __all__ = [
@@ -28,7 +29,12 @@ __all__ = [
 ]
 
 #: Deepest zoom the Atlas schemas admit (slippy convention).
-MAX_ZOOM = 22
+#: ``NM_MAPS_COORDS_MAX_ZOOM``; 0 = unlimited (any non-negative
+#: zoom is admitted — tile grids past 22 are the caller's choice).
+MAX_ZOOM = register_cap(
+    "NM_MAPS_COORDS_MAX_ZOOM", 22, area="maps",
+    what="deepest tile zoom the Atlas schemas admit",
+    protective=True)
 
 #: The Web-Mercator latitude edge: the projection's north/south limit.
 MERCATOR_MAX_LAT = 85.05112878
@@ -99,7 +105,7 @@ class TileCoord:
     y: int
 
     def __post_init__(self) -> None:
-        if not (0 <= int(self.z) <= MAX_ZOOM):
+        if MAX_ZOOM and not (0 <= int(self.z) <= MAX_ZOOM):
             raise ValueError("zoom out of range: " + repr(self.z))
         n = 1 << int(self.z)
         if not (0 <= int(self.x) < n):
@@ -133,7 +139,7 @@ class TileCoord:
 
     def children(self) -> tuple[TileCoord, ...]:
         """The four zoom-``z+1`` tiles inside this one (empty at MAX)."""
-        if self.z >= MAX_ZOOM:
+        if MAX_ZOOM and self.z >= MAX_ZOOM:
             return ()
         return tuple(
             TileCoord(z=self.z + 1, x=2 * self.x + dx, y=2 * self.y + dy)
@@ -202,7 +208,7 @@ class BBox:
         east edge's column, in that order.
         """
         z = int(zoom)
-        if not (0 <= z <= MAX_ZOOM):
+        if MAX_ZOOM and not (0 <= z <= MAX_ZOOM):
             raise ValueError("zoom out of range: " + repr(zoom))
         n = 1 << z
         x_first = lon_to_tile_x(self.west, z)

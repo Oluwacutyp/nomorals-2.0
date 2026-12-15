@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 __all__ = [
@@ -59,7 +60,11 @@ _log = get_logger(__name__)
 
 #: Feature-vector length cap — a learner row with more features than
 #: this is a schema bug, not a model.
-MAX_FEATURES = 64
+#: ``NM_SPECIALIST_MAX_FEATURES``; 0 = unlimited (the enforcement in
+#: ``train`` already only refuses when ``cap > 0``).
+MAX_FEATURES = register_cap(
+    "NM_SPECIALIST_MAX_FEATURES", 64, area="specialist",
+    what="most features in one learner row")
 
 
 def max_features() -> int:

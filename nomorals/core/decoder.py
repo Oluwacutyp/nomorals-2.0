@@ -65,6 +65,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .limits import cap_value, register_cap
+
 __all__ = [
     "Decoder",
     "DecoderHit",
@@ -1443,7 +1445,26 @@ class _LuhnDecoder(Decoder):
 #: decoder was historically handed and ~6x the largest legitimate
 #: fixture in the tree, while staying trivial against even a 2 GB
 #: host; beyond it, data flows through disk instead of memory.
-MATERIALIZE_LIMIT = 33_554_432  # 32 MiB
+#: ``NM_DECODER_MATERIALIZE_BYTES``; 0 = unlimited (never spool
+#: for size; output stays in RAM).
+MATERIALIZE_LIMIT = register_cap(
+    "NM_DECODER_MATERIALIZE_BYTES", 33_554_432, area="decoder",
+    what="most bytes the decoder materializes in RAM before spooling",
+    protective=True)  # 32 MiB
+
+#: The owner's own decompressed-bytes ceiling, when set: a hard
+#: ceiling on the total decompressed bytes one run may produce.
+#: Registered cap (slice 27); 0 = NO fixed ceiling (the default —
+#: output is then bounded only by the staging volume's disk
+#: reserve). The resolver below re-reads the knob at call time;
+#: this binding is the import-time registration + probe value.
+_OWNER_CEILING_BYTES = register_cap(
+    "NM_DECODER_MAX_DECOMPRESSED_BYTES",
+    0,
+    area="decoder",
+    what="most decompressed bytes one decoder run may produce (0 = no fixed ceiling)",
+    protective=True,
+)
 
 #: Reserve floor for the staging volume: decompression stops before
 #: free space would fall below this, so a decode can never starve
@@ -1459,18 +1480,6 @@ MIN_FREE_DISK_BYTES = 1_073_741_824  # 1 GiB
 #: decodes (each born of a ≤32 MiB materialized input) plus a few
 #: very large staged ones, while untrusted residue stays bounded.
 QUARANTINE_BUDGET_BYTES = 2_147_483_648  # 2 GiB
-
-
-def _positive_env(name: str) -> int | None:
-    """A positive-integer env setting, or None (unset/unparsable/≤0)."""
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    try:
-        value = int(raw)
-    except ValueError:
-        return None
-    return value if value > 0 else None
 
 
 def _nonnegative_env(name: str) -> int | None:
@@ -1508,9 +1517,11 @@ def owner_ceiling_bytes() -> int | None:
     produce.  Unset (or unparsable / non-positive) means NO fixed
     ceiling — output is then bounded only by the staging volume's
     disk reserve.  Resolved at call time, like the decoder's other
-    owner settings.
+    owner settings (slice 27: via the registered cap, so the knob
+    shows up in the caps view; 0 reads back as ``None``).
     """
-    return _positive_env("NM_DECODER_MAX_DECOMPRESSED_BYTES")
+    value = cap_value("NM_DECODER_MAX_DECOMPRESSED_BYTES", 0)
+    return int(value) if value > 0 else None
 
 
 def min_free_disk_bytes() -> int:
