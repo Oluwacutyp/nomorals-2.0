@@ -21,10 +21,8 @@ __all__ = [
     "upscale_classical",
     "upscale_diffusion",
     "creativity_to_strength",
-    "MAX_CLASSICAL_SCALE",
 ]
 
-MAX_CLASSICAL_SCALE = 4
 
 #: creativity slider range → img2img strength range.
 _CREATIVITY_STRENGTH = (0.12, 0.62)

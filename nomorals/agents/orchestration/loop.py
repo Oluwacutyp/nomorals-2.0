@@ -27,7 +27,6 @@ _log = logging.getLogger(__name__)
 __all__ = ["AgenticLoop", "LoopResult", "run_agentic"]
 
 DEFAULT_STEP_BUDGET = 10
-DEFAULT_MAX_THINK_CHARS = 4000
 
 
 @dataclass

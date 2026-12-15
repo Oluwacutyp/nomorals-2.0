@@ -31,6 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -54,7 +55,25 @@ _TAIL_S = 0.25
 #: How many times the layout re-solves the step windows after the
 #: duration grows to fit the voice. Converges on the first re-solve in
 #: practice; the bound is a guard, not a loop.
-_MAX_LAYOUT_PASSES = 3
+#: Layout-relaxation passes: each pass re-lays the spoken
+#: segments out over a longer mix when they do not fit.
+#: Registered cap (slice 29); 0 = keep passing until the
+#: layout fits — via the ``_UNLIMITED_LAYOUT_PASSES``
+#: sentinel, which bounds the loop absolutely. Each pass
+#: either fits (break) or stretches the mix to exactly the
+#: needed duration, and the needed duration is a contraction
+#: in the mix duration (every start moves by at most
+#: (n_steps-1)/n_steps of the stretch), so the layout
+#: converges geometrically in practice; the worst case at
+#: the sentinel is the old 3-pass behaviour (a layout that
+#: may still overflow), never a hang.
+_MAX_LAYOUT_PASSES = register_cap(
+    "NM_MEDIA_VIDEOGEN_NARRATION_MAX_LAYOUT_PASSES",
+    3,
+    area="media",
+    what="most layout-relaxation passes per narration (0 = unlimited)",
+)
+_UNLIMITED_LAYOUT_PASSES = 1000
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +374,7 @@ def synthesize_narration(segments: list[dict[str, Any]], *,
         n_steps = max(1, max(s["step"] for s in spoken) + 1)
         final_duration = float(duration)
         placed: list[dict[str, Any]] = []
-        for _ in range(_MAX_LAYOUT_PASSES):
+        for _ in range(_MAX_LAYOUT_PASSES or _UNLIMITED_LAYOUT_PASSES):
             step_len = final_duration / n_steps
             placed = []
             prev_end = 0.0

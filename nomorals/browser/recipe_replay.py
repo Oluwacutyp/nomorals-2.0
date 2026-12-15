@@ -53,7 +53,6 @@ __all__ = ["RecipeReplayError", "replay_recipe"]
 
 #: A wait step never sleeps longer than this, however the compiled
 #: step reads — a stale wait is a stall, not a nap.
-_MAX_WAIT_S = 30.0  # default; NM_BROWSER_RECIPE_MAX_WAIT_S, 0=unlimited
 
 
 class RecipeReplayError(RuntimeError):

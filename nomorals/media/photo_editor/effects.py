@@ -64,7 +64,6 @@ from .gradient import (
 __all__ = ["composite_with_effects", "effect_margin",
            "parse_effects", "parse_lfx2", "parse_lrfx"]
 
-MAX_REACH = 512.0  # legacy default; NM_MEDIA_PHOTO_MAX_REACH
 BEVEL_H_EPS = 1e-5
 STROKE_CHAMFER_MAX = 20.0
 
@@ -667,7 +666,7 @@ def parse_effects(raw_blocks: dict) -> dict | None:
 
 def effect_margin(effects: dict | None) -> int:
     """Pixels an effect stack can reach beyond the layer's
-    shape (bounded by MAX_REACH, +2)."""
+    shape (bounded by a 512px reach cap, +2)."""
     if not effects or not effects.get("master", True):
         return 0
     margin = 0.0

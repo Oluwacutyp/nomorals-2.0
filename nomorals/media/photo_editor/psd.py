@@ -63,7 +63,6 @@ __all__ = [
 #: PSD v1 hard dimension cap (the spec's own limit for version 1).
 MAX_DIMENSION = 30000  # legacy default; NM_MEDIA_PSD_MAX_DIMENSION
 #: Spec limit: 1..=56 channels.
-MAX_CHANNELS = 56  # legacy default; NM_MEDIA_PSD_MAX_CHANNELS
 #: Backstop against decompression bombs (PhotoCraft uses 8 GiB on
 #: 64-bit; Devon's documents are single-user files, 512 MiB is the
 #: honest bound here — the corpus max is 256x256).

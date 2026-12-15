@@ -96,7 +96,6 @@ DEFAULT_MAX_PAYLOAD_BYTES = register_cap(
     what="most bytes in one MCP server response body (0 = unlimited)",
     protective=True,
 )
-DEFAULT_MAX_SERVERS = 0
 
 #: JSON-RPC error codes (mirrors the server module).
 PARSE_ERROR = -32700

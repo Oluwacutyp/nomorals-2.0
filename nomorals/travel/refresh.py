@@ -136,8 +136,6 @@ _MIN_COUNTRIES = 100
 #: ``NM_TRAVEL_REFRESH_MAX_DROPPED_FRACTION`` (1 = accept any
 #: dropped fraction).  The old hard values (50,000 rows, 5%) stay
 #: as the documented previous ceilings.
-_MAX_ROWS = 50000
-_MAX_DROPPED_FRACTION = 0.05
 #: The coordinates table carries the same 9,053 codes; its floor is
 #: the same row count (no country floor — coordinates have none).
 _MIN_COORDS = 5000

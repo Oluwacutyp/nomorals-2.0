@@ -41,7 +41,6 @@ __all__ = [
 #: (``NM_GAMES_RAISE_MAX_AVG_DURATION_S``, default 60s); 0 means
 #: never auto-raise (``avg_dur < 0`` is never true).
 RAISE_WIN_RATE = 0.75
-RAISE_MAX_AVG_DURATION_S = 60.0
 
 #: Lower threshold: players win this rarely.
 LOWER_WIN_RATE = 0.35

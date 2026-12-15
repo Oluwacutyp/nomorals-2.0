@@ -90,6 +90,26 @@ _MAX_ENTITIES = register_cap(
     what="most entities an OSINT campaign may consider (0 = no clamp)",
 )
 
+#: Ceiling on the caller's ``max_steps`` at the ``osint_campaign``
+#: tool entry (slice 29); 0 = the caller's value stands (the runner
+#: itself takes 0 as unlimited — see :class:`CampaignRunner`).
+_MAX_STEPS = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_MAX_STEPS",
+    200,
+    area="agents",
+    what="most investigations one OSINT campaign runs (0 = unlimited)",
+)
+#: Ceiling on the caller's ``time_budget`` at the ``osint_campaign``
+#: tool entry (slice 29); 0 = the caller's value stands (the runner
+#: itself takes 0 as unlimited).
+_MAX_TIME_BUDGET_S = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_TIME_BUDGET_MAX_S",
+    1800.0,
+    area="agents",
+    what="longest OSINT campaign time budget in seconds (0 = unlimited)",
+    protective=True,
+)
+
 
 # ── entity extraction ────────────────────────────────────────────────────────
 
@@ -839,9 +859,13 @@ class CampaignRunner:
                  time_budget: float = 300.0) -> None:
         self.graph = graph
         self.sources = sources
-        self.max_steps = max(1, int(max_steps))
+        # 0 = unlimited (slice 29): the worklist itself bounds the
+        # walk when no step/entity/time ceiling is set — a campaign
+        # with no work left stops as "exhausted", never spins.
+        self.max_steps = int(max_steps) if int(max_steps) > 0 else None
         self.max_entities = max(1, int(max_entities))
-        self.time_budget = float(time_budget)
+        self.time_budget = (float(time_budget)
+                            if float(time_budget) > 0 else None)
 
     def run(self, seeds: list[tuple[str, str]],
             *, source_label: str = "campaign") -> dict[str, Any]:
@@ -851,8 +875,10 @@ class CampaignRunner:
         steps = 0
         findings: list[dict[str, Any]] = []
         while worklist:
-            if steps >= self.max_steps or len(done) >= self.max_entities \
-                    or time.time() - started > self.time_budget:
+            if ((self.max_steps is not None and steps >= self.max_steps)
+                    or len(done) >= self.max_entities
+                    or (self.time_budget is not None
+                        and time.time() - started > self.time_budget)):
                 break
             kind, value = worklist.pop(0)
             if (kind, value) in done or kind not in self.sources:
@@ -886,9 +912,12 @@ class CampaignRunner:
             "clusters": self.graph.clusters(),
             "timeline": self.graph.timeline(limit=30),
             "seconds": round(time.time() - started, 1),
-            "stopped": "budget" if (steps >= self.max_steps
+            "stopped": "budget" if ((self.max_steps is not None
+                                     and steps >= self.max_steps)
                                     or len(done) >= self.max_entities
-                                    or time.time() - started > self.time_budget)
+                                    or (self.time_budget is not None
+                                        and time.time() - started
+                                        > self.time_budget))
                        else "exhausted",
         }
 
@@ -1039,9 +1068,11 @@ def register(registry: Any) -> None:
             raise ToolError("campaign needs at least one seed")
         graph = IdentityGraph(context)
         try:
-            steps = max(1, min(int(max_steps or 40), 200))
+            steps = int(max_steps or 40)
         except ValueError:
             steps = 40
+        if steps > 0 and _MAX_STEPS:
+            steps = min(steps, _MAX_STEPS)
         try:
             max_ent = max(1, int(max_entities or 300))
         except ValueError:
@@ -1049,9 +1080,11 @@ def register(registry: Any) -> None:
         if _MAX_ENTITIES:
             max_ent = min(max_ent, _MAX_ENTITIES)
         try:
-            budget = max(10.0, min(float(time_budget or 300), 1800))
+            budget = float(time_budget or 300)
         except ValueError:
             budget = 300.0
+        if budget > 0 and _MAX_TIME_BUDGET_S:
+            budget = min(budget, _MAX_TIME_BUDGET_S)
         runner = CampaignRunner(
             graph, _production_sources(context),
             max_steps=steps, max_entities=max_ent, time_budget=budget)

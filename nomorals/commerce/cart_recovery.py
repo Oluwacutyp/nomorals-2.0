@@ -71,7 +71,6 @@ STEPS: tuple[tuple[int, int, str], ...] = (
 #: :mod:`nomorals.commerce.limits` (NM_COMMERCE_CART_MAX_MESSAGES /
 #: NM_COMMERCE_CART_MAX_RETRIES; 0 = unlimited). These constants remain
 #: as the named defaults for back-compat imports.
-MAX_MESSAGES = 3
 MAX_RETRIES = 2
 RETRY_BACKOFF_S = 15 * 60  # 15 minutes (NM_COMMERCE_CART_RETRY_BACKOFF_S)
 

@@ -75,9 +75,15 @@ def test_arena_budgets_default_and_env(monkeypatch):
     monkeypatch.setenv("NM_ARENA_SURVEY_BUDGET_S", "30")
     assert arena_loop_mod.arena_tick_budget() == 200.0
     assert arena_loop_mod.arena_survey_budget() == 30.0
-    # Clamped inside the scheduler's 300s wall, never above it.
+    # Slice 29: the tripwire clamps are gone — the owner's value
+    # stands (the scheduler's 300s job wall is the backstop), and
+    # 0 means no deadline at all.
     monkeypatch.setenv("NM_ARENA_TICK_BUDGET_S", "9999")
-    assert arena_loop_mod.arena_tick_budget() == 290.0
+    assert arena_loop_mod.arena_tick_budget() == 9999.0
+    monkeypatch.setenv("NM_ARENA_TICK_BUDGET_S", "0")
+    assert arena_loop_mod.arena_tick_budget() == 0.0
+    monkeypatch.setenv("NM_ARENA_SURVEY_BUDGET_S", "0")
+    assert arena_loop_mod.arena_survey_budget() == 0.0
 
 
 def test_mine_sota_stops_on_tick_deadline():

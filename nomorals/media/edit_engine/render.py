@@ -1260,7 +1260,6 @@ def _track_mask_attempt(source_path: str | os.PathLike[str], *,
 #: beyond it the render layer holds the anchor mask instead of
 #: paying unbounded per-frame segmentation cost — the cap is named
 #: in the effect record, never silently exceeded.
-MAX_PER_FRAME_FRAMES = 600  # legacy default; NM_MEDIA_EDIT_MAX_PER_FRAME_FRAMES
 
 
 def _per_frame_mask_attempt(source_path: str | os.PathLike[str], *,

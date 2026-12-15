@@ -52,8 +52,6 @@ __all__ = [
     "Tween",
 ]
 
-MAX_LAYER_DEPTH = 16
-MAX_SYMBOL_DEPTH = 32
 LAYER_KINDS = ("normal", "guide", "mask", "folder", "camera")
 TWEEN_KINDS = ("classic", "shape")
 EASE_GROUPS = ("position", "rotation", "scale", "color", "filters")

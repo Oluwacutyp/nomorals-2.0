@@ -33,8 +33,6 @@ __all__ = [
     "DraftError",
     "Field",
     "KeyChange",
-    "MAX_ENDPOINT_BYTES",
-    "MAX_KEY_BYTES",
     "MAX_LABEL_CHARS",
     "Prepared",
     "Preset",
@@ -48,8 +46,6 @@ __all__ = [
 #: ``NM_CRAFTLIBS_MAX_ENDPOINT_BYTES``, ``NM_CRAFTLIBS_MAX_KEY_BYTES``;
 #: 0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_LABEL_CHARS = 80
-MAX_ENDPOINT_BYTES = 2048
-MAX_KEY_BYTES = 4096
 
 
 class Field(Enum):

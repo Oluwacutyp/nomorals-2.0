@@ -42,7 +42,7 @@ from nomorals.voice.standalone import _VOICE_CAP_DEFAULTS
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 147,
+    "media": 151,
     "characters": 1,
     "core": 42,
     "books": 33,
@@ -57,7 +57,7 @@ EXPECTED_AREAS = {
     "documents": 10,
     "health": 9,
     "marketing": 8,
-    "agents": 130,
+    "agents": 132,
     "legal": 4,
     "hub": 3,
     "maps": 11,
@@ -71,7 +71,7 @@ EXPECTED_AREAS = {
     "scheduler": 7,
     "voice": 11,
     "retrieval": 2,
-    "arena": 2,
+    "arena": 6,
     "memory": 7,
     "property": 7,
     "search": 7,
@@ -85,7 +85,7 @@ EXPECTED_AREAS = {
     "scam": 3,
     "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
 }
 
 SLICE21_KEYS = {
@@ -102,9 +102,9 @@ def test_registry_totals_after_slice21():
     """449 -> 484: +2 archive, +11 context, +4 novel, +7 scheduler, +11 voice."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 849
+    assert data["count"] == 867
     assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 250
+    assert data["protective_count"] == 258
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

@@ -55,7 +55,6 @@ __all__ = [
     "render_watch",
     "watch_capabilities",
     "DEFAULT_FRAMES",
-    "MAX_FRAMES",
 ]
 
 #: Frames sampled per video by default — enough to follow a short clip,
@@ -64,7 +63,6 @@ DEFAULT_FRAMES = 6
 
 #: Hard cap on sampled frames — a watch is a skim, not a frame-by-frame
 #: read; longer videos still get evenly spaced frames, not more of them.
-MAX_FRAMES = 12  # legacy default; NM_MEDIA_WATCH_MAX_FRAMES
 
 #: Width frames are downscaled to before the vision call (extract_frames
 #: default is 640; named here so the watch's cost is visible in one place).

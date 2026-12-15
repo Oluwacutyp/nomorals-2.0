@@ -97,7 +97,6 @@ LIVE_ROLES = frozenset({"alert", "status", "log"})
 #: page is pruned to the first nodes in document order; the prune is
 #: STATED in the rendered tree's header line, never silent.
 #: NM_BROWSER_NAVIGATOR_MAX_NODES / _MAX_CHARS override; 0 = unlimited.
-DEFAULT_MAX_NODES = 200
 DEFAULT_MAX_CHARS = 8000
 
 _REF_LINE = re.compile(r"\[ref=([^\]]+)\]")

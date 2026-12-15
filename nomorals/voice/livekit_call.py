@@ -195,7 +195,6 @@ def video_max_queue_frames() -> int:
         return 0
 
 
-VIDEO_MAX_QUEUE_FRAMES = 0  # legacy name; see video_max_queue_frames()
 
 
 class LiveKitUnavailable(Exception):

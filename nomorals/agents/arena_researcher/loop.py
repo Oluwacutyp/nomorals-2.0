@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ...core.limits import cap_value, take
+from ...core.limits import cap_value, register_cap, take
 from ...scheduler.ensure import ensure_job
 from .rank import DEFAULT_MAX_PROPOSALS, finding_to_ticket, rank_findings
 from .store import ArenaResearcherStore, default_arena_researcher_path
@@ -41,11 +41,25 @@ MIN_HOURS = 6.0
 MAX_HOURS = 168.0
 
 #: Default dedupe window (days): a finding filed within this window is
-#: not refiled.
-DEFAULT_DEDUPE_DAYS = 14
+#: not refiled. Registered cap (slice 29); 0 = never refile a filed
+#: finding (the window is unbounded — see :func:`arena_dedupe_days`
+#: and :func:`_recent_proposal_keys`).
+DEFAULT_DEDUPE_DAYS = register_cap(
+    "NM_ARENA_RESEARCHER_DEDUPE_DAYS",
+    14,
+    area="arena",
+    what="dedupe window in days for filed findings (0 = never refile)",
+)
 
 #: Organs mined for state of the art per cycle (top findings' organs).
-DEFAULT_SOTA_ORGANS = 2
+#: Registered cap (slice 29); 0 = mine every organ in the ranked
+#: list (see :func:`arena_sota_organs`).
+DEFAULT_SOTA_ORGANS = register_cap(
+    "NM_ARENA_RESEARCHER_SOTA_ORGANS",
+    2,
+    area="arena",
+    what="most organs mined for state of the art per cycle (0 = all)",
+)
 
 
 def arena_hours() -> float:
@@ -71,46 +85,76 @@ def arena_max_proposals() -> int:
 
 
 def arena_dedupe_days() -> int:
-    """Dedupe window in days from NM_ARENA_RESEARCHER_DEDUPE_DAYS."""
-    try:
-        value = int(os.environ.get(
-            "NM_ARENA_RESEARCHER_DEDUPE_DAYS", "") or 0)
-    except ValueError:
-        value = 0
-    if value <= 0:
-        return DEFAULT_DEDUPE_DAYS
-    return min(90, value)
+    """Dedupe window in days from NM_ARENA_RESEARCHER_DEDUPE_DAYS.
+
+    Resolves at call time (``cap_value``): 0 = never refile a filed
+    finding. Slice 29 removed the old ``min(90, value)`` ceiling
+    (a window is a memory, not work) and the 0-falls-back-to-default
+    behaviour (slice 22's reason for leaving this key unregistered).
+    """
+    return int(cap_value("NM_ARENA_RESEARCHER_DEDUPE_DAYS",
+                         DEFAULT_DEDUPE_DAYS))
+
+
+def arena_sota_organs() -> int:
+    """Organs mined for state of the art per cycle, from
+    NM_ARENA_RESEARCHER_SOTA_ORGANS (default 2).
+
+    Resolves at call time (``cap_value``): 0 = mine every organ in
+    the ranked list.
+    """
+    return int(cap_value("NM_ARENA_RESEARCHER_SOTA_ORGANS",
+                         DEFAULT_SOTA_ORGANS))
 
 
 #: Tick wall budget (seconds): the whole cycle — survey + SOTA +
 #: filing — must finish inside the scheduler's 300s job wall, with
 #: room for the filing and the notify.  A tick with no budget wedged
 #: past the wall on 2026-11-21 (the survey alone reads ~2,900 files).
-DEFAULT_TICK_BUDGET_S = 240.0
-#: Survey share of the tick budget (seconds).
-DEFAULT_SURVEY_BUDGET_S = 120.0
+#: Registered cap (slice 29); 0 = no tick deadline (the scheduler's
+#: own 300s wall is still the backstop).
+DEFAULT_TICK_BUDGET_S = register_cap(
+    "NM_ARENA_TICK_BUDGET_S",
+    240.0,
+    area="arena",
+    what="tick wall budget in seconds (0 = no deadline)",
+    protective=True,
+)
+#: Survey share of the tick budget (seconds). Registered cap
+#: (slice 29); 0 = no separate survey deadline (the tick budget
+#: still bounds the cycle).
+DEFAULT_SURVEY_BUDGET_S = register_cap(
+    "NM_ARENA_SURVEY_BUDGET_S",
+    120.0,
+    area="arena",
+    what="survey share of the tick budget in seconds (0 = no deadline)",
+    protective=True,
+)
 
 
 def arena_tick_budget() -> float:
-    """Tick wall budget in seconds from NM_ARENA_TICK_BUDGET_S."""
-    try:
-        value = float(os.environ.get("NM_ARENA_TICK_BUDGET_S", "") or 0)
-    except ValueError:
-        value = 0.0
-    if value <= 0:
-        return DEFAULT_TICK_BUDGET_S
-    return min(290.0, max(60.0, value))
+    """Tick wall budget in seconds from NM_ARENA_TICK_BUDGET_S.
+
+    Resolves at call time (``cap_value``): 0 = no tick deadline.
+    Slice 29 removed the old ``min(290, max(60, value))`` tripwire
+    clamp and the 0-falls-back-to-default behaviour (slice 22's
+    reason for leaving this key unregistered); the scheduler's 300s
+    job wall remains the backstop either way.
+    """
+    return float(cap_value("NM_ARENA_TICK_BUDGET_S", DEFAULT_TICK_BUDGET_S))
 
 
 def arena_survey_budget() -> float:
-    """Survey share of the tick budget, NM_ARENA_SURVEY_BUDGET_S."""
-    try:
-        value = float(os.environ.get("NM_ARENA_SURVEY_BUDGET_S", "") or 0)
-    except ValueError:
-        value = 0.0
-    if value <= 0:
-        return DEFAULT_SURVEY_BUDGET_S
-    return min(240.0, max(10.0, value))
+    """Survey share of the tick budget, NM_ARENA_SURVEY_BUDGET_S.
+
+    Resolves at call time (``cap_value``): 0 = no separate survey
+    deadline — :func:`survey_repo` already treats a 0 / None
+    ``deadline_s`` as unbounded. Slice 29 removed the old
+    ``min(240, max(10, value))`` clamp and the 0-falls-back-to-
+    default behaviour.
+    """
+    return float(cap_value("NM_ARENA_SURVEY_BUDGET_S",
+                           DEFAULT_SURVEY_BUDGET_S))
 
 
 def _store_for(context: Any) -> ArenaResearcherStore:
@@ -139,7 +183,8 @@ def _recent_proposal_keys(context: Any, days: int) -> set[str]:
     """Claim ids this organ filed in the last *days* (for dedupe)."""
     from ..upgrade_queue import UpgradeQueue
 
-    cutoff = time.time() - days * 86400.0
+    # 0 = dedupe forever: every filed finding counts as recent.
+    cutoff = 0.0 if days == 0 else time.time() - days * 86400.0
     keys: set[str] = set()
     try:
         for row in UpgradeQueue(context).list(status="proposed"):
@@ -181,12 +226,16 @@ class ArenaResearcher:
 
     def __init__(self, context: Any, *,
                  max_proposals: int | None = None,
-                 sota_organs: int = DEFAULT_SOTA_ORGANS,
+                 sota_organs: int | None = None,
                  repo_root: Any = None):
         self.context = context
         self.max_proposals = (max_proposals if max_proposals is not None
                               else arena_max_proposals())
-        self.sota_organs = max(0, int(sota_organs))
+        # An explicit 0 survives as "mine every organ" (the
+        # slice-28 max_proposals precedent: ``or`` would swallow it);
+        # None resolves the env knob at call time.
+        self.sota_organs = (arena_sota_organs() if sota_organs is None
+                            else max(0, int(sota_organs)))
         self.repo_root = repo_root
         self._store = _store_for(context)
 
@@ -213,7 +262,7 @@ class ArenaResearcher:
 
         claims_by_organ: dict[str, str] = {}
         total = 0
-        for organ in organs[:self.sota_organs]:
+        for organ in take(organs, self.sota_organs):
             if deadline is not None and time.monotonic() >= deadline:
                 break
             try:
@@ -281,7 +330,9 @@ class ArenaResearcher:
         # because the cache makes it seconds on a warm tree (see
         # survey.py), and the SOTA step stops starting new organs
         # once the deadline passes.
-        tick_deadline = time.monotonic() + arena_tick_budget()
+        _budget = arena_tick_budget()
+        tick_deadline = (None if _budget == 0
+                         else time.monotonic() + _budget)
         try:
             from ..research_digest import repo_root
 

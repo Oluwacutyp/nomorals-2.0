@@ -15,11 +15,10 @@ import ipaddress
 
 from .ids import IdError
 
-__all__ = ["Endpoint", "MAX_ENDPOINT_LEN"]
+__all__ = ["Endpoint", ]
 
 #: Legacy default — live value: NM_CRAFTLIBS_MAX_ENDPOINT_LEN
 #: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
-MAX_ENDPOINT_LEN = 2048
 
 
 class Endpoint:

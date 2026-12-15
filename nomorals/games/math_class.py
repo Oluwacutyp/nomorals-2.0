@@ -44,7 +44,7 @@ _log = get_logger(__name__)
 
 __all__ = [
     "TIERS", "TIER_TOPICS", "FORMAT_CONFIG", "ATTEMPT_CAPS",
-    "COOLDOWN_SECONDS", "OPEN_DUEL_TTL", "Problem", "MathClass",
+    "COOLDOWN_SECONDS", "Problem", "MathClass",
     "Duel", "check_answer", "parse_answer", "daily_seed",
 ]
 
@@ -721,7 +721,6 @@ def daily_seed(date_iso: str) -> int:
 #: starts when the seat fills, not when the code is minted.
 #: The live value is env-driven (``NM_GAMES_OPEN_DUEL_TTL_S``,
 #: 0 = an open duel never expires).
-OPEN_DUEL_TTL = 3600.0
 
 
 def _open_duel_ttl() -> float:

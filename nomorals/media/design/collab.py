@@ -43,11 +43,10 @@ from .model import _canonical
 
 __all__ = [
     "Change", "Replica", "History", "apply_batch", "diff",
-    "frac_between", "frac_first", "MAX_KEY_LEN",
+    "frac_between", "frac_first",
 ]
 
 _DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-MAX_KEY_LEN = 48  # legacy default; NM_MEDIA_DESIGN_MAX_KEY_LEN
 
 _NODE_PROPS = frozenset({
     "name", "type", "parent", "position", "transform", "width", "height",

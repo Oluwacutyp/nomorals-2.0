@@ -14402,6 +14402,9 @@ class PartnerRuntime(
         if kind == "fedauto":
             return self._control_fedauto(command.tail, message)
 
+        if kind == "fedban":
+            return self._control_fedban(command.tail, message)
+
         if kind == "pin":
             return self._control_pin(command.tail, message)
 

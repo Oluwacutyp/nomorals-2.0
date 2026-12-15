@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.fts import FTSIndex
@@ -61,9 +62,28 @@ _MAN_SECTIONS = (1, 8)
 _DEFAULT_MAN_ROOTS = ("/usr/share/man", "/usr/local/share/man")
 #: A page larger than this is truncated before indexing (a man page
 #: is never this big; the cap is a runaway guard, named here).
-_MAX_MAN_TEXT_CHARS = 500_000
+#: Registered cap (slice 29); 0 = index the whole page.
+_MAX_MAN_TEXT_CHARS = register_cap(
+    "NM_CODEWS_MAX_MAN_TEXT_CHARS",
+    500_000,
+    area="codews",
+    what="most chars of a man page indexed (0 = unlimited)",
+    protective=True,
+)
 #: Excerpts are capped so one option never floods a reply.
-_MAX_EXCERPT_CHARS = 600
+#: Registered cap (slice 29); 0 = never truncate an excerpt.
+_MAX_EXCERPT_CHARS = register_cap(
+    "NM_CODEWS_MAX_EXCERPT_CHARS",
+    600,
+    area="codews",
+    what="most chars in one man-page excerpt (0 = unlimited)",
+)
+
+
+def _excerpt(text: str) -> str:
+    """Truncate *text* to the excerpt cap — whole at 0 (``[:0]``
+    would empty it, so the 0 branch returns the text untouched)."""
+    return text[:_MAX_EXCERPT_CHARS] if _MAX_EXCERPT_CHARS else text
 #: tldr platforms tried in order for one command.
 _TLDR_PLATFORMS = ("common", "linux", "osx", "sunos", "windows", "android")
 _TLDR_BASE = ("https://raw.githubusercontent.com/tldr-pages/tldr"
@@ -267,7 +287,7 @@ def parse_man_page_text(text: str, *, name: str = "",
         nonlocal pending_term, pending_desc
         if pending_term is None:
             return
-        excerpt = _clean(" ".join(pending_desc))[:_MAX_EXCERPT_CHARS]
+        excerpt = _excerpt(_clean(" ".join(pending_desc)))
         if excerpt:
             for flag, rec in _flags_from_term(pending_term).items():
                 if flag not in page.options:
@@ -385,7 +405,8 @@ def parse_man_page_text(text: str, *, name: str = "",
     for flag, rec in page.options.items():
         parts.append(f"{flag} {rec.get('excerpt', '')}")
     page.text = _clean(" ".join(p for p in parts if p))
-    page.text = page.text[:_MAX_MAN_TEXT_CHARS]
+    page.text = (page.text[:_MAX_MAN_TEXT_CHARS]
+                 if _MAX_MAN_TEXT_CHARS else page.text)
     return page
 
 
@@ -461,7 +482,7 @@ def parse_help_text(text: str, command: str = "") -> dict[str, dict[str, Any]]:
             if eq:
                 value_name = eq.group(1)
                 takes = True
-            excerpt = _clean(desc)[:_MAX_EXCERPT_CHARS]
+            excerpt = _excerpt(_clean(desc))
             for flag in flags:
                 options[flag] = {
                     "excerpt": excerpt, "takes_value": bool(takes),
@@ -474,7 +495,7 @@ def parse_help_text(text: str, command: str = "") -> dict[str, dict[str, Any]]:
         if short_match:
             flag = f"-{short_match.group(1)}"
             options[flag] = {
-                "excerpt": _clean(short_match.group(3))[:_MAX_EXCERPT_CHARS],
+                "excerpt": _excerpt(_clean(short_match.group(3))),
                 "takes_value": bool(short_match.group(2)),
                 "value_name": short_match.group(2),
                 "aliases": [],
@@ -485,7 +506,7 @@ def parse_help_text(text: str, command: str = "") -> dict[str, dict[str, Any]]:
         if current and line.startswith((" ", "\t")):
             for flag in current:
                 prev = options[flag]["excerpt"]
-                joined = _clean(prev + " " + line)[:_MAX_EXCERPT_CHARS]
+                joined = _excerpt(_clean(prev + " " + line))
                 options[flag]["excerpt"] = joined
             continue
         _flush()
@@ -525,7 +546,7 @@ def parse_tldr_markdown(text: str, command: str = "") -> dict[str, dict[str, Any
                                 [f"-{s}" for s in
                                  _SHORT_FLAG_RE.findall(code.group(1))]):
                     options.setdefault(flag, {
-                        "excerpt": desc[:_MAX_EXCERPT_CHARS],
+                        "excerpt": _excerpt(desc),
                         "takes_value": False, "value_name": None,
                         "aliases": []})
             continue
@@ -536,7 +557,7 @@ def parse_tldr_markdown(text: str, command: str = "") -> dict[str, dict[str, Any
                             [f"-{s}" for s in
                              _SHORT_FLAG_RE.findall(spec)]):
                 options.setdefault(flag, {
-                    "excerpt": _clean(desc)[:_MAX_EXCERPT_CHARS],
+                    "excerpt": _excerpt(_clean(desc)),
                     "takes_value": False, "value_name": None,
                     "aliases": []})
     return options

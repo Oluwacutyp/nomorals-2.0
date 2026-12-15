@@ -74,18 +74,12 @@ from .model import (
 )
 
 __all__ = [
-    "MAX_CONSTRAINTS", "MAX_ITER", "MAX_PARAMS", "MAX_ROWS",
+    "MAX_ITER",
     "dof_report", "lm_solve", "measure", "purge_invalid", "solve",
     "validate_constraint",
 ]
 
-MAX_PARAMS = 4000  # legacy default; NM_MEDIA_CAD_MAX_PARAMS
-MAX_ROWS = 800  # legacy default; NM_MEDIA_CAD_MAX_ROWS
-MAX_CONSTRAINTS = 5000  # legacy default; NM_MEDIA_CAD_MAX_CONSTRAINTS
 MAX_ITER = 200  # legacy default; NM_MEDIA_CAD_MAX_ITER
-MAX_EVAL_WORK = 2e9  # legacy default; NM_MEDIA_CAD_MAX_EVAL_WORK
-MAX_NULL_COLS = 600  # legacy default; NM_MEDIA_CAD_MAX_NULL_COLS
-MAX_RANK_WORK = 4e8  # legacy default; NM_MEDIA_CAD_MAX_RANK_WORK
 TOL = 1e-9
 RANK_TOL = 1e-7
 COL_NOISE = 1e-6

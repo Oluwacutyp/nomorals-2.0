@@ -31,6 +31,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any
 
+from ..core.limits import register_cap
 from .wolfram import WolframClient
 
 __all__ = [
@@ -57,8 +58,27 @@ except Exception:  # noqa: BLE001 — no sympy on this profile, stdlib only
 
 import os as _os
 
-_MAX_QUERY_CHARS = 500
-_MAX_POW = 1000
+#: Query-length ceiling; the resolver below reads the knob at call
+#: time, so this is the registered (import-time) value — the knob
+#: was already env-driven (``NM_CODEWS_MAX_QUERY_CHARS``, 0 =
+#: unlimited); slice 29 registers it (registration-only).
+_MAX_QUERY_CHARS = register_cap(
+    "NM_CODEWS_MAX_QUERY_CHARS",
+    500,
+    area="codews",
+    what="most query chars accepted for a computation (0 = unlimited)",
+)
+#: Largest exact exponent allowed (``left ** right`` with a bigger
+#: exponent is refused instead of building a giant integer).
+#: Registered cap (slice 29); 0 = no bound (the owner's explicit
+#: opt-in to an unbounded power).
+_MAX_POW = register_cap(
+    "NM_CODEWS_MAX_POW",
+    1000,
+    area="codews",
+    what="largest exact exponent allowed (0 = unlimited)",
+    protective=True,
+)
 
 
 def max_query_chars() -> int:
@@ -138,7 +158,8 @@ def _eval_exact(node: ast.AST) -> Fraction:
         if isinstance(node.op, ast.Mod):
             return Fraction(left % right)
         if isinstance(node.op, ast.Pow):
-            if abs(right) > _MAX_POW or right.denominator != 1:
+            if ((_MAX_POW and abs(right) > _MAX_POW)
+                    or right.denominator != 1):
                 raise ValueError("exponent out of range")
             return left ** int(right)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, _ALLOWED_UNARY):

@@ -979,6 +979,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "fedadmin": (0, None),    # /fedadmin <fed-id> add|remove @member — fed owner: manage a fed's admins (Rose build 3)
     "fedsync": (0, 1),        # /fedsync <fed-id> — fed admin: re-apply every live fed ban to every subscribed group (fed-ban build)
     "fedauto": (0, None),      # /fedauto [on|off|spread any|admin] — owner: the automatic federation's switch (slice 3)
+    "fedban": (0, None),       # /fedban [@member] [reason] | unban|status|scope|preview|on|off|refresh — owner or group owner: ban across your federation scope (fedban-global)
     "pin": (0, 0),            # /pin — admin: pin the message you reply to
     "unpin": (0, 0),          # /unpin — admin: unpin the current pin
     "purge": (0, 0),          # /purge — admin: delete the message you reply to
@@ -4782,6 +4783,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/fedauto [on|off|spread any|admin]",
             "example": "/fedauto off",
             "related": "/fedinfo /myfeds /fedsync"},
+    "fedban": {"what": "the Devon-global federation ban, its own command, two tiers: the bot owner bans across every group/channel Devon is admin in; a group owner bans across the groups they own where Devon is admin — never another owner's groups. A plain group admin gets neither tier. The record is a global-scope ban on the tier's federation (the automatic federation for the owner, the issuer's personal federation for a group owner, whose membership is exactly the groups recorded as theirs), so it is appealable with /appeal and enforced at the join hook everywhere in scope. A ban that fails in a group is retried once, then handed back by name. /fedban preview shows exactly which groups would receive the ban without banning anyone.",
+            "usage": "/fedban @member [reason] · /fedban unban @member · /fedban status|scope|preview @member · /fedban on|off (owner) · /fedban refresh",
+            "example": "/fedban @spammer flooding every group",
+            "related": "/fban /fedauto /fedinfo /fedsync /appeal"},
     "pin": {"what": "pin a message (admins): reply to the message with /pin.",
             "usage": "/pin as a reply",
             "example": "/pin",
@@ -5861,6 +5866,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "newfed", "delfed", "fban", "funban",
                             "myfeds", "fedinfo", "fedjoin", "fedleave",
                             "fedadmin", "fedsync", "fedauto",
+                            "fedban",
                             "pin", "unpin", "purge", "slowmode",
                             "report", "appeal", "massreport",
                             "cleanup", "rmdeleted", "rminactive",
@@ -6201,6 +6207,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "tban", "resetwarns",
       "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
       "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
+      "fedban",
       "cleanup", "rmdeleted", "rminactive",
       "tag", "bansender", "unbansender", "reactwipe", "boosters",
       "party", "ajo", "addbot", "directory", "modsync", "motw", "referral", "welcomequests"]),

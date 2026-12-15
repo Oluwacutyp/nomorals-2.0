@@ -32,7 +32,7 @@ from nomorals.training.caps import CAPS as TRAIN_CAPS
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 147,
+    "media": 151,
     "characters": 1,
     "core": 42,
     "books": 33,
@@ -47,7 +47,7 @@ EXPECTED_AREAS = {
     "documents": 10,
     "health": 9,
     "marketing": 8,
-    "agents": 130,
+    "agents": 132,
     "legal": 4,
     "hub": 3,
     "maps": 11,
@@ -61,7 +61,7 @@ EXPECTED_AREAS = {
     "scheduler": 7,
     "voice": 11,
     "retrieval": 2,
-    "arena": 2,
+    "arena": 6,
     "memory": 7,
     "property": 7,
     "search": 7,
@@ -75,7 +75,7 @@ EXPECTED_AREAS = {
     "scam": 3,
     "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
 }
 
 SLICE22_KEYS = {
@@ -99,9 +99,9 @@ def test_registry_totals_after_slice22():
     +6 train. CAPTCHA converts 0."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 849
+    assert data["count"] == 867
     assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 250
+    assert data["protective_count"] == 258
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -223,9 +223,10 @@ ARENA_EXCLUDED = (
     # Slice 28 converted NM_ARENA_RESEARCHER_MAX (the 0-falls-back
     # and hard-clamp-at-20 traps are both fixed there) — removed
     # from this list.
-    "NM_ARENA_RESEARCHER_DEDUPE_DAYS",  # 0 falls back to default 14
-    "NM_ARENA_TICK_BUDGET_S",  # 0 falls back to default 240
-    "NM_ARENA_SURVEY_BUDGET_S",  # 0 falls back to default 120
+    # Slice 29 converted NM_ARENA_RESEARCHER_DEDUPE_DAYS,
+    # NM_ARENA_TICK_BUDGET_S and NM_ARENA_SURVEY_BUDGET_S (the
+    # 0-falls-back and tripwire-clamp traps are fixed there) —
+    # removed from this list.
     "NM_ARENA_RESEARCH_PAGES",  # max(1, min(…, 8)); 0 means one page
     "NM_ARENA_ENABLED",  # boolean
     "NM_ARENA_BUILD",  # boolean
@@ -348,7 +349,9 @@ def test_slice22_exclusions_are_not_registered():
         *LLM_EXCLUDED,
         *POWER_EXCLUDED,
     )
-    assert len(excluded) == 92  # was 93; slice 28 converted NM_ARENA_RESEARCHER_MAX
+    assert len(excluded) == 89  # was 92; slice 29 converted
+    # NM_ARENA_RESEARCHER_DEDUPE_DAYS, NM_ARENA_TICK_BUDGET_S and
+    # NM_ARENA_SURVEY_BUDGET_S (slice 28 converted NM_ARENA_RESEARCHER_MAX)
     assert [key for key in excluded if key in specs] == []
 
 

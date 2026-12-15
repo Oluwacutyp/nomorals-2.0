@@ -40,7 +40,6 @@ __all__ = [
     "THEMES",
     "DEFAULT_THEME",
     "MAX_CODE_LINES",
-    "MAX_WRAP_COLUMNS",
     "list_themes",
     "resolve_language",
     "tokenize",
@@ -142,7 +141,6 @@ DEFAULT_PRESET = "carbon"
 MAX_CODE_LINES = 500  # legacy default; NM_MEDIA_CODECARD_MAX_CODE_LINES
 #: Visual columns before a logical line wraps (continuation lines
 #: indent, carry no line number, and keep their token colours).
-MAX_WRAP_COLUMNS = 120  # legacy default; NM_MEDIA_CODECARD_MAX_WRAP_COLUMNS
 
 #: ANSI colour names a Pygments style may carry instead of hex —
 #: mapped to the same hues the terminal would show.

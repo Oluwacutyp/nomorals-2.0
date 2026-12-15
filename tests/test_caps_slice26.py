@@ -192,20 +192,20 @@ SLICE26_SPECS: tuple[tuple[str, str, str, int | float, bool, str, str | None], .
 )
 
 EXPECTED_AREAS = {
-    "media": 147, "core": 42, "books": 33, "craftlibs": 32,
+    "media": 151, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 1,
     "browser": 30, "connectors": 16, "studio": 15, "games": 26,
     "finance": 15, "sync": 14, "commerce": 12, "documents": 10,
-    "health": 9, "marketing": 8, "agents": 130, "legal": 4,
+    "health": 9, "marketing": 8, "agents": 132, "legal": 4,
     "hub": 3, "maps": 11, "trigger": 26, "security": 16,
     "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
-    "retrieval": 2, "arena": 2, "memory": 7, "property": 7,
+    "retrieval": 2, "arena": 6, "memory": 7, "property": 7,
     "search": 7, "skill": 8, "social": 59, "tools": 42,
     "storage": 3, "adaptive": 2, "llm": 3, "power": 1, "train": 6,
     "research": 13, "scam": 3, "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
 }
 
 
@@ -221,9 +221,9 @@ def test_registry_totals_after_slice26():
 
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 849
+    assert data["count"] == 867
     assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 250
+    assert data["protective_count"] == 258
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -712,41 +712,16 @@ EXCLUDED_HARDCODED: tuple[tuple[str, str, str], ...] = (
     # support is out of slice scope.
     ("nomorals/llm/adjudicate.py", "_JUDGE_MAX_TOKENS",
      "NM_LLM_ADJUDICATE_JUDGE_MAX_TOKENS"),
-    # definition-only legacy (no enforcement site anywhere in the
-    # repo — repo-wide grep finds only the definition line):
-    ("nomorals/social/adapters/postiz.py", "RATE_LIMIT_PER_HOUR",
-     "NM_SOCIAL_POSTIZ_RATE_LIMIT_PER_HOUR"),
+    # RATE_LIMIT_PER_HOUR was here (definition-only legacy); slice
+    # 29 deleted the constant - see test_caps_slice29.
 )
 
 
-# The spawn actor default is definition-only legacy too (the
-# constant is never read — definition + ``__all__`` only), but its
-# would-be key NM_MEDIA_SPAWN_MAX_ACTORS is already registered by
-# another module, so it cannot sit in EXCLUDED_HARDCODED above
-# (whose test asserts the key is absent from the registry).
-EXCLUDED_BUT_KEY_REGISTERED: tuple[tuple[str, str, str], ...] = (
-    ("nomorals/media/edit_engine/spawn.py", "DEFAULT_MAX_ACTORS",
-     "NM_MEDIA_SPAWN_MAX_ACTORS"),
-)
-
-
-def test_excluded_hardcoded_are_not_registered():
-    keys = {s.env_key for s in registered_caps()}
-    for _path, _name, would_be_key in EXCLUDED_HARDCODED:
-        assert would_be_key not in keys, would_be_key
-
-
-def test_excluded_but_key_registered_still_exists():
-    """The spawn actor default is unused legacy, but its key is
-    already registered elsewhere — the constant still exists."""
-    import re
-
-    keys = {s.env_key for s in registered_caps()}
-    root = Path(__file__).resolve().parent.parent
-    for path, name, key in EXCLUDED_BUT_KEY_REGISTERED:
-        assert key in keys, key
-        text = (root / path).read_text()
-        assert re.search(rf"^{name}\s*(?::[^=]+)?=", text, re.M), path
+# EXCLUDED_BUT_KEY_REGISTERED was here with one entry: the spawn
+# actor default DEFAULT_MAX_ACTORS (definition-only legacy, key
+# NM_MEDIA_SPAWN_MAX_ACTORS already registered elsewhere). Slice 29
+# deleted the constant, so the tuple and its still-exists test are
+# gone too - see test_caps_slice29.
 
 
 def test_excluded_hardcoded_still_exist():
@@ -758,3 +733,9 @@ def test_excluded_hardcoded_still_exist():
     for path, name, _key in EXCLUDED_HARDCODED:
         text = (root / path).read_text()
         assert re.search(rf"^{name}\s*(?::[^=]+)?=", text, re.M), path
+
+
+def test_excluded_hardcoded_are_not_registered():
+    keys = {s.env_key for s in registered_caps()}
+    for _path, _name, would_be_key in EXCLUDED_HARDCODED:
+        assert would_be_key not in keys, would_be_key

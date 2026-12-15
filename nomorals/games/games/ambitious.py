@@ -122,7 +122,6 @@ TECHS: dict[str, dict[str, Any]] = {
 #: Game rule, not a truncation — the default (3) is preserved; set
 #: ``NM_GAMES_UPGRADE_MAX=0`` for uncapped upgrades. The live value
 #: is env-driven (see :meth:`AmbitiousGame._upgrade_cap`).
-UPGRADE_MAX = 3
 
 #: visitors and dilemmas — they don't resolve immediately. The event
 #: sets ``pending_choice`` and the player answers `1` / `2`

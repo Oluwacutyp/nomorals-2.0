@@ -144,20 +144,20 @@ SLICE24_CONSTANT_SPECS = tuple(
     s for s in SLICE24_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 147, "core": 42, "books": 33, "craftlibs": 32,
+    "media": 151, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 1,
     "browser": 30, "connectors": 16, "studio": 15, "games": 26,
     "finance": 15, "sync": 14, "commerce": 12, "documents": 10,
-    "health": 9, "marketing": 8, "agents": 130, "legal": 4,
+    "health": 9, "marketing": 8, "agents": 132, "legal": 4,
     "hub": 3, "maps": 11, "trigger": 26, "security": 16,
     "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
-    "retrieval": 2, "arena": 2, "memory": 7, "property": 7,
+    "retrieval": 2, "arena": 6, "memory": 7, "property": 7,
     "search": 7, "skill": 8, "social": 59, "tools": 42,
     "storage": 3, "adaptive": 2, "llm": 3, "power": 1, "train": 6,
     "research": 13, "scam": 3, "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
 }
 
 
@@ -174,9 +174,9 @@ def test_registry_totals_after_slice24():
     +3 scam (new area), +1 resource (new area). Slice 25: 613 -> 658."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 849
+    assert data["count"] == 867
     assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 250
+    assert data["protective_count"] == 258
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

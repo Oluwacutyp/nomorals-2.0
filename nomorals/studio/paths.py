@@ -18,7 +18,6 @@ from .limits import max_segment_bytes as _max_segment_bytes
 __all__ = ["PathError", "validate_all", "validate_path"]
 
 MAX_PATH_BYTES = 200
-MAX_SEGMENT_BYTES = 64
 MAX_DEPTH = 8
 
 _RESERVED = frozenset(["con", "prn", "aux", "nul"])

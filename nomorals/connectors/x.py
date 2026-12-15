@@ -39,7 +39,6 @@ _log = get_logger(__name__)
 API_BASE = "https://api.x.com/2"
 TOKEN_ENV = "X_BEARER_TOKEN"
 DOCS_URL = "https://docs.x.com"
-MAX_TWEET_CHARS = 280
 
 
 def _max_tweet_chars() -> int:

@@ -67,7 +67,6 @@ __all__ = [
     "KinectProducer",
 ]
 
-DEFAULT_MAX_FRAMES = 600  # legacy default; NM_MEDIA_MOCAP_MAX_FRAMES
 DEFAULT_STRIDE = 16
 
 

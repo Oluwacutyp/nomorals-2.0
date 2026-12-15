@@ -46,7 +46,6 @@ API_BASE = "https://api.twilio.com"
 SID_ENV = "TWILIO_ACCOUNT_SID"
 TOKEN_ENV = "TWILIO_AUTH_TOKEN"
 DOCS_URL = "https://www.twilio.com/docs"
-MAX_SMS_CHARS = 1600
 
 
 def _max_sms_chars() -> int:

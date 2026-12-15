@@ -69,7 +69,7 @@ __all__ = ["TriviaForge", "TRIVIA_TOPICS", "ANTI_REPEAT_DEFAULT",
            "TriviaLadder", "LADDER_PRIZES", "LADDER_DIFFICULTIES",
            "LADDER_SAFE_HAVENS", "LIFELINES", "build_options",
            "TriviaBank", "LibraryQuestionSource",
-           "BANK_TARGET", "BANK_CAP", "LIBRARY_SHARE",
+           "BANK_TARGET", "LIBRARY_SHARE",
            "verify_library_candidate", "verify_llm_maths",
            "verify_llm_maths_semantic", "safe_eval_arith",
            "maths_distractors", "source_tag",
@@ -112,8 +112,6 @@ BANK_TARGET = 200
 #: the cap are counted in the persisted ``expired`` tally and surfaced
 #: by :meth:`TriviaForge.stats`, so the cap is not a silent truncation
 #: and its default (260) is preserved; set
-#: ``NM_GAMES_TRIVIA_BANK_CAP=0`` for an unbounded bank.
-BANK_CAP = 260
 
 #: opportunistic deal-time top-up fires below this fresh-stock level.
 BANK_LOW_WATER = 24

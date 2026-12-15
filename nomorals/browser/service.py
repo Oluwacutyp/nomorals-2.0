@@ -654,7 +654,6 @@ _SNAPSHOT_FALLBACK_JS = """() => {
 }"""
 
 #: snapshot() caps the tree so one call cannot flood the caller.
-_SNAPSHOT_MAX_CHARS = 60_000
 
 
 def _merge_stealth(base: dict[str, Any] | None,

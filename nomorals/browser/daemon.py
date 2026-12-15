@@ -68,7 +68,6 @@ _LOG_NAME = "daemon.log"
 
 _FRAME_HEADER = struct.Struct(">I")
 #: Refuse absurd frames early instead of buffering garbage.
-_MAX_FRAME = 0  # effective: limits.daemon_frame_bytes
 #: Ops that mutate persisted session state; the daemon saves after each.
 _MUTATING_OPS = frozenset({
     "open", "close", "click", "submit",
@@ -78,7 +77,6 @@ _MUTATING_OPS = frozenset({
     "r_reload", "r_forward", "r_back",
 })
 #: Cap on bus events buffered between client drains.
-_MAX_BUFFERED_EVENTS = 0  # effective: limits.daemon_buffered_events
 
 
 class DaemonError(Exception):

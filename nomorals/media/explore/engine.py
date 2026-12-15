@@ -55,7 +55,6 @@ __all__ = [
 MAX_BEATS_PER_SWEEP = 12
 MAX_RESULTS_PER_BEAT = 10
 MAX_CANDIDATES_PER_SWEEP = 40
-MAX_EXEMPLAR_FETCHES_PER_SWEEP = 0
 
 
 def _cap(name: str, default: int) -> int:

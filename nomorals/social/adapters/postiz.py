@@ -77,7 +77,6 @@ _log = get_logger(__name__)
 DEFAULT_API_PREFIX = "/api/public/v1"
 
 #: Postiz rate limits: ~90 req/hour self-hosted, ~100/hour cloud.
-RATE_LIMIT_PER_HOUR = 90
 
 RETRYABLE = {429, 500, 502, 503, 504}
 

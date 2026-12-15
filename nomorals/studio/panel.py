@@ -36,9 +36,6 @@ KNOWN_PAGES: dict[str, tuple[str, ...]] = {
 
 KNOWN_SLOTS = ("above", "below")
 
-_MAX_TEXT = 2000
-_MAX_BLOCKS = 32
-_MAX_LABEL = 64
 
 
 class PanelError(ValueError):

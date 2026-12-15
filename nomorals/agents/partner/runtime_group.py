@@ -16162,6 +16162,7 @@ class RuntimeGroupMixin:
         "tban", "resetwarns",
         "newfed", "delfed", "fban", "funban", "myfeds", "fedinfo",
         "fedjoin", "fedleave", "fedadmin", "fedsync", "fedauto",
+        "fedban",
         "pin", "unpin", "purge", "report", "appeal", "massreport",
         "cleanup",
         "rmdeleted", "rminactive", "tag", "bansender",
@@ -19655,6 +19656,360 @@ class RuntimeGroupMixin:
         return ("usage: " + cmd("/fedauto")
                 + " · " + cmd("/fedauto on|off")
                 + " · " + cmd("/fedauto spread any|admin") + ".")
+
+    # ── /fedban: the Devon-global federation ban (two tiers) ──
+
+    def _fedban_owner_check_key(self, surface, group_key,
+                                user_id):  # type: ignore[no-untyped-def]
+        """(True/False/None): is ``user_id`` the owner of
+        ``group_key``, per the platform — None when the
+        platform cannot say.  The same rules as
+        :meth:`_group_owner_ok`, but for an arbitrary group key
+        instead of the issuing message, so a group owner's
+        scope can be resolved over every known group: Telegram
+        creator/owner only; WhatsApp any admin (the platform
+        hands group control to admins collectively); Discord
+        the server owner.  An unknown platform is None, never
+        guessed."""
+        from ...social.chat.base import ChatKind, ChatRef
+
+        plat = str(group_key).partition(":")[0].strip()
+        chat_id = str(group_key).split(":", 1)[1] \
+            if ":" in str(group_key) else ""
+        adapter = self._group_adapter(plat)
+        if adapter is None:
+            return None
+        try:
+            is_channel = bool(surface.is_channel(group_key))
+        except Exception:  # noqa: BLE001 - unknown key reads
+            is_channel = False  # as a group
+        chat = ChatRef(platform=plat, chat_id=chat_id,
+                       kind=(ChatKind.CHANNEL if is_channel
+                             else ChatKind.GROUP))
+        fn = getattr(adapter, "admin_member", None) or getattr(
+            adapter, "admin_member_mtproto", None)
+        if fn is None:
+            return None
+        try:
+            info = fn(chat, str(user_id))
+        except Exception:  # noqa: BLE001 - no proof, no standing
+            return None
+        if not isinstance(info, dict):
+            return None
+        status = info.get("status") or info.get("role") or ""
+        if not status and isinstance(info.get("result"), dict):
+            status = info["result"].get("status") or ""
+        status = str(status).lower()
+        if plat.startswith("whatsapp"):
+            return status in ("creator", "administrator",
+                              "admin", "owner")
+        if plat.startswith("telegram"):
+            return status in ("creator", "owner")
+        if plat.startswith("discord"):
+            return status in ("owner", "creator") \
+                or info.get("is_owner") is True
+        return None
+
+    def _fedban_probe(self, surface, actor, *,
+                      counter=None):  # type: ignore[no-untyped-def]
+        """The live-ownership probe ``resolve_scope`` calls for
+        a group with no recorded owner: (True/False/None) from
+        :meth:`_fedban_owner_check_key`, with a True answer
+        recorded on the store at once — the next command then
+        knows it without probing again.  ``counter`` (a one-item
+        list) counts newly recorded groups, for /fedban
+        refresh's reply."""
+        def probe(group_key, user_id):  # type: ignore[no-untyped-def]
+            answer = self._fedban_owner_check_key(
+                surface, group_key, user_id)
+            if answer is True:
+                changed = surface.feds.record_group_owner(
+                    group_key, user_id, by=str(user_id))
+                if changed and counter is not None:
+                    counter[0] += 1
+            return answer
+        return probe
+
+    def _fedban_tier(self, message, surface,
+                     key):  # type: ignore[no-untyped-def]
+        """(tier, actor) for the issuer: the operator is the
+        owner tier; a group owner of the group they issue from
+        is the group-owner tier — and passing that live check
+        records them as that group's owner at once; everyone
+        else is no tier.  Plain group admins land here as
+        ``TIER_NONE``: neither /fedban tier is theirs."""
+        from ...community.fedban_global import classify_tier
+
+        actor = str(message.sender_id or message.sender or "")
+        is_operator = self._operator_or_false(message)
+        owns_here = False
+        if not is_operator and self._group_owner_ok(message):
+            owns_here = True
+            surface.feds.record_group_owner(key, actor, by=actor)
+        return classify_tier(is_operator=is_operator,
+                             owns_issuing_group=owns_here), actor
+
+    def _fedban_spread(self, surface, fed, user_id, actor, *,
+                       unban=False, groups=None, exclude=frozenset(),
+                       reason=""):  # type: ignore[no-untyped-def]
+        """Fan a fed-ban (or fed-unban) out over ``groups``
+        through :meth:`_fed_platform`, then retry once the
+        groups whose answer was transiently ``failed`` — a
+        refusal with a verdict (not_admin / not_member /
+        unsupported / protected / already) is never retried.
+        Returns (merged outcomes, retried count).  Both passes
+        are journaled on the fed record (``via`` fedban /
+        fedban-retry), so /fedinfo shows what actually
+        happened."""
+        from ...community.fedban_global import (
+            failed_groups,
+            merge_outcomes,
+        )
+
+        verb = "fedban-unban" if unban else "fedban"
+        outcomes = self._fed_platform(
+            surface, fed, user_id, actor, unban=unban,
+            groups=groups, exclude=exclude, via=verb,
+            reason=reason)
+        retry_keys = failed_groups(outcomes)
+        if not retry_keys:
+            return outcomes, 0
+        second = self._fed_platform(
+            surface, fed, user_id, actor, unban=unban,
+            groups=retry_keys, via="fedban-retry", reason=reason)
+        return merge_outcomes(outcomes, second), len(retry_keys)
+
+    def _control_fedban(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """ /fedban — the Devon-global federation ban, its own
+        command, two tiers (2026-12-15).  The bot owner bans
+        across EVERY group/channel Devon is admin in; a group
+        owner bans across the groups THEY own where Devon is
+        admin — never another owner's groups; a plain group
+        admin gets neither tier.  The record is a global-scope
+        BanList ban tagged with the tier's federation — the
+        automatic federation for the owner, the issuer's
+        personal federation for a group owner (its membership
+        is exactly the groups recorded as theirs, so the join
+        gate enforces the tier boundary in the record itself)
+        — so it is appealable with /appeal and enforced at the
+        join hook everywhere in scope.  Subcommands: bare ban
+        (``/fedban @member [reason]``), ``unban``,
+        ``status`` / ``scope`` / ``preview @member`` (dry run —
+        no platform call, no record), ``on`` / ``off`` (owner
+        only — the federation switch), ``refresh`` (re-probe
+        which groups you own).  A ban that fails in a group is
+        retried once, then handed back by name."""
+        from ...community.fedban_global import (
+            TIER_GROUP_OWNER,
+            TIER_NONE,
+            TIER_OWNER,
+            preview_groups,
+            render_preview,
+            render_scope,
+            render_spread_report,
+            resolve_scope,
+        )
+        from ...community.federations import FederationStore
+
+        key, err = self._mod_gate(message)
+        if err:
+            return err
+        surface = self._group_surface()
+        text = str(tail or "").strip()
+        if not text:
+            return ("usage: " + cmd("/fedban @member [reason]")
+                    + " — ban across your federation scope · "
+                    + cmd("/fedban unban @member") + " · "
+                    + cmd("/fedban status|scope|preview @member")
+                    + " · " + cmd("/fedban on|off")
+                    + " (owner) · " + cmd("/fedban refresh")
+                    + ". Owner: every group Devon is admin in; "
+                    "group owner: the groups you own; plain "
+                    "group admins get neither.")
+        parts = text.split(None, 1)
+        verb = parts[0].lower()
+        rest = parts[1] if len(parts) > 1 else ""
+
+        tier, actor = self._fedban_tier(message, surface, key)
+        if verb in ("on", "off"):
+            if tier != TIER_OWNER:
+                return ("that's the owner's call — only the "
+                        "owner switches the federation.")
+            return self._control_fedauto(verb, message)
+        if tier == TIER_NONE:
+            return ("that's not yours to run — /fedban belongs "
+                    "to the bot owner (every group Devon is "
+                    "admin in) and to group owners (the groups "
+                    "they own). A plain group admin gets "
+                    "neither tier; /ban stays local for you.")
+        fed = surface.feds.ensure_auto_fed()
+        # The record home for this tier: the automatic
+        # federation for the owner, the issuer's personal
+        # federation for a group owner.  The personal fed is
+        # what keeps a group owner's ban out of another
+        # owner's groups at the join gate — its membership is
+        # exactly the groups recorded as theirs, so a ban
+        # tagged with it can never reach a group that never
+        # subscribed to it.
+        def _tier_fed(ensure=False):  # type: ignore[no-untyped-def]
+            if tier == TIER_OWNER:
+                return fed
+            if ensure:
+                return surface.feds.ensure_owner_fed(actor)
+            return surface.feds.owner_fed(actor)
+
+        if verb == "refresh":
+            # Refresh resolves its own scope: the shared
+            # resolution below would already have probed (and
+            # recorded) every unknown group, leaving this count
+            # at zero — the point of refresh IS the probe.
+            counter = [0]
+            probe = self._fedban_probe(surface, actor,
+                                       counter=counter)
+            scope = resolve_scope(surface, actor, tier,
+                                  probe=probe)
+            lines = [render_scope(scope, label="federation scope")]
+            lines.append(
+                f"re-probed ownership live: {counter[0]} group"
+                + ("s" if counter[0] != 1 else "")
+                + " newly recorded as yours.")
+            return "\n".join(lines)
+        probe = self._fedban_probe(surface, actor)
+        scope = resolve_scope(surface, actor, tier, probe=probe)
+        if verb == "status":
+            tier_fed = _tier_fed()
+            live = ([b for b in surface.bans.bans_for_fed(
+                tier_fed.id) if b.active]
+                if tier_fed is not None else [])
+            fed_label = (tier_fed.id if tier_fed is not None
+                         else "no personal federation yet")
+            lines = [
+                f"federation ban ({fed_label}): "
+                + ("ON" if getattr(fed, "enabled", True)
+                   else "OFF"),
+                f"your tier: {'bot owner' if tier == TIER_OWNER else 'group owner'}",
+                f"live federation bans: {len(live)}",
+            ]
+            lines.append(render_scope(
+                scope, label="scope"))
+            return "\n".join(lines)
+        if verb == "scope":
+            return render_scope(scope, label="federation scope")
+        if verb == "preview":
+            res = self._mod_target(surface, key, rest, message)
+            if not res.found:
+                note = self._mod_no_target(res, "fedban")
+                if note:
+                    return note
+                return ("who should I preview? "
+                        + cmd("/fedban preview @member") + ".")
+            rows = preview_groups(surface, scope.groups,
+                                  res.member.user_id)
+            return render_preview(rows, user_id=res.member.user_id,
+                                  tier=tier)
+        if not getattr(fed, "enabled", True):
+            return ("the automatic federation is OFF — /fedban "
+                    "spreads nothing while it is off."
+                    + (" Switch it back on with "
+                       + cmd("/fedban on") + "."
+                       if tier == TIER_OWNER
+                       else " Only the bot owner can switch it "
+                       "back on."))
+        if verb == "unban":
+            res = self._mod_target(surface, key, rest, message)
+            if not res.found:
+                note = self._mod_no_target(res, "fedban")
+                if note:
+                    return note
+                return ("who should I fed-unban? "
+                        + cmd("/fedban unban @member") + ".")
+            user_id, label = (res.member.user_id,
+                              res.member.label)
+            tier_fed = _tier_fed()
+            lifted = ([b for b in surface.bans.bans_for(user_id)
+                       if b.active and tier_fed is not None
+                       and b.fed_id == tier_fed.id]
+                      if tier_fed is not None else [])
+            if tier == TIER_OWNER:
+                # The owner's unban is global: it also lifts a
+                # group owner's personal-federation record on
+                # the same person, or that record would keep
+                # declining them at the door after the unban.
+                for ban in surface.bans.bans_for(user_id):
+                    if ban.active and ban.scope == "global" \
+                            and ban.fed_id \
+                            and ban not in lifted:
+                        lifted.append(ban)
+            if not lifted:
+                if tier == TIER_GROUP_OWNER and any(
+                        b.active and b.fed_id
+                        == FederationStore.AUTO_FED_ID
+                        for b in surface.bans.bans_for(user_id)):
+                    return (f"{label} has no federation ban of "
+                            "yours to lift — the bot owner's "
+                            "global ban still stands.")
+                return (f"{label} has no live federation ban.")
+            for ban in lifted:
+                surface.bans.lift(ban.id, by=actor)
+            for ban in surface.bans.bans_for(user_id):
+                if ban.active and ban.scope == "group" \
+                        and ban.group_id == key:
+                    surface.bans.lift(ban.id, by=actor)
+            if not scope.groups:
+                return (f"{label}'s federation record is lifted, "
+                        "but no group is in scope to unban on — "
+                        + "\n".join(scope.notes))
+            spread_fed = _tier_fed(ensure=True)
+            outcomes, retried = self._fedban_spread(
+                surface, spread_fed, user_id, actor, unban=True,
+                groups=scope.groups)
+            report = render_spread_report(
+                outcomes, unban=True, retried=retried)
+            return self._admin_reply(
+                message, "unban",
+                f"{label} fed-unbanned — {report}", tag_user_id=user_id)
+        # The ban itself: the target is the whole tail (or the
+        # replied-to message), like /fban.
+        res = self._mod_target(surface, key, text, message)
+        if not res.found:
+            note = self._mod_no_target(res, "fedban")
+            if note:
+                return note
+            return ("who should I fed-ban? "
+                    + cmd("/fedban @member [reason]") + ".")
+        user_id, label, reason = (res.member.user_id,
+                                  res.member.label, res.rest)
+        if not scope.groups:
+            return ("nothing to spread to — "
+                    + "; ".join(scope.notes))
+
+        def call(adapter):  # type: ignore[no-untyped-def]
+            fn = getattr(adapter, "admin_ban", None)
+            if fn is None:
+                raise RuntimeError("this platform path cannot ban")
+            return fn(message.chat, user_id)
+
+        if not self._mod_run(surface, key, message, "fedban",
+                             user_id, call):
+            return ("the fed-ban didn't go through here — the "
+                    + "platform refused it (it's in " + cmd("/glog")
+                    + "). The record is not written.")
+        tier_fed = _tier_fed(ensure=True)
+        live = [b for b in surface.bans.bans_for(user_id)
+                if b.active and b.fed_id == tier_fed.id]
+        if not live:
+            surface.bans.ban(
+                user_id, reason=reason.strip(), scope="global",
+                fed_id=tier_fed.id, banned_by=actor)
+        outcomes, retried = self._fedban_spread(
+            surface, tier_fed, user_id, actor,
+            groups=scope.groups, exclude={key},
+            reason=reason.strip())
+        report = render_spread_report(outcomes, retried=retried)
+        text = (f"🔨 {label} fed-banned — {report} — appeal with "
+                + cmd("/appeal") + ", the record carries it.")
+        return self._admin_reply(message, "ban", text,
+                                 tag_user_id=user_id)
 
     def _fire_warn_step(self, surface, key, message, user_id,  # type: ignore[no-untyped-def]
                         step) -> tuple:

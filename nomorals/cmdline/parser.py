@@ -115,6 +115,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "museum": [],
     "community": [],
     "fed": [],
+    "fedban": [],
     "groups": [],
     "digest": [],
     "markets": [],
@@ -7130,6 +7131,23 @@ def _parser() -> argparse.ArgumentParser:
     fed_p.add_argument("fed_rest", nargs="*", default=[],
                        help="action arguments (federation id/name)")
     fed_p.add_argument("--json", action="store_true",
+                       help="Output as JSON")
+
+    fedban_p = sub.add_parser("fedban", aliases=CLI_ALIASES["fedban"],
+        help="the Devon-global federation ban: status, scope, preview (ban/unban stay chat-only)",
+        description=("nm fedban status\\n"
+                     "nm fedban scope\\n"
+                     "nm fedban preview <user>\\n"
+                     "nm fedban on|off\\n"
+                     "nm fedban ban|unban <user> — refused: banning needs the live chat path, run /fedban from a chat\\n"
+                     "The read half of chat /fedban, over the same federation store, BanList and fed event log; the console is the owner's seat, so scope here is the owner tier. The on/off switch is a store write, so it works here."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fedban_p.add_argument("fedban_action", nargs="?", default=None,
+                       help="status, scope, preview, on, off, ban, or unban")
+    fedban_p.add_argument("fedban_rest", nargs="*", default=[],
+                       help="action arguments (user id for preview)")
+    fedban_p.add_argument("--json", action="store_true",
                        help="Output as JSON")
 
     digest_p = sub.add_parser("digest", aliases=CLI_ALIASES["digest"],

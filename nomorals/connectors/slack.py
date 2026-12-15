@@ -40,7 +40,6 @@ _log = get_logger(__name__)
 API_BASE = "https://slack.com/api"
 TOKEN_ENV = "SLACK_BOT_TOKEN"
 DOCS_URL = "https://api.slack.com"
-MAX_MESSAGE_CHARS = 40000
 
 
 def _max_message_chars() -> int:

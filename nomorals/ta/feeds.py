@@ -85,7 +85,6 @@ _BINANCE_INTERVALS = (
 _COINBASE_GRANULARITY = {
     "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 21600, "1d": 86400,
 }
-_COINBASE_MAX_CANDLES = 300
 _COINBASE_QUOTES = {"USDT": "USD", "USDC": "USD", "USD": "USD"}
 
 #: Per-request page sizes are EXCHANGE limits (Binance 1000, Coinbase 300,

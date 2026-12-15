@@ -20,7 +20,6 @@ from types import SimpleNamespace
 from nomorals.agents.partner.runtime_group import RuntimeGroupMixin
 from nomorals.community.group_economy import (
     DAILY_BASE,
-    EARN_CAPS,
     EARN_TABLE,
     STATUS_SHOP,
     current_season,
@@ -94,9 +93,17 @@ def test_economy_page_shows_live_faucet_rates_and_shop(tmp_path):
     assert "Helpful answer" in page
     assert str(EARN_TABLE["helpful_answer"]) in page
     assert "Invite" in page
-    # the earn caps, from the same constants the organ enforces
-    assert str(EARN_CAPS["daily"]) in page
-    assert str(EARN_CAPS["weekly"]) in page
+    # the earn caps, from the live per-group limits the organ
+    # enforces — unlimited (None) by default, so the page says
+    # "no cap" until the group's admins set one (slice 29: the
+    # old display printed the legacy EARN_CAPS 200/800 while the
+    # live caps were already per-group with an unlimited default;
+    # EARN_CAPS itself is documented as legacy defaults only).
+    assert "Earn caps: no cap · no cap" in page
+    surface.economy.set_limit(BOT_KEY, "earn_daily", 200)
+    surface.economy.set_limit(BOT_KEY, "earn_weekly", 800)
+    page = site.economy_page_html(surface, BOT_KEY)
+    assert "Earn caps: 200 sparks/day · 800 sparks/week" in page
     # the status shop, with real costs
     assert "Shout-out" in page
     assert str(STATUS_SHOP["shout_out"]["cost"]) in page

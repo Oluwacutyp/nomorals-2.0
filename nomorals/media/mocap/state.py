@@ -49,13 +49,11 @@ from .errors import (
 )
 
 __all__ = [
-    "MAX_DELTAS",
     "MocapStateStore",
 ]
 
 #: Deltas kept per channel. Past this, a subscriber polling for
 #: changes is told how many writes it missed and must re-sync.
-MAX_DELTAS = 64  # legacy default; NM_MEDIA_MOCAP_MAX_DELTAS
 
 
 def _iso_now() -> str:

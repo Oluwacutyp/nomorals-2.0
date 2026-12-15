@@ -127,7 +127,6 @@ def _hacker_api(path: str, params: dict[str, Any] | None = None, *,
         raise ToolError(f"HackerOne Hacker API request failed: {exc}") from exc
 
 
-_MAX_PAGES = 0  # NM_SECURITY_HACKERONE_MAX_PAGES; 0=until exhausted
 
 
 def _hacker_pages(path: str, limit: int, *,

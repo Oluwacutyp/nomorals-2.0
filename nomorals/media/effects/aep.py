@@ -53,7 +53,6 @@ FORM_FFX = "FaFX"
 
 #: Hard bounds: no fixture in the corpus comes near these.
 MAX_FILE_SIZE = 64 * 1024 * 1024
-MAX_CHUNKS = 200_000  # legacy default; NM_MEDIA_AEP_MAX_CHUNKS
 
 _XMP_HEAD = b'<?xpacket'
 _PRINTABLE = re.compile(rb"[\x20-\x7e]{3,}")

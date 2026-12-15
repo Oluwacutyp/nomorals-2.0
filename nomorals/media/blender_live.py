@@ -73,7 +73,6 @@ LIVE_TOOLS: tuple[str, ...] = (
 #: Default cap on iterate-loop passes (run -> screenshot -> score ->
 #: adjust). A task that has not converged by then is reported, not
 #: run forever.
-DEFAULT_MAX_ITERATIONS = 3
 
 #: The score at which the iterate loop stops early (the scene matches
 #: the goal well enough to call it done).

@@ -87,7 +87,7 @@ _log = get_logger("nomorals.community.group_economy")
 __all__ = [
     "POINTS_NAME", "CURRENCY_DISCLAIMER", "EARN_TABLE", "QUESTS", "STATUS_SHOP",
     "BANK_PREFIX", "JACKPOT_MEMBER", "DAILY_BASE", "DAILY_STREAK_STEP",
-    "DAILY_STREAK_CAP", "GROUP_QUESTS", "SLOTS_REELS", "SLOTS_TRIPLE",
+    "GROUP_QUESTS", "SLOTS_REELS", "SLOTS_TRIPLE",
     "SLOTS_PAIR_PAYS",
     "EARN_CAPS", "MINING_BASE_RATE", "MINING_DECAY", "MINING_CLAIM_COOLDOWN_S",
     "LedgerEntry", "GroupEconomy", "GroupEconomyError", "PrizePool",
@@ -169,9 +169,13 @@ JACKPOT_MEMBER = "jackpot:"
 
 #: The daily claim (Septorch-loop staple): once per day, streaks
 #: grow the amount modestly — showing up is the faucet's front door.
+#: The streak bonus cap is per-group (``daily_streak_cap`` in the
+#: group limits, unlimited by default) — the old module constant
+#: ``DAILY_STREAK_CAP = 25`` only ever fed a stale display string
+#: and was deleted in slice 29; the live enforcement is in
+#: ``social/chat/group_surface.py`` (``daily_claim``).
 DAILY_BASE = 25
 DAILY_STREAK_STEP = 2
-DAILY_STREAK_CAP = 25
 
 #: Group quests: COLLECTIVE goals over the whole group's activity
 #: in the period (DESIGN §5).  Completion mints the bonus into the

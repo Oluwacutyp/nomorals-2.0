@@ -8,8 +8,9 @@ Cost honesty:
 - screenshots themselves are cheap; chat spam is not — updates are
   throttled per profile (termux: 30s, laptop/workstation: 8s) and
   coalesced (rapid actions collapse into the latest description).
-- hard cap of ``LIVE_VIEW_MAX_SHOTS`` screenshots per task (default 25);
-  the finish frame is always allowed through.
+- hard cap of ``NM_BROWSER_LIVEVIEW_MAX_SHOTS`` screenshots per task
+  (default 25, 0 = unlimited); the finish frame is always allowed
+  through.
 - in-place ``edit_media`` is preferred (one message, updated); adapters
   without it fall back to throttled new photo messages.
 
@@ -30,9 +31,6 @@ from ..core.profiles import get_profile_kind
 from ..social.chat.base import ChatAdapter, ChatRef, MediaRef, SendResult
 
 _log = get_logger(__name__)
-
-#: Hard cap on screenshots per task (the finish frame may exceed it by one).
-LIVE_VIEW_MAX_SHOTS = 25
 
 #: Minimum seconds between chat updates, by profile. Screenshots are cheap;
 #: message spam is not — termux is throttled hardest.

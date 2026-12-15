@@ -36,7 +36,6 @@ CUE_SKIP_S = 8.0    # skip past cold intros
 #: Legacy suggested limits; env NM_DJ_MIXDROP_MAX_TRACKS /
 #: NM_DJ_MIXDROP_MAX_MINUTES set one (0/unset = unlimited).
 MAX_TRACKS = 8
-MAX_MIX_MINUTES = 25
 
 
 @dataclass

@@ -51,7 +51,6 @@ Z2M_PREFIX = "zigbee2mqtt"
 #: reconnect backoff bounds (mirrors HAWebSocket). The ceiling is
 #: env-configurable (``NM_MQTT_BACKOFF_CAP_S``, default 300).
 _BACKOFF_START = 1.0
-_BACKOFF_CAP = 300.0
 
 
 def _backoff_cap() -> float:

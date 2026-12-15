@@ -35,8 +35,6 @@ from .errors import CloudCamError
 __all__ = [
     "COMMAND_APPEND",
     "COMMAND_BEGIN",
-    "MAX_POINTS_PER_FRAME",
-    "MAX_POINTS_PER_PACKET",
     "CloudCamPoint",
     "decode_data_packet",
     "decode_length_packet",
@@ -52,10 +50,8 @@ COMMAND_APPEND = 1
 #: A single packet never carries more than this many points — a
 #: full Kinect NFOV frame is 368,640 points, so the cap sits above
 #: any real frame the sender can emit in one packet.
-MAX_POINTS_PER_PACKET = 500_000  # legacy default; NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_PACKET
 
 #: A single frame never holds more than this many points.
-MAX_POINTS_PER_FRAME = 1_000_000  # legacy default; NM_MEDIA_CLOUDCAM_MAX_POINTS_PER_FRAME
 
 _POINT_STRUCT = struct.Struct("<fffBBBB")
 _HEADER_STRUCT = struct.Struct("<ii")

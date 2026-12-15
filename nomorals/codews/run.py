@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .workspace import WorkspaceError
 
@@ -35,7 +36,14 @@ _log = get_logger(__name__)
 
 _TEST_TIMEOUT = 300
 _BUILD_TIMEOUT = 600
-_OUTPUT_CAP = 20_000
+#: Runner output longer than this is truncated with a marker.
+#: Registered cap (slice 29); 0 = never truncate output.
+_OUTPUT_CAP = register_cap(
+    "NM_CODEWS_OUTPUT_CAP",
+    20_000,
+    area="codews",
+    what="most runner output chars kept before truncation (0 = unlimited)",
+)
 
 
 def _emit(topic: str, data: dict[str, Any]) -> None:
@@ -55,7 +63,7 @@ _MAKE_TARGET_RE = re.compile(r"^([\w][\w.\-/]*)\s*:(?![:=])")
 
 
 def _cap(text: str) -> str:
-    if len(text) > _OUTPUT_CAP:
+    if _OUTPUT_CAP and len(text) > _OUTPUT_CAP:
         return text[:_OUTPUT_CAP] + "\n...[output truncated]"
     return text
 

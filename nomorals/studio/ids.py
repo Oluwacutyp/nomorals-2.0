@@ -24,8 +24,6 @@ __all__ = [
     "IdErrorKind",
 ]
 
-MAX_EXTENSION_ID = 64
-MAX_APP_ID = 32
 
 #: Prefixes only the first-party tier may use. A third-party package
 #: claiming one is refused.

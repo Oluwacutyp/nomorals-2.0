@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from . import shaping
 from ..caps import font_cache_cap_bytes
@@ -45,7 +46,15 @@ _log = get_logger(__name__)
 
 __all__ = ["TypographyService", "get_service", "reset_service"]
 
-_PREVIEW_MAX_SIZE = 28
+#: Preview renders clamp the font size (a preview is a
+#: thumbnail, not the asset). Registered cap (slice 29);
+#: 0 = never clamp a preview render.
+_PREVIEW_MAX_SIZE = register_cap(
+    "NM_MEDIA_TYPOGRAPHY_PREVIEW_MAX_SIZE",
+    28,
+    area="media",
+    what="largest font size rendered in a preview (0 = no clamp)",
+)
 
 
 def _default_store() -> Path:
@@ -238,7 +247,8 @@ class TypographyService:
         from PIL import Image, ImageDraw
 
         text = str(text)
-        eff_size = min(size, _PREVIEW_MAX_SIZE) if preview else size
+        eff_size = (min(size, _PREVIEW_MAX_SIZE)
+                    if preview and _PREVIEW_MAX_SIZE else size)
         if selection is None:
             selection = self.select(intent, script=script, text=text,
                                     weight=weight, family=family,

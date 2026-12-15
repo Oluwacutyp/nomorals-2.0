@@ -565,7 +565,6 @@ _DEFAULT_MC_ITERATIONS = 10_000
 #: Legacy clamp, kept for import compatibility — the live bound is
 #: :func:`nomorals.planning.config.mc_max_iterations` (0 = unlimited).
 #: Do not read this constant for new code.
-_MAX_MC_ITERATIONS = 50_000
 
 
 def pert_sample(optimistic: float, most_likely: float, pessimistic: float,

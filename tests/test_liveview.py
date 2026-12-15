@@ -1,7 +1,7 @@
 """Tests for the live agent window (build-map #33). All offline."""
 import pytest
 
-from nomorals.browser.liveview import LiveView, LIVE_VIEW_MAX_SHOTS
+from nomorals.browser.liveview import LiveView
 from nomorals.social.chat.base import ChatRef, MediaRef, SendResult
 
 
@@ -223,7 +223,10 @@ def test_termux_throttle_is_30s(png, chat):
     assert view._interval == 30.0
     view2 = LiveView(lambda: png, profile="laptop", clock=FakeClock())
     assert view2._interval == 8.0
-    assert lv.LIVE_VIEW_MAX_SHOTS == 25
+    # the default shot cap lives in browser/limits now
+    # (NM_BROWSER_LIVEVIEW_MAX_SHOTS); the old module
+    # constant was deleted in slice 29.
+    assert LiveView(lambda: png, clock=FakeClock())._max_shots == 25
 
 
 def test_tab_hook_wired_in_service():

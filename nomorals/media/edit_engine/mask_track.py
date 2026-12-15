@@ -53,7 +53,6 @@ from ...media_edit.videos import MediaEditError
 __all__ = [
     "DEFAULT_MIN_SCORE",
     "DEFAULT_SEARCH_RADIUS",
-    "MAX_TRACK_FRAMES",
     "TrackResult",
     "mask_centroid",
     "shift_mask",
@@ -73,7 +72,6 @@ TEMPLATE_MARGIN = 8
 #: hard cap on tracked frames per mask (2 min at 30 fps): beyond
 #: it the render layer holds instead of tracking (named, in the
 #: effect record) rather than paying unbounded extraction cost.
-MAX_TRACK_FRAMES = 1800  # legacy default; NM_MEDIA_EDIT_MAX_TRACK_FRAMES
 
 
 @dataclass

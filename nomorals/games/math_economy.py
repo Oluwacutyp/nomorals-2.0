@@ -43,7 +43,7 @@ _log = get_logger(__name__)
 
 __all__ = [
     "MATH_COINS_DISCLAIMER", "MATH_EARN_CAPS", "TEACH_UPVOTE_BONUS",
-    "TEACH_UPVOTE_CAP", "CREATOR_BASE_BONUS", "CREATOR_DECAY",
+    "CREATOR_BASE_BONUS", "CREATOR_DECAY",
     "ALT_FLAG_THRESHOLD", "MathLedgerEntry", "MathEconomy",
 ]
 
@@ -68,7 +68,6 @@ TEACH_UPVOTE_BONUS: tuple[int, int] = (5, 10)
 #: instance's ``teach_upvote_cap`` — None (unlimited) by default,
 #: or ``NM_GAMES_TEACH_UPVOTE_CAP`` when set (0 = unlimited).
 #: 10 is the legacy value an owner can opt back into via the knob.
-TEACH_UPVOTE_CAP = 10
 
 
 #: Creator bonus: a solver failing your problem pays this base amount,

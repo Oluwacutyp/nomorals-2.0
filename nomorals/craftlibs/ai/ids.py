@@ -9,7 +9,6 @@ with no indexing, so hostile input cannot panic.
 from __future__ import annotations
 
 __all__ = [
-    "MAX_ID_LEN",
     "AppId",
     "ConnectionId",
     "IdError",
@@ -23,7 +22,6 @@ __all__ = [
 
 #: Legacy default — live value: NM_CRAFTLIBS_MAX_ID_LEN
 #: (0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
-MAX_ID_LEN = 128
 
 
 class IdError(ValueError):

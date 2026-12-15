@@ -294,6 +294,16 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.social.engagement",
     "nomorals.social.metrics",
     "nomorals.social.wa_provisioner",
+    # Slice 29: media (4) + codews (4) + arena researcher loop (1).
+    "nomorals.media.videogen.codegen",
+    "nomorals.media.studio_color",
+    "nomorals.media.typography.service",
+    "nomorals.media.videogen.narration",
+    "nomorals.codews.compute",
+    "nomorals.codews.explain",
+    "nomorals.codews.man_corpus",
+    "nomorals.codews.run",
+    "nomorals.agents.arena_researcher.loop",
 )
 
 

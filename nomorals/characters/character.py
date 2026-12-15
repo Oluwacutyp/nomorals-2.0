@@ -34,7 +34,6 @@ SuggestFn = Callable[[str], str]  # (prompt) -> model text, may return ""
 #: below: total recall is the direction, so both default to
 #: unlimited (None) and only an explicit env value re-imposes a cap.
 MAX_MEMORIES = 120
-MAX_REFLECTIONS = 40
 
 
 def _env_cap(name: str, default: int | None) -> int | None:

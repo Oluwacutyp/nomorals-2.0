@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from ..core.limits import register_cap
 from .failures import record_failure
 
 
@@ -66,7 +67,17 @@ def _np():
 
 # ── .cube LUT engine ───────────────────────────────────────────────
 
-_MAX_LUT_SIZE = 256
+#: Largest 3D-LUT lattice edge accepted (a size-N LUT holds
+#: N**3 entries, so the ceiling bounds memory, not taste).
+#: Registered cap (slice 29); 0 = accept any lattice size
+#: (the owner's explicit opt-in to an unbounded LUT).
+_MAX_LUT_SIZE = register_cap(
+    "NM_MEDIA_STUDIO_COLOR_MAX_LUT_SIZE",
+    256,
+    area="media",
+    what="largest 3D-LUT lattice edge accepted (0 = unlimited)",
+    protective=True,
+)
 
 
 @dataclass
@@ -103,7 +114,7 @@ class CubeLUT:
         0..1) and returns three arrays — vectorized by construction.
         """
         np = _np()
-        if size < 2 or size > _MAX_LUT_SIZE:
+        if size < 2 or (_MAX_LUT_SIZE and size > _MAX_LUT_SIZE):
             raise StudioColorError(
                 f"LUT size {size} out of range 2..{_MAX_LUT_SIZE}")
         axis = np.linspace(0.0, 1.0, size, dtype=np.float64)
@@ -163,7 +174,7 @@ class CubeLUT:
                 except (IndexError, ValueError) as exc:
                     raise StudioColorError(
                         f"{head} needs an integer size (line {lineno})") from exc
-                if n < 2 or n > _MAX_LUT_SIZE:
+                if n < 2 or (_MAX_LUT_SIZE and n > _MAX_LUT_SIZE):
                     raise StudioColorError(
                         f"{head} {n} out of range 2..{_MAX_LUT_SIZE} "
                         f"(line {lineno})")

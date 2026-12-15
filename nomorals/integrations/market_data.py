@@ -2413,8 +2413,6 @@ def source_status() -> dict[str, Any]:
 # OHLCV. Same symbol twice in a briefing = one network call.
 _CACHE: dict[tuple, tuple[float, Any]] = {}
 _CACHE_LOCK = __import__("threading").Lock()
-_QUOTE_TTL = 15.0
-_OHLCV_TTL = 60.0
 
 
 def _cached(key: tuple, ttl: float, loader: Callable[[], Any]) -> Any:

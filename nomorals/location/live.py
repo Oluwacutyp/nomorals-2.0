@@ -63,7 +63,7 @@ from .primitives import LatLon
 from .privacy import ConsentStore, default_location_root
 
 __all__ = [
-    "SCOPE_LIVE_SHARE", "PRECISIONS", "STALE_AFTER_S", "MAX_SHARE_S",
+    "SCOPE_LIVE_SHARE", "PRECISIONS", "STALE_AFTER_S",
     "LiveLocationError", "ShareSession", "LiveLocationBroker", "coarsen",
     "configured_max_share_s", "configured_stale_after_s",
 ]
@@ -87,7 +87,6 @@ STALE_AFTER_S = 900.0
 #: means no ceiling — unlimited, the standing default.  The
 #: constant stays as the documented previous ceiling for callers
 #: that pass an explicit ``max_share_s`` of their own.
-MAX_SHARE_S = 86_400.0
 
 
 def configured_max_share_s() -> float:

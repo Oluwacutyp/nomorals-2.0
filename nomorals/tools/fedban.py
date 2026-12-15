@@ -5,18 +5,24 @@
 Read-only: the tool reports the same honest status chat
 ``/fedinfo`` shows, over the same records — the federation
 store, the BanList and the fed event log — through
-:func:`nomorals.community.fedban.render_fed_status`.  It never
-bans, unbans or syncs: enforcement needs the live adapter
-path, so ``action=sync`` is refused in words and points at
-``/fedsync`` in a chat.
+:func:`nomorals.community.fedban.render_fed_status`, and the
+same dry-run preview chat ``/fedban preview`` shows, through
+:mod:`nomorals.community.fedban_global`.  It never bans,
+unbans or syncs: enforcement needs the live adapter path, so
+``action=ban``, ``action=unban`` and ``action=sync`` are
+refused in words and point at ``/fedban`` / ``/fedsync`` in a
+chat.
 
 ``action=status`` (default) boards every federation: the
 automatic fed (on/off, spread mode, groups covered) and each
 manual fed with its group count and live-ban count; a
 ``fed=<id or name>`` narrows it to one fed's full per-group
 ban state.  ``action=info`` is the same, single-fed view.
-A fed no event ever named a group for reads as "unknown —
-run /fedsync", never as enforced.
+``action=scope`` lists the groups a ``/fedban`` from the owner
+would reach.  ``action=preview`` with ``user=<id>`` lists
+exactly which groups would receive the ban — a dry run that
+bans nobody.  A fed no event ever named a group for reads as
+"unknown — run /fedsync", never as enforced.
 """
 
 from __future__ import annotations
@@ -102,15 +108,21 @@ def register(registry: Any) -> None:
             "groups and live bans); fed=<id or name> narrows it "
             "to one fed's full per-group ban state — enforced, "
             "refused with the reason, or unknown. action=info "
-            "is the single-fed view. Read-only: banning, "
-            "unbanning and syncing need the live chat path, so "
-            "action=sync is refused and points at /fedsync."
+            "is the single-fed view. action=scope lists the "
+            "groups a /fedban from the owner would reach; "
+            "action=preview with user=<id> lists exactly which "
+            "groups would receive the ban, a dry run that bans "
+            "nobody. Read-only: banning, unbanning and syncing "
+            "need the live chat path, so action=ban, "
+            "action=unban and action=sync are refused and point "
+            "at /fedban / /fedsync."
         ),
         capability=Capability.MEM_READ,
     )
     def fedban_tool(
         action: str = "status",
         fed: str = "",
+        user: str = "",
     ) -> dict[str, Any]:
         from ..community.fedban import render_fed_status
 
@@ -120,10 +132,45 @@ def register(registry: Any) -> None:
                     "text": ("syncing needs the live chat path — "
                              "run /fedsync <fed-id> from a chat, "
                              "not the brain tool.")}
-        if action not in ("status", "info"):
+        if action in ("ban", "unban"):
+            return {"ok": True,
+                    "text": ("banning needs the live chat path — "
+                             "run /fedban "
+                             + ("<user> [reason]" if action == "ban"
+                                else "unban <user>")
+                             + " from a chat, not the brain tool.")}
+        if action not in ("status", "info", "scope", "preview"):
             return {"ok": False,
                     "error": f"unknown action {action!r}"}
         surface = _surface(context)
+        if action == "scope":
+            from ..community.fedban_global import (
+                TIER_OWNER,
+                render_scope,
+                resolve_scope,
+            )
+
+            scope = resolve_scope(surface, "", TIER_OWNER)
+            return {"ok": True,
+                    "text": render_scope(
+                        scope, label="federation scope")}
+        if action == "preview":
+            user_id = str(user or "").strip()
+            if not user_id:
+                return {"ok": False,
+                        "error": "preview needs user=<id>"}
+            from ..community.fedban_global import (
+                TIER_OWNER,
+                preview_groups,
+                render_preview,
+                resolve_scope,
+            )
+
+            scope = resolve_scope(surface, "", TIER_OWNER)
+            rows = preview_groups(surface, scope.groups, user_id)
+            return {"ok": True,
+                    "text": render_preview(
+                        rows, user_id=user_id, tier=TIER_OWNER)}
         if str(fed or "").strip():
             found = _resolve_fed(surface, fed)
             if isinstance(found, list):

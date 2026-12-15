@@ -47,7 +47,6 @@ _log = get_logger(__name__)
 
 __all__ = [
     "AUTOPOST_JOB",
-    "MAX_JOURNAL_RUNS",
     "AutopostStore",
     "autopost_status",
     "ensure_animato_autopost_job",
@@ -65,7 +64,6 @@ SWEEP_SPEC = "every 30m"
 
 #: How many journaled runs the state file keeps; older runs drop off
 #: the tail (the episodes themselves stay on the project manifest).
-MAX_JOURNAL_RUNS = 200  # legacy default; NM_MEDIA_AUTOPOST_MAX_JOURNAL_RUNS (0 = keep all)
 
 
 def _utcnow() -> str:

@@ -30,8 +30,6 @@ __all__ = [
 
 MAX_THEME_BYTES = 64 * 1024
 SCHEMA = 1
-MAX_OVERRIDE_APPS = 32
-MAX_TOKENS_PER_APP = 64
 
 #: Minimum contrast: 4.5:1 for text, 3:1 for colours that are
 #: shapes or status marks, as WCAG asks.

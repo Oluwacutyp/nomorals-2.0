@@ -62,7 +62,6 @@ TRELLIS_PIPELINE_TYPES: tuple[str, ...] = (
 #: Default resolution (upstream default_pipeline_type).
 TRELLIS_DEFAULT_PIPELINE = "1024_cascade"
 #: nvdiffrast mesh-simplify cap (upstream example.py).
-TRELLIS_SIMPLIFY_LIMIT = 16777216  # legacy default; NM_MEDIA_TRELLIS_SIMPLIFY_LIMIT
 
 #: Licence/terms note — carried into the /models report verbatim.
 TRELLIS_TERMS_NOTE = (

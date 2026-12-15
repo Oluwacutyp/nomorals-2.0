@@ -68,6 +68,7 @@ from .commands.plan import _cmd_plan
 from .commands.museum import _cmd_museum
 from .commands.community import _cmd_community
 from .commands.fed import _cmd_fed
+from .commands.fedban import _cmd_fedban
 from .commands.groups import _cmd_groups
 from .commands.digest import _cmd_digest
 from .commands.markets import _cmd_markets
@@ -754,6 +755,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "file": _CommandSpec(_cmd_file),
     "community": _CommandSpec(_cmd_community),
     "fed": _CommandSpec(_cmd_fed),
+    "fedban": _CommandSpec(_cmd_fedban),
     "groups": _CommandSpec(_cmd_groups),
     "digest": _CommandSpec(_cmd_digest),
     "markets": _CommandSpec(_cmd_markets),

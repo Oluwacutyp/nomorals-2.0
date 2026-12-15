@@ -15,7 +15,6 @@ from .job import JobState
 __all__ = [
     "Completed",
     "ConformanceError",
-    "MAX_POLLS",
     "run_cancel",
     "run_lifecycle",
     "run_rejects",
@@ -25,7 +24,6 @@ __all__ = [
 #: Legacy default for the conformance poll bound — the live value
 #: is env-driven (``NM_CRAFTLIBS_MAX_POLLS``, 0 = poll until the job
 #: finishes; see :mod:`nomorals.craftlibs.limits`).
-MAX_POLLS = 1000
 
 
 class ConformanceError(AssertionError):

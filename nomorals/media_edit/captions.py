@@ -236,8 +236,6 @@ _STYLE_FIELDS = (
 # Style defaults (4 words / 2 s), owner-configurable via
 # NM_MEDIA_EDIT_CAPTION_MAX_WORDS / _MAX_EVENT_S; explicit 0 disables
 # that grouping rule. Legacy names kept; live values from .limits.
-_MAX_WORDS_PER_EVENT = 4
-_MAX_EVENT_SECS = 2.0
 _SENTENCE_END = re.compile(r"[.!?…]+$")
 
 

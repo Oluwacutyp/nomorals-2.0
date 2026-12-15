@@ -81,7 +81,6 @@ DEFAULT_RESOLVER_BUDGET_S = 60.0
 #: order preserved within a kind): per-source copies of the same
 #: song still survive for the fall-through, the list just spans
 #: sources instead of one.
-SWEEP_PER_SOURCE_CAP = 3  # legacy default; NM_MEDIA_RESOLVER_SWEEP_PER_SOURCE_CAP
 
 
 def resolver_budget() -> float:
@@ -655,9 +654,20 @@ class SourceResolver:
         from .caps import env_cap
 
         _max_limit = env_cap("NM_RESOLVER_MAX_CANDIDATES", 0)
-        limit = int(limit or 8)
+        # 0 = unlimited (slice 29): only None falls back to the 8
+        # default — the old ``limit or 8`` capped an explicit 0 at 8.
+        # Per-source adapters take limit literally (``[:limit]`` /
+        # API params), so the fan-out uses a 10**18 sentinel at 0;
+        # the sweep's own final truncation is already 0-safe
+        # (``[:limit] if limit > 0 else all``). A configured
+        # NM_RESOLVER_MAX_CANDIDATES still bounds an unlimited
+        # request — the protective ceiling becomes the limit.
+        limit = 8 if limit is None else int(limit)
+        if limit < 0:
+            limit = 0
         if _max_limit:
-            limit = max(1, min(limit, _max_limit))
+            limit = _max_limit if limit == 0 else min(limit, _max_limit)
+        fanout_limit = limit if limit > 0 else 10 ** 18
         # MP3.pm first among the remote sources (owner order
         # 2026-11-19 — see MUSIC_SEARCH_SOURCES), regional blogs
         # next, then the global catalogs.
@@ -722,7 +732,7 @@ class SourceResolver:
             desc = descs.get(name)
             t0 = time.perf_counter()
             try:
-                got = fn(q, limit)
+                got = fn(q, fanout_limit)
             except Exception as exc:  # noqa: BLE001 — one source dying
                 # must not kill the others
                 attempts.append(f"{name} — failed: {exc}")
@@ -827,7 +837,7 @@ class SourceResolver:
             seen.add(key)
             seen_same_source.add(same_source_key)
             deduped.append(r)
-        # Per-source cap (see SWEEP_PER_SOURCE_CAP): one source
+        # Per-source cap (see sweep_per_source_cap in media/caps.py): one source
         # never fills the whole list.  Chain order is preserved
         # overall and within each kind; the cap only drops a
         # kind's 4th+ copy, never reorders.

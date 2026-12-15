@@ -26,7 +26,8 @@ frame without any frame switching. Frame documents are read via
 
 A fresh grid after a verify (new image, no error) is a RETRY with
 the new image — dynamic challenges replace tiles as you click —
-capped at :data:`MAX_GRID_ROUNDS`. An error banner from the widget,
+capped at ``NM_BROWSER_CLICK_GRID_ROUNDS`` grid rounds. An error
+banner from the widget,
 or a grid that comes back byte-identical, is a rejection: a
 failure, reported as one.
 
@@ -58,7 +59,6 @@ from .tab_tools import click_px, docs_for_tab, docs_for_tab_checked
 _log = get_logger(__name__)
 
 __all__ = [
-    "MAX_GRID_ROUNDS",
     "ClickChallengeInfo",
     "detect_click_challenge",
     "grounding_status",
@@ -70,7 +70,6 @@ __all__ = [
 ]
 
 #: Initial round + retries on freshly issued grids.
-MAX_GRID_ROUNDS = 3
 
 _REJECTION_MARKERS = (
     "please select all", "please try again", "incorrect",

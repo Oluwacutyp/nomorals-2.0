@@ -52,7 +52,6 @@ __all__ = [
 #: Detection runs on frames scaled to at most this width —
 #: 640 wide is plenty for 468 landmarks, and it keeps the
 #: CPU pass fast.
-MAX_DETECT_WIDTH = 640
 
 _FFMPEG_INSTALL = (
     "ffmpeg is not installed. Install it — Debian/Ubuntu: "

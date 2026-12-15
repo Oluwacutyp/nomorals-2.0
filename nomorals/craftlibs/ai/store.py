@@ -25,7 +25,6 @@ SCHEMA_VERSION = 1
 #: (``NM_CRAFTLIBS_MAX_STORE_BYTES``, ``NM_CRAFTLIBS_MAX_CUSTOM_TOOLS``;
 #: 0 = unlimited; see :mod:`nomorals.craftlibs.limits`).
 MAX_STORE_BYTES = 1024 * 1024
-MAX_CUSTOM_TOOLS = 64
 
 
 class StoreError(ValueError):

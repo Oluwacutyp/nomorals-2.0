@@ -85,8 +85,6 @@ QUEUE_WIDEN_S = 120.0
 #: Failed /math join attempts tolerated per member per window —
 #: join codes are short by design, so guessing must stay pointless.
 #: Protective abuse guard (default 5); set
-#: ``NM_GAMES_MATH_JOIN_FAIL_LIMIT=0`` to disable the lockout.
-JOIN_FAIL_LIMIT = 5
 JOIN_FAIL_WINDOW_S = 600.0
 
 

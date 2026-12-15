@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .man_corpus import (
     BUILTIN_DOCS,
@@ -58,11 +59,23 @@ __all__ = [
 _log = get_logger(__name__)
 
 #: A command longer than this is refused outright (runaway guard).
-#: Configurable via NM_CODEWS_MAX_COMMAND_CHARS, 0 = unlimited.
-_MAX_COMMAND_CHARS = 4000
+#: The resolvers below read the knobs at call time, so these are
+#: the registered (import-time) values — both knobs were already
+#: env-driven with 0 = unlimited; slice 29 registers them
+#: (registration-only).
+_MAX_COMMAND_CHARS = register_cap(
+    "NM_CODEWS_MAX_COMMAND_CHARS",
+    4000,
+    area="codews",
+    what="most chars accepted in a command to explain (0 = unlimited)",
+)
 #: Fragment ceiling per explanation (runaway guard).
-#: Configurable via NM_CODEWS_MAX_FRAGMENTS, 0 = unlimited.
-_MAX_FRAGMENTS = 200
+_MAX_FRAGMENTS = register_cap(
+    "NM_CODEWS_MAX_FRAGMENTS",
+    200,
+    area="codews",
+    what="most fragments in one explanation (0 = unlimited)",
+)
 
 
 def max_command_chars() -> int:
@@ -86,7 +99,17 @@ def max_fragments() -> int:
     except ValueError:
         return _MAX_FRAGMENTS
 #: Recursion ceiling for nested $(...) — deeper nests become unparsed.
-_MAX_SUBST_DEPTH = 10
+#: Registered cap (slice 29); 0 = recurse to the bottom of the nest.
+#: That terminates: every level consumes at least one ``$(`` /
+#: backtick pair of the finite input, so the depth is bounded by
+#: the input length even with no ceiling.
+_MAX_SUBST_DEPTH = register_cap(
+    "NM_CODEWS_MAX_SUBST_DEPTH",
+    10,
+    area="codews",
+    what="deepest command-substitution nesting explained (0 = unlimited)",
+    protective=True,
+)
 #: Durable explanations file under <home>/data/.
 _EXPLANATIONS_FILENAME = "explanations.json"
 
@@ -431,7 +454,7 @@ def _simple_command(group: list[dict[str, Any]], text: str,
             role="separator",
             detail="subshell — runs in a child shell" if opener["kind"] == "lparen"
             else "command group"))
-        if depth < _MAX_SUBST_DEPTH:
+        if not _MAX_SUBST_DEPTH or depth < _MAX_SUBST_DEPTH:
             frags.extend(_structure(inner, text, depth + 1))
         else:
             for tok in inner:
@@ -564,7 +587,7 @@ def _substitutions_in(word: str, base: int,
                       depth: int) -> list[Fragment]:
     """Fragments for $(...) / `...` inside one word."""
     out: list[Fragment] = []
-    if depth >= _MAX_SUBST_DEPTH:
+    if _MAX_SUBST_DEPTH and depth >= _MAX_SUBST_DEPTH:
         return out
     for match in _SUBST_RE.finditer(word):
         inner = match.group(1) if match.group(1) is not None \

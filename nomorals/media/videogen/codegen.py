@@ -46,6 +46,7 @@ from typing import Any
 
 from PIL import Image
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .capabilities import VideogenError
 
@@ -67,7 +68,15 @@ CODE_SESSION_NAME = "codevideo"
 #: Largest HTML scene accepted for capture (bytes of the source
 #: string). A scene bigger than this is refused before any browser
 #: work — a hostile or accidental giant page must not hang the render.
-_HTML_MAX_BYTES = 2_000_000
+#: Registered cap (slice 29); 0 = accept any size (the owner's
+#: explicit opt-in to an unbounded capture).
+_HTML_MAX_BYTES = register_cap(
+    "NM_MEDIA_VIDEOGEN_CODEGEN_MAX_HTML_BYTES",
+    2_000_000,
+    area="media",
+    what="most HTML-scene bytes accepted for capture (0 = unlimited)",
+    protective=True,
+)
 
 #: JS evaluated once per frame in an HTML scene, with the frame time ``t``
 #: (seconds) as its argument — the same function-expression + arg idiom
@@ -273,7 +282,7 @@ class HtmlFrameSession:
             raise VideogenError(
                 f"HTML frame size must be positive, got {(width, height)}")
         html_bytes = len(html.encode("utf-8"))
-        if html_bytes > _HTML_MAX_BYTES:
+        if _HTML_MAX_BYTES and html_bytes > _HTML_MAX_BYTES:
             raise VideogenError(
                 "HTML scene is too large for capture: "
                 f"{html_bytes} bytes (max {_HTML_MAX_BYTES})")
@@ -413,7 +422,7 @@ def _render_html_scene(scene: dict[str, Any], out: Path, *,
         raise VideogenError(
             "HTML scene needs a non-empty 'html' string")
     html_bytes = len(html.encode("utf-8"))
-    if html_bytes > _HTML_MAX_BYTES:
+    if _HTML_MAX_BYTES and html_bytes > _HTML_MAX_BYTES:
         raise VideogenError(
             "HTML scene is too large for capture: "
             f"{html_bytes} bytes (max {_HTML_MAX_BYTES})")

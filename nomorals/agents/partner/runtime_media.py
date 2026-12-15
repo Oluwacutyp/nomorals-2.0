@@ -1247,12 +1247,12 @@ class RuntimeMediaMixin:
                         candidates = SourceResolver(
                             self.context).search_candidates(
                                 clean_rest,
-                                # 0 = unlimited: the resolver's
-                                # ``limit or 8`` would cap it at 8,
-                                # so an unlimited list asks for
-                                # everything (10**18 sentinel, slice
-                                # 27's BrowserSession.text() precedent).
-                                limit=PICK_LIMIT or 10 ** 18)
+                                # 0 = unlimited: the resolver honours
+                                # an explicit 0 since slice 29 (the
+                                # old ``limit or 8`` used to cap it
+                                # at 8, which is why this used to pass
+                                # a 10**18 sentinel).
+                                limit=PICK_LIMIT)
                     except Exception as e:
                         record_failure("runtime_media.RuntimeMediaMixin._control_play:579", e)
                         candidates = []

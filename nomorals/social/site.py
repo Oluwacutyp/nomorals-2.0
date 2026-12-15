@@ -435,9 +435,7 @@ def economy_page_html(surface: Any, group_key: str, *,
     from ..community.group_economy import (
         CURRENCY_DISCLAIMER,
         DAILY_BASE,
-        DAILY_STREAK_CAP,
         DAILY_STREAK_STEP,
-        EARN_CAPS,
         EARN_TABLE,
         MINING_BASE_RATE,
         MINING_CLAIM_COOLDOWN_S,
@@ -487,10 +485,22 @@ def economy_page_html(surface: Any, group_key: str, *,
             f"{_esc(policy.get('earned', 0))} sparks issued vs "
             f"{_esc(policy.get('sunk', 0))} sunk this week.</p>")
     parts.append("<h2>How to earn</h2><ul>")
+    # The streak bonus cap is the group's own live value, not the
+    # deleted module constant: per-group ``daily_streak_cap``,
+    # unlimited (None) by default — the old display said "up to +25"
+    # while the live cap was already per-group with an unlimited
+    # default (slice 28 leftover, fixed slice 29).
+    try:
+        streak_cap = surface.economy.limit(group_key, "daily_streak_cap")
+    except Exception:  # noqa: BLE001 - a read-only page never raises
+        streak_cap = None
+    streak_text = ("no cap — the bonus keeps growing with the streak"
+                   if streak_cap is None
+                   else f"up to +{_esc(streak_cap)}")
     parts.append(
         f"<li>Daily claim: {_esc(DAILY_BASE)} sparks, "
-        f"+{_esc(DAILY_STREAK_STEP)} per streak day (up to "
-        f"+{_esc(DAILY_STREAK_CAP)}) — once a day.</li>")
+        f"+{_esc(DAILY_STREAK_STEP)} per streak day ({streak_text}) "
+        f"— once a day.</li>")
     parts.append(
         f"<li>Mining: first claim of the day pays "
         f"{_esc(MINING_BASE_RATE)} sparks; each further claim "
@@ -510,9 +520,18 @@ def economy_page_html(surface: Any, group_key: str, *,
         else:
             parts.append(
                 f"<li>{_esc(label)} — {_esc(amount)} sparks.</li>")
+    # Same staleness as the streak cap above: EARN_CAPS is the
+    # legacy shape (200/800); the live caps are per-group
+    # earn_daily / earn_weekly, unlimited (None) by default.
+    try:
+        earn_daily = surface.economy.limit(group_key, "earn_daily")
+        earn_weekly = surface.economy.limit(group_key, "earn_weekly")
+    except Exception:  # noqa: BLE001 - a read-only page never raises
+        earn_daily = earn_weekly = None
     parts.append(
-        f"<li>Earn caps: {_esc(EARN_CAPS['daily'])} sparks/day · "
-        f"{_esc(EARN_CAPS['weekly'])} sparks/week.</li></ul>")
+        f"<li>Earn caps: "
+        f"{'no cap' if earn_daily is None else f'{_esc(earn_daily)} sparks/day'} · "
+        f"{'no cap' if earn_weekly is None else f'{_esc(earn_weekly)} sparks/week'}.</li></ul>")
     if QUESTS:
         parts.append("<h2>Quests</h2><ul>" + "".join(
             f"<li><b>{_esc(q.get('name') or qid)}</b> — "

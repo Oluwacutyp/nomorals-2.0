@@ -43,7 +43,6 @@ SCREEN_ELEMENT_KINDS = ("button", "input", "text", "link", "image",
 
 #: Diff thresholds (changed fraction of pixels, threshold 25/255 —
 #: same threshold as :func:`nomorals.vision.native.compare_native`).
-IDENTICAL_MAX_FRACTION = 0.0
 NEAR_DUPLICATE_MAX_FRACTION = 0.01
 SIMILAR_MAX_FRACTION = 0.10
 

@@ -69,6 +69,19 @@ class Federation:
     enabled: bool = True
     excluded: list[str] = field(default_factory=list)
     spread_any_admin: bool = False
+    #: Fedban-global — a group owner's personal federation:
+    #: the fed that carries ONE owner's bans across the groups
+    #: they own.  Non-empty exactly for those feds, holding the
+    #: owner's id; the fed's explicit ``groups`` list is the
+    #: set of groups recorded as owned by them (kept in sync
+    #: by :meth:`FederationStore.record_group_owner`), so the
+    #: join gate — which only lets a fed ban reach a group
+    #: subscribed to that fed — enforces the tier boundary in
+    #: the record itself: a group owner's ban can never reach
+    #: another owner's groups, because those groups never
+    #: subscribe to this fed.  A manual fed an owner happens
+    #: to own has an empty ``owner_scope`` and is untouched.
+    owner_scope: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -119,6 +132,15 @@ class FederationStore:
         self._feds: dict[str, Federation] = {}
         self._seq = 0
         self.event_cap = event_cap
+        #: Fedban-global: which sender owns which group, as
+        #: the platform reported it (``record_group_owner``).
+        #: A group owner spreads a ban only across the groups
+        #: THEY own — this record is what proves that without
+        #: a live probe of every group on every command.  A
+        #: group with no record here has an unknown owner
+        #: until a live probe learns it; unknown is never
+        #: guessed as owned.
+        self._group_owners: dict[str, str] = {}
         self.path = Path(path) if path is not None else None
         if self.path is not None:
             self.load()
@@ -137,6 +159,11 @@ class FederationStore:
                 k: _dataclass_from(v, Federation)
                 for k, v in raw["feds"].items()}
             self._seq = int(raw.get("seq") or 0)
+            owners = raw.get("group_owners") or {}
+            self._group_owners = {
+                str(k): str(v) for k, v in owners.items()
+                if isinstance(k, str) and isinstance(v, str)
+                and str(k) and str(v)}
         except (OSError, ValueError) as exc:
             stamp = int(time.time())
             aside = self.path.with_suffix(f".corrupt-{stamp}")
@@ -160,6 +187,7 @@ class FederationStore:
         atomic_write_json(self.path, {
             "seq": self._seq,
             "feds": {k: v.to_dict() for k, v in self._feds.items()},
+            "group_owners": dict(self._group_owners),
         })
 
     def _persist(self) -> None:
@@ -221,6 +249,44 @@ class FederationStore:
         self._persist()
         return fed
 
+    # ── group owners' personal federations (fedban-global) ───
+
+    def owner_fed(self, owner_id: str) -> Federation | None:
+        """The personal federation carrying ``owner_id``'s bans
+        across the groups they own — or None when they have no
+        groups recorded yet.  Found by ``owner_scope``, never
+        by ``owner`` alone: a manual fed the same sender
+        happens to own is a different fed."""
+        owner = str(owner_id or "")
+        if not owner:
+            return None
+        for fed in self._feds.values():
+            if str(getattr(fed, "owner_scope", "") or "") == owner:
+                return fed
+        return None
+
+    def ensure_owner_fed(self, owner_id: str) -> Federation:
+        """Get-or-create the personal federation for
+        ``owner_id``: its owner is the group owner, its groups
+        are the groups recorded as theirs (kept in sync by
+        :meth:`record_group_owner`).  Idempotent; an existing
+        one is returned untouched."""
+        owner = str(owner_id or "").strip()
+        if not owner:
+            raise ValueError("a personal federation needs an owner")
+        fed = self.owner_fed(owner)
+        if fed is not None:
+            return fed
+        fed = Federation(
+            id=self._next_id(), name=f"Groups of {owner}",
+            owner=owner, owner_scope=owner,
+            created_at=time.time())
+        self._feds[fed.id] = fed
+        self.log_event(fed.id, "created", by=owner,
+                       name=fed.name)
+        self._persist()
+        return fed
+
     def effective_groups(self, fed: Federation,
                          known_keys: Any = ()) -> list[str]:
         """The groups a fed actually covers: its explicit list,
@@ -269,6 +335,70 @@ class FederationStore:
             raise ValueError("only the federation's owner can do "
                              "that")
         return fed
+
+    # ── group ownership (fedban-global) ────────────────────────
+
+    def record_group_owner(self, group_key: str, owner_id: str,
+                           *, by: str = "") -> bool:
+        """Record that ``owner_id`` owns ``group_key`` — a fact
+        a live platform check just proved (or a scope probe
+        just learned).  Save-on-mutation, like every other
+        record here.  Returns True when the record changed; a
+        re-record of the same owner is a no-op, and an empty
+        owner never overwrites a known one.  A different owner
+        replaces the old one — ownership does change hands —
+        and the event log on the auto fed notes the change so
+        /glog can show why a scope moved."""
+        key = str(group_key or "").strip()
+        owner = str(owner_id or "").strip()
+        if not key or not owner:
+            return False
+        if self._group_owners.get(key) == owner:
+            return False
+        previous = self._group_owners.get(key)
+        self._group_owners[key] = owner
+        # The personal federations follow the record: the group
+        # leaves its previous owner's fed (ownership changed
+        # hands) and joins the new owner's — so the join gate,
+        # which reads fed membership, enforces the tier
+        # boundary without any other code having to remember
+        # who owns what.
+        if previous and previous != owner:
+            old_fed = self.owner_fed(previous)
+            if old_fed is not None and key in [
+                    str(g) for g in old_fed.groups]:
+                old_fed.groups = [
+                    g for g in old_fed.groups if str(g) != key]
+                self.log_event(old_fed.id, "unsubscribed",
+                               by=str(by or owner), group=key)
+        fed = self.ensure_owner_fed(owner)
+        if key not in [str(g) for g in fed.groups]:
+            fed.groups.append(key)
+            self.log_event(fed.id, "subscribed", by=str(by or owner),
+                           group=key)
+        auto = self.auto_fed()
+        if auto is not None:
+            self.log_event(auto.id, "group_owner_recorded",
+                           by=str(by or owner), group=key,
+                           user_id=owner)
+        self._persist()
+        return True
+
+    def group_owner(self, group_key: str) -> str | None:
+        """The recorded owner of a group, or None when nobody
+        has proved it yet — unknown, never guessed."""
+        return self._group_owners.get(str(group_key or ""))
+
+    def groups_owned_by(self, user_id: str,
+                        known_keys: Any = ()) -> list[str]:
+        """The known groups whose recorded owner is
+        ``user_id``, oldest-key order (sorted).  Groups with
+        no recorded owner are absent — the caller probes those
+        live when it needs a complete scope."""
+        owner = str(user_id or "")
+        return sorted(
+            str(k) for k in (known_keys or ())
+            if self._group_owners.get(str(k)) == owner)
 
     # ── membership ─────────────────────────────────────────────────
 
@@ -352,6 +482,11 @@ class FederationStore:
             raise ValueError(
                 "the automatic federation can't be deleted — "
                 "switch it off with /fedauto off instead")
+        if str(getattr(fed, "owner_scope", "") or ""):
+            raise ValueError(
+                "a personal federation can't be deleted — its "
+                "bans lift with /fedban unban, and its groups "
+                "follow the ownership record")
         fed = self.require_owner(fed_id, by)
         del self._feds[fed.id]
         self._persist()

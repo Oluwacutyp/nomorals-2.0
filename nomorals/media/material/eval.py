@@ -32,7 +32,6 @@ from .nodes import CookCtx, by_id, resolve_params
 #: Legacy suggested preview clamp; env NM_MATERIAL_PREVIEW_CAP sets
 #: one (0/unset = no preview clamp).  NM_MATERIAL_MAX_SIZE likewise
 #: overrides MAX_SIZE (0 = unlimited).
-PREVIEW_CAP = 512
 MAX_SIZE = 8192
 CACHE_MAX_ENTRIES = 64  # legacy default; NM_MEDIA_MATERIAL_CACHE_MAX_ENTRIES
 

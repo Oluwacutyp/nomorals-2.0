@@ -44,8 +44,6 @@ from .patterns import Procedural
 from .tiles import TILE_AREA, TileImage
 
 MAX_DIMENSION = 8192  # legacy default; NM_MEDIA_TEXTURES_MAX_DIMENSION
-MAX_SETS = 64  # legacy default; NM_MEDIA_TEXTURES_MAX_SETS
-MAX_LAYERS = 512  # legacy default; NM_MEDIA_TEXTURES_MAX_LAYERS
 _FORMAT = "tcraft"
 _VERSION = 1
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)

@@ -102,8 +102,6 @@ DECAY_WINDOW_S = 3600.0
 #: Each repeat of the same earn kind pays this fraction of the previous.
 DECAY_FACTOR = 0.5
 #: Velocity tripwires: more than N earns / transfers inside the window flags.
-VELOCITY_MAX_EARNS = 20
-VELOCITY_MAX_TRANSFERS = 20
 VELOCITY_WINDOW_S = 600.0
 
 #: The token view names the group-economy treasury member ("") thus.

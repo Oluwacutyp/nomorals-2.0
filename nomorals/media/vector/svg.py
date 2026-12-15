@@ -52,7 +52,6 @@ INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
 NS = {"svg": SVG_NS, "xlink": XLINK_NS, "inkscape": INKSCAPE_NS}
 
 MAX_SVG_BYTES = 32 * 1024 * 1024  # legacy default; NM_MEDIA_SVG_MAX_BYTES
-MAX_ELEMENTS = 100_000  # legacy default; NM_MEDIA_SVG_MAX_ELEMENTS
 MAX_DEPTH = 200  # legacy default; NM_MEDIA_SVG_MAX_DEPTH
 
 NAMED_COLORS = {

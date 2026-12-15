@@ -450,7 +450,6 @@ def _parse_cdl_xml(xml: str) -> list:
 
 # -- LUT lattices (utility.rs, lut.rs) -----------------------------------------
 
-MAX_LATTICE = 129  # legacy default; NM_MEDIA_LUT_MAX_LATTICE
 MAX_1D = 1 << 24  # legacy default; NM_MEDIA_LUT_MAX_1D
 
 

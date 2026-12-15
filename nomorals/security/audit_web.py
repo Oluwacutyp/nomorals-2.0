@@ -52,13 +52,12 @@ from .audit_patterns import jwt_payload, scan_text_for_secrets
 __all__ = [
     "Fetcher", "FetchResult", "ScanBudgetExceeded",
     "ExposureScanner", "scan_url",
-    "EXPOSED_FILE_CHECKS", "MAX_REQUESTS_PER_SCAN",
+    "EXPOSED_FILE_CHECKS",
 ]
 
 #: Protective per-scan request budget: an audit is a visitor, not
 #: a crawler.  Every check shares this budget.
 #: NM_SECURITY_AUDIT_WEB_MAX_REQUESTS overrides (0=unlimited).
-MAX_REQUESTS_PER_SCAN = 80
 
 _UA = "Mozilla/5.0 (compatible; DevonSecurityAudit/1.0)"
 

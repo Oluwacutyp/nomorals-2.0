@@ -41,8 +41,6 @@ __all__ = [
 ]
 
 BACK = 1.70158
-MAX_EASE_POINTS = 64  # legacy default; NM_MEDIA_EASE_MAX_POINTS
-MAX_EASE_Y = 10.0  # legacy default; NM_MEDIA_EASE_MAX_Y
 
 FAMILIES = ("quad", "cubic", "quart", "quint", "sine", "back",
             "circ", "bounce", "elastic")

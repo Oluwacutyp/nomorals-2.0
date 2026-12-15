@@ -72,7 +72,6 @@ SPAWN_KINDS = ("prop", "character", "sound", "light")
 CHARACTER_BODY = "cylinder"
 
 #: Default per-scene actor budget.
-DEFAULT_MAX_ACTORS = 32  # legacy default; NM_MEDIA_SPAWN_MAX_ACTORS
 
 #: Default lifetime for a spawned actor when the request names none
 #: (``None`` = lives until despawned). The clone's destroy timer was
@@ -839,7 +838,6 @@ __all__ = [
     "ACTOR_STATUSES",
     "CHARACTER_BODY",
     "DEFAULT_LIFETIME_S",
-    "DEFAULT_MAX_ACTORS",
     "PLACEMENT_MODES",
     "SPAWN_KINDS",
     "ActorState",

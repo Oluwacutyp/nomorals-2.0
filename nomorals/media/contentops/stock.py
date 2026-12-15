@@ -40,7 +40,6 @@ PEXELS_ENV = "NM_PEXELS_API_KEY"
 PIXABAY_ENV = "NM_PIXABAY_API_KEY"
 
 # A per-scene stock clip bigger than this is a mistake, not footage.
-MAX_CLIP_BYTES = 200_000_000  # legacy default; NM_MEDIA_STOCK_MAX_CLIP_BYTES
 
 # Target vertical frame for the 9:16 render.
 TARGET_W, TARGET_H = 1080, 1920

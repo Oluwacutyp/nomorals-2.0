@@ -54,8 +54,6 @@ _BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
 # unlimited by default; constants kept as names for compatibility.
 _MAX_FILE_BYTES = 0
 _MAX_FILES = 0
-_MAX_HISTORY_COMMITS = 0
-_MAX_HISTORY_BYTES_PER_COMMIT = 0
 
 
 def _finding(check: str, kind: str, title: str, location: str,

@@ -33,7 +33,6 @@ __all__ = [
 #: :mod:`nomorals.craftlibs.limits`).
 DEFAULT_MAX_INLINE_BYTES = 32 * 1024 * 1024
 DEFAULT_MAX_TEXT_BYTES = 4 * 1024 * 1024
-MAX_URI_LEN = 4096
 
 _MEDIA_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+\-]*"
                             r"/[a-z0-9][a-z0-9!#$&^_.+\-]*$")

@@ -30,7 +30,6 @@ from .version import Version, VersionError
 __all__ = [
     "EXTENSION_POINTS",
     "MANIFEST_NAME",
-    "MAX_APPS",
     "MAX_MANIFEST_BYTES",
     "PLUGIN_FILE",
     "SCHEMA",
@@ -49,7 +48,6 @@ MAX_MANIFEST_BYTES = 64 * 1024
 SCHEMA = 1
 THEME_FILE = "theme.json"
 PLUGIN_FILE = "panel.json"
-MAX_APPS = 32
 
 #: The extension points Devon's Studio offers, by the kind that
 #: may fill each one. A theme wears the Studio's look; a plug-in

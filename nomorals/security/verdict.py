@@ -100,7 +100,6 @@ MAX_CONTENT_BYTES = 64 * 1024 * 1024
 #: scan page source and bundles the same way).
 # Former hard window; NM_SECURITY_VERDICT_TEXT_SCAN_BYTES
 # overrides, unlimited by default. Constant kept for compat.
-TEXT_SCAN_CAP = 0
 
 #: Bytes the structure engine sniffs for magic.
 MAGIC_SNIFF_BYTES = 4096

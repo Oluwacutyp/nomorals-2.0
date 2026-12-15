@@ -82,9 +82,6 @@ DEFAULT_RETENTION_DAYS = 0
 
 #: Legacy names kept for importers; effective caps come from
 #: nomorals.browser.limits at call time (0 = unlimited default).
-MAX_ASSETS = 0
-MAX_ASSET_BYTES = 0
-MAX_ASSET_TOTAL_BYTES = 0
 FETCH_TIMEOUT_S = 20.0
 ASSET_TIMEOUT_S = 10.0
 

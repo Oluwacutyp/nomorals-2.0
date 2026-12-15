@@ -64,8 +64,6 @@ from .errors import ShowError
 
 __all__ = [
     "DemoServer",
-    "MAX_EXPORT_FRAMES",
-    "MAX_EXPORT_SIZE",
     "export_web",
     "list_demos",
     "serve_demo",
@@ -74,11 +72,8 @@ __all__ = [
 
 #: Frames per export, at most — 30 seconds at 15 fps by default.
 #: The show buffers 900 posed frames (60 seconds); the export
-#: takes the last NM_MEDIA_SHOW_MAX_EXPORT_FRAMES and says how many it dropped.
-MAX_EXPORT_FRAMES = 450  # legacy default; NM_MEDIA_SHOW_MAX_EXPORT_FRAMES
 
 #: Largest frame edge the export renders, in pixels.
-MAX_EXPORT_SIZE = 1920  # legacy default; NM_MEDIA_SHOW_MAX_EXPORT_SIZE
 
 #: Smallest frame edge, matching the rig's own floor. Legacy
 #: default; NM_MEDIA_SHOW_MIN_EXPORT_SIZE overrides it (0 = no

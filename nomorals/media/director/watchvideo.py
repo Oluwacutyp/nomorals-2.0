@@ -83,7 +83,6 @@ MOTION_FLOOR = 0.001
 
 #: Sampling cap (frames/sec) and the width frames are downscaled to
 #: for differencing. Native fps below the cap is used as-is.
-SAMPLE_FPS_CAP = 30  # legacy default; NM_MEDIA_DIRECTOR_SAMPLE_FPS_CAP
 SAMPLE_WIDTH = 160
 
 

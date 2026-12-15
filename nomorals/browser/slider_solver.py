@@ -89,7 +89,6 @@ SLIDER_KIND = "slider"
 MIN_GAP_CONFIDENCE = 0.60
 
 #: Per-challenge drag cap: the first drag + exactly one retry.
-MAX_DRAGS_PER_CHALLENGE = 2
 
 
 # ── vision stack (probe-and-degrade, the repo's zero-dep posture) ────────

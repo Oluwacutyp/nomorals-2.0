@@ -43,7 +43,6 @@ from ..social.chat.platforms import (
 from .limits import wa_chunk_limit as _wa_chunk_limit
 
 __all__ = [
-    "WA_CHUNK_LIMIT",
     "is_whatsapp",
     "platform_of",
     "format_game_text",
@@ -63,7 +62,6 @@ __all__ = [
 #: chunker is lossless — no text is ever dropped — so the default
 #: (3000) is preserved. ``NM_GAMES_WA_CHUNK_LIMIT=0`` sends one
 #: unsplit chunk.
-WA_CHUNK_LIMIT = 3000
 
 
 _MEDALS = ("🥇", "🥈", "🥉")
