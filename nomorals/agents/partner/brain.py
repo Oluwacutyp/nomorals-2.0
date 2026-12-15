@@ -956,8 +956,14 @@ class PartnerBrain:
         if limit <= 0:
             return []
         from ...storage.conversations import ConversationLog
-        rows = ConversationLog(self.context.db).history(chat_key,
-                                                        limit=limit * 2)
+        from ...memory.total_recall import conversation_keys_for
+        _log = ConversationLog(self.context.db)
+        rows = []
+        for _key in conversation_keys_for(chat_key):
+            rows.extend(_log.history(_key, limit=limit * 2))
+        rows.sort(key=lambda r: float(r.get("created_at") or 0),
+                  reverse=True)
+        rows = rows[:limit * 2]
         rows.reverse()
         out: list[Message] = []
         for row in rows:
@@ -1679,10 +1685,24 @@ class PartnerBrain:
                 from ...partner.group_context import (
                     build_group_context, recent_texts)
                 from ...storage.conversations import ConversationLog
-                _rows = ConversationLog(self.context.db).history(
-                    session_id,
-                    limit=self.settings.partner.history_window * 2)
-                _rows.reverse()
+                from ...memory.total_recall import conversation_keys_for
+                _clog = ConversationLog(self.context.db)
+                _rows = []
+                for _key in conversation_keys_for(session_id):
+                    _rows.extend(_clog.history(
+                        _key,
+                        limit=self.settings.partner.history_window * 2))
+                _rows.sort(key=lambda r: float(
+                    r.get("created_at") or 0))
+                _seen = set()
+                _deduped = []
+                for _r in _rows:
+                    _sig = (str(_r.get("id") or ""),)
+                    if _sig in _seen:
+                        continue
+                    _seen.add(_sig)
+                    _deduped.append(_r)
+                _rows = _deduped
                 _exclude = str(message.meta.get("_inbound_row_id") or "")
                 _rows = [r for r in _rows
                          if str(r.get("id") or "") != _exclude]

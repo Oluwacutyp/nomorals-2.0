@@ -36,7 +36,7 @@ operations. See [`ARCHITECTURE.md` §10](ARCHITECTURE.md).
 | Layer | Contents | Status |
 |-------|----------|--------|
 | L1 Core | config, errors, retry, rate limits, policy, events, logging, HTTP | ✅ |
-| L2 Storage | SQLite, 128 tables (schema v96), 96 migrations, FTS5, vectors, blobs, queue, backups | ✅ |
+| L2 Storage | SQLite, 128 tables (schema v97), 97 migrations, FTS5, vectors, blobs, queue, backups | ✅ |
 | L3 Cognition | memory, embeddings, LLM router, model registry, HF download, **training pipeline** | ✅ |
 | L4 Capability | filesystem, sandboxed shell, web, parsers, vision, media, **social/chat, games, music** | ✅ |
 | L5 Agents | task DAG, thread/process/async runtime, budgets, supervisor, orchestrator, **partner runtime (brain dispatch, DevonAgent)** | ✅ |
@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**52,593 test functions across 2,536 test files** (measured 2026-12-12 at HEAD
+**52,596 test functions across 2,537 test files** (measured 2026-12-12 at HEAD
 `95452d6`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,252,575 non-blank, non-comment lines of Python across 5,882 files
-(1,478,380 lines in `nomorals/` across 3,316 files), with 52,593 test
-functions in 2,536 test files. Measured 2026-12-12 at HEAD `95452d6` with
+around. 2,252,804 non-blank, non-comment lines of Python across 5,883 files
+(1,478,536 lines in `nomorals/` across 3,316 files), with 52,596 test
+functions in 2,537 test files. Measured 2026-12-12 at HEAD `95452d6` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 52,593 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 52,596 test functions (measured 2026-12-12 at 95452d6; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

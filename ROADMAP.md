@@ -16,8 +16,8 @@ numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
 packages: 108
-schema version: 96
-migrations: 96
+schema version: 97
+migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding

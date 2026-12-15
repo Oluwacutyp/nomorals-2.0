@@ -1951,13 +1951,16 @@ class ChatGateway:
 
         use_durable = durable if durable is not None else self.durable_outbox
         if use_durable and self.outbox is not None:
-            return self._send_durable(
+            result = self._send_durable(
                 platform, chat, text, ordered=ordered, reply_to=reply_to,
                 buttons=buttons, reply_keyboard=reply_keyboard,
                 parse_mode=parse_mode, durable_kind=durable_kind,
                 fresh=fresh, output_kind=output_kind,
                 output_meta=output_meta, origin_command=origin_command,
                 mentions=mentions)
+            self._log_non_brain_send(chat, text, result, reply_to=reply_to,
+                                     fresh=fresh, system=_system_send)
+            return result
         if use_durable and self.outbox is None:
             _log.warning(
                 "gateway.send: durable requested for %s but no outbox "
@@ -1969,13 +1972,38 @@ class ChatGateway:
                 output_kind=output_kind, output_meta=output_meta,
                 origin_command=origin_command, mentions=mentions)
             degraded.delivery_degraded = True
+            self._log_non_brain_send(chat, text, degraded,
+                                     reply_to=reply_to, fresh=fresh,
+                                     system=_system_send)
             return degraded
-        return self._send_direct(
+        result = self._send_direct(
             platform, chat, text, ordered=ordered, reply_to=reply_to,
             buttons=buttons, reply_keyboard=reply_keyboard,
             parse_mode=parse_mode, fresh=fresh,
             output_kind=output_kind, output_meta=output_meta,
             origin_command=origin_command, mentions=mentions)
+        self._log_non_brain_send(chat, text, result, reply_to=reply_to,
+                                 fresh=fresh, system=_system_send)
+        return result
+
+    def _log_non_brain_send(self, chat, text, result, *, reply_to="",
+                            fresh=False, system=False) -> None:
+        """Non-brain sends (commands/games/system/proactive) land in
+        the same history the brain reads; brain replies (fresh plain
+        chat) are already persisted by the brain. Never raises."""
+        try:
+            if getattr(self, "db", None) is None or not result.ok:
+                return
+            if fresh and not system:
+                return
+            from ...memory.total_recall import log_outbound
+            log_outbound(self.db, chat, text,
+                         platform_message_id=str(
+                             getattr(result, "message_id", "") or ""),
+                         reply_to=reply_to,
+                         settings=getattr(self, "memory_settings", None))
+        except Exception as exc:  # noqa: BLE001
+            record_failure("gateway.log_non_brain_send", exc)
 
     def send_file(
         self,

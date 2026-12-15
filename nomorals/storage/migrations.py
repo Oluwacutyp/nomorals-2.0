@@ -3444,6 +3444,21 @@ def _apply_scheduler_engine_root(db) -> None:
            "ON scheduled_tasks(status, task_type)")
 
 
+def _apply_message_index_group_context(db) -> None:
+    """v97: reply_to/sender_username/mentioned on message_index."""
+    ex = db.execute
+    for stmt in _V94_TOTAL_RECALL.split(";"):
+        if stmt.strip():
+            ex(stmt)
+    cols = {r[1] for r in ex(
+        "PRAGMA table_info(message_index)").fetchall()}
+    for col, ddl in (("reply_to", "TEXT NOT NULL DEFAULT ''"),
+                     ("sender_username", "TEXT NOT NULL DEFAULT ''"),
+                     ("mentioned", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in cols:
+            ex(f"ALTER TABLE message_index ADD COLUMN {col} {ddl}")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "core_state", sql=_V1),
     Migration(2, "agents_tasks_missions", sql=_V2),
@@ -3576,7 +3591,10 @@ MIGRATIONS: tuple[Migration, ...] = (
     # _renumber_v95_scheduler) — the fn itself is unchanged.
     Migration(96, "scheduler_engine_root",
               fn=_apply_scheduler_engine_root),
+    Migration(97, "message_index_group_context",
+              fn=_apply_message_index_group_context),
 )
+
 
 
 def latest_version() -> int:

@@ -85,7 +85,9 @@ def test_unified_recall_natural_no_provenance_narration(mgr):
     res = mgr.unified_recall("birthday party", current_chat="telegram-bot:111")
     lines = res["context_lines"]
     assert any("birthday" in ln for ln in lines)
-    assert not any("Family" in ln or "telegram" in ln for ln in lines)
+    # Other-chat memories are attributed (never passed off as said
+    # here); silent provenance applies within the same chat only.
+    assert any("Family" in ln for ln in lines)
     # provenance still structured/on demand
     assert res["messages"][0]["conversation_id"] == "telegram:222"
 

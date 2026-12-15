@@ -74,8 +74,8 @@ CONTROL_COMMAND_CENSUS = 775
 PUBLIC_COMMAND_CENSUS = 335
 
 #: Storage schema: max migration version / len(MIGRATIONS).
-SCHEMA_VERSION = 96
-MIGRATION_CENSUS = 96
+SCHEMA_VERSION = 97
+MIGRATION_CENSUS = 97
 
 #: Fresh-migration table counts (real = excl. FTS shadow tables,
 #: sqlite_sequence and schema_migrations*).

@@ -71,6 +71,34 @@ def _chat_list(settings: Any, name: str) -> set[str]:
     return {str(x).strip() for x in raw if str(x).strip()}
 
 
+TELEGRAM_FAMILY = ("telegram", "telegram-bot", "telegram-personal")
+
+
+def canonical_conversation_id(chat: Any) -> str:
+    """One conversation identity for the same Telegram group/channel
+    seen via bot, personal bot, or userbot (same marked chat id).
+    DMs are never unified: bot DM and userbot DM are different
+    people/contexts. Other platforms keep their chat key."""
+    platform = str(getattr(chat, "platform", "") or "")
+    chat_id = str(getattr(chat, "chat_id", "") or "")
+    kind = str(getattr(chat, "kind", "") or "")
+    thread = str(getattr(chat, "thread_id", "") or "")
+    if platform in TELEGRAM_FAMILY and kind in ("group", "channel") \
+            and chat_id.startswith("-"):
+        base = f"telegram:{chat_id}"
+        return f"{base}:{thread}" if thread else base
+    return str(getattr(chat, "key", "") or f"{platform}:{chat_id}")
+
+
+def conversation_keys_for(chat_key: str) -> list[str]:
+    """Canonical + legacy family keys for a Telegram group/channel,
+    so pre-unification history still reads as one room."""
+    platform, _, rest = str(chat_key or "").partition(":")
+    if platform not in TELEGRAM_FAMILY or not rest.startswith("-"):
+        return [chat_key]
+    return [f"{p}:{rest}" for p in TELEGRAM_FAMILY]
+
+
 def ensure_tables(db: Any) -> None:
     db.execute(
         """CREATE TABLE IF NOT EXISTS message_index (
@@ -84,8 +112,18 @@ def ensure_tables(db: Any) -> None:
             platform_message_id TEXT NOT NULL DEFAULT '',
             role TEXT NOT NULL DEFAULT 'user',
             shared INTEGER NOT NULL DEFAULT 1,
+            reply_to TEXT NOT NULL DEFAULT '',
+            sender_username TEXT NOT NULL DEFAULT '',
+            mentioned INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL DEFAULT 0
         )""")
+    cols = {r["name"] for r in db.query(
+        "PRAGMA table_info(message_index)")}
+    for col, ddl in (("reply_to", "TEXT NOT NULL DEFAULT ''"),
+                     ("sender_username", "TEXT NOT NULL DEFAULT ''"),
+                     ("mentioned", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in cols:
+            db.execute(f"ALTER TABLE message_index ADD COLUMN {col} {ddl}")
     db.execute("CREATE INDEX IF NOT EXISTS idx_message_index_conv "
                "ON message_index(conversation_id, created_at)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_message_index_sender "
@@ -149,8 +187,8 @@ def _ingest(db: Any, message: Any, *, settings: Any,
     if mode in ("off", "addressed-only"):
         return {"stored": False, "row_id": "", "reason": f"mode:{mode}"}
     chat = message.chat
-    key = chat.key
-    if key in _chat_list(settings, "total_recall_excluded_chats"):
+    key = canonical_conversation_id(chat)
+    if key in _chat_list(settings, "total_recall_excluded_chats") or chat.key in _chat_list(settings, "total_recall_excluded_chats"):
         return {"stored": False, "row_id": "", "reason": "excluded chat"}
     kind = str(chat.kind or "dm")
     if mode == "no-channels" and kind == "channel":
@@ -200,6 +238,7 @@ def _ingest(db: Any, message: Any, *, settings: Any,
     sender = "__owner__" if meta.get("own_message") else (
         message.sender or "")
     shared = 0 if key in _chat_list(
+        settings, "total_recall_unshared_chats") or chat.key in _chat_list(
         settings, "total_recall_unshared_chats") else 1
     now = float(getattr(message, "ts", 0) or time.time())
     row_id = new_id()
@@ -214,16 +253,76 @@ def _ingest(db: Any, message: Any, *, settings: Any,
         db.execute(
             "INSERT OR IGNORE INTO message_index (row_id, conversation_id,"
             " platform, chat_kind, chat_title, sender, sender_id,"
-            " platform_message_id, role, shared, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', ?, ?)",
+            " platform_message_id, role, shared, reply_to,"
+            " sender_username, mentioned, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?)",
             (row_id, key, chat.platform, kind,
              chat.title or chat.peer or "", sender,
              str(getattr(message, "sender_id", "") or ""),
-             platform_mid, shared, now))
+             platform_mid, shared,
+             str(getattr(message, "reply_to", "") or
+                 meta.get("reply_to") or ""),
+             str(getattr(message, "sender_username", "") or
+                 meta.get("sender_username") or "").lstrip("@"),
+             1 if getattr(message, "mentioned", False) or
+             meta.get("mentioned") else 0, now))
     _index_row(db, row_id, text)
     message.meta["total_recall_row_id"] = row_id
     message.meta["_inbound_row_id"] = row_id
     return {"stored": True, "row_id": row_id, "reason": ""}
+
+
+def log_outbound(db: Any, chat: Any, text: str, *,
+                 platform_message_id: str = "", reply_to: str = "",
+                 settings: Any = None) -> dict[str, Any]:
+    """Log a Devon send (non-brain: commands/games/system) into the
+    same history the brain reads, deduped by platform message id.
+    Never raises."""
+    try:
+        if db is None or not str(text or "").strip():
+            return {"stored": False, "row_id": "", "reason": "empty"}
+        if not _setting(settings, "total_recall_enabled", True):
+            return {"stored": False, "row_id": "", "reason": "disabled"}
+        ensure_tables(db)
+        key = canonical_conversation_id(chat)
+        mid = str(platform_message_id or "")
+        if mid:
+            prior = db.query_one(
+                "SELECT row_id FROM message_index WHERE "
+                "conversation_id = ? AND platform_message_id = ?",
+                (key, mid))
+            if prior:
+                return {"stored": False, "row_id": prior["row_id"],
+                        "reason": "duplicate"}
+        now = time.time()
+        row_id = new_id()
+        from ..storage.conversations import ConversationLog
+        log = ConversationLog(db)
+        with log.transaction():
+            log.ensure_conversation(
+                key, title=getattr(chat, "title", "") or
+                getattr(chat, "peer", "") or getattr(chat, "chat_id", ""),
+                agent="partner", channel=getattr(chat, "platform", ""),
+                now=now)
+            log.append_message(row_id=row_id, conversation_id=key,
+                               role="assistant", content=str(text),
+                               name="", created_at=now)
+            db.execute(
+                "INSERT OR IGNORE INTO message_index (row_id,"
+                " conversation_id, platform, chat_kind, chat_title,"
+                " sender, sender_id, platform_message_id, role, shared,"
+                " reply_to, sender_username, mentioned, created_at)"
+                " VALUES (?, ?, ?, ?, ?, '', '', ?, 'assistant', 1, ?,"
+                " '', 0, ?)",
+                (row_id, key, getattr(chat, "platform", ""),
+                 str(getattr(chat, "kind", "") or ""),
+                 getattr(chat, "title", "") or "", mid,
+                 str(reply_to or ""), now))
+        _index_row(db, row_id, str(text))
+        return {"stored": True, "row_id": row_id, "reason": ""}
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("total recall outbound log failed: %s", exc)
+        return {"stored": False, "row_id": "", "reason": f"error: {exc}"}
 
 
 def index_conversations(db: Any, *, settings: Any = None,
@@ -307,7 +406,7 @@ def search_conversations(db: Any, query: str, *, settings: Any = None,
             rows = db.query(
                 "SELECT m.id, m.conversation_id, m.role, m.content, m.name,"
                 " m.created_at, i.platform, i.chat_kind, i.chat_title,"
-                " i.sender, bm25(messages_fts) AS rank"
+                " i.sender, i.reply_to, i.sender_username, i.mentioned, bm25(messages_fts) AS rank"
                 " FROM messages_fts JOIN messages m"
                 " ON m.rowid = messages_fts.rowid"
                 " LEFT JOIN message_index i ON i.row_id = m.id"
@@ -323,7 +422,7 @@ def search_conversations(db: Any, query: str, *, settings: Any = None,
             rows = db.query(
                 "SELECT m.id, m.conversation_id, m.role, m.content, m.name,"
                 " m.created_at, i.platform, i.chat_kind, i.chat_title,"
-                " i.sender, 0 AS rank FROM messages m"
+                " i.sender, i.reply_to, i.sender_username, i.mentioned, 0 AS rank FROM messages m"
                 " LEFT JOIN message_index i ON i.row_id = m.id"
                 f" WHERE ({like}) AND {where}"
                 f" ORDER BY m.created_at DESC{lim}",
@@ -336,6 +435,9 @@ def search_conversations(db: Any, query: str, *, settings: Any = None,
             "platform": r.get("platform") or "",
             "chat_kind": r.get("chat_kind") or "",
             "sender": r.get("sender") or r.get("name") or "",
+            "reply_to": r.get("reply_to") or "",
+            "sender_username": r.get("sender_username") or "",
+            "mentioned": bool(r.get("mentioned")),
             "role": r.get("role") or "",
             "content": r.get("content") or "",
             "created_at": r.get("created_at") or 0,
