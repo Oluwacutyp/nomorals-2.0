@@ -9,6 +9,7 @@ ffmpeg renderer. Styles (phonk, documentary, vlog, …) live in
 from .audio import (
     AudioLayer,
     AudioMix,
+    detect_onsets,
     make_music_bed,
     mix_layers,
     normalize_loudness,
@@ -175,6 +176,18 @@ from .qc import (
     measure_render,
     qc_render,
 )
+from .qa_measure import (
+    check_lighting_palette,
+    check_typography,
+    check_word_sync,
+    detect_duplicated_frames,
+    measure_beat_sync,
+    measure_lighting_signalstats,
+    measure_loudness,
+    measure_motion_smoothness,
+    ocr_engine_name,
+    ocr_image,
+)
 from .pure_render import (
     PROXY_HEIGHT,
     apply_pack,
@@ -195,7 +208,7 @@ from .timeline import (
     canonical_effect,
 )
 from .transcript import compile_transcript_edit, keeps_for
-from .transitions import list_transitions, validate_transition
+from .transitions import is_overlap, list_transitions, validate_transition
 from .formats import (
     FormatError,
     FormatSpec,
@@ -225,7 +238,8 @@ __all__ = [
     # render host seam (Wave 1.2d)
     "HostCapabilities", "RenderHost", "LocalHost", "probe_host",
     # effects / transitions
-    "EFFECTS", "list_effects", "list_transitions", "validate_transition",
+    "EFFECTS", "list_effects", "is_overlap", "list_transitions",
+    "validate_transition",
     # effect property registry (Wave 5 — EffectCraft property paths)
     "EFFECT_PROPERTIES", "PROPERTY_EFFECTS", "DEFERRED_EFFECTS",
     "ParamSpec", "effect_properties", "effect_property_path",
@@ -238,7 +252,7 @@ __all__ = [
     "captions_sidecar", "karaoke_layer",
     # audio
     "AudioLayer", "AudioMix", "mix_layers", "normalize_loudness",
-    "make_music_bed",
+    "make_music_bed", "detect_onsets",
     # render
     "WIDTH", "HEIGHT", "apply_effect", "assemble_segments",
     "plan_from_cut_points", "render_timeline", "render_vertical",
@@ -284,6 +298,12 @@ __all__ = [
     # QC measurers + five-pass contact sheet (§1.5c tail)
     "CONTACT_SHEET_PASSES", "MEASURER_RUNGS", "measure_render",
     "build_contact_sheet", "qc_render",
+    # shared real-QA measurements (slice B — the one measurement
+    # path the lyric QA and the edit-engine QC both use)
+    "check_word_sync", "check_lighting_palette", "check_typography",
+    "detect_duplicated_frames", "measure_motion_smoothness",
+    "measure_beat_sync", "measure_loudness",
+    "measure_lighting_signalstats", "ocr_engine_name", "ocr_image",
     # format registry (§1.5b — formats as parameterized data)
     "FormatError", "FormatSpec", "ResolvedFormat", "validate_format",
     "register_format", "get_format", "list_formats", "resolve_format",
@@ -340,3 +360,13 @@ try:
     register_software_renderer()
 except Exception as _rung_exc:  # noqa: BLE001 — recorded, not raised
     RENDERER_BOOTSTRAP_ISSUES.append(f"render3d_software: {_rung_exc}")
+
+# Universal learner plug-in (slice B): importing the video organ
+# registers "video" with the learner — interests + verify + implement
+# — so the hourly tick sees it with no extra wiring. Same
+# bootstrap-issues discipline as the 3D rungs: a learn import
+# failure is recorded here, never fatal, never silent.
+try:
+    from . import learn as _learn  # noqa: F401
+except Exception as _learn_exc:  # noqa: BLE001 — recorded, not raised
+    RENDERER_BOOTSTRAP_ISSUES.append(f"learn: {_learn_exc}")

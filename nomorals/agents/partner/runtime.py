@@ -5659,6 +5659,17 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "living learning job not registered: %s", exc)
+                # Universal learning substrate (learn-all slice A):
+                # hourly open-ended pass — picks its own next
+                # capability area, researches it, verifies what it
+                # learns by running it, and feeds the spine.
+                try:
+                    from ...learning.tick import ensure_learn_tick_job
+
+                    ensure_learn_tick_job(self._scheduler)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "universal learning job not registered: %s", exc)
                 # Agents+cognition round: golden-missions weekly,
                 # mission-health self-heal, braineval weekly, and
                 # the organ-bus drain (defensive import — its

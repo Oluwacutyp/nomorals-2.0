@@ -30,6 +30,7 @@ from nomorals.media.edit_engine import (
     assemble_segments,
     build_captions,
     estimate_word_timings,
+    is_overlap,
     list_transitions,
     make_music_bed,
     mix_layers,
@@ -186,6 +187,13 @@ class TestEffectsRender:
         params: dict = {}
         if effect == "beat_pulse":
             params = {"beats": [0.0, 0.5, 1.0]}
+        if effect == "drop_flash":
+            params = {"beats": [0.5, 1.0, 1.5]}
+        if effect == "caption_pop":
+            params = {"words": [{"text": "Watch", "start": 0.0,
+                                 "end": 0.5},
+                                {"text": "this", "start": 0.5,
+                                 "end": 1.0}]}
         out = apply_effect(src, effect,
                            out=workdir / f"{effect}.out.mp4",
                            seed=5, **params)["output"]
@@ -261,7 +269,8 @@ class TestTransitionsRender:
             width=320, height=480, fps=30, seed=1)
         assert Path(rep["output"]).stat().st_size > 0
         # overlap kinds shorten the total; blink/cut kinds don't
-        if kind in ("fade", "dissolve", "whip_pan"):
+        # (is_overlap, not a hardcoded tuple — the kind list grows)
+        if is_overlap(kind):
             assert rep["duration"] < 2.0
         else:
             assert abs(rep["duration"] - 2.0) < 0.15

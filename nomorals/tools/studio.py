@@ -423,3 +423,81 @@ def register(registry: Any) -> None:
         tl = Timeline.from_dict(timeline)
         out = _out_dir(context, "renders") / out_name
         return render_timeline(tl, out=str(out))
+
+    # ── effects (slice B: the learned effects' brain surface) ──
+    # Effects were engine-reachable but brain-invisible (only via a
+    # timeline dict); these two tools close that gap.
+
+    @registry.register(
+        "studio_apply_effect",
+        description=("Apply one named video effect to a clip and return "
+                     "the rendered file. Effects include the learned "
+                     "ones (caption_pop, green_screen, background_blur, "
+                     "vhs, pixelate, edge_glow, posterize, hue_cycle, "
+                     "drop_flash, freeze_frame) plus the original "
+                     "registry — call studio_effect_properties for the "
+                     "full list with params. ('add a VHS look to this', "
+                     "'green-screen this clip', 'pop captions onto it'). "
+                     "Params are passed as a dict, e.g. {\"beats\": [0.5, "
+                     "1.0]} for drop_flash or {\"words\": [{\"text\": "
+                     "\"Watch\", \"start\": 0.1, \"end\": 0.6}]} for "
+                     "caption_pop."),
+        capability=Capability.FS_WRITE,
+    )
+    def studio_apply_effect(path: str, effect: str, *,
+                            params: dict | None = None,
+                            out_name: str = "") -> dict[str, Any]:
+        """Apply one effect to a clip."""
+        from ..media.edit_engine.effects import list_effects
+        from ..media.edit_engine.render import apply_effect
+        name = str(effect or "").strip()
+        if name not in list_effects():
+            return {"ok": False,
+                    "reason": f"unknown effect {effect!r}; use: "
+                              f"{list_effects()}"}
+        p = Path(path)
+        if not p.exists():
+            from ..media_edit.images import MediaEditError
+            raise MediaEditError(f"no such video: {path}")
+        out = _out_dir(context, "renders") / (
+            out_name or f"{p.stem}.{name}.mp4")
+        return apply_effect(str(p), name, out=str(out),
+                            **(params or {}))
+
+    @registry.register(
+        "studio_edit_template",
+        description=("CapCut-style edit templates: named one-tap edit "
+                     "recipes (velocity_edit, photo_dump, lyric_video, "
+                     "amv, talking_head_cleanup). No template name "
+                     "lists them with descriptions and sources; with a "
+                     "name and clip paths it builds and renders the "
+                     "template. Optional: beats (beat grid in seconds), "
+                     "words (timed caption words), still_duration "
+                     "(per-item hold for photo_dump). (Not "
+                     "studio_template — that is the EditStudio "
+                     "project-template tool.)"),
+        capability=Capability.FS_WRITE,
+    )
+    def studio_edit_template(template: str = "", paths: list[str] | None = None,
+                        *, beats: list[float] | None = None,
+                        words: list[dict] | None = None,
+                        still_duration: float = 1.0,
+                        out_name: str = "") -> dict[str, Any]:
+        """List or apply an edit template."""
+        from ..media.edit_engine.templates import (
+            apply_template, list_templates)
+        name = str(template or "").strip()
+        if not name:
+            return {"ok": True, "templates": list_templates()}
+        clips = [str(p) for p in (paths or [])]
+        if not clips:
+            return {"ok": False,
+                    "reason": "studio_edit_template needs clip paths"}
+        kw: dict[str, Any] = {"still_duration": still_duration}
+        if beats:
+            kw["beats"] = [float(b) for b in beats]
+        if words:
+            kw["words"] = list(words)
+        out = _out_dir(context, "renders") / (
+            out_name or f"template_{name}.mp4")
+        return apply_template(name, clips, str(out), **kw)

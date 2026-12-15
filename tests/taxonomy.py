@@ -194,6 +194,9 @@ TIER_TABLE: dict[str, str] = {
     # stay live and gating is still owed (see the module docstring).
     "test_search_and_model": "live",
     "test_wave85_games": "live",
+    # spawns subprocesses — git, ffmpeg, python -c probes (slice B,
+    # 2026-12-14: real renders + ffmpeg fixtures for the QA checks).
+    "test_codevideo_qa": "integration",
 }
 
 

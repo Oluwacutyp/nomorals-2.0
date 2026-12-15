@@ -82,6 +82,26 @@ class LyricVideoPipeline:
         duration = probe_duration(audio)
         if duration <= 0:
             raise ValueError("could not read the audio duration")
+        # Loudnorm (opt-in): normalise the audio to -16 LUFS
+        # (two-pass loudnorm) and gate the finished video on the
+        # measured loudness.  The render then uses the normalised
+        # file; the original is untouched.
+        loudness_target: float | None = None
+        if job.loudnorm:
+            from ...media.edit_engine.audio import normalize_loudness
+            norm_out = str(Path(job.out or audio).with_name(
+                f"{Path(audio).stem}.loudnorm-16.m4a"))
+            try:
+                res = normalize_loudness(audio, out=norm_out,
+                                         target_lufs=-16.0)
+                audio = res["output"]
+                loudness_target = -16.0
+                job.note("audio normalised to -16 LUFS "
+                         f"(two-pass: {res['two_pass']})")
+            except Exception as exc:  # noqa: BLE001 - loudnorm is opt-in
+                job.note(f"loudnorm normalisation failed ({exc}) — "
+                         "rendering the original audio, loudness "
+                         "not gated")
         # ── parallel: lyrics + timing envelope (independent) ──
         t0 = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -91,6 +111,12 @@ class LyricVideoPipeline:
             envelope, _dur = fut_env.result()
         job.timings["lyrics+timing"] = round(time.monotonic() - t0, 2)
         beats = TimingDept.beat_times(envelope)
+        # Finer onset grid for the beat-sync measurement (spectral
+        # flux, ~12 ms — the envelope peak-pick above is 0.1 s).
+        try:
+            onsets = TimingDept.detect_onsets(audio)
+        except Exception:
+            onsets = []
         # ── renderer choice: explicit > NM_LYRIC_VIDEO_RENDERER > auto
         chosen_backend = resolve_renderer(backend)
         if (backend or "").strip().lower() not in ("", "auto"):
@@ -166,8 +192,24 @@ class LyricVideoPipeline:
                 continue
             job.time("render", time.monotonic() - t_render)
             t_qa = time.monotonic()
-            last_report = QaDept.check(out_path, expected_size=(w, h),
-                                       expected_duration=duration)
+            # The real QA: per-word sync (OCR), palette, typography,
+            # loudness (when the job normalised), beat sync
+            # (measured, not gated).  The lighting mode follows the
+            # renderer: fast draws a solid field, python/shader the
+            # gradient, node/HyperFrames/Remotion their own
+            # background (palette not asserted there).
+            if chosen in ("fast",):
+                lighting_mode = "solid"
+            elif chosen in ("python", "shader"):
+                lighting_mode = "gradient"
+            else:
+                lighting_mode = "skip"
+            last_report = QaDept.check(
+                out_path, expected_size=(w, h),
+                expected_duration=duration, words=script.words,
+                lighting=job.lighting, lighting_mode=lighting_mode,
+                typography=job.typography, beats=onsets,
+                loudness_target=loudness_target)
             job.time("qa", time.monotonic() - t_qa)
             if last_report.passed:
                 break
@@ -272,6 +314,14 @@ class LyricVideoPipeline:
             candidates.append("lower-tier")
         if not checks.get("frames_vary", True):
             candidates.append("adjust-style")
+        if checks.get("lighting_ok") is False:
+            candidates.append("adjust-style")
+        if checks.get("typography_ok") is False:
+            candidates.append("adjust-style")
+        if checks.get("word_sync_ok") is False:
+            candidates.append("other-backend")
+        if checks.get("loudness_ok") is False:
+            candidates.append("other-backend")
         candidates.append("other-backend")
         if not checks.get("size_ok", True):
             candidates.append("lower-tier")
@@ -357,6 +407,7 @@ def build_lyric_video(audio_path: str, title: str, artist: str = "", *,
                       context: Any = None, brain: Any = None,
                       backend: str = "auto",
                       max_rework: int | None = None,
+                      loudnorm: bool = False,
                       progress_cb: Callable[[int, int], None] | None = None,
                       cancel_cb: Callable[[], bool] | None = None,
                       deadline_s: float | None = None,
@@ -377,13 +428,16 @@ def build_lyric_video(audio_path: str, title: str, artist: str = "", *,
     ``max_rework`` caps QA rework attempts (None = the env default,
     unlimited when unset) — a video that fails every fix is reported,
     never shipped, and its failed file is renamed ``<out>.qa-failed``.
+    ``loudnorm`` normalises the audio to -16 LUFS before rendering
+    and gates the finished video on the measured loudness.
     """
     job = JobContext(title=title, artist=artist, audio_path=audio_path,
                      out=out or "", quality=quality, language=language,
                      lighting=lighting, typography=typography,
                      performer=performer, fmt=fmt,
                      allow_write=allow_write, lyrics_text=lyrics_text,
-                     context=context, brain=brain, max_rework=max_rework)
+                     context=context, brain=brain, max_rework=max_rework,
+                     loudnorm=loudnorm)
     return LyricVideoPipeline(job).run(
         backend=backend, max_rework=max_rework,
         progress_cb=progress_cb, cancel_cb=cancel_cb,

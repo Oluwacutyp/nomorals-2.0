@@ -392,6 +392,24 @@ MUSIC_REGISTRY: List[MusicSource] = [
              "verified live 2026-11-12: a no-key call fails with "
              "'Invalid Client Id'. Without it the /play chain skips "
              "Jamendo honestly."),
+    _M(id="audius", name="Audius", source_class="open", auth="none",
+       formats=["MP3", "AAC"], quality_ceiling="varies by track",
+       licence="Per-track licence (artist upload; API reports it)",
+       volatility="platform_api", bulk=False, api=True, bot_wall=False,
+       etiquette=API_POLITE,
+       notes="Decentralised artist-upload streaming; keyless discovery "
+             "API (discoveryprovider.audius.co/v1/tracks/search, "
+             "app_name=nomorals) with a full stream URL per track "
+             "(/v1/tracks/{id}/stream). The fetcher was already wired "
+             "(music/sources.py:audius_search, verified live "
+             "2026-12-10) and the /play chain already searches it — "
+             "this row is the registry seam the health loop and the "
+             "docs census were missing. Added by the universal "
+             "learner (slice C, 2026-12-14). UNVERIFIED from the "
+             "build cell: the sandbox SSRF guard refuses the "
+             "discovery host (resolves to CGNAT space), so the "
+             "health loop on the user's box is the confirmation "
+             "(probe: GET /v1/tracks/trending?app_name=nomorals)."),
     _M(id="ccmixter", name="ccMixter", source_class="open", auth="none",
        formats=["MP3", "FLAC", "WAV"], quality_ceiling="varies by track",
        licence="CC per-track (remix-friendly)", volatility="indie",

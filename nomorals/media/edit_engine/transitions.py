@@ -10,6 +10,15 @@ Kinds:
   slideup/slidedown).
 * ``glitch_cut`` — hard cut with an rgb-split burst on the outgoing
   tail (composes the ``rgb_split`` effect — no new machinery).
+* CapCut-style overlap kinds (slice C) — xfade names borrowed from
+  ``media_edit.videos._XFADE_TRANSITIONS`` (the ~40-name ffmpeg
+  catalogue), applied by the same timeline fold as ``fade``:
+  ``zoom`` (zoomin — the signature short-form pull-in),
+  ``circle`` (circleopen iris), ``wipe`` (directional wipe),
+  ``smooth_slide`` (directional smooth slide — the soft cousin of
+  whip_pan's hard slide), ``pixel`` (pixelize),
+  ``blur`` (hblur — blur-through), ``radial`` (radial),
+  ``fadeblack`` / ``fadewhite`` (overlap dips to black / white).
 
 Transitions are parameterized data; :mod:`render` applies them.
 """
@@ -33,26 +42,67 @@ _TRANSITION_ALIASES = {
     "whippan": "whip_pan",
     "glitch": "glitch_cut",
     "glitchcut": "glitch_cut",
+    "zoom-in": "zoom",
+    "zoom_in": "zoom",
+    "pull-in": "zoom",
+    "pullin": "zoom",
+    "iris": "circle",
+    "circle_open": "circle",
+    "smoothslide": "smooth_slide",
+    "smooth": "smooth_slide",
+    "pixelize": "pixel",
+    "pixelated": "pixel",
+    "blur-through": "blur",
+    "blurthrough": "blur",
+    "fade-black": "fadeblack",
+    "fade-white": "fadewhite",
 }
 
 #: kinds implemented as true overlaps (xfade). The rest assemble on the
 #: concat path (edge fades / effect bursts, no overlap).
-_OVERLAP_KINDS = ("fade", "dissolve", "whip_pan")
+_OVERLAP_KINDS = ("fade", "dissolve", "whip_pan", "zoom", "circle",
+                  "wipe", "smooth_slide", "pixel", "blur", "radial",
+                  "fadeblack", "fadewhite")
 
-#: kind → xfade transition name (overlap kinds only)
+#: kind → xfade transition name (overlap kinds only; direction kinds
+#: resolve through _XFADE_DIRS below).
 _XFADE_NAME = {
     "fade": "fade",
     "dissolve": "fade",
-    "whip_pan": "slideleft",
+    "zoom": "zoomin",
+    "circle": "circleopen",
+    "pixel": "pixelize",
+    "blur": "hblur",
+    "radial": "radial",
+    "fadeblack": "fadeblack",
+    "fadewhite": "fadewhite",
+}
+
+#: direction-param kinds → direction → xfade transition name.
+#: whip_pan keeps its own table (same names, kept for clarity).
+_XFADE_DIRS = {
+    "whip_pan": {
+        "left": "slideleft",
+        "right": "slideright",
+        "up": "slideup",
+        "down": "slidedown",
+    },
+    "wipe": {
+        "left": "wipeleft",
+        "right": "wiperight",
+        "up": "wipeup",
+        "down": "wipedown",
+    },
+    "smooth_slide": {
+        "left": "smoothleft",
+        "right": "smoothright",
+        "up": "smoothup",
+        "down": "smoothdown",
+    },
 }
 
 #: whip_pan direction param → xfade slide transition
-_WHIP_DIRS = {
-    "left": "slideleft",
-    "right": "slideright",
-    "up": "slideup",
-    "down": "slidedown",
-}
+_WHIP_DIRS = _XFADE_DIRS["whip_pan"]
 
 
 def validate_transition(kind: str) -> str:
@@ -68,7 +118,8 @@ def validate_transition(kind: str) -> str:
 def list_transitions() -> list[str]:
     """All canonical transition kinds."""
     return ["cut", "fade", "dissolve", "flash", "dip", "whip_pan",
-            "glitch_cut"]
+            "glitch_cut", "zoom", "circle", "wipe", "smooth_slide",
+            "pixel", "blur", "radial", "fadeblack", "fadewhite"]
 
 
 def is_overlap(kind: str) -> bool:
@@ -83,13 +134,14 @@ def xfade_args(kind: str, params: dict[str, Any],
     if k not in _OVERLAP_KINDS:
         raise MediaEditError(f"transition {k!r} is not an overlap kind")
     td = max(0.05, float(duration))
-    if k == "whip_pan":
+    dirs = _XFADE_DIRS.get(k)
+    if dirs is not None:
         direction = str(params.get("direction", "left")).strip().lower()
-        name = _WHIP_DIRS.get(direction)
+        name = dirs.get(direction)
         if name is None:
             raise MediaEditError(
-                f"whip_pan direction must be one of "
-                f"{sorted(_WHIP_DIRS)}, got {direction!r}")
+                f"{k} direction must be one of "
+                f"{sorted(dirs)}, got {direction!r}")
         return name, td
     return _XFADE_NAME[k], td
 

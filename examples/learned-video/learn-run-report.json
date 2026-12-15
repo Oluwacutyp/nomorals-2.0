@@ -1,0 +1,244 @@
+{
+ "CapCut auto captions": {
+  "id": "fce4ec9ddea1",
+  "area": "CapCut auto captions",
+  "module": "video",
+  "started_at": 1797303494.1997242,
+  "finished_at": 1797303530.1977055,
+  "researched": 3,
+  "extracted": 15,
+  "learned": 9,
+  "rejected": 6,
+  "skills": [
+   "Animating Text Word-for-Word: The Kinetic Typography Hack",
+   "Break captions into short chunks",
+   "Executing the Word-by-Word Animation",
+   "Generate captions automatically",
+   "Hormozi-Style Captions: How to Make Them",
+   "How to Make Animated Captions in CapCut for Short-Form Ads",
+   "How to Make Hormozi-Style Captions in CapCut (Free, Manual Method)",
+   "Place captions inside the safe zone",
+   "Word Punch animation"
+  ],
+  "refused": [
+   {
+    "name": "Add the animation",
+    "reason": "rendered Add the animation (edit_template) in 2.80s (wall 6.89s) → /tmp/learn-video-verify-a0m59tid/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Choose a readable style",
+    "reason": "no runnable video recipe for 'Choose a readable style' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Segmenting the Text",
+    "reason": "no runnable video recipe for 'Segmenting the Text' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "The Cascade",
+    "reason": "no runnable video recipe for 'The Cascade' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "The Keyframes",
+    "reason": "no runnable video recipe for 'The Keyframes' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "The Rough Cut",
+    "reason": "no runnable video recipe for 'The Rough Cut' (kind 'recipe') — refusing to claim it"
+   }
+  ],
+  "error": ""
+ },
+ "CapCut speed ramps": {
+  "id": "dcf9b2102d24",
+  "area": "CapCut speed ramps",
+  "module": "video",
+  "started_at": 1797303530.1982067,
+  "finished_at": 1797303559.0908847,
+  "researched": 2,
+  "extracted": 12,
+  "learned": 9,
+  "rejected": 3,
+  "skills": [
+   "2. Add your clip and open the speed curve",
+   "3. Build the ramp around the beat",
+   "4. Turn on smoothing for the slow parts",
+   "Building your first speed ramp",
+   "Freeze frame",
+   "How to Make a Velocity Edit in CapCut (Step by Step)",
+   "Smoothing the ramp: curves and easing",
+   "Speed Ramping in CapCut: Smooth Slow-Motion Effects",
+   "Speed ramps and music"
+  ],
+  "refused": [
+   {
+    "name": "1. Lay down the song and mark the beats",
+    "reason": "no runnable video recipe for '1. Lay down the song and mark the beats' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "5. Add motion blur and a transition between clips",
+    "reason": "no runnable video recipe for '5. Add motion blur and a transition between clips' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Step by step",
+    "reason": "no runnable video recipe for 'Step by step' (kind 'recipe') — refusing to claim it"
+   }
+  ],
+  "error": ""
+ },
+ "TikTok green screen": {
+  "id": "7b3daaf83b9e",
+  "area": "TikTok green screen",
+  "module": "video",
+  "started_at": 1797303559.0912323,
+  "finished_at": 1797303583.7956982,
+  "researched": 2,
+  "extracted": 6,
+  "learned": 6,
+  "rejected": 0,
+  "skills": [
+   "Background blur",
+   "How to use green screen on TikTok",
+   "How to use green screen on TikTok, step by step",
+   "How to Use Green Screen on TikTok: Photo and Video",
+   "Soften busy scenes",
+   "TikTok Green Screen Effect: Use Your Own Photos as a Backdrop"
+  ],
+  "refused": [],
+  "error": ""
+ },
+ "TikTok retro filters": {
+  "id": "250705c788ff",
+  "area": "TikTok retro filters",
+  "module": "video",
+  "started_at": 1797303583.8020742,
+  "finished_at": 1797303644.2988446,
+  "researched": 3,
+  "extracted": 12,
+  "learned": 9,
+  "rejected": 3,
+  "skills": [
+   "Create VHS Effect with Ffmpeg",
+   "How to Scale Video in FFMPEG Without Filtering for Pixelated Output Using Neighbor Flag and Rawvideo",
+   "Pixelate effect",
+   "Understanding Pixelated Scaling",
+   "Using the neighbor Flag (Nearest-Neighbor Interpolation)",
+   "VHS look",
+   "VHS Tracking | Video Editing Technique",
+   "Video Processing",
+   "What it is"
+  ],
+  "refused": [
+   {
+    "name": "Adjustment",
+    "reason": "no runnable video recipe for 'Adjustment' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Command",
+    "reason": "no runnable video recipe for 'Command' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Method",
+    "reason": "no runnable video recipe for 'Method' (kind 'recipe') — refusing to claim it"
+   }
+  ],
+  "error": ""
+ },
+ "CapCut beat sync": {
+  "id": "20192e4dd9c6",
+  "area": "CapCut beat sync",
+  "module": "video",
+  "started_at": 1797303644.3049977,
+  "finished_at": 1797303700.310799,
+  "researched": 2,
+  "extracted": 14,
+  "learned": 8,
+  "rejected": 6,
+  "skills": [
+   "Add Effects and a Strong Finish",
+   "by-Step Tutorial: Syncing Video Clips to a Music Beat in CapCut",
+   "Cut Each Photo to the Beat Marks",
+   "How to Automatically Sync Video Clips to a Music Beat in CapCut",
+   "How to Make a Beat Sync Video in CapCut — The Trending Reels Style, Step by Step",
+   "Mark the Beats Automatically",
+   "Phase 3 - Enable Beat Sync (The Core Step)",
+   "Phase 4 - Adjust Beat Sensitivity and Clip Matching"
+  ],
+  "refused": [
+   {
+    "name": "Add Your Photos in Order",
+    "reason": "no runnable video recipe for 'Add Your Photos in Order' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Add Zoom and Movement",
+    "reason": "no runnable video recipe for 'Add Zoom and Movement' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Phase 1 - Set Up Your Project and Import Your Clips",
+    "reason": "no runnable video recipe for 'Phase 1 - Set Up Your Project and Import Your Clips' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Phase 2 - Add Your Music Track",
+    "reason": "no runnable video recipe for 'Phase 2 - Add Your Music Track' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Phase 5 - Preview, Fine-Tune, and Export",
+    "reason": "no runnable video recipe for 'Phase 5 - Preview, Fine-Tune, and Export' (kind 'recipe') — refusing to claim it"
+   },
+   {
+    "name": "Start the Project With the Music",
+    "reason": "no runnable video recipe for 'Start the Project With the Music' (kind 'recipe') — refusing to claim it"
+   }
+  ],
+  "error": ""
+ },
+ "CapCut edit templates": {
+  "id": "8a2b88c16b2f",
+  "area": "CapCut edit templates",
+  "module": "video",
+  "started_at": 1797303700.387667,
+  "finished_at": 1797303753.200266,
+  "researched": 2,
+  "extracted": 10,
+  "learned": 2,
+  "rejected": 8,
+  "skills": [
+   "Adjust, preview, export",
+   "How To Do Velocity Edits on Capcut"
+  ],
+  "refused": [
+   {
+    "name": "CapCut Velocity Template: Get It & Use It In 3 Steps",
+    "reason": "rendered CapCut Velocity Template: Get It & Use It In 3 Steps (edit_template) in 1.72s (wall 4.62s) → /tmp/learn-video-verify-5y9lh9f9/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Creating a Custom Velocity Edit With the Speed Tool",
+    "reason": "rendered Creating a Custom Velocity Edit With the Speed Tool (edit_template) in 2.10s (wall 4.56s) → /tmp/learn-video-verify-qn_slmlt/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Editing Velocity via the Style Tools",
+    "reason": "rendered Editing Velocity via the Style Tools (edit_template) in 2.23s (wall 5.71s) → /tmp/learn-video-verify-nmbok1yq/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Find a velocity template",
+    "reason": "rendered Find a velocity template (edit_template) in 1.88s (wall 4.72s) → /tmp/learn-video-verify-9nepr2d9/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "How to Get and Use the Velocity Template — 3 Steps",
+    "reason": "rendered How to Get and Use the Velocity Template — 3 Steps (edit_template) in 1.90s (wall 4.42s) → /tmp/learn-video-verify-szifa627/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Replace the clips",
+    "reason": "rendered Replace the clips (edit_template) in 5.20s (wall 8.36s) → /tmp/learn-video-verify-27fellpq/render.mp4 (320x240 @ 24.0fps, 6.00s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: 3/3 sampled frames distinct — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "The Velocity Template Styles Worth Trying",
+    "reason": "rendered The Velocity Template Styles Worth Trying (edit_template) in 5.18s (wall 8.41s) → /tmp/learn-video-verify-b9lof26f/render.mp4 (320x240 @ 24.0fps, 6.00s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: 3/3 sampled frames distinct — REJECTED: render did not pass QA"
+   },
+   {
+    "name": "Using the Speed Tool Templates for Velocity Edits",
+    "reason": "rendered Using the Speed Tool Templates for Velocity Edits (edit_template) in 2.10s (wall 5.00s) → /tmp/learn-video-verify-dz37bah1/render.mp4 (320x240 @ 24.0fps, 0.62s); self_review passed=False [exists:ok, ffprobe:ok, codec:ok, dimensions:ok, fps:ok, duration:FAIL, frame_count:ok]; frames_vary: frame extract failed at 0.5 — REJECTED: render did not pass QA"
+   }
+  ],
+  "error": ""
+ }
+}

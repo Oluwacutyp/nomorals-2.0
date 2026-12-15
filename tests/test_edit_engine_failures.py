@@ -81,9 +81,18 @@ def test_direct_import_surface_and_all_unchanged():
     # default_boards_dir, render_board, write_board_page — twelve
     # names the board ship added without bumping this pin; the
     # Unscreen lane A/B-proved the drift on the pristine base and
-    # adds no names itself).
+    # adds no names itself). Measured 194 at the 15-branch merge base
+    # b77c69c (three names drifted in without a pin bump — the test
+    # was already red there), 195 after the codevideo-effects slice
+    # (+ is_overlap, the overlap-kind predicate the transition tests
+    # use instead of a hardcoded tuple), 206 after the feat/codevideo
+    # merge (+ the 11 codevideo-qa names the effects slice never saw:
+    # detect_onsets and the ten qa_measure exports — check_lighting_palette,
+    # check_typography, check_word_sync, detect_duplicated_frames,
+    # measure_beat_sync, measure_lighting_signalstats, measure_loudness,
+    # measure_motion_smoothness, ocr_engine_name, ocr_image).
     assert "failures" not in edit_engine_all
-    assert len(edit_engine_all) == 191
+    assert len(edit_engine_all) == 206
 
 
 # --- document.duration / timeline.duration --------------------------------

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ...media_edit.videos import MediaEditError
@@ -62,11 +63,136 @@ def _fx_flash(params: dict[str, Any], ctx: dict[str, Any]) -> str:
     d = float(params.get("duration", 0.12))
     level = float(params.get("level", 0.85))
     t0 = max(0.0, float(at) - d / 2.0)
-    # triangular brightness pulse — a white blink without concat surgery
+    # triangular brightness pulse — a white blink without concat surgery.
+    # eval=frame is REQUIRED: eq evaluates expressions once at init by
+    # default, which would freeze the pulse at t=0 (no flash at all —
+    # verified against ffmpeg 8.1.2; the pre-fix builder was a no-op).
     return (
         f"eq=brightness='if(between(t\\,{t0:.3f}\\,{t0 + d:.3f})\\,"
-        f"{level:.2f}*(1-abs(t-{t0 + d / 2:.3f})/({d / 2:.3f}))\\,0)'"
+        f"{level:.2f}*(1-abs(t-{t0 + d / 2:.3f})/({d / 2:.3f}))\\,0)':"
+        f"eval=frame"
     )
+
+
+def _fx_glitch_burst(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """TikTok/CapCut glitch burst: channel split + moving noise +
+    a fast seeded slice wobble (the crop-wobble primitive _fx_shake
+    proved). Static shift — the wobble carries the motion, so the
+    builder stays a single pure chain (no discretization needed)."""
+    shift = float(params.get("shift", 12.0))
+    strength = float(params.get("strength", 12.0))
+    wobble = float(params.get("wobble", 6.0))
+    w, h = ctx["w"], ctx["h"]
+    margin = int(math.ceil(wobble)) + 4
+    s1, s2 = _seed_phases(int(ctx["seed"]) + 3)
+    return (
+        f"rgbashift=rh={shift:.1f}:bh={-shift:.1f},"
+        f"noise=alls={strength:.1f}:allf=t+u,"
+        f"eq=saturation=1.25,"
+        f"crop={w - 2 * margin}:{h - 2 * margin}:"
+        f"x='(iw-ow)/2+{wobble:.1f}*sin(n*31.4159+{s1:.4f})':"
+        f"y='(ih-oh)/2+{wobble:.1f}*sin(n*47.1239+{s2:.4f})',"
+        f"scale={w}:{h}:flags=bilinear,setsar=1"
+    )
+
+
+def _fx_blur_in(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Blur-in endpoint: heavy blur at the max radius.
+
+    The builder alone is the static endpoint — boxblur's radius is
+    init-evaluated on this ffmpeg build (no ``t``), so the time ramp
+    lives in render.py's _chain_blur_ramp, which discretizes this
+    effect into windowed constant-radius ``blur`` sub-effects (the
+    same discretization animated rgb_split already uses). Direct
+    builder use renders the fully-blurred frame.
+    """
+    radius = float(params.get("radius", 18.0))
+    if radius <= 0:
+        raise MediaEditError("blur_in radius must be > 0")
+    return f"boxblur=luma_radius={radius:.1f}:luma_power=1"
+
+
+def _fx_blur_out(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Blur-out endpoint: heavy blur at the max radius (see _fx_blur_in —
+    the ramp direction lives in render.py's _chain_blur_ramp)."""
+    radius = float(params.get("radius", 18.0))
+    if radius <= 0:
+        raise MediaEditError("blur_out radius must be > 0")
+    return f"boxblur=luma_radius={radius:.1f}:luma_power=1"
+
+
+def _fx_spin(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """TikTok/CapCut spin: the frame rotates ``turns`` full turns
+    across the clip (keyframed rotation in CapCut). Corners fill
+    black — the look the trend uses."""
+    turns = float(params.get("turns", 1.0))
+    direction = str(params.get("direction", "cw")).strip().lower()
+    if direction not in ("cw", "ccw"):
+        raise MediaEditError(
+            f"spin direction must be cw|ccw, got {direction!r}")
+    dur = max(ctx["duration"], 0.04)
+    sign = 1.0 if direction == "cw" else -1.0
+    return (
+        f"rotate='{sign:.0f}*2*PI*{turns:.4f}*t/{dur:.4f}:"
+        f"ow=iw:oh=ih:c=black'"
+    )
+
+
+def _fx_vhs(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """VHS / retro camcorder look: chroma bleed + per-frame tape
+    noise + slightly dulled contrast + vignette. One static chain —
+    the noise filter's ``allf=t`` makes the grain move per frame."""
+    shift = float(params.get("shift", 6.0))
+    strength = float(params.get("strength", 8.0))
+    return (
+        f"rgbashift=rh={shift:.1f}:bh={-shift:.1f},"
+        f"noise=alls={strength:.1f}:allf=t,"
+        f"eq=saturation=0.9:contrast=1.05,"
+        f"vignette=PI/4"
+    )
+
+
+def _fx_mirror(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """TikTok mirror effect: flip the frame horizontally (the
+    front-camera mirror look) or vertically."""
+    direction = str(params.get("direction", "horizontal")).strip().lower()
+    if direction == "horizontal":
+        return "hflip"
+    if direction == "vertical":
+        return "vflip"
+    raise MediaEditError(
+        f"mirror direction must be horizontal|vertical, "
+        f"got {direction!r}")
+
+
+def _fx_strobe(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Strobe / flash-cut: a square-wave brightness pulse at
+    ``rate`` Hz (the high-energy montage strobe). ``sign()`` does
+    not exist in this ffmpeg's eval, so the square wave is built
+    from ``gt(sin(...), 0)`` — the same expression shape _fx_flash
+    already proved."""
+    rate = float(params.get("rate", 6.0))
+    level = float(params.get("level", 0.6))
+    if rate <= 0:
+        raise MediaEditError("strobe rate must be > 0")
+    if not 0.0 <= level <= 1.0:
+        raise MediaEditError("strobe level must be in [0, 1]")
+    # eval=frame is REQUIRED (see _fx_flash): eq evaluates its
+    # expressions once at init by default, which would freeze the
+    # square wave at t=0 (no strobe at all).
+    return (
+        f"eq=brightness='if(gt(sin(2*PI*{rate:.3f}*t)\\,0)\\,"
+        f"{level:.2f}\\,0)':eval=frame"
+    )
+
+
+def _fx_pixelate(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """CapCut pixelate: block-mosaic the frame (the glitch-category
+    pixelation effect)."""
+    block = int(params.get("block", 16))
+    if block < 1:
+        raise MediaEditError("pixelate block must be >= 1")
+    return f"pixelize=w={block}:h={block}"
 
 
 def _fx_grain(params: dict[str, Any], ctx: dict[str, Any]) -> str:
@@ -145,6 +271,261 @@ def _fx_opacity(params: dict[str, Any], ctx: dict[str, Any]) -> str:
     if not 0.0 <= alpha <= 1.0:
         raise MediaEditError("opacity alpha must be in [0, 1]")
     return f"format=yuva420p,colorchannelmixer=aa={alpha:.4f}"
+
+
+# ── learned techniques (slice B: the universal learner's video
+# plug-in). Each builder is a technique researched from a live source
+# (see nomorals/media/edit_engine/learn.py for the mapping and
+# examples/learned-video/ for the proof renders); each lands here as
+# a builder + EFFECTS entry + EFFECT_PROPERTIES row, the same seam
+# every other effect uses. ─────────────────────────────────────────
+
+def _hex_to_0x(color: str) -> str:
+    """``#RRGGBB`` (or ``0xRRGGBB``) → ffmpeg ``0xrrggbb``."""
+    c = str(color or "").strip()
+    if c.lower().startswith("0x"):
+        c = c[2:]
+    elif c.startswith("#"):
+        c = c[1:]
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6 or any(
+            ch not in "0123456789abcdefABCDEF" for ch in c):
+        raise MediaEditError(
+            f"bad hex colour {color!r}; use #RRGGBB")
+    return f"0x{c.lower()}"
+
+
+def _fx_green_screen(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """TikTok green screen: key the colour out, composite the subject
+    over a new background.
+
+    TikTok's effect segments the person from the room and drops a
+    chosen picture behind them (removebg.ltd/blog/tiktok-green-screen-
+    effect). Without a segmentation model the honest ffmpeg equivalent
+    is chromakey: the key colour becomes transparent and the subject
+    composites over ``background`` (a colour; a background *image*
+    rides the ``remove_video_background`` mask path instead). The
+    ``color`` source filter is a real source mid-graph — the same
+    pattern render_timeline already uses for its black fold.
+    """
+    color = _hex_to_0x(params.get("color", "#00ff00"))
+    sim = float(params.get("similarity", 0.10))
+    blend = float(params.get("blend", 0.20))
+    bg = _hex_to_0x(params.get("background", "#232946"))
+    w, h, fps = ctx["w"], ctx["h"], ctx["fps"]
+    return (
+        f"chromakey={color}:{sim:.3f}:{blend:.3f},"
+        f"format=yuva420p[gs_fg];"
+        f"color=c={bg}:s={w}x{h}:r={fps}[gs_bg];"
+        f"[gs_bg][gs_fg]overlay=0:0:shortest=1"
+    )
+
+
+def _fx_background_blur(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """TikTok portrait-mode background blur: blur everything except
+    the keyed subject.
+
+    The guides' advice is to blur the background slightly so the
+    subject pops forward and a mismatched backdrop reads as
+    intentional (removebg.ltd: "a blurred background makes you pop
+    forward in the composite"). Same chromakey mask as
+    :func:`_fx_green_screen`; the background branch is blurred with
+    ``gblur`` and the keyed subject composited back over it.
+    """
+    color = _hex_to_0x(params.get("color", "#00ff00"))
+    sim = float(params.get("similarity", 0.10))
+    blend = float(params.get("blend", 0.20))
+    radius = float(params.get("radius", 12.0))
+    if radius <= 0:
+        raise MediaEditError("background_blur radius must be > 0")
+    return (
+        "split=2[bb_bg][bb_key];"
+        f"[bb_bg]gblur=sigma={radius:.1f}[bb_blurred];"
+        f"[bb_key]chromakey={color}:{sim:.3f}:{blend:.3f},"
+        f"format=yuva420p[bb_fg];"
+        f"[bb_blurred][bb_fg]overlay=0:0:shortest=1"
+    )
+
+
+def _fx_vhs(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """VHS tracking: a rolling band of displaced noisy lines.
+
+    The EditAtlas recipe (edit.trysometh.ing/techniques/vfx-vhs-
+    tracking): a ``geq`` displacement that rolls a band vertically
+    (``10*sin(Y/11+T*9)`` gated to the band by
+    ``gt(mod(Y-T*150,H),H*0.88)``), ``noise`` grain and a saturation
+    lift. The Gist recipe (gist.github.com/AARomanov1985/4d52d2b8…)
+    is the same shape at lower fidelity (scale + ``eq`` saturation +
+    ``noise alls=20``); the geq band is what makes this *tracking*
+    rather than just grain.
+    """
+    tracking = float(params.get("tracking", 10.0))
+    noise_s = float(params.get("noise", 10.0))
+    saturation = float(params.get("saturation", 1.2))
+    disp = (f"{tracking:.1f}*sin(Y/11+T*9)"
+            f"*gt(mod(Y-T*150\\,H)\\,H*0.88)")
+    return (
+        "format=yuv444p,"
+        f"geq=lum='lum(X+{disp}\\,Y)':"
+        f"cb='cb(X+{disp}\\,Y)':cr='cr(X+{disp}\\,Y)',"
+        f"format=yuv420p,noise=alls={noise_s:.1f}:allf=t+u,"
+        f"eq=saturation={saturation:.2f}"
+    )
+
+
+def _fx_pixelate(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Retro pixelation: nearest-neighbour blocks.
+
+    The pixel-art look the tutorials get from ``scale`` with the
+    ``neighbor`` flag (tutorialpedia.org/blog/ffmpeg-scale-video-
+    without-filtering) is ffmpeg's own ``pixelize`` filter here —
+    same blocks, one filter, no scale round-trip.
+    """
+    size = int(params.get("size", 12))
+    if size < 1:
+        raise MediaEditError("pixelate size must be >= 1")
+    return f"pixelize=w={size}:h={size}"
+
+
+def _fx_edge_glow(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Edge-glow: the image redrawn as its own coloured edges.
+
+    ``edgedetect`` in ``colormix`` mode (mode 1) mixes the detected
+    edges back over the original colours — the neon-outline look
+    TikTok's retro filters use. ``low``/``high`` are the Canny
+    thresholds.
+    """
+    low = float(params.get("low", 0.08))
+    high = float(params.get("high", 0.20))
+    return f"edgedetect=mode=1:low={low:.3f}:high={high:.3f}"
+
+
+def _fx_posterize(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Posterize: quantize every channel to ``levels`` steps.
+
+    This build has no plain ``posterize`` filter (only the ELBG
+    clustering variant, which is far too slow for video), so the
+    look is a ``geq`` quantize in RGB — the same math the stills
+    registry's ``posterize`` does in PIL, translated to ffmpeg.
+    """
+    levels = int(params.get("levels", 4))
+    if levels < 2:
+        raise MediaEditError("posterize levels must be >= 2")
+    step = max(1, int(256 / levels))
+    return (
+        "format=rgb24,"
+        f"geq=r='floor(r(X\\,Y)/{step})*{step}':"
+        f"g='floor(g(X\\,Y)/{step})*{step}':"
+        f"b='floor(b(X\\,Y)/{step})*{step}',format=yuv420p"
+    )
+
+
+def _fx_hue_cycle(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Hue cycle: the whole frame's hue rotates once per ``period``.
+
+    The rainbow-shift half of CapCut's Style → Velocity presets
+    ("Rainbow", shotkit.com/velocity-capcut) — a continuous colour
+    rotation rather than a static grade.
+    """
+    period = float(params.get("period", 4.0))
+    if period <= 0:
+        raise MediaEditError("hue_cycle period must be > 0")
+    saturation = float(params.get("saturation", 1.1))
+    return (f"hue=h='360*mod(t\\,{period:.2f})/{period:.2f}'"
+            f":s={saturation:.2f}")
+
+
+def _fx_drop_flash(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """Drop flash: a white brightness pulse on every beat.
+
+    CapCut beat-sync guides put "a small shake, a flash, or a quick
+    blur at the moment the photo changes" on the strongest beats
+    only (capcutproapps.com/how-to-make-beat-sync-video-in-capcut);
+    the beat-pulse pattern is copied from :func:`_fx_beat_pulse`
+    (same beat list, same triangular envelope) with brightness
+    instead of zoom.
+    """
+    beats = [float(b) for b in (params.get("beats") or ctx.get("beats")
+                                or [])]
+    beats = beats[:10]  # keep the expression small
+    if not beats:
+        raise MediaEditError("drop_flash needs beats= (or ctx beats)")
+    level = float(params.get("level", 0.85))
+    width = float(params.get("width", 0.14))
+    terms = "+".join(
+        f"max(0\\,1-abs(t-{b:.3f})/{width:.3f})" for b in beats)
+    return (f"eq=brightness='min(1\\,{level:.2f}*({terms}))'")
+
+
+def _caption_ass_cache_dir() -> Path:
+    """Content-addressed .ass cache (the .cube cache's pattern)."""
+    import os
+    import tempfile
+
+    d = Path(tempfile.gettempdir()) / "devon-caption-ass"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _fx_caption_pop(params: dict[str, Any], ctx: dict[str, Any]) -> str:
+    """CapCut auto-captions: word-by-word animated captions.
+
+    The tutorials' method (vidpal.ai/blog/how-to-make-hormozi-style-
+    captions-2026; tykytok.com kinetic typography; eadoz.com): auto
+    captions split into 1–3 word blocks, heavy uppercase font, and a
+    short pop/bounce/slide ``In`` animation on every block so the
+    word lands with the voice. The ASS is the existing
+    :mod:`nomorals.media_edit.captions` renderer (``words_to_ass``,
+    which already had the pop) extended with bounce/slide/colour
+    styles; this builder is only the engine seam — words in, an
+    ``ass`` filter out, content-addressed like the .cube cache.
+    """
+    import hashlib
+
+    from ...media_edit.captions import (
+        Word, caption_animations, caption_styles, words_to_ass)
+
+    raw = params.get("words") or []
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise MediaEditError(
+            "caption_pop needs words= [{text, start, end}, ...]")
+    words: list[Word] = []
+    for w in raw:
+        if not isinstance(w, dict):
+            raise MediaEditError(
+                f"caption_pop word must be a dict, got {w!r}")
+        text = str(w.get("text") or w.get("word") or "").strip()
+        if not text:
+            continue
+        try:
+            start = float(w.get("start", 0.0))
+            end = float(w.get("end", 0.0))
+        except (TypeError, ValueError) as exc:
+            raise MediaEditError(
+                f"caption_pop word {w!r} has bad timing: {exc}") from exc
+        if end > start:
+            words.append(Word(start=start, end=end, text=text))
+    if not words:
+        raise MediaEditError(
+            "caption_pop needs at least one word with end > start")
+    style = str(params.get("style", "hormozi"))
+    animate = str(params.get("animate", "pop"))
+    if style not in caption_styles():
+        raise MediaEditError(
+            f"unknown caption style {style!r}; use: {caption_styles()}")
+    if animate not in caption_animations():
+        raise MediaEditError(
+            f"unknown caption animation {animate!r}; use: "
+            f"{caption_animations()}")
+    ass = words_to_ass(words, style=style, animate=animate,
+                       width=ctx["w"], height=ctx["h"])
+    digest = hashlib.sha256(ass.encode("utf-8")).hexdigest()[:16]
+    path = _caption_ass_cache_dir() / f"caption_{digest}.ass"
+    if not path.exists():
+        path.write_text(ass, encoding="utf-8")
+    safe = str(path).replace("'", "\\'")
+    return f"ass='{safe}'"
 
 
 #: named color grades → ffmpeg filter chains. Grades are looks, not
@@ -286,6 +667,25 @@ EFFECTS: dict[str, Any] = {
     "blur": _fx_blur,
     "color_grade": _fx_color_grade,
     "opacity": _fx_opacity,
+    # TikTok/CapCut pack (slice C): "glitch" is the old alias spelling
+    # of rgb_split (timeline._EFFECT_ALIASES), so the burst effect
+    # takes the unambiguous name glitch_burst.
+    "glitch_burst": _fx_glitch_burst,
+    "blur_in": _fx_blur_in,
+    "blur_out": _fx_blur_out,
+    "spin": _fx_spin,
+    "vhs": _fx_vhs,
+    "mirror": _fx_mirror,
+    "strobe": _fx_strobe,
+    "pixelate": _fx_pixelate,
+    # learned (slice B — see the builders above for sources):
+    "caption_pop": _fx_caption_pop,
+    "green_screen": _fx_green_screen,
+    "background_blur": _fx_background_blur,
+    "edge_glow": _fx_edge_glow,
+    "posterize": _fx_posterize,
+    "hue_cycle": _fx_hue_cycle,
+    "drop_flash": _fx_drop_flash,
 }
 
 #: ── the property registry (Echelon Wave 5 — EffectCraft's property
@@ -411,6 +811,77 @@ EFFECT_PROPERTIES: dict[str, dict[str, ParamSpec]] = {
             doc="boxblur luma radius (px); the builder additionally "
                 "requires > 0"),
     },
+    # TikTok/CapCut pack (slice C).
+    "glitch_burst": {
+        "shift": ParamSpec(
+            "number", 12.0, -200.0, 200.0, "sampled",
+            doc="horizontal channel shift (px): red +, blue −"),
+        "strength": ParamSpec(
+            "number", 12.0, 0.0, 100.0, "sampled",
+            doc="ffmpeg noise alls strength (moving grain)"),
+        "wobble": ParamSpec(
+            "number", 6.0, 0.0, 500.0, "sampled",
+            doc="peak slice displacement (px) of the seeded fast "
+                "crop wobble"),
+    },
+    "blur_in": {
+        "radius": ParamSpec(
+            "number", 18.0, 0.0, 200.0,
+            doc="max blur radius (px) at the clip start; the ramp "
+                "itself is the effect's identity (heavy → sharp), "
+                "not a value curve — not keyframable"),
+        "steps": ParamSpec(
+            "int", 8, 2, 32,
+            doc="discretization steps of the ramp (render.py "
+                "samples the radius into windowed blur sub-effects)"),
+    },
+    "blur_out": {
+        "radius": ParamSpec(
+            "number", 18.0, 0.0, 200.0,
+            doc="max blur radius (px) at the clip end; the ramp "
+                "itself is the effect's identity (sharp → heavy), "
+                "not a value curve — not keyframable"),
+        "steps": ParamSpec(
+            "int", 8, 2, 32,
+            doc="discretization steps of the ramp (render.py "
+                "samples the radius into windowed blur sub-effects)"),
+    },
+    "spin": {
+        "turns": ParamSpec(
+            "number", 1.0, -8.0, 8.0,
+            doc="full turns across the clip (negative spins the "
+                "other way); the angle is time-driven, not a value "
+                "curve — not keyframable"),
+        "direction": ParamSpec(
+            "enum", "cw", choices=("cw", "ccw"),
+            doc="spin direction"),
+    },
+    "vhs": {
+        "shift": ParamSpec(
+            "number", 6.0, -200.0, 200.0, "sampled",
+            doc="chroma-bleed channel shift (px): red +, blue −"),
+        "strength": ParamSpec(
+            "number", 8.0, 0.0, 100.0, "sampled",
+            doc="tape-noise alls strength (moves per frame)"),
+    },
+    "mirror": {
+        "direction": ParamSpec(
+            "enum", "horizontal", choices=("horizontal", "vertical"),
+            doc="flip axis — a cut, not a curve; not keyframable"),
+    },
+    "strobe": {
+        "rate": ParamSpec(
+            "number", 6.0, 0.1, 60.0, "sampled",
+            doc="square-wave pulse rate (Hz)"),
+        "level": ParamSpec(
+            "number", 0.6, 0.0, 1.0, "sampled",
+            doc="peak brightness of the bright half-cycle"),
+    },
+    "pixelate": {
+        "block": ParamSpec(
+            "int", 16, 1, 1024, "sampled",
+            doc="mosaic block size (px, square)"),
+    },
     "color_grade": {
         "grade": ParamSpec(
             "enum", "warm",
@@ -471,6 +942,123 @@ EFFECT_PROPERTIES: dict[str, dict[str, ParamSpec]] = {
             doc="constant alpha; keyframes render as alpha windows "
                 "over the composite"),
     },
+    # ── learned (slice B) ──────────────────────────────────────
+    "caption_pop": {
+        "words": ParamSpec(
+            "list", None,
+            doc="timed words [{text, start, end}, ...] — the caption "
+                "blocks; required, end > start per word"),
+        "style": ParamSpec(
+            "enum", "hormozi",
+            choices=("hormozi", "mrbeast", "karaoke", "minimal",
+                     "neon", "podcast", "beast-bounce"),
+            doc="caption look from media_edit.captions (the Hormozi "
+                "bold-white default, MrBeast yellow, karaoke fill…)"),
+        "animate": ParamSpec(
+            "enum", "pop",
+            choices=("none", "pop", "bounce", "slide", "color_cycle"),
+            doc="entrance animation per block: pop (scale-in bounce), "
+                "bounce (squash + overshoot), slide (up 40 px), "
+                "color_cycle (palette colour + small pop)"),
+    },
+    "green_screen": {
+        "color": ParamSpec(
+            "string", "#00ff00",
+            doc="key colour to remove, #RRGGBB (the physical screen "
+                "colour; TikTok's own effect segments instead)"),
+        "similarity": ParamSpec(
+            "number", 0.10, 0.0, 1.0, "sampled",
+            doc="chromakey similarity — how close a pixel must be to "
+                "the key colour to go transparent"),
+        "blend": ParamSpec(
+            "number", 0.20, 0.0, 1.0, "sampled",
+            doc="chromakey edge blend — softens the cutout edge"),
+        "background": ParamSpec(
+            "string", "#232946",
+            doc="replacement background colour, #RRGGBB (a background "
+                "image rides remove_video_background instead)"),
+    },
+    "background_blur": {
+        "color": ParamSpec(
+            "string", "#00ff00",
+            doc="key colour whose subject stays sharp, #RRGGBB"),
+        "similarity": ParamSpec(
+            "number", 0.10, 0.0, 1.0, "sampled",
+            doc="chromakey similarity for the subject mask"),
+        "blend": ParamSpec(
+            "number", 0.20, 0.0, 1.0, "sampled",
+            doc="chromakey edge blend for the subject mask"),
+        "radius": ParamSpec(
+            "number", 12.0, 0.0, 200.0, "sampled",
+            doc="gblur sigma (px) applied to the background branch"),
+    },
+    "vhs": {
+        "tracking": ParamSpec(
+            "number", 10.0, 0.0, 100.0, "sampled",
+            doc="rolling-band displacement (px) in the geq formula"),
+        "noise": ParamSpec(
+            "number", 10.0, 0.0, 100.0, "sampled",
+            doc="tape grain (ffmpeg noise alls)"),
+        "saturation": ParamSpec(
+            "number", 1.2, 0.0, 4.0, "sampled",
+            doc="colour bleed lift after the band"),
+    },
+    "pixelate": {
+        "size": ParamSpec(
+            "number", 12, 1, 1024, "sampled",
+            doc="pixel block size (px) — the retro grid"),
+    },
+    "edge_glow": {
+        "low": ParamSpec(
+            "number", 0.08, 0.0, 1.0, "sampled",
+            doc="edgedetect low (Canny) threshold"),
+        "high": ParamSpec(
+            "number", 0.20, 0.0, 1.0, "sampled",
+            doc="edgedetect high (Canny) threshold"),
+    },
+    "posterize": {
+        "levels": ParamSpec(
+            "number", 4, 2, 256, "sampled",
+            doc="quantization steps per channel"),
+    },
+    "hue_cycle": {
+        "period": ParamSpec(
+            "number", 4.0, 0.1, 3600.0, "sampled",
+            doc="seconds per full hue rotation"),
+        "saturation": ParamSpec(
+            "number", 1.1, 0.0, 4.0, "sampled",
+            doc="saturation while the hue rotates"),
+    },
+    "drop_flash": {
+        "beats": ParamSpec(
+            "list", None,
+            doc="beat times (s, clip-relative); falls back to the "
+                "ctx beats — the grid is data, not a curve"),
+        "level": ParamSpec(
+            "number", 0.85, 0.0, 1.0, "sampled",
+            doc="peak brightness of the beat pulse"),
+        "width": ParamSpec(
+            "number", 0.14, 0.0, 5.0, "sampled",
+            doc="pulse width (s)"),
+    },
+    # Structural (render.py's _chain_freeze, not a filter builder):
+    # hold one frame still for ``duration`` seconds at ``time`` —
+    # the CapCut freeze-frame half of the speed-ramp technique
+    # (the eased-curve half lives in velocity_ramp's ramps).
+    "freeze_frame": {
+        "time": ParamSpec(
+            "number", None,
+            doc="freeze instant (s, clip-relative); defaults to the "
+                "effect window's start, else mid-clip — placement, "
+                "not a value curve"),
+        "at": ParamSpec(
+            "number", None,
+            doc="alias of ``time`` (the older spelling)"),
+        "duration": ParamSpec(
+            "number", 0.5, 0.0, 3600.0,
+            doc="hold length (s) — the frozen frame is looped for "
+                "exactly this long, then the clip resumes"),
+    },
     # Structural (render.py's _chain_bg_replace, not a filter
     # builder): the video background-removal effect. The subject
     # mask arrives as the reserved ``mask`` param (a MaskRef,
@@ -509,7 +1097,12 @@ EFFECT_PROPERTIES: dict[str, dict[str, ParamSpec]] = {
                 "either way; not keyframable"),
         "ramps": ParamSpec(
             "list", None,
-            doc="explicit (start, end, speed) pieces"),
+            doc="explicit ramp pieces — (start, end, speed) for a "
+                "constant piece, (start, end, s0, s1) or (start, end, "
+                "s0, s1, easing) for an eased curve between two speeds "
+                "(easing: linear|smooth|ease_in|ease_out — the CapCut "
+                "Curve tool's hill, not a staircase; eased pieces are "
+                "subdivided into constant sub-pieces by render.py)"),
     },
 }
 
@@ -590,6 +1183,8 @@ def effect_rung(name: str) -> str:
         return f"edit_engine.effects.{builder.__name__}"
     if name == "velocity_ramp":
         return "edit_engine.render._chain_velocity"
+    if name == "freeze_frame":
+        return "edit_engine.render._chain_freeze"
     if name == "remove_video_background":
         return "edit_engine.render._chain_bg_replace"
     if name in PROPERTY_EFFECTS:
@@ -755,6 +1350,7 @@ def _ctx(w: int, h: int, fps: int, duration: float, seed: int,
 
 
 def list_effects() -> list[str]:
-    """All registered effect names (plus the structural velocity_ramp
-    and remove_video_background)."""
-    return sorted(EFFECTS) + ["velocity_ramp", "remove_video_background"]
+    """All registered effect names (plus the structural velocity_ramp,
+    freeze_frame and remove_video_background)."""
+    return sorted(EFFECTS) + [
+        "velocity_ramp", "freeze_frame", "remove_video_background"]

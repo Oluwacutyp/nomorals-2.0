@@ -1,0 +1,234 @@
+{
+  "kind": "render_qc",
+  "path": "docs/code-video-comparison/2026-12-14/T5/t5-nightcore-base-nightcore-captioned.mp4",
+  "verdict": "pass",
+  "reasons": [],
+  "ship": false,
+  "gate": {
+    "axes": {
+      "exposure_clipping": {
+        "score": 0.999,
+        "status": "pass",
+        "detail": "exposure score 1.00"
+      },
+      "loudness": {
+        "score": 0.75,
+        "status": "fail",
+        "detail": "integrated -21.8 LUFS misses target -14.0 LUFS (\u00b11.0)",
+        "gain_db": 7.83
+      },
+      "black_frames": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "black fraction 0.000"
+      },
+      "caption_sync_drift": {
+        "score": null,
+        "status": "unknown",
+        "detail": "no caption timing check"
+      },
+      "identity_drift": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "no identity locks \u2014 nothing to drift"
+      },
+      "aesthetic": {
+        "score": 0.58,
+        "status": "pass",
+        "detail": "aesthetic 0.58"
+      }
+    },
+    "overall": 0.866,
+    "ship": false,
+    "verdict": "revise",
+    "failed": [
+      "loudness"
+    ],
+    "unknown": [
+      "caption_sync_drift"
+    ],
+    "weaknesses": [
+      "integrated -21.8 LUFS misses target -14.0 LUFS (\u00b11.0)",
+      "caption sync unmeasured"
+    ],
+    "fixes": [
+      "apply loudness gain +7.8 dB and re-measure"
+    ],
+    "deliver_with_weakness": false,
+    "honest_note": "deliver with weaknesses named"
+  },
+  "measure": {
+    "path": "docs/code-video-comparison/2026-12-14/T5/t5-nightcore-base-nightcore-captioned.mp4",
+    "ok": true,
+    "measurements": {
+      "exposure": 0.9985,
+      "black_frame_fraction": 0.0,
+      "image_features": {
+        "exposure": 0.9985,
+        "saturation": 0.9737
+      },
+      "loudness": {
+        "integrated_lufs": -21.83,
+        "true_peak_dbtp": -17.63
+      },
+      "judder": {
+        "measured": true,
+        "ok": true,
+        "frames": 48,
+        "duration_s": 4.83,
+        "sample_fps": 10.0,
+        "duplicated_frames": 0,
+        "frozen_spans": [],
+        "judder_events": 0,
+        "judder_per_10s": 0.0,
+        "max_freeze_s": 0.0
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 145,
+        "mean_yavg": 126.07,
+        "p1_yavg": 124.18,
+        "p99_yavg": 126.31,
+        "min_yavg": 123.97,
+        "max_yavg": 126.33,
+        "mean_yhigh": 210.0,
+        "p1_yhigh": 210.0,
+        "p99_yhigh": 210.0,
+        "min_yhigh": 210.0,
+        "max_yhigh": 210.0,
+        "mean_ylow": 41.0,
+        "p1_ylow": 41.0,
+        "p99_ylow": 41.0,
+        "min_ylow": 41.0,
+        "max_ylow": 41.0,
+        "mean_uavg": 127.51,
+        "p1_uavg": 126.7,
+        "p99_uavg": 135.44,
+        "min_uavg": 126.69,
+        "max_uavg": 136.58,
+        "mean_vavg": 124.84,
+        "p1_vavg": 123.4,
+        "p99_vavg": 126.07,
+        "min_vavg": 122.7,
+        "max_vavg": 126.09
+      }
+    },
+    "methods": {
+      "exposure_clipping": "studio_color.measure_frame (luma clipping) over the five-pass frame samples",
+      "black_frames": "dense frame sampling + studio_color.measure_frame luma floor (missing tail frames count black, named)",
+      "aesthetic": "studio_color.measure_frame \u2192 critique image features (exposure, saturation) over the five-pass samples",
+      "loudness": "edit_engine.audio.loudness_measure (ffmpeg loudnorm first pass, print_format=json)",
+      "identity_drift": "not applicable \u2014 document carries no identity locks \u2014 the gate passes this axis by rule",
+      "judder": "edit_engine.qa_measure.detect_duplicated_frames (frame-hash series: duplicated frames, frozen spans, judder events per 10 s)",
+      "lighting_signalstats": "edit_engine.qa_measure.measure_lighting_signalstats (ffmpeg signalstats per-frame YAVG/YHIGH/YLOW)"
+    },
+    "unmeasured": {
+      "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+    },
+    "evidence": {
+      "exposure_clipping": {
+        "frames": 15,
+        "mean_clipped_pct": 0.15,
+        "worst_frame": {
+          "t": 0.242,
+          "clipped_pct": 0.17
+        }
+      },
+      "black_frames": {
+        "samples": 10,
+        "black": 0,
+        "missing": 0,
+        "usable": 10,
+        "fraction": 0.0,
+        "frozen_spans": [
+          {
+            "start_s": 0.24,
+            "end_s": 1.21
+          }
+        ],
+        "step_s": 0.483
+      },
+      "aesthetic": {
+        "frames": 15,
+        "image_features": {
+          "exposure": 0.9985,
+          "saturation": 0.9737
+        }
+      },
+      "loudness": {
+        "loudnorm": {
+          "input_i": -21.83,
+          "input_tp": -17.63,
+          "input_lra": 0.0,
+          "input_thresh": -31.83,
+          "target_offset": 0.01
+        },
+        "notes": []
+      },
+      "caption_sync_drift": {
+        "reason": "document carries no caption word timings \u2014 drift not measurable"
+      },
+      "identity_drift": {
+        "applicable": false,
+        "note": "document carries no identity locks \u2014 the gate passes this axis by rule"
+      },
+      "judder": {
+        "measured": true,
+        "ok": true,
+        "frames": 48,
+        "duration_s": 4.83,
+        "sample_fps": 10.0,
+        "duplicated_frames": 0,
+        "frozen_spans": [],
+        "judder_events": 0,
+        "judder_per_10s": 0.0,
+        "max_freeze_s": 0.0
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 145,
+        "mean_yavg": 126.07,
+        "p1_yavg": 124.18,
+        "p99_yavg": 126.31,
+        "min_yavg": 123.97,
+        "max_yavg": 126.33,
+        "mean_yhigh": 210.0,
+        "p1_yhigh": 210.0,
+        "p99_yhigh": 210.0,
+        "min_yhigh": 210.0,
+        "max_yhigh": 210.0,
+        "mean_ylow": 41.0,
+        "p1_ylow": 41.0,
+        "p99_ylow": 41.0,
+        "min_ylow": 41.0,
+        "max_ylow": 41.0,
+        "mean_uavg": 127.51,
+        "p1_uavg": 126.7,
+        "p99_uavg": 135.44,
+        "min_uavg": 126.69,
+        "max_uavg": 136.58,
+        "mean_vavg": 124.84,
+        "p1_vavg": 123.4,
+        "p99_vavg": 126.07,
+        "min_vavg": 122.7,
+        "max_vavg": 126.09
+      }
+    },
+    "probe": {
+      "duration_s": 4.833008,
+      "has_video": true,
+      "has_audio": true,
+      "width": 1080,
+      "height": 1920,
+      "fps": 30.0,
+      "bytes": 2676245
+    },
+    "duration": {
+      "measured_s": 4.833,
+      "expected_s": null,
+      "delta_s": null,
+      "within_tolerance": null
+    }
+  },
+  "contact_sheet": "docs/code-video-comparison/2026-12-14/T5/t5-nightcore-base-nightcore-captioned.qc-sheet.png"
+}

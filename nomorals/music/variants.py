@@ -112,6 +112,13 @@ def _seed() -> None:
         _v("bassboost", "bass boost", "bassboost",
            "eq low=6, normalize", "bass boosted",
            "low end pushed up — bass boosted"),
+        _v("phonk-slowed", "phonk slowed", "phonkslowed",
+           "varispeed factor=0.86, reverb wet=0.25 decay=2.0, "
+           "eq low=5, normalize", "phonk slowed version",
+           "slowed to ×0.86 with a short reverb and +5 dB bass — "
+           "the TikTok phonk edit sound (learned slice C, "
+           "slowedreverbmaker.net phonk settings: 0.86x, 25% wet, "
+           "2.0s decay, +5 dB bass)"),
         _v("8d", "8D", "8d", "",
            "8d audio",
            "the track orbiting around your head — stereo 8D pan",
@@ -123,10 +130,12 @@ def _seed() -> None:
 _seed()
 
 #: Phrases the typed path recognises, longest first — a combined
-#: "slowed reverb" is never read as plain "slowed".
+#: "slowed reverb" is never read as plain "slowed", and "phonk
+#: slowed" is never read as plain "slowed".
 VERSION_PHRASES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("slowed", "reverb"), "slowed + reverb"),
     (("reverb", "slowed"), "slowed + reverb"),
+    (("phonk", "slowed"), "phonk-slowed"),
     (("reverb",), "reverb"),
     (("nightcore",), "nightcore"),
     (("slowed",), "slowed"),
@@ -138,6 +147,7 @@ VERSION_PHRASES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("echo",), "echo"),
     (("bass", "boost"), "bassboost"),
     (("bassboost",), "bassboost"),
+    (("phonk",), "phonk-slowed"),
     (("8d",), "8d"),
 )
 

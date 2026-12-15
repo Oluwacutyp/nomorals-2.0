@@ -75,6 +75,13 @@ class TextLayer:
     y: int | None = None
     style: str = "karaoke"
     margin_v: int = 120
+    #: caption animation for this layer (see
+    #: :func:`media_edit.captions.caption_animations`): "none" |
+    #: "pop" | "karaoke" | "typewriter" | "bounce" | "slide" |
+    #: "glow" | "outline-pop". Word layers pass it to
+    #: :func:`words_to_ass`; static layers get the event-level
+    #: motion (word-timed animations degrade to one motion).
+    animate: str = "none"
     #: where the word timings came from: "measured" (a transcriber
     #: produced them), "estimated" (even-spacing approximation), or
     #: "" for authored/static layers. Honesty metadata (§2.4): an
@@ -95,6 +102,12 @@ class TextLayer:
                 f"unknown text position {self.position!r}; use: "
                 f"{sorted(_POSITIONS)} or explicit x/y")
         self.position = pos
+        anim = str(self.animate or "none").strip().lower()
+        if anim not in _captions.caption_animations():
+            raise MediaEditError(
+                f"unknown caption animation {self.animate!r}; use: "
+                f"{_captions.caption_animations()}")
+        self.animate = anim
 
     @property
     def alignment(self) -> int:
@@ -107,7 +120,8 @@ class TextLayer:
                "stroke": self.stroke, "stroke_color": self.stroke_color,
                "box": self.box, "box_color": self.box_color,
                "position": self.position, "x": self.x, "y": self.y,
-               "style": self.style, "margin_v": self.margin_v}
+               "style": self.style, "margin_v": self.margin_v,
+               "animate": self.animate}
         if self.timing_source:
             out["timing_source"] = self.timing_source
         return out
@@ -119,7 +133,8 @@ class TextLayer:
         return cls(**{k: data[k] for k in (
             "text", "words", "start", "end", "font", "size", "color",
             "stroke", "stroke_color", "box", "box_color", "position",
-            "x", "y", "style", "margin_v", "timing_source") if k in data})
+            "x", "y", "style", "margin_v", "animate",
+            "timing_source") if k in data})
 
 
 def as_words(words: list[Any]) -> list[_captions.Word]:
@@ -134,15 +149,14 @@ def as_words(words: list[Any]) -> list[_captions.Word]:
 
 
 def words_to_ass(words: list[Any], *, style: str = "karaoke",
-                 width: int = 1080, height: int = 1920) -> str:
+                 width: int = 1080, height: int = 1920,
+                 animate: str = "none") -> str:
     """Word timings → word-highlight .ass on the output canvas."""
     ws = as_words(words)
     if not ws:
         raise MediaEditError("no words — nothing to render")
-    ass = _captions.words_to_ass(ws, style=style)
-    ass = re.sub(r"^PlayResX:.*$", f"PlayResX: {width}", ass, flags=re.M)
-    ass = re.sub(r"^PlayResY:.*$", f"PlayResY: {height}", ass, flags=re.M)
-    return ass
+    return _captions.words_to_ass(ws, style=style, animate=animate,
+                                  play_res=(width, height))
 
 
 def layer_to_ass(layer: TextLayer, *, width: int = 1080,
@@ -150,7 +164,8 @@ def layer_to_ass(layer: TextLayer, *, width: int = 1080,
     """A :class:`TextLayer` → .ass script text."""
     if layer.words:
         base = words_to_ass(layer.words, style=layer.style,
-                            width=width, height=height)
+                            width=width, height=height,
+                            animate=layer.animate)
         return base
     # static text → one dialogue event with the layer's look
     end = layer.end if layer.end is not None else layer.start + 4.0
@@ -160,6 +175,25 @@ def layer_to_ass(layer: TextLayer, *, width: int = 1080,
     align = layer.alignment
     body = (str(layer.text or "").replace("\n", r"\N")
             .replace("{", r"\{").replace("}", r"\}"))
+    # the layer's animation, at event level (no word timings):
+    # slide uses the layer's own metrics on the output canvas;
+    # karaoke/typewriter need word timings, so they degrade to a
+    # fade-in rather than raising.
+    anim = layer.animate
+    explicit_pos = layer.x is not None and layer.y is not None
+    if anim == "slide" and not explicit_pos:
+        prefix = ("{" + _captions.slide_move_tag(
+            align, layer.margin_v, layer.size,
+            play_res_x=width, play_res_y=height) + "}")
+    elif anim in ("karaoke", "typewriter") or (
+            anim == "slide" and explicit_pos):
+        # karaoke/typewriter need word timings (fade instead), and a
+        # slide cannot share the line with an explicit \pos.
+        prefix = "{\\fad(200,0)}"
+    else:
+        prefix = _captions.animation_prefix(anim, [], layer.style,
+                                            play_res_x=width,
+                                            play_res_y=height)
     # box → BorderStyle 3 (opaque box) with the box colour as
     # BackColour; no box → BorderStyle 1 (outline + shadow).
     border_style = 3 if layer.box else 1
@@ -177,7 +211,7 @@ def layer_to_ass(layer: TextLayer, *, width: int = 1080,
                 f"{{\\an{align}}}"
                 + (f"{{\\pos({layer.x},{layer.y})}}"
                    if layer.x is not None and layer.y is not None else "")
-                + body)
+                + prefix + body)
     return (
         "[Script Info]\nScriptType: v4.00+\n"
         f"PlayResX: {width}\nPlayResY: {height}\nScaledBorderAndShadow: yes\n\n"

@@ -35,7 +35,11 @@ def register(registry: Any) -> None:
             "'quiz finish' | 'quiz bank' | 'flashcards due' | "
             "'flashcards review <id> <grade 1-4>' | 'mastery' | "
             "'waec Mathematics' | 'jamb English' | 'genetics cross "
-            "f E/WT x m E/E'>. Returns the same text the chat command "
+            "f E/WT x m E/E'>. The 'system' tail is Devon's OWN "
+            "learning (the universal substrate): 'system status' | "
+            "'system skills [module]' | 'system teach <area> [module]' "
+            "| 'system tick' | 'system modules' | 'system reverify "
+            "<module> <skill>'. Returns the same text the chat command "
             "would send."
         ),
         capability=Capability.FS_WRITE,

@@ -1,0 +1,78 @@
+[Intro ad-lib]
+Na Tester be this
+[Verse 1]
+Small chops pass round, make we chop
+Play am again, one more time
+Two-step slow for the ones we lost
+Na the vibe wey dey carry us
+Omo, this feeling no get mate
+Shey you see how the moon dey shine
+We go dance till the morning comes
+Money no be problem tonight
+[Pre-chorus]
+Make we go higher
+Hold me closer now
+Tell me, wetin you want
+The night is young, my dear
+[Chorus]
+Midnight Lagos, we dey vibe tonight
+Na now
+Midnight Lagos, we dey vibe tonight
+Eh-eh, again
+Midnight Lagos, we dey vibe tonight
+Omo, again
+Midnight Lagos, we dey vibe tonight
+No wahala
+[Post-chorus]
+Midnight, Midnight oh
+Oh-oh-oh
+Midnight na the sound
+Eh-eh-eh
+[Verse 2]
+Mainland down to the island
+Everybody feel the groove
+Tell me say you go stay tonight
+Lagos nights don dey call my name
+We step out when the lights come on
+Gold chain shine when the spotlight hits
+Your body move like river flows
+Shayo dey table, make we toast
+[Pre-chorus]
+Hold me closer now
+Make we go higher
+Tell me, wetin you want
+The night is young, my dear
+[Chorus]
+Midnight Lagos, we dey vibe tonight
+Omo, again
+Midnight Lagos, we dey vibe tonight
+No wahala
+Midnight Lagos, we dey vibe tonight
+Make we dance
+Midnight Lagos, we dey vibe tonight
+Shey you feel am
+[Bridge]
+No be love? Then wetin be this
+If the music stops, we still dey
+Whisper low, make the night hear us
+Slow whine, let the drums breathe small
+[Outro]
+Midnight (oh-oh)
+Na now
+We go dance again
+Eh-eh, we don go
+
+--- structural grade ---
+sections in order: ok
+Verse 1 syllable band 5–8: ok
+Verse 2 syllable band 5–8: ok
+Pre-chorus syllable band 4–7: ok
+Bridge syllable band 4–8: ok
+two choruses: ok
+chorus call repeats verbatim (within chorus): ok
+chorus call repeats verbatim (across repeat): ok
+chorus responses 2–4 words: ok
+repeat ad-libs differently: ok
+post-chorus chant 1–4 words: ok
+intro ad-lib filled: ok
+outro ad-libs filled: ok

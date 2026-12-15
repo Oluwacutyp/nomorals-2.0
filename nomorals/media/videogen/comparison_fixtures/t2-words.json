@@ -1,0 +1,86 @@
+[
+  {
+    "start": 0.0,
+    "end": 0.38,
+    "text": "Hello",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 0.43,
+    "end": 0.81,
+    "text": "world",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 0.86,
+    "end": 1.24,
+    "text": "sing",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 1.29,
+    "end": 1.66,
+    "text": "along",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 1.71,
+    "end": 2.09,
+    "text": "voices",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 2.14,
+    "end": 2.52,
+    "text": "rise",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 2.57,
+    "end": 2.95,
+    "text": "into",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 3.0,
+    "end": 3.38,
+    "text": "the",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 3.43,
+    "end": 3.81,
+    "text": "night",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 3.86,
+    "end": 4.24,
+    "text": "we",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 4.29,
+    "end": 4.66,
+    "text": "keep",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 4.71,
+    "end": 5.09,
+    "text": "the",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 5.14,
+    "end": 5.52,
+    "text": "light",
+    "timing_source": "synthetic-fixture"
+  },
+  {
+    "start": 5.57,
+    "end": 5.95,
+    "text": "alive",
+    "timing_source": "synthetic-fixture"
+  }
+]

@@ -1,0 +1,324 @@
+{
+  "kind": "render_qc",
+  "path": "docs/code-video-comparison/2026-12-14/T1/fast.mp4",
+  "verdict": "pass",
+  "reasons": [],
+  "ship": false,
+  "gate": {
+    "axes": {
+      "exposure_clipping": {
+        "score": 0.992,
+        "status": "pass",
+        "detail": "exposure score 0.99"
+      },
+      "loudness": {
+        "score": 0.75,
+        "status": "fail",
+        "detail": "integrated -15.4 LUFS misses target -14.0 LUFS (\u00b11.0)",
+        "gain_db": 1.37
+      },
+      "black_frames": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "black fraction 0.000"
+      },
+      "caption_sync_drift": {
+        "score": null,
+        "status": "unknown",
+        "detail": "no caption timing check"
+      },
+      "identity_drift": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "no identity locks \u2014 nothing to drift"
+      },
+      "aesthetic": {
+        "score": 0.567,
+        "status": "pass",
+        "detail": "aesthetic 0.57"
+      }
+    },
+    "overall": 0.862,
+    "ship": false,
+    "verdict": "revise",
+    "failed": [
+      "loudness"
+    ],
+    "unknown": [
+      "caption_sync_drift"
+    ],
+    "weaknesses": [
+      "integrated -15.4 LUFS misses target -14.0 LUFS (\u00b11.0)",
+      "caption sync unmeasured"
+    ],
+    "fixes": [
+      "apply loudness gain +1.4 dB and re-measure"
+    ],
+    "deliver_with_weakness": false,
+    "honest_note": "deliver with weaknesses named"
+  },
+  "measure": {
+    "path": "docs/code-video-comparison/2026-12-14/T1/fast.mp4",
+    "ok": true,
+    "measurements": {
+      "exposure": 0.9918,
+      "black_frame_fraction": 0.0,
+      "image_features": {
+        "exposure": 0.9918,
+        "saturation": 0.985
+      },
+      "loudness": {
+        "integrated_lufs": -15.37,
+        "true_peak_dbtp": -10.45
+      },
+      "judder": {
+        "measured": true,
+        "ok": false,
+        "frames": 60,
+        "duration_s": 6.0,
+        "sample_fps": 10.0,
+        "duplicated_frames": 53,
+        "frozen_spans": [
+          {
+            "start_frame": 0,
+            "frames": 11,
+            "start_s": 0.0,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 11,
+            "frames": 11,
+            "start_s": 1.1,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 22,
+            "frames": 10,
+            "start_s": 2.2,
+            "duration_s": 1.0
+          },
+          {
+            "start_frame": 32,
+            "frames": 11,
+            "start_s": 3.2,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 43,
+            "frames": 11,
+            "start_s": 4.3,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 56,
+            "frames": 4,
+            "start_s": 5.6,
+            "duration_s": 0.4
+          }
+        ],
+        "judder_events": 6,
+        "judder_per_10s": 10.0,
+        "max_freeze_s": 1.1
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 180,
+        "mean_yavg": 22.96,
+        "p1_yavg": 21.0,
+        "p99_yavg": 23.57,
+        "min_yavg": 21.0,
+        "max_yavg": 23.57,
+        "mean_yhigh": 21.0,
+        "p1_yhigh": 21.0,
+        "p99_yhigh": 21.0,
+        "min_yhigh": 21.0,
+        "max_yhigh": 21.0,
+        "mean_ylow": 21.0,
+        "p1_ylow": 21.0,
+        "p99_ylow": 21.0,
+        "min_ylow": 21.0,
+        "max_ylow": 21.0,
+        "mean_uavg": 134.9,
+        "p1_uavg": 134.87,
+        "p99_uavg": 135.0,
+        "min_uavg": 134.87,
+        "max_uavg": 135.0,
+        "mean_vavg": 130.96,
+        "p1_vavg": 130.95,
+        "p99_vavg": 131.0,
+        "min_vavg": 130.95,
+        "max_vavg": 131.0
+      }
+    },
+    "methods": {
+      "exposure_clipping": "studio_color.measure_frame (luma clipping) over the five-pass frame samples",
+      "black_frames": "dense frame sampling + studio_color.measure_frame luma floor (missing tail frames count black, named)",
+      "aesthetic": "studio_color.measure_frame \u2192 critique image features (exposure, saturation) over the five-pass samples",
+      "loudness": "edit_engine.audio.loudness_measure (ffmpeg loudnorm first pass, print_format=json)",
+      "identity_drift": "not applicable \u2014 document carries no identity locks \u2014 the gate passes this axis by rule",
+      "judder": "edit_engine.qa_measure.detect_duplicated_frames (frame-hash series: duplicated frames, frozen spans, judder events per 10 s)",
+      "lighting_signalstats": "edit_engine.qa_measure.measure_lighting_signalstats (ffmpeg signalstats per-frame YAVG/YHIGH/YLOW)"
+    },
+    "unmeasured": {
+      "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+    },
+    "evidence": {
+      "exposure_clipping": {
+        "frames": 15,
+        "mean_clipped_pct": 0.82,
+        "worst_frame": {
+          "t": 0.3,
+          "clipped_pct": 1.06
+        }
+      },
+      "black_frames": {
+        "samples": 12,
+        "black": 0,
+        "missing": 0,
+        "usable": 12,
+        "fraction": 0.0,
+        "frozen_spans": [
+          {
+            "start_s": 0.25,
+            "end_s": 1.25
+          },
+          {
+            "start_s": 1.25,
+            "end_s": 2.25
+          },
+          {
+            "start_s": 2.25,
+            "end_s": 3.25
+          },
+          {
+            "start_s": 3.25,
+            "end_s": 4.75
+          },
+          {
+            "start_s": 4.75,
+            "end_s": 5.75
+          }
+        ],
+        "step_s": 0.5
+      },
+      "aesthetic": {
+        "frames": 15,
+        "image_features": {
+          "exposure": 0.9918,
+          "saturation": 0.985
+        }
+      },
+      "loudness": {
+        "loudnorm": {
+          "input_i": -15.37,
+          "input_tp": -10.45,
+          "input_lra": 0.1,
+          "input_thresh": -25.37,
+          "target_offset": -0.03
+        },
+        "notes": []
+      },
+      "caption_sync_drift": {
+        "reason": "document carries no caption word timings \u2014 drift not measurable"
+      },
+      "identity_drift": {
+        "applicable": false,
+        "note": "document carries no identity locks \u2014 the gate passes this axis by rule"
+      },
+      "judder": {
+        "measured": true,
+        "ok": false,
+        "frames": 60,
+        "duration_s": 6.0,
+        "sample_fps": 10.0,
+        "duplicated_frames": 53,
+        "frozen_spans": [
+          {
+            "start_frame": 0,
+            "frames": 11,
+            "start_s": 0.0,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 11,
+            "frames": 11,
+            "start_s": 1.1,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 22,
+            "frames": 10,
+            "start_s": 2.2,
+            "duration_s": 1.0
+          },
+          {
+            "start_frame": 32,
+            "frames": 11,
+            "start_s": 3.2,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 43,
+            "frames": 11,
+            "start_s": 4.3,
+            "duration_s": 1.1
+          },
+          {
+            "start_frame": 56,
+            "frames": 4,
+            "start_s": 5.6,
+            "duration_s": 0.4
+          }
+        ],
+        "judder_events": 6,
+        "judder_per_10s": 10.0,
+        "max_freeze_s": 1.1
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 180,
+        "mean_yavg": 22.96,
+        "p1_yavg": 21.0,
+        "p99_yavg": 23.57,
+        "min_yavg": 21.0,
+        "max_yavg": 23.57,
+        "mean_yhigh": 21.0,
+        "p1_yhigh": 21.0,
+        "p99_yhigh": 21.0,
+        "min_yhigh": 21.0,
+        "max_yhigh": 21.0,
+        "mean_ylow": 21.0,
+        "p1_ylow": 21.0,
+        "p99_ylow": 21.0,
+        "min_ylow": 21.0,
+        "max_ylow": 21.0,
+        "mean_uavg": 134.9,
+        "p1_uavg": 134.87,
+        "p99_uavg": 135.0,
+        "min_uavg": 134.87,
+        "max_uavg": 135.0,
+        "mean_vavg": 130.96,
+        "p1_vavg": 130.95,
+        "p99_vavg": 131.0,
+        "min_vavg": 130.95,
+        "max_vavg": 131.0
+      }
+    },
+    "probe": {
+      "duration_s": 6.0,
+      "has_video": true,
+      "has_audio": true,
+      "width": 1080,
+      "height": 1920,
+      "fps": 30.0,
+      "bytes": 127332
+    },
+    "duration": {
+      "measured_s": 6.0,
+      "expected_s": 6.0,
+      "delta_s": 0.0,
+      "within_tolerance": true
+    }
+  },
+  "contact_sheet": "docs/code-video-comparison/2026-12-14/T1/fast.qc-sheet.png"
+}

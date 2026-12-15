@@ -8972,13 +8972,14 @@ def _parser() -> argparse.ArgumentParser:
     # Same controls as chat (learn/chat.py, legal/chat.py) — CLI and chat
     # stay in sync by delegating to the same functions.
     learn = sub.add_parser("learn", aliases=CLI_ALIASES["learn"],
-        help="tutoring, flashcards, mastery, WAEC/JAMB",
+        help="tutoring, flashcards, mastery, WAEC/JAMB; 'system' = Devon's own learning",
         description=("nm learn tutor [guide me] <topic> | answer <text> | hint | status | stop\n"
                      "nm learn quiz formats | quiz start <exam> <subject>\n"
                      "nm learn flashcards due [n] | stats | list | review <id> <1-4> | export <path>\n"
                      "nm learn mastery [weakest]\n"
                      "nm learn waec <subject> | waec grade <pct>\n"
-                     "nm learn jamb <subject> | jamb formats"),
+                     "nm learn jamb <subject> | jamb formats\n"
+                     "nm learn system status | skills [module] | teach <area> [module] | tick | modules | reverify <module> <skill> — Devon's own learning"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     learn.add_argument("task", nargs="*", default=[], help="verb and arguments")

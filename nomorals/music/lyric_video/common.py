@@ -88,6 +88,11 @@ class JobContext:
     #: Max QA rework attempts for this job (None = the pipeline
     #: default: ``NM_LYRIC_VIDEO_MAX_REWORK``, unlimited when unset).
     max_rework: int | None = None
+    #: Normalise the audio to -16 LUFS (two-pass loudnorm) before
+    #: rendering, and gate the finished video on the measured
+    #: loudness (+/- 1 LUFS).  Off by default: a song's own level
+    #: is the artist's, and normalising it is the caller's choice.
+    loudnorm: bool = False
     timings: dict[str, float] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 

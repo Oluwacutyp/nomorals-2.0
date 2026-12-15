@@ -1,0 +1,88 @@
+{
+ "TikTok phonk slowed reverb": {
+  "id": "d285f21f2ba0",
+  "area": "TikTok phonk slowed reverb",
+  "module": "music",
+  "started_at": 1797307681.2943308,
+  "finished_at": 1797307694.2087653,
+  "researched": 3,
+  "extracted": 9,
+  "learned": 9,
+  "rejected": 0,
+  "skills": [
+   "How to Make Slowed and Reverb Songs: The Settings That Work",
+   "How to try it",
+   "In CapCut",
+   "Phonk / bass-forward",
+   "Phonk slowed edit",
+   "Slowed + Reverb Audios Trend",
+   "Slowed Reverb Guide: Best Settings, Presets & How to Make It",
+   "The Four Controls",
+   "The settings"
+  ],
+  "refused": [],
+  "error": ""
+ },
+ "Audius music source": {
+  "id": "2cc91062f51b",
+  "area": "Audius music source",
+  "module": "music",
+  "started_at": 1797307694.2091472,
+  "finished_at": 1797307694.2971241,
+  "researched": 2,
+  "extracted": 5,
+  "learned": 0,
+  "rejected": 5,
+  "skills": [],
+  "refused": [
+   {
+    "name": "Audius API",
+    "reason": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+   },
+   {
+    "name": "Audius API - Free Decentralised Music Streaming API (No Key)",
+    "reason": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+   },
+   {
+    "name": "Audius discovery API source",
+    "reason": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+   },
+   {
+    "name": "Fetch currently trending tracks",
+    "reason": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+   },
+   {
+    "name": "Search tracks",
+    "reason": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+   }
+  ],
+  "error": ""
+ },
+ "Afrobeats lyric form": {
+  "id": "31080573a93e",
+  "area": "Afrobeats lyric form",
+  "module": "music",
+  "started_at": 1797307694.297394,
+  "finished_at": 1797307694.3292532,
+  "researched": 2,
+  "extracted": 8,
+  "learned": 7,
+  "rejected": 1,
+  "skills": [
+   "Afrobeats call-and-response hook",
+   "Anatomy of a Hit Afrobeats Lyric: Structure and Call-and-Response",
+   "Build the hook as a chant",
+   "How to Write an Afrobeats Song",
+   "Map the structure",
+   "Write multilingual lyrics",
+   "Writing Afrobeats Lyrics Guide: The Afrobeat Lyric Lab"
+  ],
+  "refused": [
+   {
+    "name": "Write short lines",
+    "reason": "no runnable music recipe for 'Write short lines' (kind 'recipe') — refusing to claim it"
+   }
+  ],
+  "error": ""
+ }
+}

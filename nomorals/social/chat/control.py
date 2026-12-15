@@ -763,7 +763,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "review": (0, 1),       # /review [days] — "how did I do?" representation review
     "representations": (0, None),  # /representations [days] | show <id> | audit [id] — raw representation records + audit trail (owner-only)
     "tutor": (0, None),       # /tutor [guide me] <topic> | answer <text> | hint | stop | status
-    "learn": (0, None),        # /learn tutor|quiz|flashcards|mastery|waec|jamb — one front door over learn/
+    "learn": (0, None),        # /learn tutor|quiz|flashcards|mastery|waec|jamb|system — one front door over learn/ (+ learning/system)
     "immune": (0, None),      # /immune status|scan|antibodies|corpus|feeds|mark-fp|quarantine|disarm|arrest|fever|drift|casefile — defensive immune system (owner-only)
     "impossible": (0, None),  # /impossible solve <problem> | status | attempt | dossier | queue | charter | lattice | examples — always-on conceive-and-solve (owner-only)
     "scene": (0, None),  # /scene point <x> <y> [label] | tag <text> | clear | status | page | idle | 3d [software|chromium] — Clicky interaction mechanisms on the scene organ (owner-only)
@@ -2854,8 +2854,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                 "usage": "/artist create <title> | layer <id> <kind> [name <n>] [path <p>] [text <words>] [color <c>] [x <n>] [y <n>] [opacity <n>] | pose <id> <character> <pose> | camera <id> [x <n>] [y <n>] [z <n>] [fov <n>] | location <id> <name> | backdrop <id> <path> | stage <id> <name> [image <path>] [depth <n>] [x <n>] [y <n>] [character <c>] [scale <n>] | shot <id> <name> [mode <m>] [duration <n>] [prompt <words>] | show <id> | list | status | compose <id> | generate <id> <prompt> | edit <id> <image> <prompt> | cutout <id> <image> | upscale <id> <image> [scale <n>] | video <id> [backend <b>] [narrate] | delete <id>",
                 "example": "/artist create Rooftop at dusk",
                 "related": "/filmcraft /effect /photo"},
-    "learn": {"what": "one front door over learn/ — Socratic/direct tutoring, quiz formats, FSRS flashcards from the mistake notebook, BKT mastery, and WAEC/JAMB syllabus. Owner only.",
-                "usage": "/learn tutor [guide me] <topic> | answer <text> | hint | status | stop | /learn quiz formats | /learn flashcards due | stats | list | review <id> <1-4> | export <path> | /learn mastery [weakest] | /learn waec <subject> | waec grade <pct> | /learn jamb <subject> | jamb formats",
+    "learn": {"what": "one front door over learn/ — Socratic/direct tutoring, quiz formats, FSRS flashcards from the mistake notebook, BKT mastery, and WAEC/JAMB syllabus — plus 'system', Devon's own learning (research an area, verify each technique by running it, record only what runs). Owner only.",
+                "usage": "/learn tutor [guide me] <topic> | answer <text> | hint | status | stop | /learn quiz formats | /learn flashcards due | stats | list | review <id> <1-4> | export <path> | /learn mastery [weakest] | /learn waec <subject> | waec grade <pct> | /learn jamb <subject> | jamb formats | /learn system status | skills [module] | teach <area> [module] | tick | modules | reverify <module> <skill>",
                 "example": "/learn tutor guide me fractions",
                 "related": "/tutor /course /legal"},
     # /research is ONE command (single entry — a duplicate key here used

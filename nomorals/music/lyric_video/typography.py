@@ -68,14 +68,24 @@ class TypographyDept:
         # wrong occurrence and sized the wrong word.  Position, not
         # equality, is the identity here.
         phrase = [(lo + j, wd) for j, wd in enumerate(words[lo:hi])]
-        # Wrap into lines of ~4 words, centred.
+        # Wrap by measured width, not a fixed word count: a fixed
+        # 4-words-per-line put long lines within 2 px of the frame
+        # edge at draft width (a safe-area failure QA now catches).
+        # Lines fit 90% of the frame width, centred, so the type
+        # stays inside the safe area at every tier.
+        max_w = 0.90 * w
         lines: list[list[tuple[int, TimedWord]]] = []
         cur: list[tuple[int, TimedWord]] = []
+        cur_w = 0.0
         for item in phrase:
-            cur.append(item)
-            if len(cur) >= 4:
+            idx, wd = item
+            fnt = font_big if idx == active_idx else font
+            ww = d.textlength(wd.text + " ", font=fnt)
+            if cur and cur_w + ww > max_w:
                 lines.append(cur)
-                cur = []
+                cur, cur_w = [], 0.0
+            cur.append(item)
+            cur_w += ww
         if cur:
             lines.append(cur)
         y = int(h * 0.62)

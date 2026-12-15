@@ -1,0 +1,214 @@
+{
+  "kind": "render_qc",
+  "path": "docs/code-video-comparison/2026-12-14/T4/t4-promo.mp4",
+  "verdict": "pass",
+  "reasons": [],
+  "ship": false,
+  "gate": {
+    "axes": {
+      "exposure_clipping": {
+        "score": 0.998,
+        "status": "pass",
+        "detail": "exposure score 1.00"
+      },
+      "loudness": {
+        "score": null,
+        "status": "unknown",
+        "detail": "no loudness measurement"
+      },
+      "black_frames": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "black fraction 0.000"
+      },
+      "caption_sync_drift": {
+        "score": null,
+        "status": "unknown",
+        "detail": "no caption timing check"
+      },
+      "identity_drift": {
+        "score": 1.0,
+        "status": "pass",
+        "detail": "no identity locks \u2014 nothing to drift"
+      },
+      "aesthetic": {
+        "score": 0.75,
+        "status": "pass",
+        "detail": "aesthetic 0.75"
+      }
+    },
+    "overall": 0.937,
+    "ship": false,
+    "verdict": "revise",
+    "failed": [],
+    "unknown": [
+      "loudness",
+      "caption_sync_drift"
+    ],
+    "weaknesses": [
+      "loudness unmeasured \u2014 LUFS/true-peak unchecked",
+      "caption sync unmeasured"
+    ],
+    "fixes": [],
+    "deliver_with_weakness": true,
+    "honest_note": "deliver with weaknesses named"
+  },
+  "measure": {
+    "path": "docs/code-video-comparison/2026-12-14/T4/t4-promo.mp4",
+    "ok": true,
+    "measurements": {
+      "exposure": 0.9979,
+      "black_frame_fraction": 0.0,
+      "image_features": {
+        "exposure": 0.9979,
+        "saturation": 0.1385
+      },
+      "judder": {
+        "measured": true,
+        "ok": true,
+        "frames": 60,
+        "duration_s": 6.0,
+        "sample_fps": 10.0,
+        "duplicated_frames": 0,
+        "frozen_spans": [],
+        "judder_events": 0,
+        "judder_per_10s": 0.0,
+        "max_freeze_s": 0.0
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 180,
+        "mean_yavg": 200.51,
+        "p1_yavg": 196.87,
+        "p99_yavg": 205.15,
+        "min_yavg": 196.82,
+        "max_yavg": 205.22,
+        "mean_yhigh": 222.0,
+        "p1_yhigh": 222.0,
+        "p99_yhigh": 222.0,
+        "min_yhigh": 222.0,
+        "max_yhigh": 222.0,
+        "mean_ylow": 100.0,
+        "p1_ylow": 100.0,
+        "p99_ylow": 100.0,
+        "min_ylow": 100.0,
+        "max_ylow": 100.0,
+        "mean_uavg": 128.6,
+        "p1_uavg": 127.87,
+        "p99_uavg": 129.26,
+        "min_uavg": 127.85,
+        "max_uavg": 129.26,
+        "mean_vavg": 123.28,
+        "p1_vavg": 122.23,
+        "p99_vavg": 124.37,
+        "min_vavg": 122.23,
+        "max_vavg": 124.39
+      }
+    },
+    "methods": {
+      "exposure_clipping": "studio_color.measure_frame (luma clipping) over the five-pass frame samples",
+      "black_frames": "dense frame sampling + studio_color.measure_frame luma floor (missing tail frames count black, named)",
+      "aesthetic": "studio_color.measure_frame \u2192 critique image features (exposure, saturation) over the five-pass samples",
+      "identity_drift": "not applicable \u2014 document carries no identity locks \u2014 the gate passes this axis by rule",
+      "judder": "edit_engine.qa_measure.detect_duplicated_frames (frame-hash series: duplicated frames, frozen spans, judder events per 10 s)",
+      "lighting_signalstats": "edit_engine.qa_measure.measure_lighting_signalstats (ffmpeg signalstats per-frame YAVG/YHIGH/YLOW)"
+    },
+    "unmeasured": {
+      "loudness": "render has no audio stream \u2014 loudness not measurable",
+      "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+    },
+    "evidence": {
+      "exposure_clipping": {
+        "frames": 15,
+        "mean_clipped_pct": 0.21,
+        "worst_frame": {
+          "t": 3.0,
+          "clipped_pct": 0.26
+        }
+      },
+      "black_frames": {
+        "samples": 12,
+        "black": 0,
+        "missing": 0,
+        "usable": 12,
+        "fraction": 0.0,
+        "frozen_spans": [],
+        "step_s": 0.5
+      },
+      "aesthetic": {
+        "frames": 15,
+        "image_features": {
+          "exposure": 0.9979,
+          "saturation": 0.1385
+        }
+      },
+      "loudness": {
+        "reason": "render has no audio stream \u2014 loudness not measurable"
+      },
+      "caption_sync_drift": {
+        "reason": "document carries no caption word timings \u2014 drift not measurable"
+      },
+      "identity_drift": {
+        "applicable": false,
+        "note": "document carries no identity locks \u2014 the gate passes this axis by rule"
+      },
+      "judder": {
+        "measured": true,
+        "ok": true,
+        "frames": 60,
+        "duration_s": 6.0,
+        "sample_fps": 10.0,
+        "duplicated_frames": 0,
+        "frozen_spans": [],
+        "judder_events": 0,
+        "judder_per_10s": 0.0,
+        "max_freeze_s": 0.0
+      },
+      "lighting_signalstats": {
+        "measured": true,
+        "frames": 180,
+        "mean_yavg": 200.51,
+        "p1_yavg": 196.87,
+        "p99_yavg": 205.15,
+        "min_yavg": 196.82,
+        "max_yavg": 205.22,
+        "mean_yhigh": 222.0,
+        "p1_yhigh": 222.0,
+        "p99_yhigh": 222.0,
+        "min_yhigh": 222.0,
+        "max_yhigh": 222.0,
+        "mean_ylow": 100.0,
+        "p1_ylow": 100.0,
+        "p99_ylow": 100.0,
+        "min_ylow": 100.0,
+        "max_ylow": 100.0,
+        "mean_uavg": 128.6,
+        "p1_uavg": 127.87,
+        "p99_uavg": 129.26,
+        "min_uavg": 127.85,
+        "max_uavg": 129.26,
+        "mean_vavg": 123.28,
+        "p1_vavg": 122.23,
+        "p99_vavg": 124.37,
+        "min_vavg": 122.23,
+        "max_vavg": 124.39
+      }
+    },
+    "probe": {
+      "duration_s": 6.0,
+      "has_video": true,
+      "has_audio": false,
+      "width": 1080,
+      "height": 1920,
+      "fps": 30.0,
+      "bytes": 253532
+    },
+    "duration": {
+      "measured_s": 6.0,
+      "expected_s": 6.0,
+      "delta_s": 0.0,
+      "within_tolerance": true
+    }
+  },
+  "contact_sheet": "docs/code-video-comparison/2026-12-14/T4/t4-promo.qc-sheet.png"
+}

@@ -95,6 +95,13 @@ MEASURER_RUNGS = {
     "aesthetic":
         "studio_color.measure_frame → critique image features "
         "(exposure, saturation) over the five-pass samples",
+    "judder":
+        "edit_engine.qa_measure.detect_duplicated_frames "
+        "(frame-hash series: duplicated frames, frozen spans, "
+        "judder events per 10 s)",
+    "lighting_signalstats":
+        "edit_engine.qa_measure.measure_lighting_signalstats "
+        "(ffmpeg signalstats per-frame YAVG/YHIGH/YLOW)",
 }
 
 
@@ -553,6 +560,30 @@ def _measure(document: Any, path: str | Path, *,
     _take("caption_sync_drift", "caption_drift_s", value, ev)
     value, ev = _measure_identity(document, samples, span, shot_embeddings)
     _take("identity_drift", "identity_scores", value, ev)
+    # Slice B — the shared measurement path (qa_measure): judder /
+    # motion smoothness and signalstats lighting, measured the same
+    # way the lyric QA measures them, so the two QA systems can no
+    # longer disagree about one render.
+    if probe["has_video"]:
+        from .qa_measure import (
+            detect_duplicated_frames, measure_lighting_signalstats)
+        judder = detect_duplicated_frames(p)
+        evid["judder"] = judder
+        if judder.get("measured"):
+            meas["judder"] = judder
+            meth["judder"] = MEASURER_RUNGS["judder"]
+        else:
+            unmeas["judder"] = str(judder.get(
+                "reason", "judder not measurable"))
+        lighting = measure_lighting_signalstats(p)
+        evid["lighting_signalstats"] = lighting
+        if lighting.get("measured"):
+            meas["lighting_signalstats"] = lighting
+            meth["lighting_signalstats"] = MEASURER_RUNGS[
+                "lighting_signalstats"]
+        else:
+            unmeas["lighting_signalstats"] = str(lighting.get(
+                "reason", "lighting not measurable"))
     return bundle, samples, probe
 
 

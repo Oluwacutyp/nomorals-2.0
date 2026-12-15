@@ -177,11 +177,13 @@ class Clip:
 class Transition:
     """A boundary between two consecutive clips.
 
-    ``kind``: cut | fade | dissolve | flash | dip | whip_pan | glitch_cut
-    (see :mod:`transitions`). ``duration`` only matters for the
-    overlapping kinds (fade/dissolve/whip_pan); the blink kinds
-    (flash/dip) use fixed 0.06 s edge fades unless overridden via
-    ``params``.
+    ``kind``: cut | fade | dissolve | flash | dip | whip_pan |
+    glitch_cut | zoom | circle | wipe | smooth_slide | pixel | blur |
+    radial | fadeblack | fadewhite (see :mod:`transitions`).
+    ``duration`` only matters for the overlapping kinds
+    (fade/dissolve/whip_pan/zoom/circle/wipe/smooth_slide/pixel/blur/
+    radial/fadeblack/fadewhite); the blink kinds (flash/dip) use
+    fixed 0.06 s edge fades unless overridden via ``params``.
     """
     kind: str = "cut"
     duration: float = 0.5

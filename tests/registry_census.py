@@ -46,6 +46,7 @@ Federation-ban slice 3 (``feat/games-classes-improve-slice3``): tools 1059 → 1
 Devon-can-invoke slice 5 (``feat/games-classes-improve-slice5``): tools 1061 → 1063 (+ ``hardware``, + ``accounts``), needs-brain 80 (unchanged — neither new tool makes a model call or invokes a needs-brain tool), control 766 → 768 (+ ``/hardware``, + ``/account``), public 335 (unchanged — both owner-only), listed 765 → 767 (unlisted: ``/bingo``), dispatch branches 537 → 539 (+ the two handler branches).
 Documents slice 12 (``feat/games-classes-improve-slice12``): tools 1063 → 1067. The +3 before this slice is pre-existing drift slices 6–11 never re-pinned (baseline ``b670042`` already holds 1066 live — name-diff vs slice 5: ``failure_status`` (slice 7, error-system unification), ``motion_studio`` + ``highlight_reel`` (slice 11)); this slice adds +1 (``documents`` — universal document engine: read/convert/summarize/compare/citations/contract/versions). Needs-brain 80 (unchanged — the new tool makes no model call; measured live with the pre-existing ``voice_status`` derivation error excluded — see the slice-12 report). Control 768 (unchanged — ``nm doc`` gains versions/citations/contract verbs inside the existing doc handler, no new dispatch branch).
 Agents/books slice 17 (``feat/games-classes-improve-slice17``): tools 1067 → 1070 (+ ``agent_roster``, ``novel_rewrite_proof``, ``novel_universe_graph``). The kind census gains one row (433) and one S->N miss (``game/pledges`` — the mayoral-pledges game verb, whose handler chain the walker derives NEEDS-BRAIN; pinned as a known miss per the file's S->N convention, not re-adjudicated). Needs-brain 80 → 81 (+ ``novel_rewrite_proof`` — the rewrite proof invokes a model-backed organ; ``agent_roster`` and ``novel_universe_graph`` derive False). Measured with the pre-existing ``voice_status`` derivation error excluded (torch/TorchMoji missing on the measuring machine; the exclusion is now explicit in ``test_registry_counts_hold``). Re-pinned by slice 18 (``feat/games-classes-improve-slice18``), which found the braindispatch gate red on the slice-17 head and moved the ratchet instead of leaving it red.
+Universal-learning lane 2026-12-15: tools 1071 → 1074 (+ __learn_tick__, studio_apply_effect, studio_edit_template; music added variant/source/lyric rows, no new brain tool), packages 108 → 109 (+ nomorals/learning/), test functions 52,386 → 52,435 (+72: 22 substrate + 27 video + 23 music), test files 2,524 → 2,527.
 
 * tools: ``ToolRegistry().register_builtins()`` — 1063 names, 1063
   schemas, 0 failed modules, 0 aliases, 0 deprecated; 80 of them
@@ -65,7 +66,7 @@ from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
 #: 1066 at six-branch merge 2026-12-13, recomputed.
-TOOL_CENSUS = 1083
+TOOL_CENSUS = 1086
 
 #: Tools whose derived needs-brain flag is set, same registry.
 NEEDS_BRAIN_CENSUS = 83

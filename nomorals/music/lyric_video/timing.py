@@ -54,6 +54,17 @@ class TimingDept:
         return beats
 
     @staticmethod
+    def detect_onsets(audio_path: str, *, min_gap_s: float = 0.15
+                      ) -> list[float]:
+        """Onset times from the audio itself (spectral flux, ~12 ms
+        grid) — the finer beat grid :func:`beat_times`' 0.1 s
+        envelope peak-pick cannot give.  One implementation, in
+        :mod:`nomorals.media.edit_engine.audio`; this is the lyric
+        department's front door to it."""
+        from ...media.edit_engine.audio import detect_onsets
+        return detect_onsets(audio_path, min_gap_s=min_gap_s)
+
+    @staticmethod
     def time_script(script: LyricScript, audio_path: str = "",
                     *, wpm: float = 150.0) -> LyricScript:
         """Fill ``script.words`` when the lyrics department left them

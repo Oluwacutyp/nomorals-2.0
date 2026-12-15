@@ -18,6 +18,9 @@ never be used to inflate a count.
 packages: 108
 schema version: 97
 migrations: 97
+packages: 109
+schema version: 96
+migrations: 96
 tables: 128 real (156 total incl. FTS shadow tables)
 
 How counted: `packages` = sub-directories of `nomorals/` excluding

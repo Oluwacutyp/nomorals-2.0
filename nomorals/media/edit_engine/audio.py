@@ -184,6 +184,58 @@ def normalize_loudness(src: str | Path, *,
             "measured": measured}
 
 
+def detect_onsets(path: str | Path, *, sr: int = 22050,
+                    min_gap_s: float = 0.15) -> list[float]:
+    """Onset times from the audio, by spectral flux (numpy only —
+    no librosa/aubio dependency).
+
+    STFT magnitude (1024-sample window, 256 hop ≈ 12 ms), flux =
+    summed positive magnitude changes, peaks above an adaptive
+    threshold (median + 8·MAD).  A steady tone correctly yields no
+    onsets; a click/note attack yields one per attack, ~25 ms
+    accurate on the hop grid.  Returns [] on decode failure —
+    the caller treats that as "no onsets measured", never as a
+    silent beat grid.
+    """
+    import numpy as np
+
+    p = Path(path)
+    if not p.is_file():
+        return []
+    try:
+        from ..motion_studio._core import decode_audio_mono
+        samples = decode_audio_mono(str(p), sr=sr)
+    except Exception:
+        return []
+    if len(samples) == 0:
+        return []
+    frame, hop = 1024, 256
+    n_frames = 1 + max(0, (len(samples) - frame) // hop)
+    if n_frames < 3:
+        return []
+    win = np.hanning(frame)
+    mags = np.empty((n_frames, frame // 2 + 1))
+    for i in range(n_frames):
+        seg = samples[i * hop:i * hop + frame]
+        if len(seg) < frame:
+            seg = np.pad(seg, (0, frame - len(seg)))
+        mags[i] = np.abs(np.fft.rfft(seg * win))
+    flux = np.zeros(n_frames)
+    flux[1:] = np.maximum(0, np.diff(mags, axis=0)).sum(axis=1)
+    med = float(np.median(flux))
+    mad = float(np.median(np.abs(flux - med))) or 1e-9
+    thr = med + 8 * mad
+    onsets: list[float] = []
+    last = -min_gap_s
+    for i in range(1, n_frames - 1):
+        t = i * hop / sr
+        if (flux[i] > thr and flux[i] >= flux[i - 1]
+                and flux[i] >= flux[i + 1] and t - last >= min_gap_s):
+            onsets.append(round(t, 3))
+            last = t
+    return onsets
+
+
 def _layer_chain(idx: int, layer: AudioLayer, total: float,
                  tag: str) -> str:
     """One layer → placed, faded, volume-set stereo stream ``[tag]``."""

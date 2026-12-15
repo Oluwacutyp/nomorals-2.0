@@ -1,0 +1,118 @@
+{
+ "phonk_slowed": {
+  "variant": "phonk-slowed",
+  "chain": "varispeed factor=0.86, reverb wet=0.25 decay=2.0, eq low=5, normalize",
+  "fixture": "01_fixture.wav",
+  "render": "01_phonk_slowed.wav",
+  "render_seconds": 1.2,
+  "bytes": 205160,
+  "ffprobe_duration_s": 4.65,
+  "expected_duration_s": 4.65,
+  "fixture_low_band_share": 0.493,
+  "render_low_band_share": 0.699,
+  "peak": 0.89,
+  "checks": [
+   {
+    "name": "duration",
+    "ok": true,
+    "detail": "ffprobe 4.65s, expected 4.65s (ratio 1.163, ±0.23s)"
+   },
+   {
+    "name": "no clipping",
+    "ok": true,
+    "detail": "peak 0.890"
+   },
+   {
+    "name": "audio changed",
+    "ok": true,
+    "detail": "duration 4.00s → 4.65s; low-band share 0.493 → 0.699; rms 0.125 → 0.451"
+   },
+   {
+    "name": "low end lifted",
+    "ok": true,
+    "detail": "low-band share 0.493 → 0.699 (need >×1.10)"
+   }
+  ],
+  "ok": true
+ },
+ "afrobeats_lyrics": {
+  "form": "afrobeats",
+  "title": "Midnight Lagos",
+  "artist": "Tester",
+  "file": "02_afrobeats_lyrics.txt",
+  "lines": 63,
+  "checks": [
+   {
+    "name": "sections in order",
+    "ok": true,
+    "detail": "got [('Intro ad-lib', 1), ('Verse 1', 8), ('Pre-chorus', 4), ('Chorus', 8), ('Post-chorus', 4), ('Verse 2', 8), ('Pre-chorus', 4), ('Chorus', 8), ('Bridge', 4), ('Outro', 4)], want [('Intro ad-lib', 1), ('Verse 1', 8), ('Pre-chorus', 4), ('Chorus', 8), ('Post-chorus', 4), ('Verse 2', 8), ('Pre-chorus', 4), ('Chorus', 8), ('Bridge', 4), ('Outro', 4)]"
+   },
+   {
+    "name": "Verse 1 syllable band 5–8",
+    "ok": true,
+    "detail": "all lines in band"
+   },
+   {
+    "name": "Verse 2 syllable band 5–8",
+    "ok": true,
+    "detail": "all lines in band"
+   },
+   {
+    "name": "Pre-chorus syllable band 4–7",
+    "ok": true,
+    "detail": "all lines in band"
+   },
+   {
+    "name": "Bridge syllable band 4–8",
+    "ok": true,
+    "detail": "all lines in band"
+   },
+   {
+    "name": "two choruses",
+    "ok": true,
+    "detail": "2 chorus block(s)"
+   },
+   {
+    "name": "chorus call repeats verbatim (within chorus)",
+    "ok": true,
+    "detail": "chorus 1 calls: ['Midnight Lagos, we dey vibe tonight']; chorus 2 calls: ['Midnight Lagos, we dey vibe tonight']"
+   },
+   {
+    "name": "chorus call repeats verbatim (across repeat)",
+    "ok": true,
+    "detail": "same call in both choruses"
+   },
+   {
+    "name": "chorus responses 2–4 words",
+    "ok": true,
+    "detail": "all responses in range"
+   },
+   {
+    "name": "repeat ad-libs differently",
+    "ok": true,
+    "detail": "second chorus answers differently"
+   },
+   {
+    "name": "post-chorus chant 1–4 words",
+    "ok": true,
+    "detail": "chant lines in range"
+   },
+   {
+    "name": "intro ad-lib filled",
+    "ok": true,
+    "detail": "Na Tester be this"
+   },
+   {
+    "name": "outro ad-libs filled",
+    "ok": true,
+    "detail": "4 outro line(s)"
+   }
+  ],
+  "ok": true
+ },
+ "audius_health": {
+  "source_id": "audius",
+  "ok": false,
+  "evidence": "health probe for audius (Audius): down (ping returned false; ping: NoMoralsError: SSRF block: discoveryprovider.audius.co resolves to private address 198.18.245.175; next due in 6h) — REJECTED: source is not up from here"
+ }
+}

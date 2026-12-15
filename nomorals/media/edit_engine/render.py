@@ -176,9 +176,16 @@ class RenderReport:
             return self
         _check("ffprobe", True, "ok")
         streams = probe.get("streams", []) if isinstance(probe, dict) else []
-        v = next((s for s in streams if s.get("codec_type") == "video"),
+        # The system probe is normalized (``type``/``codec``/``fps``/
+        # ``duration`` per stream — media_edit.videos._summarize_probe);
+        # raw ffprobe dicts (``codec_type``/``codec_name``/
+        # ``avg_frame_rate``/``nb_frames``) are accepted too, so this
+        # review works whichever shape the probe carries. The old
+        # code read only the raw keys and failed every render.
+        v = next((s for s in streams
+                  if (s.get("codec_type") or s.get("type")) == "video"),
                  {}) if streams else {}
-        codec = str(v.get("codec_name", ""))
+        codec = str(v.get("codec_name") or v.get("codec") or "")
         pix = str(v.get("pix_fmt", ""))
         _check("codec", codec in ("h264", "hevc", "av1", "vp9"),
                f"{codec}/{pix}")
@@ -190,20 +197,26 @@ class RenderReport:
         else:
             _check("dimensions", w > 0 and h > 0, f"{w}x{h}")
             self.width, self.height = w, h
-        fps_s = str(v.get("avg_frame_rate", "0/1"))
-        try:
-            num, den = fps_s.split("/")
-            fps = float(num) / float(den) if float(den) else 0.0
-        except Exception as e:
-            record_failure("render.self_review:fps", e)
-            fps = 0.0
+        fps = 0.0
+        raw_fps = v.get("fps")
+        if isinstance(raw_fps, (int, float)):
+            fps = float(raw_fps)
+        else:
+            fps_s = str(v.get("avg_frame_rate")
+                        or v.get("r_frame_rate") or "0/1")
+            try:
+                num, den = fps_s.split("/")
+                fps = float(num) / float(den) if float(den) else 0.0
+            except Exception as e:
+                record_failure("render.self_review:fps", e)
+                fps = 0.0
         if self.fps:
             _check("fps", abs(fps - self.fps) < 0.5,
                    f"{fps:.2f} vs planned {self.fps:.2f}")
         else:
             self.fps = round(fps, 2)
             _check("fps", fps > 0, f"{fps:.2f}")
-        dur = float(v.get("duration", 0) or 0)
+        dur = float(v.get("duration") or probe.get("duration") or 0)
         want = expect_duration or self.duration
         if want:
             _check("duration", abs(dur - want) <= tolerance_s,
@@ -214,6 +227,13 @@ class RenderReport:
             expect_n = int(round(dur * fps))
             _check("frame_count", abs(nframes - expect_n) <= max(2, fps),
                    f"{nframes} frames ≈ {dur:.1f}s × {fps:.1f}fps")
+        elif fps and dur:
+            # The normalized probe reports no frame count; duration ×
+            # fps already bounds it, so the check is recorded as
+            # skipped rather than failed — the detail says so.
+            _check("frame_count", True,
+                   "skipped: probe reports no nb_frames "
+                   f"({dur:.2f}s × {fps:.1f}fps)")
         self.checks = checks
         self.passed = all(c["ok"] for c in checks)
         return self
@@ -516,10 +536,20 @@ def _chain_effect(parts: list[str], cur: str, fx: Effect,
         if rec is not None:
             rec.append(_fx_record(fx, kind="structural"))
         return out
+    if fx.name == "freeze_frame":
+        out = _chain_freeze(parts, cur, fx, ctx, tag)
+        if rec is not None:
+            rec.append(_fx_record(fx, kind="structural"))
+        return out
     if fx.name == "rgb_split" and params.get("animate"):
         out = _chain_rgb_animated(parts, cur, fx, ctx, tag)
         if rec is not None:
             rec.append(_fx_record(fx, kind="animated-discretized"))
+        return out
+    if fx.name in ("blur_in", "blur_out"):
+        out = _chain_blur_ramp(parts, cur, fx, ctx, tag)
+        if rec is not None:
+            rec.append(_fx_record(fx, kind="ramp-discretized"))
         return out
     if fx.name == "remove_video_background":
         out = _chain_bg_replace_windowed(parts, cur, fx, ctx, tag)
@@ -630,8 +660,98 @@ def _chain_rgb_animated(parts: list[str], cur: str, fx: Effect,
     return cur
 
 
+def _chain_blur_ramp(parts: list[str], cur: str, fx: Effect,
+                     ctx: dict[str, Any], tag: str) -> str:
+    """blur_in / blur_out via discretized constant radii.
+
+    This ffmpeg build's boxblur radius is init-evaluated (no ``t`` —
+    verified: even ``18*(1-t)`` fails eval), so the ramp is sampled
+    into windowed constant-radius ``blur`` sub-effects — the same
+    discretization the engine already uses for animated rgb_split.
+    blur_in samples max → 0 over the window; blur_out 0 → max.
+    Windows sampled below 0.5 px pass through unchanged (a blur of
+    <0.5 px is visually sharp and boxblur would still cost a pass).
+    """
+    params = fx.params or {}
+    radius = float(params.get("radius", 18.0))
+    steps = int(params.get("steps", 8))
+    if steps < 2:
+        raise MediaEditError("blur ramp needs steps >= 2")
+    dur = ctx["duration"]
+    if dur <= 0:
+        raise MediaEditError("blur ramp needs a positive duration")
+    base_at = fx.at
+    a0 = float(base_at[0]) if base_at else 0.0
+    b0 = float(base_at[1]) if base_at else dur
+    span = b0 - a0
+    if span <= 0:
+        raise MediaEditError("blur ramp window is empty")
+    carried = {k: params[k] for k in
+               ("_mask_png", "_mask_rung", "_mask_detail", "_source",
+                "_mask_tracking", "_mask_track_detail")
+               if k in params}
+    for i in range(steps):
+        a = a0 + span * i / steps
+        b = a0 + span * (i + 1) / steps
+        # sample the radius at the window's leading edge so the ramp
+        # lands exactly: blur_in's last window is radius 0 (sharp —
+        # a true end to the blur-in), blur_out's first window is
+        # radius 0 (sharp at the start).
+        r = (radius * (1.0 - (i + 1) / steps) if fx.name == "blur_in"
+             else radius * (i / steps))
+        if r < 0.5:
+            continue
+        sub = Effect(name="blur",
+                     params={"radius": round(r, 2), **carried},
+                     at=(a, b))
+        cur = _chain_effect(parts, cur, sub, ctx, f"{tag}b{i}")
+    return cur
+#: Eased speed curves (slice B — the CapCut Curve tool). A ramp
+#: entry is (start, end, speed) for a constant piece, (start, end,
+#: s0, s1) or (start, end, s0, s1, easing) for a curve between two
+#: speeds. Easing is sampled into constant sub-pieces by
+#: :func:`_velocity_pieces` (the same discretization the animated
+#: rgb_split already uses): a steep slope changes speed suddenly, a
+#: gentle slope eases in smoothly — the hill, not the staircase.
+_RAMP_EASINGS: dict[str, Any] = {
+    "linear": lambda u: u,
+    "smooth": lambda u: u * u * (3.0 - 2.0 * u),
+    "ease_in": lambda u: u * u,
+    "ease_out": lambda u: 1.0 - (1.0 - u) * (1.0 - u),
+    "ease_in_out": lambda u: u * u * (3.0 - 2.0 * u),
+}
+
+
+def _normalize_ramp_entry(entry: Any) -> tuple[float, float, float,
+                                               float, str]:
+    """One authored ramp entry → (t0, t1, s0, s1, easing)."""
+    try:
+        vals = tuple(entry)
+    except TypeError as exc:
+        raise MediaEditError(
+            f"velocity_ramp entry must be a tuple, got {entry!r}") from exc
+    if len(vals) == 3:
+        t0, t1, s = (float(v) for v in vals)
+        return (t0, t1, s, s, "linear")
+    if len(vals) == 4:
+        t0, t1, s0, s1 = (float(v) for v in vals)
+        return (t0, t1, s0, s1, "smooth")
+    if len(vals) == 5:
+        t0, t1, s0, s1 = (float(v) for v in vals[:4])
+        easing = str(vals[4]).strip().lower()
+        if easing not in _RAMP_EASINGS:
+            raise MediaEditError(
+                f"unknown ramp easing {vals[4]!r}; use: "
+                f"{sorted(_RAMP_EASINGS)}")
+        return (t0, t1, s0, s1, easing)
+    raise MediaEditError(
+        f"velocity_ramp entry must be (start, end, speed) or "
+        f"(start, end, s0, s1[, easing]), got {entry!r}")
+
+
 def _velocity_pieces(dur: float,
-                     ramps: list[tuple[float, float, float]]
+                     ramps: list[Any],
+                     fps: float = 30.0,
                      ) -> list[tuple[float, float, float]]:
     """Full-coverage (start, end, speed) pieces for a ramp set.
 
@@ -639,14 +759,66 @@ def _velocity_pieces(dur: float,
     math: the in-chain video builder and the timeline-level ramp
     pass (video + audio) both consume it, so the two can never
     disagree about where a ramp starts or how long it lasts.
+
+    Eased entries are subdivided into constant sub-pieces first
+    (speed sampled at each sub-piece midpoint) — the curve is a hill
+    of small constant steps, never a staircase of authored jumps.
+    Each sub-piece spans a whole number of source frames: a trim
+    boundary that lands mid-frame loses the partial frame at every
+    piece, so an 81-piece eased ramp silently came out ~2.6 s short;
+    with frame-quantized subdivision the render length matches this
+    math to within a frame or two.
     """
-    bounds = sorted({0.0, dur} | {t for r in ramps for t in (r[0], r[1])})
+    norm = sorted(_normalize_ramp_entry(r) for r in (ramps or []))
+    for t0, t1, s0, s1, _e in norm:
+        if not t1 > t0:
+            raise MediaEditError(
+                f"velocity_ramp window ({t0}, {t1}) is empty")
+        if s0 <= 0 or s1 <= 0:
+            raise MediaEditError("velocity_ramp speed must be > 0")
+    # Overlapping entries are never valid: the pieces math would
+    # double-count the overlap while the chain takes the first match,
+    # so the render length and the expected length silently disagree
+    # (and the two render paths disagree with each other). Fail fast.
+    for (p0, p1, _a, _b, _e), (t0, t1, _c, _d, _f) in zip(
+            norm, norm[1:]):
+        if t0 < p1 - 1e-9:
+            raise MediaEditError(
+                f"velocity_ramp windows overlap: ({p0}, {p1}) and "
+                f"({t0}, {t1}) — windows must be ordered and disjoint")
+    expanded: list[tuple[float, float, float]] = []
+    for t0, t1, s0, s1, easing in norm:
+        if abs(s1 - s0) < 1e-9:
+            expanded.append((t0, t1, s0))
+            continue
+        span = t1 - t0
+        span_frames = int(round(span * max(1.0, float(fps))))
+        fn = _RAMP_EASINGS[easing]
+        if span_frames < 1:
+            # Sub-frame window: one piece at the midpoint speed.
+            expanded.append((t0, t1, s0 + (s1 - s0) * fn(0.5)))
+            continue
+        # Whole-frame steps (~2 frames each, 1–32 steps): every
+        # subdivision boundary lands on a frame, so no trim loses a
+        # partial frame. Frame counts are distributed as evenly as
+        # possible; the last boundary is exactly t1.
+        steps = max(1, min(32, span_frames // 2 or 1))
+        base, rem = divmod(span_frames, steps)
+        cursor = t0
+        for i in range(steps):
+            n = base + (1 if i < rem else 0)
+            nxt = t1 if i == steps - 1 else cursor + n / float(fps)
+            u = (i + 0.5) / steps
+            expanded.append((cursor, nxt, s0 + (s1 - s0) * fn(u)))
+            cursor = nxt
+    bounds = sorted({0.0, dur}
+                    | {t for r in expanded for t in (r[0], r[1])})
     pieces: list[tuple[float, float, float]] = []
     for x0, x1 in zip(bounds, bounds[1:]):
         if x1 - x0 < 0.001:
             continue
         speed = 1.0
-        for t0, t1, s in ramps:
+        for t0, t1, s in expanded:
             if t0 <= x0 + 1e-6 and x1 <= t1 + 1e-6:
                 speed = s
                 break
@@ -657,7 +829,8 @@ def _velocity_pieces(dur: float,
 
 
 def _velocity_ramps(fx: Effect,
-                    dur: float) -> list[tuple[float, float, float]]:
+                    dur: float) -> list[tuple[float, float, float,
+                                              float, str]]:
     """The authored ramp set of a velocity_ramp effect.
 
     ``ramps=`` wins; otherwise one window from the effect's
@@ -667,12 +840,11 @@ def _velocity_ramps(fx: Effect,
     """
     params = fx.params or {}
     if "ramps" in params:
-        ramps = [(float(t0), float(t1), float(s))
-                 for t0, t1, s in params["ramps"]]
+        ramps = [_normalize_ramp_entry(r) for r in params["ramps"]]
     else:
         speed = float(params.get("speed", 2.0))
         at = fx.at or (0.0, dur)
-        ramps = [(float(at[0]), float(at[1]), speed)]
+        ramps = [(float(at[0]), float(at[1]), speed, speed, "linear")]
     if not ramps:
         raise MediaEditError("velocity_ramp needs speed= or ramps=")
     return ramps
@@ -683,10 +855,24 @@ def _chain_velocity(parts: list[str], cur: str, fx: Effect,
     """velocity_ramp: piecewise setpts — the one structural effect."""
     dur = ctx["duration"]
     ramps = _velocity_ramps(fx, dur)
-    pieces = _velocity_pieces(dur, ramps)
+    pieces = _velocity_pieces(dur, ramps,
+                              fps=float(ctx.get("fps") or 30))
     if len(pieces) == 1 and pieces[0][2] == 1.0:
         parts.append(f"[{cur}]null[{tag}]")
         return tag
+    # Fine timebase FIRST: the setpts division needs sub-frame
+    # timestamp precision, and an upstream ``fps`` filter (the
+    # timeline normalizes every clip through one) coarsens the
+    # stream's timebase to 1/fps — then (PTS-STARTPTS)/s quantizes
+    # to whole frames, many frames collapse onto one timestamp,
+    # and the CFR output drops them (a 3.1 s ramp came out 1.2 s).
+    # settb=AVTB before the split keeps the math exact whatever
+    # fed this chain. (This only works together with the %.6f trim
+    # boundaries above: with %.4f the boundary frame leaked into
+    # the earlier piece under AVTB and the later piece came out
+    # single-frame, which the concat gives zero duration.)
+    parts.append(f"[{cur}]settb=AVTB[{tag}tb]")
+    cur = f"{tag}tb"
     outs = "".join(f"[{tag}v{i}]" for i in range(len(pieces)))
     if len(pieces) > 1:
         parts.append(f"[{cur}]split={len(pieces)}{outs}")
@@ -695,10 +881,67 @@ def _chain_velocity(parts: list[str], cur: str, fx: Effect,
         srcs = [cur]
     concat_in = ""
     for i, ((x0, x1, s), s_lbl) in enumerate(zip(pieces, srcs)):
-        parts.append(f"[{s_lbl}]trim=start={x0:.4f}:end={x1:.4f},"
+        parts.append(f"[{s_lbl}]trim=start={x0:.6f}:end={x1:.6f},"
                      f"setpts=(PTS-STARTPTS)/{s:.4f},settb=AVTB[{tag}w{i}]")
         concat_in += f"[{tag}w{i}]"
     parts.append(f"{concat_in}concat=n={len(pieces)}:v=1:a=0[{tag}]")
+    return tag
+
+
+def _chain_freeze(parts: list[str], cur: str, fx: Effect,
+                  ctx: dict[str, Any], tag: str) -> str:
+    """freeze_frame: hold one frame still for ``duration`` seconds.
+
+    The CapCut freeze-frame half of the speed-ramp technique: the
+    frame at ``time`` (default: the effect window's start, else
+    mid-clip) is looped for exactly ``duration`` seconds, then the
+    clip resumes from that frame — the program grows by ``duration``
+    (audio is not retimed here; a freeze on a clip whose audio is
+    kept is a video-only hold, stated in the record). Head/tail
+    around the freeze are plain trims; a freeze at the very start
+    or end drops the empty side instead of concating a zero-length
+    piece.
+    """
+    dur = ctx["duration"]
+    fps = max(1, int(ctx.get("fps") or 30))
+    params = fx.params or {}
+    at = fx.at
+    t0 = params.get("time", params.get("at"))
+    if t0 is None:
+        t0 = float(at[0]) if at else dur / 2.0
+    t0 = min(max(0.0, float(t0)), max(0.0, dur - 1.0 / fps))
+    hold = float(params.get("duration", 0.5))
+    if hold <= 0:
+        raise MediaEditError("freeze_frame duration must be > 0")
+    frame_len = 1.0 / fps
+    segs: list[str] = []  # filter parts, in play order
+    labels: list[str] = []
+    if t0 > 0.001:
+        segs.append(f"[{cur}]trim=start=0:end={t0:.4f},"
+                    f"setpts=PTS-STARTPTS[{tag}h]")
+        labels.append(f"[{tag}h]")
+    segs.append(f"[{cur}]trim=start={t0:.4f}:end={t0 + frame_len:.4f},"
+                f"setpts=PTS-STARTPTS,loop=loop=-1:size=1:start=0,"
+                f"setpts=N/FRAME_RATE/TB,trim=start=0:end={hold:.4f},"
+                f"setpts=PTS-STARTPTS[{tag}f]")
+    labels.append(f"[{tag}f]")
+    if t0 < dur - 0.001:
+        segs.append(f"[{cur}]trim=start={t0:.4f},"
+                    f"setpts=PTS-STARTPTS[{tag}t]")
+        labels.append(f"[{tag}t]")
+    if len(labels) > 1:
+        outs = "".join(f"[{tag}s{i}]" for i in range(len(labels)))
+        parts.append(f"[{cur}]split={len(labels)}{outs}")
+        # rebuild the segment parts against the split outputs
+        srcs = [f"{tag}s{i}" for i in range(len(labels))]
+        rebuilt: list[str] = []
+        for i, (seg, s) in enumerate(zip(segs, srcs)):
+            rebuilt.append(seg.replace(f"[{cur}]", f"[{s}]", 1))
+        parts.extend(rebuilt)
+    else:
+        parts.extend(segs)
+    parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0"
+                 f"[{tag}]")
     return tag
 
 
@@ -737,7 +980,8 @@ def _chain_velocity_resampled(parts: list[str], cur: str, fx: Effect,
     tests/test_effects_remainders.py.
     """
     dur = ctx["duration"]
-    pieces = _velocity_pieces(dur, _velocity_ramps(fx, dur))
+    pieces = _velocity_pieces(dur, _velocity_ramps(fx, dur),
+                              fps=float(ctx.get("fps") or 30))
     active = [(x0, x1, s) for x0, x1, s in pieces
               if abs(s - 1.0) > 1e-9]
     parts.append(f"[{cur}]split=2[{tag}mb][{tag}mf]")
@@ -1355,7 +1599,7 @@ def apply_effect(src: str | os.PathLike[str], effect: str, *,
         raise MediaEditError(
             f"effect {effect!r} is deferred, not unknown: {reason}")
     if fx.name not in EFFECTS and fx.name not in (
-            "velocity_ramp", "remove_video_background"):
+            "velocity_ramp", "freeze_frame", "remove_video_background"):
         raise MediaEditError(
             f"unknown effect {effect!r}; use: {sorted(EFFECTS)}")
     info = video_probe(p)
@@ -2025,7 +2269,7 @@ def _fold_boundaries(parts: list[str], labels: list[str],
 # ---------------------------------------------------------------------------
 
 def _apply_timeline_ramps(src: str | os.PathLike[str], *,
-                          ramps: list[tuple[float, float, float]],
+                          ramps: list[Any],
                           out: str | os.PathLike[str],
                           crf: int | None = None,
                           preset: str | None = None,
@@ -2053,11 +2297,13 @@ def _apply_timeline_ramps(src: str | os.PathLike[str], *,
     if dur <= 0:
         raise MediaEditError(f"could not determine duration of {src}")
     has_a = any(s.get("type") == "audio" for s in info.get("streams", []))
-    norm = [(max(0.0, float(a)), min(dur, float(b)), float(s))
-            for a, b, s in ramps if float(b) > float(a)]
+    norm = [_normalize_ramp_entry(r) for r in ramps]
+    norm = [(max(0.0, t0), min(dur, t1), s0, s1, e)
+            for t0, t1, s0, s1, e in norm if t1 > t0]
     if not norm:
         raise MediaEditError("timeline ramps are all outside the program")
-    pieces = _velocity_pieces(dur, norm)
+    pieces = _velocity_pieces(dur, norm,
+                              fps=float(info.get("fps") or 30))
     parts: list[str] = []
     fx = Effect(name="velocity_ramp", params={"ramps": norm})
     ctx = _ctx(int(info.get("width") or WIDTH),

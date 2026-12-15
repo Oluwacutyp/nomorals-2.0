@@ -58,6 +58,8 @@ __all__ = [
     "DownloadStore", "DownloadRecord",
     "list_variants", "render_variant", "render_album",
     "write_lyrics", "lyrics_for",
+    "AFROBEATS_FORM", "LYRIC_FORMS", "render_lyric_form",
+    "check_lyric_form", "count_syllables",
     "LyricVideoPipeline", "build_lyric_video",
     "PerformerDept", "PerformerState", "ShaderDept", "HtmlCanvasDept",
     "MusicSettings", "music_settings",
@@ -92,6 +94,15 @@ _LAZY: dict[str, tuple[str, str]] = {
                              "TrackMessageRegistry"),
     "write_lyrics": ("nomorals.music.lyrics_write", "write_lyrics"),
     "lyrics_for": ("nomorals.music.lyrics_write", "lyrics_for"),
+    "AFROBEATS_FORM": ("nomorals.music.lyrics_write",
+                       "AFROBEATS_FORM"),
+    "LYRIC_FORMS": ("nomorals.music.lyrics_write", "LYRIC_FORMS"),
+    "render_lyric_form": ("nomorals.music.lyrics_write",
+                          "render_lyric_form"),
+    "check_lyric_form": ("nomorals.music.lyrics_write",
+                         "check_lyric_form"),
+    "count_syllables": ("nomorals.music.lyrics_write",
+                        "count_syllables"),
     "LyricVideoPipeline": ("nomorals.music.lyric_video",
                            "LyricVideoPipeline"),
     "build_lyric_video": ("nomorals.music.lyric_video",
@@ -112,3 +123,15 @@ def __getattr__(name: str) -> Any:
     import importlib
     module = importlib.import_module(target[0])
     return getattr(module, target[1])
+
+
+# Universal learner plug-in (slice C): importing the music organ
+# registers "music" with the learner — interests + verify +
+# implement — so the hourly tick sees it with no extra wiring.
+# Same bootstrap-issues discipline as the video organ: a learn
+# import failure is recorded here, never fatal, never silent.
+MUSIC_LEARN_BOOTSTRAP_ISSUES: list[str] = []
+try:
+    from . import learn as _learn  # noqa: F401
+except Exception as _learn_exc:  # noqa: BLE001 — recorded, not raised
+    MUSIC_LEARN_BOOTSTRAP_ISSUES.append(f"learn: {_learn_exc}")

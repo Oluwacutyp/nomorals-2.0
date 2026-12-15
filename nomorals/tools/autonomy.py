@@ -767,6 +767,29 @@ def register(registry: Any) -> None:
                     "error": f"living learning pass failed: {exc}"}
 
     @registry.register(
+        "__learn_tick__",
+        description="Run one open-ended universal-learning pass: pick "
+        "the next capability area (module interests, then the "
+        "research frontier), research it on the web, extract "
+        "techniques, verify each one by running it, and record only "
+        "the skills that run. Scheduler-internal; runs every ~1h. "
+        "Routine and silent — learned skills feed the "
+        "living-learning spine (journal + strategies) and the "
+        "brain's digest.",
+        capability=Capability.SYS_CONFIG,
+        result_protocol="dict_ok",
+    )
+    def _learn_tick_tool() -> dict[str, Any]:
+        from ..learning.tick import run_learning_tick
+
+        try:
+            db = getattr(_context, "db", None) or _db(_context)
+            return {**run_learning_tick(db)}
+        except Exception as exc:  # noqa: BLE001 - one bad pass never kills the job
+            return {"ok": False,
+                    "error": f"universal learning tick failed: {exc}"}
+
+    @registry.register(
         "living_learning",
         description="Devon's living-learning organ: graded outcomes "
         "of her own actions and the lessons extracted from them. "

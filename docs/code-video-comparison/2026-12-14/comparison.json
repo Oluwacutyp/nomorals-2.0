@@ -1,0 +1,2285 @@
+{
+  "kind": "codevideo_comparison",
+  "mode": "PUBLISHED-REFERENCE",
+  "label": "PUBLISHED-REFERENCE \u2014 ours measured 2026-12-15 on this VM (1.5 shared CPUs, 6 GB RAM; ffmpeg 8.1.2); theirs as published in video-edit skill (melvynx/video-agent-skills), 2026-12-14, on not stated in source",
+  "generated_at": "2026-12-15T05:01:10.527610+00:00",
+  "conditions": {
+    "machine": "this VM (1.5 shared CPUs, 6 GB RAM; ffmpeg 8.1.2)",
+    "date": "2026-12-15",
+    "tasks": [
+      "T1",
+      "T2",
+      "T3",
+      "T4",
+      "T5"
+    ],
+    "quality": "hd",
+    "runs_per_renderer": 3,
+    "iteration_budget": 3,
+    "briefs": "verbatim from the comparison census (\u00a74.2), committed before either side runs",
+    "setup_s": 1.203,
+    "setup_note": "install/startup time is measured once and reported separately \u2014 it is NEVER folded into wall time",
+    "fixtures": "synthetic (ffmpeg lavfi / PIL), see fixtures/manifest.json",
+    "claude_code": "not installed on this machine \u2014 published-reference mode, never a faked head-to-head"
+  },
+  "rows": [
+    {
+      "renderer": "fast",
+      "ok": true,
+      "wall_s": 48.81,
+      "render_s": 3.7,
+      "qa_s": 45.51,
+      "per_second_s": 8.13,
+      "backend": "fast",
+      "quality": {
+        "task": "T1",
+        "path": "docs/code-video-comparison/2026-12-14/T1/fast.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 6.0,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 127332
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 6.0,
+            "expected": 6.0,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              3,
+              5
+            ],
+            "mean_abs_diffs": [
+              2.75,
+              2.42
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.6,
+                "measured": true,
+                "mean": 7.91,
+                "p1": 0.0,
+                "p99": 129.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.971,
+                "white_frac": 0.0
+              },
+              {
+                "t": 1.8,
+                "measured": true,
+                "mean": 7.31,
+                "p1": 0.0,
+                "p99": 112.0,
+                "min": 0.0,
+                "max": 251.0,
+                "black_frac": 0.977,
+                "white_frac": 0.0
+              },
+              {
+                "t": 3.0,
+                "measured": true,
+                "mean": 8.1,
+                "p1": 0.0,
+                "p99": 134.0,
+                "min": 0.0,
+                "max": 253.0,
+                "black_frac": 0.968,
+                "white_frac": 0.0
+              },
+              {
+                "t": 4.2,
+                "measured": true,
+                "mean": 7.58,
+                "p1": 0.0,
+                "p99": 123.0,
+                "min": 0.0,
+                "max": 250.0,
+                "black_frac": 0.973,
+                "white_frac": 0.0
+              },
+              {
+                "t": 5.4,
+                "measured": true,
+                "mean": 5.77,
+                "p1": 5.0,
+                "p99": 7.0,
+                "min": 0.0,
+                "max": 250.0,
+                "black_frac": 0.993,
+                "white_frac": 0.0
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 7.33,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "fail",
+            "passed": false,
+            "frames": 180,
+            "duplicated_frame_pairs": 62,
+            "duplicate_runs": 8,
+            "judder_events": 2,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "pass",
+            "passed": true,
+            "integrated_lufs": -15.37,
+            "true_peak_dbtp": -10.45,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "qa_dept": {
+            "passed": true,
+            "checks": {
+              "has_video": true,
+              "has_audio": true,
+              "resolution": [
+                1080,
+                1920
+              ],
+              "resolution_ok": true,
+              "duration": 6.0,
+              "duration_ok": true,
+              "bytes": 127332,
+              "max_bytes": 0,
+              "size_ok": true,
+              "frames_vary": true,
+              "passed": true
+            },
+            "notes": []
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.992,
+                "status": "pass",
+                "detail": "exposure score 0.99"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -15.4 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 1.37
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.567,
+                "status": "pass",
+                "detail": "aesthetic 0.57"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          }
+        },
+        "violations": [
+          "motion"
+        ],
+        "violation_count": 1,
+        "passed": false
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30.0,
+      "qa": {
+        "has_video": true,
+        "has_audio": true,
+        "resolution": [
+          1080,
+          1920
+        ],
+        "resolution_ok": true,
+        "duration": 6.0,
+        "duration_ok": true,
+        "bytes": 127332,
+        "max_bytes": 0,
+        "size_ok": true,
+        "frames_vary": true,
+        "word_sync": {
+          "measured": true,
+          "ok": true,
+          "engine": "rapidocr",
+          "sampled": 12,
+          "checked": 12,
+          "missing": [],
+          "median_abs_offset_s": 0.0,
+          "max_abs_offset_s": 0.0,
+          "offsets_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "word_sync_ok": true,
+        "lighting": {
+          "measured": true,
+          "ok": true,
+          "palette": [
+            "#0b0014",
+            "#ff2e88"
+          ],
+          "gradient": false,
+          "top_dist": 2.8,
+          "bottom_dist": 2.8,
+          "blown_highlights": false,
+          "signalstats": {
+            "measured": true,
+            "frames": 180,
+            "mean_yavg": 22.96,
+            "p1_yavg": 21.0,
+            "p99_yavg": 23.57,
+            "min_yavg": 21.0,
+            "max_yavg": 23.57,
+            "mean_yhigh": 21.0,
+            "p1_yhigh": 21.0,
+            "p99_yhigh": 21.0,
+            "min_yhigh": 21.0,
+            "max_yhigh": 21.0,
+            "mean_ylow": 21.0,
+            "p1_ylow": 21.0,
+            "p99_ylow": 21.0,
+            "min_ylow": 21.0,
+            "max_ylow": 21.0,
+            "mean_uavg": 134.9,
+            "p1_uavg": 134.87,
+            "p99_uavg": 135.0,
+            "min_uavg": 134.87,
+            "max_uavg": 135.0,
+            "mean_vavg": 130.96,
+            "p1_vavg": 130.95,
+            "p99_vavg": 131.0,
+            "min_vavg": 130.95,
+            "max_vavg": 131.0
+          }
+        },
+        "lighting_ok": true,
+        "typography": {
+          "measured": true,
+          "ok": true,
+          "engine": "rapidocr",
+          "frames_checked": 5,
+          "clipped_text": false,
+          "safe_area_violations": [],
+          "min_contrast": 20.56,
+          "contrast_min": 4.5
+        },
+        "typography_ok": true,
+        "beat_sync": {
+          "measured": true,
+          "ok": false,
+          "onsets": 11,
+          "visual_peaks": 6,
+          "median_abs_offset_s": 0.271,
+          "matched_fraction": 0.182,
+          "offsets_s": [
+            0.624,
+            0.125,
+            0.374,
+            0.226,
+            0.273,
+            0.228,
+            0.271,
+            0.329,
+            0.17,
+            0.431,
+            0.068
+          ]
+        },
+        "passed": true
+      },
+      "rework_attempts": 0,
+      "notes": [],
+      "probe": {
+        "duration": 6.0,
+        "width": 1080,
+        "height": 1920,
+        "has_video": true,
+        "has_audio": true,
+        "bytes": 127332
+      },
+      "task": "T1",
+      "name": "Lyric video",
+      "brief": "Make a lyric video for this song: lyrics appear on time with the singing, title card at the start, readable on a phone.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        45.58,
+        49.7
+      ],
+      "output": "docs/code-video-comparison/2026-12-14/T1/fast.mp4",
+      "reproducibility": {
+        "cache_key": "d353ca0769f62a6107e3630b15d8b2d8e2e27e6cb9b2ed28a5c947ff00369ed2",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/music/lyric_video/samples/morning-light.wav",
+            "size": 264644,
+            "mtime_ns": 1797305394616885044
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/music/lyric_video/samples/morning-light.wav"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "quality": "hd",
+          "renderer": "fast",
+          "title": "Morning Light",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "reference": {
+        "metric": "render_s_per_video_s",
+        "ours": 8.13,
+        "theirs_range": [
+          3.0,
+          5.0
+        ],
+        "theirs_best": 3.0,
+        "theirs_source": "https://claudecode.directory/skills/melvynx/video-agent-skills/video-edit",
+        "theirs_source_name": "video-edit skill (melvynx/video-agent-skills)",
+        "theirs_date": "2026-12-14",
+        "theirs_machine": "not stated in source",
+        "label": "PUBLISHED-REFERENCE \u2014 ours measured measured at run time on this VM; theirs as published in video-edit skill (melvynx/video-agent-skills), 2026-12-14, on not stated in source",
+        "ours_vs_best": 2.71
+      },
+      "status": "quality-fail"
+    },
+    {
+      "renderer": "python",
+      "ok": true,
+      "wall_s": 62.59,
+      "render_s": 18.01,
+      "qa_s": 48.1,
+      "per_second_s": 10.43,
+      "backend": "python",
+      "quality": {
+        "task": "T1",
+        "path": "docs/code-video-comparison/2026-12-14/T1/python.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 6.0,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 524837
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 6.0,
+            "expected": 6.0,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              6,
+              6
+            ],
+            "mean_abs_diffs": [
+              4.09,
+              2.58
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.6,
+                "measured": true,
+                "mean": 64.5,
+                "p1": 6.0,
+                "p99": 251.0,
+                "min": 6.0,
+                "max": 255.0,
+                "black_frac": 0.037,
+                "white_frac": 0.012
+              },
+              {
+                "t": 1.8,
+                "measured": true,
+                "mean": 64.96,
+                "p1": 6.0,
+                "p99": 251.0,
+                "min": 6.0,
+                "max": 255.0,
+                "black_frac": 0.037,
+                "white_frac": 0.011
+              },
+              {
+                "t": 3.0,
+                "measured": true,
+                "mean": 66.04,
+                "p1": 6.0,
+                "p99": 255.0,
+                "min": 6.0,
+                "max": 255.0,
+                "black_frac": 0.037,
+                "white_frac": 0.012
+              },
+              {
+                "t": 4.2,
+                "measured": true,
+                "mean": 65.78,
+                "p1": 6.0,
+                "p99": 233.0,
+                "min": 6.0,
+                "max": 255.0,
+                "black_frac": 0.037,
+                "white_frac": 0.008
+              },
+              {
+                "t": 5.4,
+                "measured": true,
+                "mean": 64.41,
+                "p1": 6.0,
+                "p99": 209.0,
+                "min": 6.0,
+                "max": 255.0,
+                "black_frac": 0.037,
+                "white_frac": 0.005
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 65.14,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 180,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "pass",
+            "passed": true,
+            "integrated_lufs": -15.37,
+            "true_peak_dbtp": -10.45,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "qa_dept": {
+            "passed": true,
+            "checks": {
+              "has_video": true,
+              "has_audio": true,
+              "resolution": [
+                1080,
+                1920
+              ],
+              "resolution_ok": true,
+              "duration": 6.0,
+              "duration_ok": true,
+              "bytes": 524837,
+              "max_bytes": 0,
+              "size_ok": true,
+              "frames_vary": true,
+              "passed": true
+            },
+            "notes": []
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.992,
+                "status": "pass",
+                "detail": "exposure score 0.99"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -15.4 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 1.37
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.69,
+                "status": "pass",
+                "detail": "aesthetic 0.69"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30.0,
+      "qa": {
+        "has_video": true,
+        "has_audio": true,
+        "resolution": [
+          1080,
+          1920
+        ],
+        "resolution_ok": true,
+        "duration": 6.0,
+        "duration_ok": true,
+        "bytes": 524837,
+        "max_bytes": 0,
+        "size_ok": true,
+        "frames_vary": true,
+        "word_sync": {
+          "measured": true,
+          "ok": true,
+          "engine": "rapidocr",
+          "sampled": 12,
+          "checked": 12,
+          "missing": [],
+          "median_abs_offset_s": 0.0,
+          "max_abs_offset_s": 0.0,
+          "offsets_s": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "word_sync_ok": true,
+        "lighting": {
+          "measured": true,
+          "ok": true,
+          "palette": [
+            "#0b0014",
+            "#ff2e88"
+          ],
+          "gradient": true,
+          "top_dist": 3.4,
+          "bottom_dist": 15.3,
+          "blown_highlights": false,
+          "signalstats": {
+            "measured": true,
+            "frames": 180,
+            "mean_yavg": 71.92,
+            "p1_yavg": 68.75,
+            "p99_yavg": 73.29,
+            "min_yavg": 68.74,
+            "max_yavg": 73.29,
+            "mean_yhigh": 109.5,
+            "p1_yhigh": 106.0,
+            "p99_yhigh": 112.0,
+            "min_yhigh": 106.0,
+            "max_yhigh": 112.0,
+            "mean_ylow": 29.34,
+            "p1_ylow": 29.0,
+            "p99_ylow": 30.0,
+            "min_ylow": 29.0,
+            "max_ylow": 30.0,
+            "mean_uavg": 134.79,
+            "p1_uavg": 134.04,
+            "p99_uavg": 135.74,
+            "min_uavg": 134.04,
+            "max_uavg": 135.75,
+            "mean_vavg": 169.79,
+            "p1_vavg": 168.27,
+            "p99_vavg": 172.21,
+            "min_vavg": 168.21,
+            "max_vavg": 172.23
+          }
+        },
+        "lighting_ok": true,
+        "typography": {
+          "measured": true,
+          "ok": true,
+          "engine": "rapidocr",
+          "frames_checked": 5,
+          "clipped_text": false,
+          "safe_area_violations": [],
+          "min_contrast": 6.17,
+          "contrast_min": 4.5
+        },
+        "typography_ok": true,
+        "beat_sync": {
+          "measured": false,
+          "ok": null,
+          "reason": "only 0 clear visual-change peaks \u2014 the picture does not move on beats, so beat sync is unmeasured",
+          "onsets": 11,
+          "visual_peaks": 0
+        },
+        "passed": true
+      },
+      "rework_attempts": 0,
+      "notes": [],
+      "probe": {
+        "duration": 6.0,
+        "width": 1080,
+        "height": 1920,
+        "has_video": true,
+        "has_audio": true,
+        "bytes": 524837
+      },
+      "task": "T1",
+      "name": "Lyric video",
+      "brief": "Make a lyric video for this song: lyrics appear on time with the singing, title card at the start, readable on a phone.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        56.81,
+        66.56
+      ],
+      "output": "docs/code-video-comparison/2026-12-14/T1/python.mp4",
+      "reproducibility": {
+        "cache_key": "d0fd9183010d1716040224433f6bad85828fddbfae61868d611f03f81f6c2e6e",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/music/lyric_video/samples/morning-light.wav",
+            "size": 264644,
+            "mtime_ns": 1797305394616885044
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/music/lyric_video/samples/morning-light.wav"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "quality": "hd",
+          "renderer": "python",
+          "title": "Morning Light",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "reference": {
+        "metric": "render_s_per_video_s",
+        "ours": 10.43,
+        "theirs_range": [
+          3.0,
+          5.0
+        ],
+        "theirs_best": 3.0,
+        "theirs_source": "https://claudecode.directory/skills/melvynx/video-agent-skills/video-edit",
+        "theirs_source_name": "video-edit skill (melvynx/video-agent-skills)",
+        "theirs_date": "2026-12-14",
+        "theirs_machine": "not stated in source",
+        "label": "PUBLISHED-REFERENCE \u2014 ours measured measured at run time on this VM; theirs as published in video-edit skill (melvynx/video-agent-skills), 2026-12-14, on not stated in source",
+        "ours_vs_best": 3.48
+      },
+      "status": "pass"
+    },
+    {
+      "renderer": "captions.burn_captions/hormozi+pop",
+      "ok": true,
+      "wall_s": 13.692,
+      "render_s": 13.692,
+      "qa_s": null,
+      "per_second_s": null,
+      "backend": "media_edit.captions",
+      "quality": {
+        "task": "T2",
+        "path": "docs/code-video-comparison/2026-12-14/T2/t2-talking-head-standin-captioned.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 6.0,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 2880985
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 6.0,
+            "expected": 6.0,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              26,
+              32
+            ],
+            "mean_abs_diffs": [
+              5.21,
+              5.2
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.6,
+                "measured": true,
+                "mean": 128.99,
+                "p1": 25.0,
+                "p99": 255.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.002,
+                "white_frac": 0.012
+              },
+              {
+                "t": 1.8,
+                "measured": true,
+                "mean": 128.3,
+                "p1": 25.0,
+                "p99": 239.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.002,
+                "white_frac": 0.008
+              },
+              {
+                "t": 3.0,
+                "measured": true,
+                "mean": 128.27,
+                "p1": 25.0,
+                "p99": 239.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.002,
+                "white_frac": 0.008
+              },
+              {
+                "t": 4.2,
+                "measured": true,
+                "mean": 128.25,
+                "p1": 25.0,
+                "p99": 239.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.002,
+                "white_frac": 0.009
+              },
+              {
+                "t": 5.4,
+                "measured": true,
+                "mean": 128.68,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.001,
+                "white_frac": 0.005
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 128.5,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 180,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "fail",
+            "passed": false,
+            "integrated_lufs": -21.81,
+            "true_peak_dbtp": -17.69,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "caption_sync": {
+            "status": "unmeasured",
+            "reason": "tesseract is not installed on this host \u2014 OCR-sampled caption sync needs it",
+            "method": "OCR the caption region at each word's midpoint (\u00b1400 ms scan)"
+          },
+          "safe_area_contrast": {
+            "status": "pass",
+            "passed": true,
+            "contrast_ratio": 21.0,
+            "contrast_floor": 4.5,
+            "boxes_checked": 1,
+            "boxes_outside_safe_area": 0,
+            "method": "declared geometry + WCAG ratio (pixel verification needs OCR/vision)"
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.985,
+                "status": "pass",
+                "detail": "exposure score 0.99"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -21.8 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 7.81
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.593,
+                "status": "pass",
+                "detail": "aesthetic 0.59"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30,
+      "rework_attempts": 0,
+      "notes": [
+        "synthetic fixture: no speech, so silence/filler removal is not exercised; captions burned from committed fixture word timings"
+      ],
+      "probe": {
+        "duration_s": 6.0,
+        "has_video": true,
+        "has_audio": true,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30.0,
+        "bytes": 2880985
+      },
+      "output": "docs/code-video-comparison/2026-12-14/T2/t2-talking-head-standin-captioned.mp4",
+      "task": "T2",
+      "name": "TikTok-style caption edit",
+      "brief": "Cut this talking-head take into a vertical short: remove silences and filler words, burn word-level captions (2\u20134 words on screen, current word highlighted), keep it inside the 9:16 safe area.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        12.142,
+        14.337
+      ],
+      "reproducibility": {
+        "cache_key": "8686922c2e90c5e29111390208b35f9a15f16200b7f9001757105b2e8eaf371c",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4",
+            "size": 2468814,
+            "mtime_ns": 1797305401306885278
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "title": "T2 caption edit",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "status": "pass"
+    },
+    {
+      "renderer": "edit_engine.assemble_segments/dissolve+loudnorm",
+      "ok": true,
+      "wall_s": 43.586,
+      "render_s": 43.586,
+      "qa_s": null,
+      "per_second_s": null,
+      "backend": "edit_engine",
+      "quality": {
+        "task": "T3",
+        "path": "docs/code-video-comparison/2026-12-14/T3/t3-mixed-loudnorm.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 6.1,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 1998511
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 6.1,
+            "expected": 6.0,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              38,
+              31
+            ],
+            "mean_abs_diffs": [
+              56.76,
+              69.81
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.61,
+                "measured": true,
+                "mean": 128.57,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 10.0,
+                "max": 238.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 1.83,
+                "measured": true,
+                "mean": 128.59,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 14.0,
+                "max": 235.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 3.05,
+                "measured": true,
+                "mean": 128.42,
+                "p1": 103.0,
+                "p99": 160.0,
+                "min": 102.0,
+                "max": 160.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 4.27,
+                "measured": true,
+                "mean": 127.36,
+                "p1": 0.0,
+                "p99": 255.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.111,
+                "white_frac": 0.108
+              },
+              {
+                "t": 5.49,
+                "measured": true,
+                "mean": 128.2,
+                "p1": 0.0,
+                "p99": 255.0,
+                "min": 0.0,
+                "max": 255.0,
+                "black_frac": 0.111,
+                "white_frac": 0.108
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 128.23,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 180,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "pass",
+            "passed": true,
+            "integrated_lufs": -15.93,
+            "true_peak_dbtp": -10.99,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.964,
+                "status": "pass",
+                "detail": "exposure score 0.96"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -15.9 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 1.93
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.689,
+                "status": "pass",
+                "detail": "aesthetic 0.69"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30,
+      "rework_attempts": 0,
+      "notes": [
+        "beat grid measured from music bed: [0.5, 1.5, 2.4, 3.5, 4.4, 5.5]",
+        "beat-sync cutting is GAP-OPEN \u2014 segments are sized so the dissolves land on 6.0 s total, but the cuts are even, not beat cuts"
+      ],
+      "probe": {
+        "duration_s": 6.1,
+        "has_video": true,
+        "has_audio": true,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30.0,
+        "bytes": 1998511
+      },
+      "output": "docs/code-video-comparison/2026-12-14/T3/t3-mixed-loudnorm.mp4",
+      "beat_grid_s": [
+        0.5,
+        1.5,
+        2.4,
+        3.5,
+        4.4,
+        5.5
+      ],
+      "task": "T3",
+      "name": "CapCut-style transition + music edit",
+      "brief": "Join these 3 clips with smooth transitions, cut them to the music beat, normalise loudness for social, add a title card.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [
+        "beat-sync cutting: no engine rung cuts clips to a beat grid (beat grid itself exists via TimingDept.beat_times)"
+      ],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        39.484,
+        44.596
+      ],
+      "reproducibility": {
+        "cache_key": "7b438a310f896c527aeefe5a85dfa49fb273ca519d11299f041b5d3829b70a01",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t3-clip-a.mp4",
+            "size": 803273,
+            "mtime_ns": 1797305401331885279
+          },
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t3-clip-b.mp4",
+            "size": 77395,
+            "mtime_ns": 1797305401344257762
+          },
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t3-clip-c.mp4",
+            "size": 29827,
+            "mtime_ns": 1797305401355438306
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-a.mp4"
+            },
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-b.mp4"
+            },
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-c.mp4"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "title": "T3 transition+music edit",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "status": "GAP-OPEN"
+    },
+    {
+      "renderer": "render_vertical+ken_burns+TextLayer",
+      "ok": true,
+      "wall_s": 33.734,
+      "render_s": 33.734,
+      "qa_s": null,
+      "per_second_s": null,
+      "backend": "edit_engine",
+      "quality": {
+        "task": "T4",
+        "path": "docs/code-video-comparison/2026-12-14/T4/t4-promo.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 6.0,
+            "has_video": true,
+            "has_audio": false,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 253532
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 6.0,
+            "expected": 6.0,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": false,
+            "audio_required": false
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              16,
+              2
+            ],
+            "mean_abs_diffs": [
+              13.8,
+              14.06
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.6,
+                "measured": true,
+                "mean": 218.29,
+                "p1": 82.99,
+                "p99": 248.0,
+                "min": 16.0,
+                "max": 255.0,
+                "black_frac": 0.0,
+                "white_frac": 0.032
+              },
+              {
+                "t": 1.8,
+                "measured": true,
+                "mean": 216.16,
+                "p1": 73.0,
+                "p99": 249.0,
+                "min": 18.0,
+                "max": 255.0,
+                "black_frac": 0.0,
+                "white_frac": 0.033
+              },
+              {
+                "t": 3.0,
+                "measured": true,
+                "mean": 213.88,
+                "p1": 66.0,
+                "p99": 249.0,
+                "min": 21.0,
+                "max": 255.0,
+                "black_frac": 0.0,
+                "white_frac": 0.035
+              },
+              {
+                "t": 4.2,
+                "measured": true,
+                "mean": 211.85,
+                "p1": 63.0,
+                "p99": 249.0,
+                "min": 11.0,
+                "max": 255.0,
+                "black_frac": 0.0,
+                "white_frac": 0.042
+              },
+              {
+                "t": 5.4,
+                "measured": true,
+                "mean": 210.43,
+                "p1": 35.0,
+                "p99": 249.0,
+                "min": 16.0,
+                "max": 255.0,
+                "black_frac": 0.0,
+                "white_frac": 0.058
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 214.12,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 180,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "safe_area_contrast": {
+            "status": "pass",
+            "passed": true,
+            "contrast_ratio": 21.0,
+            "contrast_floor": 4.5,
+            "boxes_checked": 2,
+            "boxes_outside_safe_area": 0,
+            "method": "declared geometry + WCAG ratio (pixel verification needs OCR/vision)"
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.998,
+                "status": "pass",
+                "detail": "exposure score 1.00"
+              },
+              "loudness": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no loudness measurement"
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.75,
+                "status": "pass",
+                "detail": "aesthetic 0.75"
+              }
+            },
+            "unmeasured": {
+              "loudness": "render has no audio stream \u2014 loudness not measurable",
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30,
+      "rework_attempts": 0,
+      "notes": [
+        "product Aurora Bottle $24.99; name in at 0.5 s, price in at 3.0 s, ends on the price"
+      ],
+      "probe": {
+        "duration_s": 6.0,
+        "has_video": true,
+        "has_audio": false,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30.0,
+        "bytes": 253532
+      },
+      "output": "docs/code-video-comparison/2026-12-14/T4/t4-promo.mp4",
+      "task": "T4",
+      "name": "Product clip",
+      "brief": "Make a 6-second product promo from this product photo: slow zoom, product name and price animate in, clean background, ends on the price.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        33.076,
+        34.508
+      ],
+      "reproducibility": {
+        "cache_key": "3f7141ee25d56eb51ee4f2c6d0b53a229c7fd15d4d1b6a48d4280be5d9a942a4",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t4-product.png",
+            "size": 17771,
+            "mtime_ns": 1797305401377885281
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t4-product.png"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "title": "T4 product promo",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "status": "pass"
+    },
+    {
+      "renderer": "atempo=0.8+aecho+neon-captions",
+      "ok": true,
+      "wall_s": 74.094,
+      "render_s": 74.094,
+      "qa_s": null,
+      "per_second_s": null,
+      "backend": "ffmpeg+media_edit.captions",
+      "quality": {
+        "task": "T5",
+        "path": "docs/code-video-comparison/2026-12-14/T5/t5-slowed-base-slowed-captioned.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 7.548005,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 1629801
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 7.548,
+            "expected": 7.5,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              14,
+              26
+            ],
+            "mean_abs_diffs": [
+              2.28,
+              2.82
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.75,
+                "measured": true,
+                "mean": 128.56,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 6.0,
+                "max": 241.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 2.26,
+                "measured": true,
+                "mean": 128.54,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 2.0,
+                "max": 240.0,
+                "black_frac": 0.001,
+                "white_frac": 0.0
+              },
+              {
+                "t": 3.77,
+                "measured": true,
+                "mean": 128.54,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 3.0,
+                "max": 237.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 5.28,
+                "measured": true,
+                "mean": 128.35,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 2.0,
+                "max": 240.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 6.79,
+                "measured": true,
+                "mean": 128.31,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 4.0,
+                "max": 242.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 128.46,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 223,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "fail",
+            "passed": false,
+            "integrated_lufs": -30.95,
+            "true_peak_dbtp": -20.55,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "caption_sync": {
+            "status": "unmeasured",
+            "reason": "tesseract is not installed on this host \u2014 OCR-sampled caption sync needs it",
+            "method": "OCR the caption region at each word's midpoint (\u00b1400 ms scan)"
+          },
+          "safe_area_contrast": {
+            "status": "pass",
+            "passed": true,
+            "contrast_ratio": 21.0,
+            "contrast_floor": 4.5,
+            "boxes_checked": 1,
+            "boxes_outside_safe_area": 0,
+            "method": "declared geometry + WCAG ratio (pixel verification needs OCR/vision)"
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.999,
+                "status": "pass",
+                "detail": "exposure score 1.00"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -30.9 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 16.95
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.58,
+                "status": "pass",
+                "detail": "aesthetic 0.58"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          },
+          "variant_duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 7.548005,
+            "expected": 7.5
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30,
+      "rework_attempts": 0,
+      "notes": [
+        "slowed variant: audio rendered from the source (atempo + aecho reverb), never fetched"
+      ],
+      "probe": {
+        "duration_s": 7.548005,
+        "has_video": true,
+        "has_audio": true,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30.0,
+        "bytes": 1629801
+      },
+      "output": "docs/code-video-comparison/2026-12-14/T5/t5-slowed-base-slowed-captioned.mp4",
+      "variant": "slowed",
+      "task": "T5",
+      "name": "Effect edit (TikTok-style)",
+      "brief": "Take this clip and make the slowed + reverb version with a matching visual treatment: slowed motion, glow captions of the hook line, and a nightcore-speed variant of the same edit.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        73.215,
+        93.176
+      ],
+      "reproducibility": {
+        "cache_key": "264e2a511c46f90d5b458550ccfeb71766685bf025a7a6c93baeae383452c01d",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4",
+            "size": 2468814,
+            "mtime_ns": 1797305401306885278
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "title": "T5 slowed",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "status": "pass"
+    },
+    {
+      "renderer": "atempo=1.25+neon-captions",
+      "ok": true,
+      "wall_s": 21.85,
+      "render_s": 21.85,
+      "qa_s": null,
+      "per_second_s": null,
+      "backend": "ffmpeg+media_edit.captions",
+      "quality": {
+        "task": "T5",
+        "path": "docs/code-video-comparison/2026-12-14/T5/t5-nightcore-base-nightcore-captioned.mp4",
+        "checks": {
+          "probe": {
+            "duration_s": 4.833008,
+            "has_video": true,
+            "has_audio": true,
+            "width": 1080,
+            "height": 1920,
+            "fps": 30.0,
+            "bytes": 2676245
+          },
+          "resolution": {
+            "status": "pass",
+            "passed": true,
+            "measured": [
+              1080,
+              1920
+            ],
+            "expected": [
+              1080,
+              1920
+            ]
+          },
+          "fps": {
+            "status": "pass",
+            "passed": true,
+            "measured": 30.0,
+            "expected": 30
+          },
+          "duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 4.833,
+            "expected": 4.8,
+            "tolerance_s": 0.1
+          },
+          "streams": {
+            "status": "pass",
+            "passed": true,
+            "has_video": true,
+            "has_audio": true,
+            "audio_required": true
+          },
+          "decode": {
+            "status": "pass",
+            "passed": true,
+            "error_count": 0,
+            "errors": []
+          },
+          "frames_vary": {
+            "status": "pass",
+            "distances": [
+              10,
+              33
+            ],
+            "mean_abs_diffs": [
+              2.63,
+              1.91
+            ],
+            "passed": true,
+            "method": "DCT pHash at t=25%/50%/75%, all pairs must differ; mean-abs pixel diff > 1.0 is the tiebreak for text on a static field"
+          },
+          "lighting": {
+            "status": "pass",
+            "passed": true,
+            "samples": [
+              {
+                "t": 0.48,
+                "measured": true,
+                "mean": 128.47,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 3.0,
+                "max": 237.0,
+                "black_frac": 0.001,
+                "white_frac": 0.0
+              },
+              {
+                "t": 1.45,
+                "measured": true,
+                "mean": 128.54,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 3.0,
+                "max": 237.0,
+                "black_frac": 0.001,
+                "white_frac": 0.0
+              },
+              {
+                "t": 2.42,
+                "measured": true,
+                "mean": 128.6,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 4.0,
+                "max": 240.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 3.38,
+                "measured": true,
+                "mean": 128.54,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 4.0,
+                "max": 240.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              },
+              {
+                "t": 4.35,
+                "measured": true,
+                "mean": 128.35,
+                "p1": 26.0,
+                "p99": 229.0,
+                "min": 3.0,
+                "max": 238.0,
+                "black_frac": 0.0,
+                "white_frac": 0.0
+              }
+            ],
+            "crushed_black_frames": 0,
+            "blown_highlight_frames": 0,
+            "mean_luma": 128.5,
+            "method": "decoded-frame luma p1/p99 + clipped fractions (signalstats equivalent); deciding bar is the defect signature, literal p1/p99 reported"
+          },
+          "motion": {
+            "status": "pass",
+            "passed": true,
+            "frames": 145,
+            "duplicated_frame_pairs": 0,
+            "duplicate_runs": 0,
+            "judder_events": 0,
+            "judder_allowed": 1,
+            "method": "exact-duplicate frames via framecrc; judder = per-frame mean-luma reversals > 1.0 within adjacent frames",
+            "note": "Static-field renders (lyric fast renderer) hold identical frames while a line stays on screen \u2014 duplicate pairs there are a property of the renderer, recorded, not smoothed over."
+          },
+          "loudness": {
+            "status": "fail",
+            "passed": false,
+            "integrated_lufs": -21.83,
+            "true_peak_dbtp": -17.63,
+            "target_lufs": -16.0,
+            "tolerance_lufs": 1.0,
+            "method": "edit_engine.audio.loudness_measure (loudnorm)"
+          },
+          "caption_sync": {
+            "status": "unmeasured",
+            "reason": "tesseract is not installed on this host \u2014 OCR-sampled caption sync needs it",
+            "method": "OCR the caption region at each word's midpoint (\u00b1400 ms scan)"
+          },
+          "safe_area_contrast": {
+            "status": "pass",
+            "passed": true,
+            "contrast_ratio": 21.0,
+            "contrast_floor": 4.5,
+            "boxes_checked": 1,
+            "boxes_outside_safe_area": 0,
+            "method": "declared geometry + WCAG ratio (pixel verification needs OCR/vision)"
+          },
+          "edit_gate": {
+            "ship": false,
+            "axes": {
+              "exposure_clipping": {
+                "score": 0.999,
+                "status": "pass",
+                "detail": "exposure score 1.00"
+              },
+              "loudness": {
+                "score": 0.75,
+                "status": "fail",
+                "detail": "integrated -21.8 LUFS misses target -14.0 LUFS (\u00b11.0)",
+                "gain_db": 7.83
+              },
+              "black_frames": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "black fraction 0.000"
+              },
+              "caption_sync_drift": {
+                "score": null,
+                "status": "unknown",
+                "detail": "no caption timing check"
+              },
+              "identity_drift": {
+                "score": 1.0,
+                "status": "pass",
+                "detail": "no identity locks \u2014 nothing to drift"
+              },
+              "aesthetic": {
+                "score": 0.58,
+                "status": "pass",
+                "detail": "aesthetic 0.58"
+              }
+            },
+            "unmeasured": {
+              "caption_sync_drift": "document carries no caption word timings \u2014 drift not measurable"
+            }
+          },
+          "variant_duration": {
+            "status": "pass",
+            "passed": true,
+            "measured": 4.833008,
+            "expected": 4.8
+          }
+        },
+        "violations": [],
+        "violation_count": 0,
+        "passed": true
+      },
+      "resolution": [
+        1080,
+        1920
+      ],
+      "fps": 30,
+      "rework_attempts": 0,
+      "notes": [
+        "nightcore variant: audio rendered from the source (atempo), never fetched"
+      ],
+      "probe": {
+        "duration_s": 4.833008,
+        "has_video": true,
+        "has_audio": true,
+        "width": 1080,
+        "height": 1920,
+        "fps": 30.0,
+        "bytes": 2676245
+      },
+      "output": "docs/code-video-comparison/2026-12-14/T5/t5-nightcore-base-nightcore-captioned.mp4",
+      "variant": "nightcore",
+      "task": "T5",
+      "name": "Effect edit (TikTok-style)",
+      "brief": "Take this clip and make the slowed + reverb version with a matching visual treatment: slowed motion, glow captions of the hook line, and a nightcore-speed variant of the same edit.",
+      "mode": "PUBLISHED-REFERENCE",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "gaps": [],
+      "iteration_budget": 3,
+      "runs": 3,
+      "wall_range_s": [
+        21.408,
+        22.258
+      ],
+      "reproducibility": {
+        "cache_key": "9bbffec7244b4ad978264c022d93709d5b1e455b4ae68f123a89c64e69c3f21e",
+        "sources": [
+          {
+            "path": "/home/hatch/workspace/nomorals-2.0-codevideo/nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4",
+            "size": 2468814,
+            "mtime_ns": 1797305401306885278
+          }
+        ],
+        "spec": {
+          "clips": [
+            {
+              "path": "nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4"
+            }
+          ],
+          "fps": 30,
+          "height": 1920,
+          "title": "T5 nightcore",
+          "width": 1080,
+          "seed": 0
+        },
+        "pack": {}
+      },
+      "status": "pass"
+    }
+  ],
+  "verdicts": {
+    "T1": {
+      "verdict": "not-comparable",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "reason": "no live Claude Code side \u2014 our axis results stand alone; no win is claimed",
+      "rows": [
+        "fast",
+        "python"
+      ],
+      "statuses": [
+        "quality-fail",
+        "pass"
+      ]
+    },
+    "T2": {
+      "verdict": "not-comparable",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "reason": "no live Claude Code side \u2014 our axis results stand alone; no win is claimed",
+      "rows": [
+        "captions.burn_captions/hormozi+pop"
+      ],
+      "statuses": [
+        "pass"
+      ]
+    },
+    "T3": {
+      "verdict": "incomplete",
+      "status": "GAP-OPEN",
+      "reason": "beat-sync cutting: no engine rung cuts clips to a beat grid (beat grid itself exists via TimingDept.beat_times)",
+      "rows": [
+        "edit_engine.assemble_segments/dissolve+loudnorm"
+      ],
+      "statuses": [
+        "GAP-OPEN"
+      ]
+    },
+    "T4": {
+      "verdict": "not-comparable",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "reason": "no live Claude Code side \u2014 our axis results stand alone; no win is claimed",
+      "rows": [
+        "render_vertical+ken_burns+TextLayer"
+      ],
+      "statuses": [
+        "pass"
+      ]
+    },
+    "T5": {
+      "verdict": "not-comparable",
+      "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+      "reason": "no live Claude Code side \u2014 our axis results stand alone; no win is claimed",
+      "rows": [
+        "atempo=0.8+aecho+neon-captions",
+        "atempo=1.25+neon-captions"
+      ],
+      "statuses": [
+        "pass",
+        "pass"
+      ]
+    }
+  },
+  "overall": {
+    "overall": "not-comparable",
+    "label": "PUBLISHED-REFERENCE \u2014 ours measured ? on ?; theirs as published in ?, on ?",
+    "reason": "overall wins are only claimable in HEAD-TO-HEAD mode"
+  },
+  "references": {
+    "claude-code-video-edit-skill-render": {
+      "metric": "render_s_per_video_s",
+      "range": [
+        3.0,
+        5.0
+      ],
+      "best": 3.0,
+      "source": "https://claudecode.directory/skills/melvynx/video-agent-skills/video-edit",
+      "source_name": "video-edit skill (melvynx/video-agent-skills)",
+      "date": "2026-12-14",
+      "machine": "not stated in source",
+      "note": "Render 3\u20135 s per second of video (a 15-min cut \u2248 1 hour). Transcription \u2248 real time at whisper medium. Compare against the best end (3 s), never the worst."
+    },
+    "ours-fast-renderer": {
+      "metric": "render_s_per_video_s",
+      "value": 0.28,
+      "source": "docs/LYRIC_VIDEO_BENCHMARK.md",
+      "source_name": "Lyric-video benchmark (this repo)",
+      "date": "2026-12-14",
+      "machine": "this VM (1.5 shared CPUs, 6 GB RAM)",
+      "note": "Our fast renderer, measured: 0.28 s per video-second (1.71 s wall for the 6 s sample, draft tier)."
+    }
+  }
+}

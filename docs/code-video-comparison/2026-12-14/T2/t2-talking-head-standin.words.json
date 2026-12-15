@@ -1,0 +1,72 @@
+[
+ {
+  "start": 0.0,
+  "end": 0.38,
+  "text": "Hello"
+ },
+ {
+  "start": 0.43,
+  "end": 0.81,
+  "text": "world"
+ },
+ {
+  "start": 0.86,
+  "end": 1.24,
+  "text": "sing"
+ },
+ {
+  "start": 1.29,
+  "end": 1.66,
+  "text": "along"
+ },
+ {
+  "start": 1.71,
+  "end": 2.09,
+  "text": "voices"
+ },
+ {
+  "start": 2.14,
+  "end": 2.52,
+  "text": "rise"
+ },
+ {
+  "start": 2.57,
+  "end": 2.95,
+  "text": "into"
+ },
+ {
+  "start": 3.0,
+  "end": 3.38,
+  "text": "the"
+ },
+ {
+  "start": 3.43,
+  "end": 3.81,
+  "text": "night"
+ },
+ {
+  "start": 3.86,
+  "end": 4.24,
+  "text": "we"
+ },
+ {
+  "start": 4.29,
+  "end": 4.66,
+  "text": "keep"
+ },
+ {
+  "start": 4.71,
+  "end": 5.09,
+  "text": "the"
+ },
+ {
+  "start": 5.14,
+  "end": 5.52,
+  "text": "light"
+ },
+ {
+  "start": 5.57,
+  "end": 5.95,
+  "text": "alive"
+ }
+]

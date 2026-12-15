@@ -57,6 +57,9 @@ __all__ = [
     "lessons",
     "policy_weight",
     "policy_promotes_brain",
+    "record_promotion",
+    "promotion_stats",
+    "promote_if_weak",
     "digest_for_brain",
     "run_learning_pass",
     "ensure_learning_job",
@@ -299,6 +302,67 @@ def policy_promotes_brain(context_or_db: Any, *, kind: str,
     return False, ""
 
 
+def record_promotion(context_or_db: Any, *, kind: str, name: str,
+                     source: str = "dispatch") -> bool:
+    """Telemetry for one promotion firing. Fail-open, never raises.
+
+    A durable counter (``living_learning.promotions.total``) plus the
+    last promotion, in the kv store — the loop is observable without
+    grepping logs. The log line carries the same fact.
+
+    Ported from feat/agi-groundwork by the learn-all substrate
+    round (same source as :func:`promote_if_weak` below).
+    """
+    db = _db_of(context_or_db)
+    if db is None or not kind or not name:
+        return False
+    try:
+        from ..storage.kv import KVStore
+        kv = KVStore(db)
+        kv.incr("living_learning.promotions.total")
+        kv.set("living_learning.promotions.last", {
+            "kind": kind, "name": name, "source": source,
+            "at": time.time()})
+    except Exception as exc:  # noqa: BLE001 - telemetry never breaks work
+        _log.debug("living_learning record_promotion failed: %s", exc)
+        return False
+    _log.info("living-learning promotion: %s %s via %s",
+              kind, name, source)
+    return True
+
+
+def promotion_stats(context_or_db: Any) -> dict[str, Any]:
+    """Promotion telemetry so far: total fired + the last one."""
+    db = _db_of(context_or_db)
+    if db is None:
+        return {"total": 0, "last": None}
+    try:
+        from ..storage.kv import KVStore
+        kv = KVStore(db)
+        total = int(kv.get_int("living_learning.promotions.total", 0))
+        last = kv.get("living_learning.promotions.last")
+        return {"total": total,
+                "last": last if isinstance(last, dict) else None}
+    except Exception:  # noqa: BLE001 - telemetry degrades to zero
+        return {"total": 0, "last": None}
+
+
+def promote_if_weak(context_or_db: Any, *, kind: str, name: str,
+                    source: str = "dispatch") -> tuple[bool, str]:
+    """Promotion check that also records the firing.
+
+    The one call both dispatch gates (command + scheduled-job tool)
+    use: :func:`policy_promotes_brain` stays the pure query for
+    tests; this is the firing path, and every firing is counted.
+    """
+    promote, why = policy_promotes_brain(context_or_db, kind=kind,
+                                         name=name)
+    if promote:
+        record_promotion(context_or_db, kind=kind, name=name,
+                         source=source)
+    return promote, why
+
+
 def digest_for_brain(context_or_db: Any, *, limit: int = 8) -> str:
     """Compact lesson digest for brain context.  Numbers, not dumps:
     the brain reads this and digests it into its own judgment."""
@@ -307,11 +371,50 @@ def digest_for_brain(context_or_db: Any, *, limit: int = 8) -> str:
         rows = [g for g in grade_slices(context_or_db)
                 if g["n"] >= MIN_EVIDENCE][:limit]
         rows = [{**g, "guidance": _guidance(g)} for g in rows]
-    if not rows:
-        return ""
-    lines = ["Living-learning lessons (graded from my own outcomes):"]
-    lines += [f"- {r['guidance']}" for r in rows]
+    lines = []
+    if rows:
+        lines = ["Living-learning lessons (graded from my own outcomes):"]
+        lines += [f"- {r['guidance']}" for r in rows]
+    # One-line promotion count, not a dump: the loop is observable
+    # in the same digest that carries its lessons.
+    stats = promotion_stats(context_or_db)
+    if stats["total"] > 0:
+        last = stats["last"] or {}
+        tail = ""
+        if last.get("kind") and last.get("name"):
+            tail = f" (last: {last['kind']} {last['name']} via " \
+                   f"{last.get('source', '?')})"
+        lines.append(f"Living-learning promotions fired: "
+                     f"{stats['total']}{tail}.")
+    lines += _strategies_digest(context_or_db, limit=4)
     return "\n".join(lines)
+
+
+def _strategies_digest(context_or_db: Any, *, limit: int = 4) -> list[str]:
+    """Learned strategies (transferable tactics) for the digest.
+
+    The ``cog_strategies`` table is the living-learning spine's
+    transfer rung: a tactic proven in one domain, proposable in
+    another.  The universal learner feeds it via
+    :func:`nomorals.cognition.strategies.promote_lesson`; the brain
+    reads the best few here, live, every turn.  Fail-open — a
+    missing table or a dead store contributes nothing.
+    """
+    try:
+        from .strategies import strategies as _strategies
+
+        rows = _strategies(context_or_db, limit=limit)
+    except Exception:  # noqa: BLE001 - digest degrades, never dies
+        return []
+    if not rows:
+        return []
+    out = ["Learned strategies (tactics proven before, proposable "
+           "in new tasks):"]
+    for r in rows:
+        out.append(f"- {r['name']}: {r['tactic']} "
+                   f"({round(r['rate'] * 100)}% over {r['n']}, "
+                   f"bound {r['bound']})")
+    return out
 
 
 def run_learning_pass(context_or_db: Any) -> dict:
@@ -321,6 +424,7 @@ def run_learning_pass(context_or_db: Any) -> dict:
     return {
         "slices": len(graded),
         "lessons": len(made),
+        "promotions": promotion_stats(context_or_db),
         "failing": [f"{g['kind']}:{g['name']}" for g in graded
                     if g["verdict"] == "failing"],
         "weak": [f"{g['kind']}:{g['name']}" for g in graded

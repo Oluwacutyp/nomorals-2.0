@@ -1,0 +1,82 @@
+{
+  "kind": "comparison_fixtures",
+  "synthetic": true,
+  "generator": "nomorals.media.videogen.comparison.generate_fixtures",
+  "ffmpeg": "ffmpeg version 8.1.2 Copyright (c) 2000-2026 the FFmpeg developers",
+  "generated_at": "2026-12-15T03:11:54.827270+00:00",
+  "note": "All fixtures are synthetic stand-ins generated with ffmpeg lavfi / PIL \u2014 never real footage, never presented as such.",
+  "files": {
+    "t2-talking-head-standin.mp4": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t2-talking-head-standin.mp4",
+      "kind": "video",
+      "synthetic": true,
+      "note": "SYNTHETIC stand-in for a talking-head take (testsrc2 + sine tone) \u2014 not a real person, not real speech; silence/filler removal is not exercised by this fixture.",
+      "sha256": "87d215f068d0b58fad1e8c09d7764d2213eb5ec7b582b7a86980b60fea1efab0",
+      "bytes": 2468814
+    },
+    "t2-words.json": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t2-words.json",
+      "kind": "words",
+      "synthetic": true,
+      "note": "Authored word timings for the T2 fixture (synthetic-fixture timing_source) \u2014 the caption burn's input, not a transcript.",
+      "sha256": "31f038d5b64f6bf7aecd56e96949b3382051d6e2967e273f06e652302b2e42b6",
+      "bytes": 1488
+    },
+    "t3-clip-a.mp4": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-a.mp4",
+      "kind": "video",
+      "synthetic": true,
+      "note": "SYNTHETIC clip (testsrc2) \u2014 distinct content so joins/transitions are visible.",
+      "sha256": "0e5778b7e6be13c93942cdcbc947634cdef14bf62e46319b4ab423a24cc55260",
+      "bytes": 803273
+    },
+    "t3-clip-b.mp4": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-b.mp4",
+      "kind": "video",
+      "synthetic": true,
+      "note": "SYNTHETIC clip (gradients) \u2014 distinct content so joins/transitions are visible.",
+      "sha256": "2a784ab41796ea232bb4024bd7e2e2090166bb015cded407030c4db006de5256",
+      "bytes": 77395
+    },
+    "t3-clip-c.mp4": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t3-clip-c.mp4",
+      "kind": "video",
+      "synthetic": true,
+      "note": "SYNTHETIC clip (testsrc) \u2014 distinct content so joins/transitions are visible.",
+      "sha256": "1c7a6c720d287e5f545061a4297aba4b58c78c3c22d778b09c2305c7ae83830d",
+      "bytes": 29827
+    },
+    "t3-music.wav": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t3-music.wav",
+      "kind": "audio",
+      "synthetic": true,
+      "note": "Generated melody (no copyrighted audio) \u2014 the T3 music bed.",
+      "sha256": "74f1c8568d389a2dc658ffefb8cc203e24fc42839916d38630ce4d27cc6b501e",
+      "bytes": 264644
+    },
+    "t3-title.json": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t3-title.json",
+      "kind": "brief-data",
+      "synthetic": true,
+      "note": "T3 title-card text.",
+      "sha256": "a9761049f5c7cad05429f5d0576590a71d34915525a193b1280f01cf8f74f1e7",
+      "bytes": 61
+    },
+    "t4-product.png": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t4-product.png",
+      "kind": "image",
+      "synthetic": true,
+      "note": "SYNTHETIC product photo (PIL drawing) \u2014 product 'Aurora Bottle' at $24.99; name/price animate in at render time, they are not baked into the photo.",
+      "sha256": "39dd245f78afd98b25ee209511e3b3de61f33921ded7e1104a08a056cb15b0c6",
+      "bytes": 17771
+    },
+    "t5-hook.json": {
+      "path": "nomorals/media/videogen/comparison_fixtures/t5-hook.json",
+      "kind": "brief-data",
+      "synthetic": true,
+      "note": "T5 hook line \u2014 the glow-caption text for both variants.",
+      "sha256": "e5263f6261bff20f76810bbe1a661f7019f47879bfd743605476a8416bdb3fed",
+      "bytes": 92
+    }
+  }
+}

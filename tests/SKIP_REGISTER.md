@@ -62,6 +62,11 @@ Totals: **260 markers in 108 files**.
 - line 228 — `skip()` — no TTS backend on this box — cannot speak
 - line 234 — `skip()` — (no reason given)
 
+### `test_codevideo_qa.py`
+
+- NEEDS_OCR (`skipif`, module level) — no OCR engine (rapidocr-onnxruntime or tesseract) — OCR-backed QA reports unmeasured without one
+- NEEDS_FFMPEG (`skipif`, module level) — ffmpeg not installed
+
 ### `test_computer_loop.py`
 
 - line 35 — `skipif` — (no reason given)

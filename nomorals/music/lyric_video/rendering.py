@@ -52,6 +52,55 @@ def _escape_drawtext(text: str) -> str:
             .replace(":", "\\:").replace("%", "\\%"))
 
 
+def _wrap_text_lines(text: str, font_path: str, fontsize: int,
+                     max_width: float) -> list[str]:
+    """Wrap one lyric line to fit ``max_width`` pixels, measured
+    with the same font drawtext will use.  Without this, any line
+    wider than the frame starts off-screen and its first words are
+    clipped (the fast and node renderers both drew 6-word lines
+    this way; QA caught "Hello" never appearing on the draft
+    render).  A single word wider than the frame is returned as-is
+    — it cannot be wrapped, and QA will fail it honestly."""
+    try:
+        from PIL import ImageFont
+        measure = ImageFont.truetype(font_path, fontsize).getlength
+    except Exception:
+        return [text]
+    out: list[str] = []
+    cur = ""
+    for word in text.split():
+        cand = f"{cur} {word}".strip()
+        if measure(cand) <= max_width or not cur:
+            cur = cand
+        else:
+            out.append(cur)
+            cur = word
+    if cur:
+        out.append(cur)
+    return out or [text]
+
+
+def _drawtext_filters(lines: list[tuple[float, float, str]], font: str,
+                      fontsize: int, width: int, height: int
+                      ) -> list[str]:
+    """One drawtext filter per visual line: each timed line is
+    wrapped to 90% of the frame width, wrapped lines stack below
+    the first and share the same time window."""
+    filters: list[str] = []
+    for start, end, text in lines:
+        for li, visual in enumerate(
+                _wrap_text_lines(text, font, fontsize, 0.90 * width)):
+            y = f"h*0.62+{li * int(fontsize * 1.35)}" \
+                if li else "h*0.62"
+            filters.append(
+                f"drawtext=fontfile='{font}':"
+                f"text='{_escape_drawtext(visual)}'"
+                f":fontsize={fontsize}:fontcolor=white:borderw=2"
+                f":bordercolor=black:x=(w-text_w)/2:y={y}"
+                f":enable='between(t,{start:.2f},{end:.2f})'")
+    return filters
+
+
 class RenderingDept:
     """Renderers, in different codes, one choice.
 
@@ -120,12 +169,7 @@ class RenderingDept:
             lines = [(0.0, duration_s, " ".join(script.lines))]
         filters: list[str] = []
         fontsize = max(28, int(h * 0.045))
-        for start, end, text in lines:
-            filters.append(
-                f"drawtext=fontfile='{font}':text='{_escape_drawtext(text)}'"
-                f":fontsize={fontsize}:fontcolor=white:borderw=2"
-                f":bordercolor=black:x=(w-text_w)/2:y=h*0.62"
-                f":enable='between(t,{start:.2f},{end:.2f})'")
+        filters = _drawtext_filters(lines, font, fontsize, w, h)
         vf = ",".join(filters)
         cmd = [ffmpeg_path(), "-y",
                "-f", "lavfi", "-i",
@@ -385,12 +429,7 @@ class RenderingDept:
         font = _drawtext_font()
         filters: list[str] = []
         fontsize = max(28, int(h * 0.045))
-        for start, end, text in lines:
-            filters.append(
-                f"drawtext=fontfile='{font}':text='{_escape_drawtext(text)}'"
-                f":fontsize={fontsize}:fontcolor=white:borderw=2"
-                f":bordercolor=black:x=(w-text_w)/2:y=h*0.62"
-                f":enable='between(t,{start:.2f},{end:.2f})'")
+        filters = _drawtext_filters(lines, font, fontsize, w, h)
         vf = ",".join(filters)
         node_proc = subprocess.Popen(
             [node, str(script_path), str(w), str(h), str(fps),

@@ -14,6 +14,11 @@ Usage:
     /learn genetics traits | alleles <trait> | cross <mother> x <father>
     /learn genetics lesson [id] | predict <LABEL:ratio ...>
     /learn genetics chisq <LABEL:count ...> | history
+    /learn system status | skills [module] | teach <area> [module] |
+      tick | modules | reverify <module> <skill>
+    — Devon's own learning (the universal substrate, owner-only):
+    research a capability area, verify each technique by running
+    it, record only what runs.  See docs/LEARNING_SUBSTRATE.md.
 
 Every verb delegates to nomorals.learn functions — nothing is
 re-implemented here. ``quiz start`` runs a timed mock exam off the
@@ -49,7 +54,8 @@ def LEARN_USAGE() -> str:
         "  /learn jamb <subject> | jamb formats | jamb packs | jamb align <query>\n"
         "  /learn jamb misconceptions <query> | jamb bank | jamb ekiti\n"
         "  /learn genetics traits | alleles <trait> | cross <mother> x <father>\n"
-        "  /learn genetics lesson [id] | predict <LABEL:ratio ...> | chisq <LABEL:count ...>"
+        "  /learn genetics lesson [id] | predict <LABEL:ratio ...> | chisq <LABEL:count ...>\n"
+        "  /learn system status | skills [module] | teach <area> [module] | tick | modules | reverify <module> <skill> — Devon's own learning"
     )
 
 
@@ -58,18 +64,23 @@ def control_learn(tail: str, context: Any = None, chat: Any = None,
                   chat_key: str = "") -> str:
     """``/learn`` — one front door over nomorals.learn. Never raises."""
     try:
-        return _control_learn(tail, chat_key=chat_key)
+        return _control_learn(tail, context=context, chat_key=chat_key)
     except Exception as exc:  # noqa: BLE001 — never raise from chat
         return f"Learn hit an error ({exc})."
 
 
-def _control_learn(tail: str, *, chat_key: str = "") -> str:
+def _control_learn(tail: str, *, context: Any = None,
+                   chat_key: str = "") -> str:
     raw = (tail or "").strip()
     if not raw or raw.lower() == "help":
         return LEARN_USAGE()
     verb, _, rest = raw.partition(" ")
     verb = verb.lower()
     rest = rest.strip()
+    if verb == "system":
+        from ..learning.surface import control_system
+
+        return control_system(rest, context=context)
     if verb == "tutor":
         return _tutor(rest, chat_key=chat_key)
     if verb == "quiz":
