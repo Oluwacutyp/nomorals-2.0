@@ -67,6 +67,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ...core.limits import register_cap, take
 from .beats import beat_origin
 from .niches import effective_niches, overlay_plugin
 from .store import ExploreStore
@@ -95,8 +96,18 @@ _KIND_TITLE_PREFIX = {
     CLAIM_UNVERIFIED: "Unverified: ",
 }
 
-_MAX_EXEMPLARS = 5
-_DEFAULT_FEED_LIMIT = 10
+#: Exemplar citations per claim finding. Registered cap (slice 24);
+#: 0 = unlimited (every exemplar cited).
+_MAX_EXEMPLARS = register_cap(
+    "NM_MEDIA_EXPLORE_FEED_MAX_EXEMPLARS", 5, area="media",
+    what="most exemplar citations per claim finding (0 = unlimited)",
+)
+#: Default claims in a feed. Registered cap (slice 24);
+#: 0 = unlimited (every fresh claim).
+_DEFAULT_FEED_LIMIT = register_cap(
+    "NM_MEDIA_EXPLORE_FEED_DEFAULT_LIMIT", 10, area="media",
+    what="default claims in an explore feed (0 = unlimited)",
+)
 
 
 # ── contract 1 + 3: claims → findings (with artifact citations) ──
@@ -142,7 +153,7 @@ def claim_exemplars(store: ExploreStore,
                     "url": str(result.get("url") or ""),
                     "instrument": instrument,
                 })
-    return out[:_MAX_EXEMPLARS]
+    return take(out, _MAX_EXEMPLARS)
 
 
 def _verified_citation(exemplars: list[dict[str, Any]],
@@ -274,7 +285,7 @@ def claims_as_findings(store: ExploreStore, *,
         if claim.get("standing") != "fresh":
             continue
         out.append(claim_to_finding(claim, store, artifacts=artifacts))
-        if len(out) >= max(1, int(limit)):
+        if limit and len(out) >= max(1, int(limit)):
             break
     return out
 

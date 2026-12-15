@@ -68,15 +68,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 
 log = get_logger(__name__)
 
 DEV_ANSWERS_FILENAME = "dev_answers.json"
 
-DEFAULT_LIMIT = 5
-MAX_CODE_BLOCKS = 3
-MAX_SENTENCES = 6
+#: Default sources a dev answer retrieves. Registered cap
+#: (slice 24); 0 = unlimited.
+DEFAULT_LIMIT = register_cap(
+    "NM_RESEARCH_DEV_ANSWER_DEFAULT_LIMIT", 5, area="research",
+    what="default sources a dev answer retrieves (0 = unlimited)",
+)
+#: Code blocks a dev answer verifies. Registered cap (slice 24);
+#: 0 = unlimited (every block verified).
+MAX_CODE_BLOCKS = register_cap(
+    "NM_RESEARCH_DEV_ANSWER_MAX_CODE_BLOCKS", 3, area="research",
+    what="most code blocks a dev answer verifies (0 = unlimited)",
+)
+#: Sentences in an extractive dev answer. Registered cap
+#: (slice 24); 0 = unlimited.
+MAX_SENTENCES = register_cap(
+    "NM_RESEARCH_DEV_ANSWER_MAX_SENTENCES", 6, area="research",
+    what="most sentences in an extractive dev answer (0 = unlimited)",
+)
 
 # ── the dev source pack (weights live in search/sources.py) ──────────
 # The pack itself is defined there so the federated engine owns the
@@ -527,7 +543,7 @@ def _extractive_answer(dev_query: DevQuery, hits: list[dict[str, Any]],
             scored.append((overlap, -pos, sentence, idx))
     scored.sort(key=lambda row: (-row[0], row[1]))
     picked: list[str] = []
-    for _overlap, _neg_pos, sentence, idx in scored[:MAX_SENTENCES]:
+    for _overlap, _neg_pos, sentence, idx in take(scored, MAX_SENTENCES):
         picked.append(f"{sentence} [{idx + 1}]")
     if not picked:
         picked = [f"{hits[0].get('title', 'See the sources.')} [1]"]
@@ -628,10 +644,15 @@ def answer_dev_question(
     try:
         sources, weights = pack if pack is not None else _dev_pack()
         search = search_fn or _default_search_fn()
+        search_limit = max(limit, DEFAULT_LIMIT)
+        if search_limit <= 0:
+            # Federated search raises on limit <= 0; its own
+            # unlimited translation is 1_000_000 (federated.py).
+            search_limit = 1_000_000
         response = search(
             _retrieval_query(dev_query, prior),
             sources=sources, fusion="rrf", source_weights=weights,
-            limit=max(limit, DEFAULT_LIMIT))
+            limit=search_limit)
         hits = getattr(response, "hits", []) or []
         searched = list(getattr(response, "sources_searched", []) or [])
         skipped = dict(getattr(response, "sources_skipped", {}) or {})
@@ -672,7 +693,7 @@ def answer_dev_question(
             base = max(base, float(raw))
         return base * dev_boost(_hit_url(hit))
 
-    ranked = sorted(hits, key=_hit_score, reverse=True)[:limit]
+    ranked = take(sorted(hits, key=_hit_score, reverse=True), limit)
     citations: list[dict[str, Any]] = []
     hit_dicts: list[dict[str, Any]] = []
     for hit in ranked:
@@ -702,11 +723,11 @@ def answer_dev_question(
     if not blocks:
         for hit in hit_dicts:
             blocks.extend(_extract_blocks(hit["snippet"]))
-            if len(blocks) >= MAX_CODE_BLOCKS:
+            if MAX_CODE_BLOCKS and len(blocks) >= MAX_CODE_BLOCKS:
                 break
-        blocks = blocks[:MAX_CODE_BLOCKS]
+        blocks = take(blocks, MAX_CODE_BLOCKS)
     code_blocks: list[dict[str, Any]] = []
-    for block in blocks[:MAX_CODE_BLOCKS]:
+    for block in take(blocks, MAX_CODE_BLOCKS):
         verification = _verify_block(block, run_fn)
         code_blocks.append({
             "code": block["code"],

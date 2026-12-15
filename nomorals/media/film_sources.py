@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .failures import record_failure
@@ -835,7 +836,12 @@ OFFER_RECONCILE_SPEC = "0 6 * * *"
 OFFER_RECONCILE_JOB = "offer reconcile tick"
 OFFER_RECONCILE_TOOL = "__offer_reconcile_tick__"
 
-_MAX_CHANGES = 100
+#: Most offer changes kept per watchlist.
+#: ``NM_MEDIA_FILM_SOURCES_MAX_CHANGES``; 0 = unlimited (keep
+#: every recorded change).
+_MAX_CHANGES = register_cap(
+    "NM_MEDIA_FILM_SOURCES_MAX_CHANGES", 100, area="media",
+    what="most offer changes kept per film watchlist")
 
 
 def normalize_title(title: str) -> str:
@@ -1119,7 +1125,7 @@ class OfferStore:
     def record_change(self, change: OfferChange) -> None:
         rows = self._changes()
         rows.append(change.to_dict())
-        self._data["changes"] = rows[-_MAX_CHANGES:]
+        self._data["changes"] = tail(rows, _MAX_CHANGES)
         self._save()
 
     def unseen_changes(self) -> list[OfferChange]:

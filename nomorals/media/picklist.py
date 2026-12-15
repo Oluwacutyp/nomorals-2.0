@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -62,8 +63,16 @@ PICK_TTL = 1800.0
 #: consumption. A late bare-number reply inside this window gets the
 #: honest expired answer; past it, the number is a stray number again.
 PICK_TOMBSTONE_TTL = 1800.0
-#: Max candidates shown.
-PICK_LIMIT = 8
+#: Max candidates shown. Registered cap (slice 28); 0 = show every
+#: candidate (the resolver funnel takes a 10**18 sentinel at 0 —
+#: see runtime_media — because its ``limit or 8`` fallback would
+#: otherwise cap an unlimited list at 8).
+PICK_LIMIT = register_cap(
+    "NM_MEDIA_PICKLIST_LIMIT",
+    8,
+    area="media",
+    what="most candidates shown in a pick list (0 = unlimited)",
+)
 
 #: Words that carry no identifying weight for the specificity heuristic.
 _STOPWORDS = frozenset({

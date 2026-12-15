@@ -26,6 +26,7 @@ from typing import Any, Iterable, Sequence
 from ..llm.brain import brain_for
 from ..core.errors import classify
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.text import approx_token_count, chunk_text, dedupe_by_simhash, summarize
 from ..storage.db import Database
@@ -52,7 +53,11 @@ __all__ = ["CoreBlocks", "MemoryManager"]
 
 
 #: Default char limit per core block (the Letta default is 2000 chars).
-CORE_BLOCK_LIMIT = 2000
+#: ``NM_MEMORY_MANAGER_CORE_BLOCK_LIMIT``; 0 = unlimited (core blocks
+#: hold any length — the setting already maps 0 to unlimited).
+CORE_BLOCK_LIMIT = register_cap(
+    "NM_MEMORY_MANAGER_CORE_BLOCK_LIMIT", 2000, area="memory",
+    what="default char limit per memory core block")
 
 
 class CoreBlocks:

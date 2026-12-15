@@ -41,8 +41,9 @@ def _require_numpy() -> None:
             "(pip install numpy)")
 
 
-from ...media_edit.videos import MediaEditError, ffmpeg_path, run_ffmpeg
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
+from ...media_edit.videos import MediaEditError, ffmpeg_path, run_ffmpeg
 
 _log = get_logger(__name__)
 
@@ -52,7 +53,13 @@ _SR = 22050          # analysis sample rate (librosa's default)
 _N_FFT = 1024
 _HOP = 256
 _MIN_BPM = 60.0
-_MAX_BPM = 200.0
+#: Default upper bound of the tempo search range (numpy engine).
+#: ``NM_MEDIA_CONTENTOPS_BEATS_MAX_BPM``; 0 = the tracker's full
+#: 30–240 BPM range (the algorithm cannot search past 240 — that
+#: ceiling is the clamp below, not this knob).
+_MAX_BPM = register_cap(
+    "NM_MEDIA_CONTENTOPS_BEATS_MAX_BPM", 200.0, area="media",
+    what="highest tempo the numpy beat tracker searches for, BPM")
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +346,9 @@ def detect_beats_full(audio_path: str | os.PathLike[str], *,
                       backend: str = "auto") -> BeatInfo:
     """Like :func:`detect_beats` but also returns tempo + backend used."""
     min_bpm = float(min(240.0, max(30.0, min_bpm)))
-    max_bpm = float(min(240.0, max(30.0, max_bpm)))
+    # 0 = the tracker's full range: no upper bound below its 240 ceiling.
+    max_bpm = 240.0 if not max_bpm else float(
+        min(240.0, max(30.0, max_bpm)))
     if min_bpm > max_bpm:
         min_bpm, max_bpm = max_bpm, min_bpm
     y = _decode_mono(audio_path, sr=sr)

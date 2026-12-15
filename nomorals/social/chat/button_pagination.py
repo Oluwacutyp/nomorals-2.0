@@ -83,6 +83,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from ...core.limits import register_cap, take
+
 __all__ = [
     "LIST_PAGE_MAX",
     "NATIVE_PAGE_MAX",
@@ -117,9 +119,21 @@ __all__ = [
 ]
 
 #: Meta's ListMessage ceiling: 10 rows TOTAL across all sections.
-LIST_PAGE_MAX = 10
+#: Registered cap (slice 25); 0 = no local ceiling (every row on
+#: one page — WhatsApp rejects the message past its own ceiling,
+#: the owner's explicit opt-in).
+LIST_PAGE_MAX = register_cap(
+    "NM_SOCIAL_BUTTON_LIST_PAGE_MAX", 10, area="social",
+    what="most rows on one WhatsApp list-message page (0 = no local ceiling)",
+    protective=True,
+)
 #: The NativeFlow quick_reply ceiling per InteractiveMessage.
-NATIVE_PAGE_MAX = 3
+#: Registered cap (slice 25); 0 = no local ceiling (same opt-in).
+NATIVE_PAGE_MAX = register_cap(
+    "NM_SOCIAL_BUTTON_NATIVE_PAGE_MAX", 3, area="social",
+    what="most buttons on one WhatsApp native page (0 = no local ceiling)",
+    protective=True,
+)
 #: The smallest page that can carry navigation: one item button
 #: between ``‹ Back`` and ``Next ›`` needs three slots, so a
 #: configured page size below this plans plain (no nav).
@@ -154,7 +168,11 @@ _FORM_ALIASES = {
     "text": "text",
 }
 
-_PLATFORM_MAX = {"list": LIST_PAGE_MAX, "native": NATIVE_PAGE_MAX}
+def _ceiling(form: str) -> int:
+    """The live per-form ceiling (reads the registered caps, so an
+    env change after import still binds — a module-level dict
+    snapshot would freeze the import-time values)."""
+    return {"list": LIST_PAGE_MAX, "native": NATIVE_PAGE_MAX}.get(form, 0)
 
 
 @dataclass(frozen=True)
@@ -234,7 +252,7 @@ def normalize_form(form: Any) -> str:
 def platform_max(form: Any) -> int:
     """The per-message ceiling WhatsApp imposes on ``form``
     (0 for the text form, which has no tappable ceiling)."""
-    return _PLATFORM_MAX.get(normalize_form(form), 0)
+    return _ceiling(normalize_form(form))
 
 
 def clamp_page_size(form: Any, page_size: Any = None) -> int:
@@ -250,7 +268,11 @@ def clamp_page_size(form: Any, page_size: Any = None) -> int:
         size = 0
     if canonical == "text":
         return max(0, size)
-    ceiling = _PLATFORM_MAX[canonical]
+    ceiling = _ceiling(canonical)
+    if not ceiling:
+        # No local ceiling (slice 25): the configured size, or 0 =
+        # unbounded (plan_pages puts every button on one page).
+        return max(0, size)
     if size <= 0:
         return ceiling
     return min(size, ceiling)
@@ -341,8 +363,9 @@ def plan_pages(buttons: Any, form: Any = "list",
     """Plan ``buttons`` into pages for ``form``.
 
     Every page respects the form's platform ceiling
-    (list ≤ 10 rows, native ≤ 3 buttons); ``page_size`` may
-    page more finely and clamps to the ceiling, with
+    (list ≤ ``LIST_PAGE_MAX`` rows, native ≤ ``NATIVE_PAGE_MAX``
+    buttons — both registered caps, 0 = no local ceiling);
+    ``page_size`` may page more finely and clamps to the ceiling, with
     ``None``/``0`` meaning the ceiling itself.  In ``paginate``
     overflow mode (default) the whole keyboard is spread over
     the pages; in ``text`` mode there is one page and the
@@ -372,16 +395,18 @@ def plan_pages(buttons: Any, form: Any = "list",
                            buttons=tuple(flat))]
     size = clamp_page_size(canonical, page_size)
     if normalize_overflow(overflow) == OVERFLOW_TEXT:
+        shown = take(flat, size)  # 0 = unbounded: every button shown
         return [ButtonPage(index=1, total=1, form=canonical,
                            title=page_title(1, 1),
-                           buttons=tuple(flat[:size]),
-                           overflow_buttons=tuple(flat[size:]))]
+                           buttons=tuple(shown),
+                           overflow_buttons=tuple(flat[len(shown):]))]
     use_nav = (bool(nav) and bool(nav_key)
                and size >= NAV_MIN_PAGE_SIZE
                and len(flat) > size)
     if not use_nav:
-        chunks = [flat[start:start + size]
-                  for start in range(0, len(flat), size)]
+        chunks = ([flat] if not size else
+                  [flat[start:start + size]
+                   for start in range(0, len(flat), size)])
         total = len(chunks)
         return [ButtonPage(index=i + 1, total=total,
                            form=canonical,
@@ -393,10 +418,10 @@ def plan_pages(buttons: Any, form: Any = "list",
     pages: list[ButtonPage] = []
     start = 0
     for index in range(1, total + 1):
-        take = (size - 1 if index == 1 or index == total
-                else size - 2)
-        items = tuple(flat[start:start + take])
-        start += take
+        count = (size - 1 if index == 1 or index == total
+                 else size - 2)
+        items = tuple(flat[start:start + count])
+        start += count
         nav_buttons = _nav_buttons(index, total, key)
         if index == 1:
             page_buttons = items + nav_buttons

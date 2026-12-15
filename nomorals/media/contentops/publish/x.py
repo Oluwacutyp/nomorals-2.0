@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ....core.http import HttpClient
+from ....core.limits import register_cap
 from ....core.logging_setup import get_logger
 from . import PLATFORM_LIMITS, CapabilityUnavailable, adapt_description
 from .ledger import PublishLedger
@@ -53,7 +54,13 @@ ACCESS_TOKEN_ENV = "X_ACCESS_TOKEN"
 _CHUNK_SIZE = 5 * 1024 * 1024
 
 #: tweet_video limits (X's documented media limits).
-_MAX_TWEET_VIDEO_SECONDS = 140
+#: ``NM_MEDIA_CONTENTOPS_PUBLISH_X_MAX_TWEET_VIDEO_SECONDS``;
+#: 0 = unlimited (no duration refusal — X itself may still refuse).
+_MAX_TWEET_VIDEO_SECONDS = register_cap(
+    "NM_MEDIA_CONTENTOPS_PUBLISH_X_MAX_TWEET_VIDEO_SECONDS", 140,
+    area="media",
+    what="longest video the X tweet_video route accepts, seconds",
+    protective=True)
 _MAX_VIDEO_BYTES = 512 * 1024 * 1024
 
 _X_MANUAL_STEP = "\n".join([
@@ -153,7 +160,8 @@ class XPublisher:
                 manual_step="Re-encode smaller (or use the amplify_video "
                             "route, which isn't wired here yet).",
             )
-        if duration_s > _MAX_TWEET_VIDEO_SECONDS:
+        if (_MAX_TWEET_VIDEO_SECONDS
+                and duration_s > _MAX_TWEET_VIDEO_SECONDS):
             raise CapabilityUnavailable(
                 "x",
                 f"video is {duration_s:.0f}s — X caps tweet_video at 140s",

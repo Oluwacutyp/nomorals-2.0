@@ -42,6 +42,8 @@ import time
 from datetime import date, timedelta
 from typing import Any
 
+from ...core.limits import register_cap, take
+
 __all__ = [
     "SILENT_DAYS", "WINDOW_DAYS", "SILENT_LIST_CAP",
     "TOPIC_READ_LIMIT",
@@ -56,10 +58,20 @@ SILENT_DAYS = 14
 #: The churn/activity window, in days.
 WINDOW_DAYS = 7
 #: Names shown on the silent list before "and N more".
-SILENT_LIST_CAP = 10
+#: Registered cap (slice 23); 0 = unlimited (whole silent list).
+SILENT_LIST_CAP = register_cap(
+    "NM_SOCIAL_GROUP_HEALTH_SILENT_LIST_CAP", 10, area="social",
+    what="most names shown on a group silent list (0 = unlimited)",
+)
 #: Recorded messages read for the topic clusters — the same bound
 #: the digest read uses, so one /ghealth never scans the whole log.
-TOPIC_READ_LIMIT = 500
+#: Registered cap (slice 23); 0 = unlimited (whole window read).
+#: ``messages_after`` has no unlimited sentinel (LIMIT 0 returns
+#: nothing), so 0 is translated to 1_000_000 at the read site.
+TOPIC_READ_LIMIT = register_cap(
+    "NM_SOCIAL_GROUP_HEALTH_TOPIC_READ_LIMIT", 500, area="social",
+    what="most recorded messages read for group topic clusters (0 = unlimited)",
+)
 
 #: Platforms this surface covers.  The organ math is platform
 #: agnostic (it reads the store), but the command is scoped to
@@ -106,7 +118,8 @@ def read_group_messages(log: Any, group_key: str, *,
     if log is None:
         return None
     try:
-        rows = log.messages_after(group_key, since, limit=limit) or []
+        rows = log.messages_after(group_key, since,
+                                  limit=limit or 1_000_000) or []
     except Exception:  # noqa: BLE001 - no log, no topics
         return None
     return [{
@@ -469,7 +482,7 @@ def render_group_health(health: dict[str, Any]) -> str:
                 f"{_fmt_day(health['audit_covers_since'])} — "
                 "the names above may be partial.")
     if health["silent"]:
-        shown = health["silent"][:SILENT_LIST_CAP]
+        shown = take(health["silent"], SILENT_LIST_CAP)
         rest = len(health["silent"]) - len(shown)
         lines.append("Silent 14d+: " + ", ".join(
             f"{item['name']} ({item['days_quiet']}d)"

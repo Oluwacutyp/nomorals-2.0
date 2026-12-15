@@ -56,6 +56,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -84,7 +85,14 @@ ROUTES = ("auto", "fetch", "chain", "raw", "video", "tiktok",
 #: Bot-API inline-video cap — the default cap for policies that need
 #: one (platform/step_down/shrink/document/refuse) when neither the
 #: request nor NM_DOWNLOAD_MAX_MB names a cap.
-PLATFORM_CAP_BYTES = 50 * 1024 * 1024
+#: ``NM_MEDIA_DOWNLOAD_PLATFORM_CAP_BYTES``; 0 = unlimited (a
+#: request with no cap of its own is truly unbounded — the video
+#: organ treats a 0 cap as "no cap" at every enforcement point).
+PLATFORM_CAP_BYTES = register_cap(
+    "NM_MEDIA_DOWNLOAD_PLATFORM_CAP_BYTES", 50 * 1024 * 1024,
+    area="media",
+    what="default platform cap for download size policies, bytes",
+    protective=True)
 
 _QUALITY_FORMATS = {
     "best": "bestvideo*+bestaudio/best",

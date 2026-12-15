@@ -40,6 +40,8 @@ import re
 import urllib.parse
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "SIGNAL_DESCRIPTORS", "STRUCTURAL_CHECKS", "assess",
     "assess_listing", "assess_url", "caps", "extract_urls",
@@ -206,6 +208,23 @@ def _env_int(name: str, default: int) -> int:
         return int(float(os.environ.get(name, "") or default))
     except (TypeError, ValueError):
         return default
+
+
+#: Scam caps already env-driven via :func:`caps` (defaults 0 =
+#: unlimited, enforced with ``if cap and ...`` guards there) but
+#: invisible to the caps-status view. Registration only
+#: (slice 24) — call sites keep their own resolution, so
+#: behaviour is unchanged.
+SCAM_CAPS: tuple[tuple[str, int, str], ...] = (
+    ("NM_SCAM_MAX_TEXT_CHARS", 0,
+     "most chars of a message assessed for scam signals (0 = unlimited)"),
+    ("NM_SCAM_MAX_URLS", 0,
+     "most links assessed in one message (0 = unlimited)"),
+    ("NM_SCAM_MAX_REASONS", 0,
+     "most scam reasons reported (0 = unlimited)"),
+)
+for _key, _default, _what in SCAM_CAPS:
+    register_cap(_key, _default, area="scam", what=_what)
 
 
 def caps() -> dict[str, Any]:

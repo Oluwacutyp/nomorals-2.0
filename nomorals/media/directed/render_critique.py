@@ -76,6 +76,7 @@ from pathlib import Path
 from typing import Any
 
 from nomorals.core import failure_store as _failure_store
+from nomorals.core.limits import register_cap
 
 from .motion_score import (
     _BODY_IDX,
@@ -148,7 +149,13 @@ _CLAMP_NOTE_RE = re.compile(
 # recorded, never re-raised, and readable from the module. The store
 # persists across restarts under NM_HOME (or ~/.nomorals).
 
-_MAX_CRITIQUES = 200
+#: Most critique entries kept in the journal ring.
+#: ``NM_MEDIA_DIRECTED_RENDER_CRITIQUE_MAX_CRITIQUES``;
+#: 0 = unlimited (the ring never drops an entry).
+_MAX_CRITIQUES = register_cap(
+    "NM_MEDIA_DIRECTED_RENDER_CRITIQUE_MAX_CRITIQUES", 200,
+    area="media",
+    what="most render-critique entries kept in the journal ring")
 
 
 @dataclass
@@ -162,7 +169,7 @@ class _CritiqueEntry:
     met: bool = False
 
 
-_journal: deque[_CritiqueEntry] = deque(maxlen=_MAX_CRITIQUES)
+_journal: deque[_CritiqueEntry] = deque(maxlen=_MAX_CRITIQUES or None)
 _journal_lock = threading.Lock()
 _journal_total = 0
 _journal_store = _failure_store.Store("media.directed.render_critique")

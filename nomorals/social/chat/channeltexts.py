@@ -28,14 +28,29 @@ import time
 from datetime import datetime
 from typing import Any
 
+from ...core.limits import register_cap
+
 #: The default export cap: a file, not a chat dump, but a
 #: bound still — the summary names it when it bites.
-DEFAULT_LIMIT = 1000
+#: Registered cap (slice 28); 0 = export every post in the span
+#: (the span filter still applies; the limit only keeps the
+#: LATEST posts inside it).
+DEFAULT_LIMIT = register_cap(
+    "NM_SOCIAL_CHANNELTEXTS_DEFAULT_LIMIT",
+    1000,
+    area="social",
+    what="most channel posts /channeltexts exports by default (0 = unlimited)",
+)
 
 #: The telegram pull backfill depth when --pull carries no
 #: number of its own.
 DEFAULT_PULL = 100
-MAX_PULL = 500
+#: Most messages --pull may ask for. Registered cap (slice 25);
+#: 0 = no clamp (the pull asks for exactly what was typed).
+MAX_PULL = register_cap(
+    "NM_SOCIAL_CHANNELTEXTS_MAX_PULL", 500, area="social",
+    what="most messages /channeltexts --pull may ask for (0 = no clamp)",
+)
 
 FORMATS = ("txt", "md", "csv")
 
@@ -145,9 +160,11 @@ def parse_tail(tail: str) -> tuple[str, dict[str, Any], str]:
                 if low == "--days":
                     opts["days"] = max(0, int(nxt))
                 elif low == "--limit":
-                    opts["limit"] = max(1, int(nxt))
+                    opts["limit"] = max(0, int(nxt))
                 elif low == "--pull":
-                    opts["pull"] = max(1, min(MAX_PULL, int(nxt)))
+                    asked = int(nxt)
+                    opts["pull"] = (max(1, asked) if not MAX_PULL
+                                    else max(1, min(MAX_PULL, asked)))
                 elif low == "--since":
                     opts["since"] = _parse_date(nxt, end_of_day=False)
                 elif low == "--until":

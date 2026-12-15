@@ -38,6 +38,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ...core.limits import register_cap, take
 from .failures import record_failure
 from .tgbot_buttons import HOME_BUTTON, check_callback_data, grid_layout
 
@@ -46,10 +47,24 @@ __all__ = ["content_buttons_for", "owner_buttons_for"]
 Button = tuple[str, str]
 Keyboard = list[list[Button]]
 
-_MAX_ACTIONS = 6
-_MAX_MENTIONED = 4
-_MAX_VERBS = 3
-_MAX_RELATED = 2
+#: Content-strip bounds (slice 25: the AST scan misses these
+#: infix ``*_MAX_*`` names). 0 = no bound at each site.
+_MAX_ACTIONS = register_cap(
+    "NM_SOCIAL_CONTENT_BUTTONS_MAX_ACTIONS", 6, area="social",
+    what="most action buttons on one content strip (0 = unlimited)",
+)
+_MAX_MENTIONED = register_cap(
+    "NM_SOCIAL_CONTENT_BUTTONS_MAX_MENTIONED", 4, area="social",
+    what="most mentioned commands kept on one content strip (0 = unlimited)",
+)
+_MAX_VERBS = register_cap(
+    "NM_SOCIAL_CONTENT_BUTTONS_MAX_VERBS", 3, area="social",
+    what="most usage verbs kept on one content strip (0 = unlimited)",
+)
+_MAX_RELATED = register_cap(
+    "NM_SOCIAL_CONTENT_BUTTONS_MAX_RELATED", 2, area="social",
+    what="most related commands kept on one content strip (0 = unlimited)",
+)
 
 _CODE_SPAN = re.compile(r"`(/[^`\n]+)`|<code>(/[^<\n]+)</code>")
 _CMD_HEAD = re.compile(r"^/([a-z0-9][a-z0-9_-]*)(?:\s+(.*))?$", re.S)
@@ -124,7 +139,7 @@ def _mentioned_commands(text: str, known: frozenset[str],
             _take(cmd)
     except Exception as exc:  # noqa: BLE001
         record_failure("content_buttons._mentioned_commands", exc)
-    return found[:_MAX_MENTIONED]
+    return take(found, _MAX_MENTIONED)
 
 
 def _usage_verbs(cmd: str, usage: str) -> list[str]:
@@ -175,7 +190,7 @@ def _usage_verbs(cmd: str, usage: str) -> list[str]:
         m = re.fullmatch(r"(?:\[)?([a-z][a-z0-9-]*)(?:\])?", seg)
         if m and f"/{cmd}" in text:
             _take(m.group(1))
-    return verbs[:_MAX_VERBS]
+    return take(verbs, _MAX_VERBS)
 
 
 def _related_commands(details: dict[str, Any],
@@ -191,7 +206,7 @@ def _related_commands(details: dict[str, Any],
         name = token.lower()
         if name in known and name not in out:
             out.append(name)
-    return out[:_MAX_RELATED]
+    return take(out, _MAX_RELATED)
 
 
 def content_buttons_for(text: str = "",
@@ -223,7 +238,8 @@ def content_buttons_for(text: str = "",
 
         def _add(data: str) -> None:
             data = " ".join(str(data or "").strip().split())
-            if data and data not in seen and len(datas) < _MAX_ACTIONS:
+            if data and data not in seen and (
+                    not _MAX_ACTIONS or len(datas) < _MAX_ACTIONS):
                 seen.add(data)
                 datas.append(data)
 

@@ -38,6 +38,7 @@ diagnostics and instructions, and they must read.
 from __future__ import annotations
 
 from ..core.branding import BRAND_TEXT
+from ..core.limits import register_cap
 
 BRAND_LINE = "Devon music engine"
 
@@ -53,7 +54,12 @@ __all__ = [
 #: (``social.chat.design.divider``) — the card asks for it per
 #: render, so the rule has exactly one home.
 _KAOMOJI = "(^～^;ゞ"
-_TITLE_MAX = 48
+#: Chars of a music-card title. Registered cap (slice 24);
+#: 0 = unlimited (the whole title shown).
+_TITLE_MAX = register_cap(
+    "NM_MEDIA_MUSIC_CARD_TITLE_MAX", 48, area="media",
+    what="most chars of a music-card title (0 = unlimited)",
+)
 
 _FULLWIDTH_OFFSETS = (
     ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 0xFF21),
@@ -102,7 +108,7 @@ def render_music_text_card(title: str, artist: str) -> str:
 
     card_divider = divider()
     card_name = (title or "").strip() or "audio"
-    if len(card_name) > _TITLE_MAX:
+    if _TITLE_MAX and len(card_name) > _TITLE_MAX:
         card_name = card_name[:_TITLE_MAX - 1] + "…"
     # A URL title (a /download ack) is left as-is — styling it
     # would mangle the address into unreadable characters, and a

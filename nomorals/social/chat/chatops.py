@@ -32,6 +32,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from ...core.limits import register_cap
+
 __all__ = [
     "CHATOPS_COMMANDS",
     "TAG_CHUNK_SIZE",
@@ -93,8 +95,12 @@ CHATOPS_COMMANDS = frozenset({
 #: Tagall pacing law: one message carries at most this many
 #: mentions, and one command tags at most this many members —
 #: the reply names the cap when a group is bigger.
+#: Registered cap (slice 23); 0 = unlimited (tag everyone).
 TAG_CHUNK_SIZE = 50
-TAG_CAP = 100
+TAG_CAP = register_cap(
+    "NM_SOCIAL_CHATOPS_TAG_CAP", 100, area="social",
+    what="most members one tagall command tags (0 = unlimited)",
+)
 
 #: A message mentioning at least this many people counts as a
 #: mass tag for the antitag sensor.
@@ -142,8 +148,12 @@ def chunk_mentions(members: list[Any], *,
     the caller names the cap in its reply.
     """
     members = list(members or [])
-    capped = len(members) > cap
-    chosen = members[:cap]
+    if cap <= 0:
+        capped = False
+        chosen = members
+    else:
+        capped = len(members) > cap
+        chosen = members[:cap]
     chunks = [chosen[i:i + size]
               for i in range(0, len(chosen), size)]
     return chunks, len(chosen), capped

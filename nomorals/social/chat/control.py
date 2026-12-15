@@ -53,6 +53,7 @@ import re
 import threading
 from dataclasses import dataclass
 
+from ...core.limits import register_cap
 from .failures import record_failure
 
 __all__ = ["CONTROL_COMMANDS", "COMMAND_DETAILS", "ControlCommand",
@@ -1612,13 +1613,25 @@ def parse_control(text: str) -> ControlCommand | None:
 # ── command stacking ───────────────────────────────────────────────────────
 #: Maximum commands in one stacked message. Stacks are for quick chains
 #: (status → mood → providers), not scripts — deeper chains split into
-#: smaller stacks. Depth is enforced in ``handle_control``.
-MAX_STACK_DEPTH = 5
+#: smaller stacks. Depth is enforced in ``agents.partner.runtime``
+#: (which imports this constant). Registered cap (slice 25);
+#: 0 = no depth refusal (any stack runs).
+MAX_STACK_DEPTH = register_cap(
+    "NM_SOCIAL_CONTROL_MAX_STACK_DEPTH", 5, area="social",
+    what="most commands in one stacked message (0 = unlimited)",
+)
 
 #: Cap on a previous step's output when ``{prev}`` expands into a later
 #: step — without it, one long output feeding the next step could blow
 #: the next command's argument up without bound.
-PREV_PLACEHOLDER_MAX_CHARS = 2000
+#: Registered cap (slice 28); 0 = pass the whole previous output
+#: through (the truncation marker never fires).
+PREV_PLACEHOLDER_MAX_CHARS = register_cap(
+    "NM_SOCIAL_CHAT_CONTROL_PREV_PLACEHOLDER_MAX_CHARS",
+    2000,
+    area="social",
+    what="most chars of a previous step's output {prev} expands (0 = unlimited)",
+)
 
 #: Commands that can never appear in a stack, whatever the caller.
 #: * games (every GAME_COMMANDS kind + the game hub / npc / charagent /
@@ -1806,7 +1819,7 @@ def expand_prev_placeholders(segment: str, outputs: list[str]) -> str:
             if not outputs:
                 return m.group(0)
             src = outputs[-1]
-        if len(src) > PREV_PLACEHOLDER_MAX_CHARS:
+        if PREV_PLACEHOLDER_MAX_CHARS and len(src) > PREV_PLACEHOLDER_MAX_CHARS:
             # Spec §6.1: truncation is always noted WITH a count.
             src = (src[:PREV_PLACEHOLDER_MAX_CHARS]
                    + f"… (truncated, {len(src) - PREV_PLACEHOLDER_MAX_CHARS} more chars)")
@@ -2022,7 +2035,14 @@ def menu_sections(
 
 #: Rendered-page budget for one menu page, with headroom under
 #: Telegram's 4096-char message cap for the funnel's stamp/framing.
-MENU_SESSION_PAGE_MAX = 3200
+#: Registered cap (slice 25); 0 = no page split (one page carries
+#: the whole menu — the owner's explicit opt-in past the platform
+#: message cap).
+MENU_SESSION_PAGE_MAX = register_cap(
+    "NM_SOCIAL_CONTROL_MENU_SESSION_PAGE_MAX", 3200, area="social",
+    what="most chars on one rendered menu page (0 = no page split)",
+    protective=True,
+)
 
 
 def _menu_section_key(title: str) -> str:
@@ -2100,7 +2120,7 @@ def _menu_session_pages(items) -> list[list[tuple[str, str]]]:
     size = 0
     for item in items:
         line_len = len(item[0]) + (len(item[1]) + 3 if item[1] else 0) + 1
-        if current and size + line_len > MENU_SESSION_PAGE_MAX:
+        if current and MENU_SESSION_PAGE_MAX and size + line_len > MENU_SESSION_PAGE_MAX:
             pages.append(current)
             current, size = [], 0
         current.append(item)

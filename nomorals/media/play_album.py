@@ -40,14 +40,34 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .sources import BROWSER_UA
 
 _log = get_logger(__name__)
 
 _FETCH_TIMEOUT = 15.0
-_ALBUM_SEARCH_LIMIT = 50
-_TRACK_LOOKUP_LIMIT = 200
+#: Albums fetched per source when searching. Registered cap
+#: (slice 24); 0 = unlimited (each API's own max per request).
+_ALBUM_SEARCH_LIMIT = register_cap(
+    "NM_MEDIA_PLAY_ALBUM_SEARCH_LIMIT", 50, area="media",
+    what="most albums fetched per source when searching (0 = unlimited)",
+)
+#: Tracks fetched per album lookup. Registered cap (slice 24);
+#: 0 = unlimited (each API's own max per request).
+_TRACK_LOOKUP_LIMIT = register_cap(
+    "NM_MEDIA_PLAY_ALBUM_TRACK_LOOKUP_LIMIT", 200, area="media",
+    what="most tracks fetched per album lookup (0 = unlimited)",
+)
+
+
+def _api_limit(cap: int, api_max: int) -> int:
+    """URL limit for one API: the cap when set, else that API's
+    own documented max (0 = unlimited → ask for the API max).
+    Probed 2026-12-14: iTunes clamps an oversized limit to 200;
+    MusicBrainz answers 100 and errors above it, so its max
+    here is 100."""
+    return cap if cap > 0 else api_max
 
 #: TheAudioDB public key (the same one the music sources use; the
 #: free key ``2`` is dead, ``123`` works).
@@ -278,7 +298,7 @@ def _search_albums_itunes(artist: str,
     url = ("https://itunes.apple.com/search?term="
            + urllib.parse.quote_plus(artist)
            + "&media=music&entity=album&attribute=artistTerm&limit="
-           + str(_ALBUM_SEARCH_LIMIT))
+           + str(_api_limit(_ALBUM_SEARCH_LIMIT, 200)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile
@@ -308,7 +328,7 @@ def _search_albums_deezer(artist: str,
                           fetcher: Callable[[str], str]) -> list[Album]:
     url = ("https://api.deezer.com/search/album?q="
            + urllib.parse.quote_plus(f'artist:"{artist}"')
-           + "&limit=" + str(_ALBUM_SEARCH_LIMIT))
+           + "&limit=" + str(_api_limit(_ALBUM_SEARCH_LIMIT, 100)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile
@@ -339,7 +359,7 @@ def _search_albums_musicbrainz(artist: str,
     artists iTunes covers thinly (Afrobeats included). Keyless."""
     url = ("https://musicbrainz.org/ws/2/release-group/?query="
            + urllib.parse.quote_plus(f'artist:"{artist}"')
-           + "&fmt=json&limit=" + str(_ALBUM_SEARCH_LIMIT))
+           + "&fmt=json&limit=" + str(_api_limit(_ALBUM_SEARCH_LIMIT, 100)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile
@@ -423,7 +443,7 @@ def _search_albums_discogs(artist: str,
     (the public API wants one); the fetcher carries the auth."""
     url = ("https://api.discogs.com/database/search?q="
            + urllib.parse.quote_plus(artist)
-           + "&type=release&per_page=" + str(_ALBUM_SEARCH_LIMIT))
+           + "&type=release&per_page=" + str(_api_limit(_ALBUM_SEARCH_LIMIT, 100)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile
@@ -476,7 +496,8 @@ def search_albums(artist: str, *,
     albums = _dedupe(albums)
     full = [a for a in albums if a.kind == "album"]
     singles = [a for a in albums if a.kind != "album"]
-    return (full + singles)[:max(1, int(limit or _ALBUM_SEARCH_LIMIT))]
+    eff_limit = int(limit) if limit else _ALBUM_SEARCH_LIMIT
+    return take(full + singles, eff_limit)
 
 
 def list_albums(artist: str, *,
@@ -493,7 +514,7 @@ def _album_tracks_itunes(album: Album,
                          fetcher: Callable[[str], str]) -> list[AlbumTrack]:
     url = ("https://itunes.apple.com/lookup?id="
            + urllib.parse.quote_plus(album.source_id)
-           + "&entity=song&limit=" + str(_TRACK_LOOKUP_LIMIT))
+           + "&entity=song&limit=" + str(_api_limit(_TRACK_LOOKUP_LIMIT, 200)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile
@@ -521,7 +542,7 @@ def _album_tracks_deezer(album: Album,
                          fetcher: Callable[[str], str]) -> list[AlbumTrack]:
     url = ("https://api.deezer.com/album/"
            + urllib.parse.quote_plus(album.source_id)
-           + "/tracks?limit=" + str(_TRACK_LOOKUP_LIMIT))
+           + "/tracks?limit=" + str(_api_limit(_TRACK_LOOKUP_LIMIT, 100)))
     try:
         payload = json.loads(fetcher(url) or "{}")
     except Exception:  # noqa: BLE001 - fetcher/network is hostile

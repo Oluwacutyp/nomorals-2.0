@@ -37,6 +37,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.limits import register_cap
 from ...security.payload_inspection import MessageEnvelope
 from .group_defense import DefenseConfig, SensorHit
 
@@ -55,7 +56,13 @@ LINK_BUDGET_S = 6.0
 #: then, not trusted forever).
 CACHE_TTL_CLEAN_S = 24 * 3600
 CACHE_TTL_BAD_S = 7 * 24 * 3600
-CACHE_MAX_ENTRIES = 200
+#: Most verdicts kept in the link cache. Registered cap
+#: (slice 25 — an infix ``*_MAX_*`` name the AST scan misses);
+#: 0 = the cache grows without bound (no eviction).
+CACHE_MAX_ENTRIES = register_cap(
+    "NM_SOCIAL_GROUP_SCAMLINK_CACHE_MAX_ENTRIES", 200, area="social",
+    what="most verdicts kept in the scam-link cache (0 = unlimited)",
+)
 
 SCAMLINK_DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -326,14 +333,14 @@ def _cache_put(cache: dict[str, Any] | None, verdict: LinkVerdict,
                *, now: float) -> None:
     if not isinstance(cache, dict) or verdict.verdict == "unknown":
         return
-    if len(cache) >= CACHE_MAX_ENTRIES:
+    if CACHE_MAX_ENTRIES and len(cache) >= CACHE_MAX_ENTRIES:
         stale = [k for k, row in cache.items()
                  if isinstance(row, dict) and now - float(
                      row.get("ts") or 0) > _cache_ttl(
                          str(row.get("verdict") or ""))]
         for key in stale:
             cache.pop(key, None)
-    if len(cache) >= CACHE_MAX_ENTRIES:
+    if CACHE_MAX_ENTRIES and len(cache) >= CACHE_MAX_ENTRIES:
         oldest = min(
             cache, key=lambda k: float(
                 (cache[k] or {}).get("ts") or 0)

@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.cipher import CipherError, aes_decrypt, aes_encrypt
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 
@@ -74,9 +75,17 @@ _log = get_logger(__name__)
 #: How long an unread note lives when no expiry is given.
 DEFAULT_TTL_S = 30 * 24 * 3600.0
 #: A note is a note, not a file.
-MAX_NOTE_CHARS = 100_000
+#: ``NM_MEMORY_EPHEMERAL_NOTES_MAX_NOTE_CHARS``; 0 = unlimited
+#: (a burn note of any length may be sealed).
+MAX_NOTE_CHARS = register_cap(
+    "NM_MEMORY_EPHEMERAL_NOTES_MAX_NOTE_CHARS", 100_000, area="memory",
+    what="most chars in one sealed burn note", protective=True)
 #: The burn log keeps the last N burn receipts (id + reason only).
-BURN_LOG_MAX = 200
+#: ``NM_MEMORY_EPHEMERAL_NOTES_BURN_LOG_MAX``; 0 = unlimited
+#: (keep every burn receipt).
+BURN_LOG_MAX = register_cap(
+    "NM_MEMORY_EPHEMERAL_NOTES_BURN_LOG_MAX", 200, area="memory",
+    what="most burn receipts kept in the burn log")
 
 #: Scheduler job (hourly sweep of expired unread notes).
 BURN_NOTE_JOB = "burn note sweep"
@@ -220,7 +229,8 @@ class BurnNoteStore:
         log = self._data.setdefault("burned", [])
         log.append({"note_id": note_id, "burned_at": now,
                     "reason": reason})
-        del log[:max(0, len(log) - BURN_LOG_MAX)]
+        if BURN_LOG_MAX:
+            del log[:max(0, len(log) - BURN_LOG_MAX)]
         self._save()
 
     def burned_log(self) -> list[dict[str, Any]]:
@@ -240,7 +250,7 @@ def seal_note(store: BurnNoteStore, text: str, *,
     clean = (text or "").strip()
     if not clean:
         raise ValueError("burn_note seal needs some text")
-    if len(clean) > MAX_NOTE_CHARS:
+    if MAX_NOTE_CHARS and len(clean) > MAX_NOTE_CHARS:
         raise ValueError(
             f"burn note is {len(clean)} chars; the cap is "
             f"{MAX_NOTE_CHARS}")

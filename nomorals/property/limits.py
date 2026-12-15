@@ -101,3 +101,22 @@ def knob_values() -> dict[str, dict]:
             "purpose": purpose,
         }
     return out
+
+
+# ── cap registry (caps sweep, slice 22) ─────────────────────────────
+# Registration only: the KNOBS table above already drove every knob;
+# this loop only makes them show up in the caps-status view
+# (``/core caps``, ``nm core caps``). A ``None`` default in KNOBS
+# means unlimited, which the registry records as 0. Call sites keep
+# their own ``cap()`` resolution, so behaviour is unchanged.
+for _env, (_default, _what) in KNOBS.items():
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(
+        _env,
+        0 if _default is None else _default,
+        area="property",
+        what=_what,
+        protective=False,
+    )
+del _env, _default, _what, _register_cap

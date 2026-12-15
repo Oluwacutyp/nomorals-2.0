@@ -38,6 +38,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from ...core.limits import register_cap
+
 try:
     import numpy as _np
 except ImportError:  # noqa: BLE001 - numpy is optional on thin hosts
@@ -75,7 +77,13 @@ _ARPABET: tuple[str, ...] = (
 PHONEME_TABLE: tuple[str, ...] = ("<pad>", "<unk>", "<s>", "</s>") + _ARPABET
 
 _HIDDEN = 256
-_MAX_DECODE_STEPS = 20
+#: Most decoder steps per grapheme-to-phoneme prediction; the loop
+#: also stops early on the end token.
+#: ``NM_MEDIA_G2P_LEARNED_MAX_DECODE_STEPS``; 0 = unlimited (decode
+#: until the end token, however many steps that takes).
+_MAX_DECODE_STEPS = register_cap(
+    "NM_MEDIA_G2P_LEARNED_MAX_DECODE_STEPS", 20, area="media",
+    what="most decoder steps per grapheme-to-phoneme prediction")
 _END_INDEX = 3  # </s> in the decoder vocabulary
 _START_INDEX = 2  # <s> in the decoder vocabulary
 _UNKNOWN_GRAPHEME = 1  # <unk> in the grapheme vocabulary
@@ -214,7 +222,9 @@ class Model:
         h = enc[0, len(grapheme), :].reshape(1, _HIDDEN)
         dec = self.dec_emb[_START_INDEX].reshape(1, _HIDDEN)
         preds: list[int] = []
-        for _ in range(_MAX_DECODE_STEPS):
+        _steps = 0
+        while not _MAX_DECODE_STEPS or _steps < _MAX_DECODE_STEPS:
+            _steps += 1
             h = self._grucell(np, dec, h, self.dec_w_ih, self.dec_w_hh,
                               self.dec_b_ih, self.dec_b_hh)
             logits = h @ self.fc_w.T + self.fc_b

@@ -48,6 +48,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..scheduler.ensure import ensure_job
 from .composer import Show, compose_episode
 from .store import ShowStore
@@ -88,19 +89,31 @@ WAT = timezone(timedelta(hours=1))
 #: Env names: NM_SHOWS_MAX_CATCHUP_EPISODES, NM_SHOWS_MAX_PULSE_SEGMENTS,
 #: NM_SHOWS_MAX_RESEARCH_SEGMENTS, NM_SHOWS_MAX_SEGMENT_CHARS,
 #: NM_SHOWS_MAX_INTERVAL_SECONDS.
-MAX_CATCHUP_EPISODES = 7
+MAX_CATCHUP_EPISODES = register_cap(
+    "NM_SHOWS_MAX_CATCHUP_EPISODES", 7, area="shows",
+    what="most episodes one tick may compose per show")
 #: Most script segments the pulse / research readers may supply.
-MAX_PULSE_SEGMENTS = 8
-MAX_RESEARCH_SEGMENTS = 3
+MAX_PULSE_SEGMENTS = register_cap(
+    "NM_SHOWS_MAX_PULSE_SEGMENTS", 8, area="shows",
+    what="most script segments the pulse reader may supply")
+MAX_RESEARCH_SEGMENTS = register_cap(
+    "NM_SHOWS_MAX_RESEARCH_SEGMENTS", 3, area="shows",
+    what="most script segments the research reader may supply")
 #: Longest single segment text (the composer estimates duration
 #: from words; an unbounded briefing would make an unbounded show).
-MAX_SEGMENT_CHARS = 2000
+MAX_SEGMENT_CHARS = register_cap(
+    "NM_SHOWS_MAX_SEGMENT_CHARS", 2000, area="shows",
+    what="longest single show segment text, chars", protective=True)
 
 #: Smallest interval worth scheduling (a 1-minute show is spam,
 #: not a programme) and the largest (a week — longer is a date,
 #: not a rhythm).
 MIN_INTERVAL_SECONDS = 5 * 60
-MAX_INTERVAL_SECONDS = 7 * 24 * 3600
+#: ``NM_SHOWS_MAX_INTERVAL_SECONDS``; 0 = no maximum (any interval
+#: at or above the minimum may be scheduled).
+MAX_INTERVAL_SECONDS = register_cap(
+    "NM_SHOWS_MAX_INTERVAL_SECONDS", 7 * 24 * 3600, area="shows",
+    what="largest schedulable show interval, seconds")
 
 
 def _env_int(name: str, default: int) -> int | None:

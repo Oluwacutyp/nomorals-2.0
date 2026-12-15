@@ -2,17 +2,20 @@
 
 Every knob the :class:`nomorals.power.scheduler.PowerAwareScheduler`
 takes is readable here so the brain tool, the CLI and the scheduler
-tick all agree on one configuration. ``0`` means unlimited wherever a
-cap is involved (backoff caps, max deferrals).
+tick all agree on one configuration. ``0`` means unlimited for
+``max_deferrals`` (never escalate on count); for the backoff caps
+0 means a zero delay, not "no cap" (see below).
 
 Env vars (all optional; unset = the documented default):
 
 * ``NM_POWER_DEFERRAL_BACKOFF_S`` — base deferral delay (default 30s)
 * ``NM_POWER_BUDGET_BACKOFF_S`` — base budget delay (default 60s)
 * ``NM_POWER_DEFERRAL_BACKOFF_CAP`` — deferral backoff cap (default
-  1800s; ``0`` = no cap)
+  1800s). NOTE: 0 does NOT mean "no cap" here — ``BackoffPolicy``
+  takes ``min(cap, …)``, so 0 means a zero delay (caps sweep,
+  slice 22: excluded from the cap registry on that evidence).
 * ``NM_POWER_BUDGET_BACKOFF_CAP`` — budget backoff cap (default 3600s;
-  ``0`` = no cap)
+  same 0 = zero-delay caveat as the deferral cap).
 * ``NM_POWER_BACKOFF_STRATEGY`` — ``full`` | ``equal`` | ``decorrelated``
   | ``none`` (default ``full``)
 * ``NM_POWER_MAX_DEFERRALS`` — deferrals before a task escalates
@@ -82,6 +85,28 @@ def power_config() -> dict[str, Any]:
         cfg[key] = _coerce(key, str(raw))
     # A 0 cap means "no cap" downstream; keep the 0 visible.
     return cfg
+
+
+#: (env key, default, description, protective) — caps sweep, slice 22.
+#: Only the knob whose 0 means unlimited is registered: MAX_DEFERRALS
+#: (``scheduler.py:152``: ``max_deferrals > 0`` guards escalation —
+#: 0 = never escalate on count). The two backoff caps are NOT here:
+#: ``BackoffPolicy._expo`` takes ``min(cap, …)``, so 0 means a zero
+#: delay, not "no cap" (``backoff.py:64``); see docs/CAPS_SWEEP_SLICE22.md.
+POWER_CAPS: tuple[tuple[str, int, str, bool], ...] = (
+    (
+        "NM_POWER_MAX_DEFERRALS",
+        10,
+        "deferrals before a task escalates (0 = never escalate on count)",
+        False,
+    ),
+)
+
+for _env, _default, _what, _protective in POWER_CAPS:
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_env, _default, area="power", what=_what, protective=_protective)
+del _env, _default, _what, _protective, _register_cap
 
 
 def scheduler_kwargs(*, overrides: dict[str, Any] | None = None) -> dict[str, Any]:

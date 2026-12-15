@@ -454,7 +454,9 @@ del _spec
 # These call sites already read their env knob at call time (0 =
 # unlimited); they are registered here so the caps-status view and
 # config surfaces see them without touching their working code.
-_ALREADY_CONVERTED_SPECS: tuple[tuple[str, int | float, str], ...] = (
+_ALREADY_CONVERTED_SPECS: tuple[
+    tuple[str, int | float, str] | tuple[str, int | float, str, bool], ...
+] = (
     ("NM_DJ_MIXDROP_MAX_TRACKS", 0, "most tracks in one DJ mixdrop"),
     ("NM_DJ_MIXDROP_MAX_MINUTES", 0, "longest DJ mixdrop, minutes"),
     ("NM_PICK_LIMIT", 0, "most picks shown"),

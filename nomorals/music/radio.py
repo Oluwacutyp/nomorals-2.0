@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from .themes import (
     ThemeProfile,
     resolve_theme,
@@ -59,7 +60,34 @@ __all__ = [
 ]
 
 #: How many candidates each similarity query may bring back.
-_SEARCH_LIMIT = 8
+#: ``NM_MUSIC_RADIO_SEARCH_LIMIT``; 0 = unlimited (the search layer
+#: is asked for 1000 per source — past anything one page returns).
+_SEARCH_LIMIT = register_cap(
+    "NM_MUSIC_RADIO_SEARCH_LIMIT", 8, area="music",
+    what="most candidates each radio similarity query may bring back")
+
+#: Env knob for the radio state file. "off"/"none"/"" disables
+#: persistence; any other value is the file path.
+_RADIO_STATE_ENV = "NM_MUSIC_RADIO_STATE"
+
+
+def default_radio_state_path() -> Path | None:
+    """Where radio stations persist, or None for memory-only.
+
+    ``NM_MUSIC_RADIO_STATE`` wins when set (a path, or "off" to
+    disable). Otherwise ``$NM_HOME/data/music-radio.json`` when a
+    Devon home exists; with no home at all the radio stays in-memory
+    so tests and bare runs never write into a real home directory.
+    """
+    raw = (os.environ.get(_RADIO_STATE_ENV) or "").strip()
+    if raw:
+        if raw.lower() in ("off", "none", "0"):
+            return None
+        return Path(raw).expanduser()
+    home = (os.environ.get("NM_HOME") or "").strip()
+    if not home:
+        return None
+    return Path(home).expanduser() / "data" / "music-radio.json"
 
 #: Env knob for the radio state file. "off"/"none"/"" disables
 #: persistence; any other value is the file path.
@@ -479,11 +507,14 @@ class RadioStation:
         return list(pool.values())
 
     def _search(self, query: str, limit: int) -> list[Track]:
+        # 0 = unlimited: the sources take an int limit (0 would
+        # return nothing), so ask for far more than one page holds.
+        effective = limit if limit else 1000
         if self.search is not None:
-            return self.search(query, limit) or []
+            return self.search(query, effective) or []
         from .search import UnifiedSearch, default_sources
         return UnifiedSearch(default_sources()).search(
-            query, limit=limit).tracks
+            query, limit=effective).tracks
 
     # -- presentation ----------------------------------------------
 

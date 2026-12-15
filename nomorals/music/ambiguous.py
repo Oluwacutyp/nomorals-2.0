@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from .track import Track, track_key
 
 __all__ = [
@@ -64,7 +65,10 @@ DEFAULT_AMBIGUOUS_MODE = "popular"
 
 #: How many recent plays a chat remembers (a rotation window, not a
 #: cap on anything the user owns; configurable, see RecentPlays).
-DEFAULT_RECENT_LIMIT = 50
+#: ``NM_MUSIC_RECENT_LIMIT``; 0 = unlimited (keep every recent play).
+DEFAULT_RECENT_LIMIT = register_cap(
+    "NM_MUSIC_RECENT_LIMIT", 50, area="music",
+    what="most recent plays remembered per chat/user")
 
 #: Words that name a mode when they lead or trail a /play tail.
 #: "surprise" is the discover alias the owner uses; "all" / "show
@@ -474,8 +478,10 @@ class RecentPlays:
     def __init__(self, store_path: str | os.PathLike[str],
                  *, recent_limit: int = DEFAULT_RECENT_LIMIT) -> None:
         self.path = Path(store_path)
-        self.recent_limit = max(1, int(recent_limit or
-                                       DEFAULT_RECENT_LIMIT))
+        # 0 = unlimited (keep every recent play); a negative limit
+        # falls back to the default instead of keeping nothing.
+        value = int(recent_limit)
+        self.recent_limit = DEFAULT_RECENT_LIMIT if value < 0 else value
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {"chats": {}, "users": {}}
         self._load()
@@ -536,7 +542,7 @@ class RecentPlays:
             entry = self._entry(track)
             plays = [p for p in plays if p.get("key") != entry["key"]]
             plays.append(entry)
-            slot["plays"] = plays[-self.recent_limit:]
+            slot["plays"] = tail(plays, self.recent_limit)
             self._save()
 
     def record_user(self, user_key: str, track: Any) -> None:
@@ -549,7 +555,7 @@ class RecentPlays:
             entry = self._entry(track)
             plays = [p for p in plays if p.get("key") != entry["key"]]
             plays.append(entry)
-            slot["plays"] = plays[-self.recent_limit:]
+            slot["plays"] = tail(plays, self.recent_limit)
             self._save()
 
     def recent(self, chat_key: str,

@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from . import emoji_studio
 
 _log = logging.getLogger(__name__)
@@ -71,7 +72,13 @@ CREATION_KINDS = (KIND_STUDIO, KIND_SCENE3D, KIND_MOTION)
 
 #: The repair budget: a description gets at most this many
 #: render attempts before the failure is reported as-is.
-MAX_ATTEMPTS = 3
+#: Registered cap (slice 25); 0 = no attempt budget (the loop
+#: runs until the render passes or no repair applies — the
+#: no-repair break below is what still terminates it).
+MAX_ATTEMPTS = register_cap(
+    "NM_SOCIAL_CREATION_MAX_ATTEMPTS", 3, area="social",
+    what="most render attempts per procedural creation (0 = unlimited)",
+)
 
 _SIZE_MIN, _SIZE_MAX = 16, 1024
 
@@ -731,8 +738,13 @@ def create_procedural(spec: CreationSpec, out_dir: Path | str, *,
     stem = str(name or f"proc_{creation_id}")
     attempts: list[AttemptRecord] = []
     artifact: Path | None = None
-    budget = max(1, int(max_attempts))
-    for n in range(1, budget + 1):
+    # A 0 budget is unlimited attempts (slice 25): the loop below
+    # still terminates — success breaks out, and a failed attempt
+    # with no applicable repair breaks out too.
+    budget = None if int(max_attempts) <= 0 else max(1, int(max_attempts))
+    n = 0
+    while budget is None or n < budget:
+        n += 1
         findings = validate_spec(work)
         rendered: Path | None = None
         if not findings:

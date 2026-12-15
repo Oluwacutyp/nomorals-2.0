@@ -146,6 +146,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..core.failures import record_failure
+from ..core.limits import register_cap
 from ..location.primitives import EARTH_RADIUS_M, LatLon, haversine_m
 from .coords import BBox
 from .gazetteer import POSTURE_FEDERATED, POSTURE_LOCAL
@@ -187,7 +188,10 @@ ROUTE_ZOOM = 14
 #: One corridor never spans more tiles than this at the graph
 #: zoom.  The bound is the memory contract: a route that needs
 #: more is refused by name, not attempted into an OOM.
-MAX_CORRIDOR_TILES = 1024
+#: ``NM_MAPS_ROUTING_MAX_CORRIDOR_TILES``; 0 = unlimited.
+MAX_CORRIDOR_TILES = register_cap(
+    "NM_MAPS_ROUTING_MAX_CORRIDOR_TILES", 1024, area="maps",
+    what="most tiles one route corridor may span", protective=True)
 
 #: Corridor padding: this fraction of the endpoints' span, each
 #: side, with a floor so a short hop still gets breathing room.
@@ -230,7 +234,11 @@ _IMPROVEMENT_MIN_FRACTION = 0.01
 
 #: An endpoint farther than this from the nearest road node is
 #: not snapped — the route refuses, naming the distance.
-SNAP_MAX_M = 500.0
+#: ``NM_MAPS_ROUTING_SNAP_MAX_M``; 0 = unlimited (snap to the
+#: nearest node however far it is).
+SNAP_MAX_M = register_cap(
+    "NM_MAPS_ROUTING_SNAP_MAX_M", 500.0, area="maps",
+    what="farthest snap distance from an endpoint to a road node, m")
 
 #: Seam bridging: a way END whose nearest attachment (a node, or
 #: the interior of a segment) lies within this many metres, in a
@@ -1015,7 +1023,7 @@ class Router:
         corridor = _corridor(start, end)
         zoom = _graph_zoom(manifest)
         count = len(corridor.tiles(zoom))
-        if count > MAX_CORRIDOR_TILES:
+        if MAX_CORRIDOR_TILES and count > MAX_CORRIDOR_TILES:
             raise ValueError(
                 "corridor spans " + str(count) + " tiles at z"
                 + str(zoom) + ", over the " + str(MAX_CORRIDOR_TILES)
@@ -1058,7 +1066,7 @@ class Router:
             dist = haversine_m(point, LatLon(lat=lat, lon=lon))
             if dist < nearest:
                 nearest = dist
-            if dist <= max_m:
+            if not max_m or dist <= max_m:
                 scored.append((dist, key))
         scored.sort()
         return ([(key, dist) for dist, key in scored[:limit]],
@@ -1265,7 +1273,7 @@ class Router:
                 ladder_stop = "corridor-unchanged"
                 break
             tile_count = len(corridor.tiles(zoom))
-            if tile_count > MAX_CORRIDOR_TILES:
+            if MAX_CORRIDOR_TILES and tile_count > MAX_CORRIDOR_TILES:
                 if step == 0:
                     return self._no_route(
                         base, manifest, REASON_CORRIDOR_TOO_LARGE,

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import re
 
+from ....core.limits import register_cap
 from .demo_data import (
     COUNTRIES,
     CREATIVE_FAMILIES,
@@ -636,7 +637,12 @@ _DATA_KINDS = (
 #: The /mock data form answers in chat text, so its
 #: count stays readable — volume belongs to the bulk
 #: screen forms (and to export_records for code callers).
-MAX_DATA_TEXT = 50
+#: Registered cap (slice 25); 0 = no upper bound on the
+#: form's record count.
+MAX_DATA_TEXT = register_cap(
+    "NM_SOCIAL_MOCK_SCREENS_MAX_DATA_TEXT", 50, area="social",
+    what="most records one /mock data reply carries (0 = unlimited)",
+)
 
 
 def _bulk_opts(tokens: list) -> dict:
@@ -768,11 +774,15 @@ def _parse_data_tail(text: str) -> str:
         else:
             raise MockScreensError(USAGE)
         idx += 1
-    if count < 1 or count > MAX_DATA_TEXT:
+    if count < 1 or (MAX_DATA_TEXT and count > MAX_DATA_TEXT):
         raise MockScreensError(
             "the /mock data form carries 1–"
             + str(MAX_DATA_TEXT) + " records (a chat reply "
             "has to stay readable) — got " + str(count)
+            + "; volume is the bulk screen demos' job"
+            if MAX_DATA_TEXT else
+            "the /mock data form carries at least 1 record — got "
+            + str(count)
             + "; volume is the bulk screen demos' job")
     if kind == "creative" and not family:
         raise MockScreensError(

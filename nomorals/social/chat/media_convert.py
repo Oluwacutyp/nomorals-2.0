@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from ...media_edit.videos import MediaEditError, run_ffmpeg
 from .failures import record_failure
@@ -106,9 +107,22 @@ def max_input_bytes() -> int:
 #: Animated-WebP rung bounds: a sticker is seconds long.  An
 #: "animation" past these bounds is a video wearing a sticker's
 #: name, and the verb refuses it plainly rather than chewing
-#: the pipeline.
-_MAX_ANIM_FRAMES = 900
-_MAX_ANIM_TOTAL_MS = 60_000
+#: the pipeline. Registered caps (slice 28), protective; 0 =
+#: accept animations of any length / duration on this rung.
+_MAX_ANIM_FRAMES = register_cap(
+    "NM_SOCIAL_CHAT_MEDIA_CONVERT_MAX_ANIM_FRAMES",
+    900,
+    area="social",
+    what="most frames a sticker→MP4 animation may carry (0 = unlimited)",
+    protective=True,
+)
+_MAX_ANIM_TOTAL_MS = register_cap(
+    "NM_SOCIAL_CHAT_MEDIA_CONVERT_MAX_ANIM_TOTAL_MS",
+    60_000,
+    area="social",
+    what="longest sticker→MP4 animation, ms (0 = unlimited)",
+    protective=True,
+)
 
 #: Sound stickers (WhatsApp, rolling out on beta clients late
 #: 2026): the audio rides as a second upload nested on the
@@ -467,7 +481,7 @@ def _animated_webp_to_mp4(src: Path, dest: Path, *,
         try:
             img = Image.open(src)
             total = int(getattr(img, "n_frames", 1) or 1)
-            if total > _MAX_ANIM_FRAMES:
+            if _MAX_ANIM_FRAMES and total > _MAX_ANIM_FRAMES:
                 raise ConversionError(
                     f"that animation has {total} frames — "
                     f"sticker→MP4 covers up to "
@@ -494,7 +508,7 @@ def _animated_webp_to_mp4(src: Path, dest: Path, *,
                 f"cannot decode animated WebP {src.name}: "
                 f"{exc}") from exc
         total_ms = sum(durations)
-        if total_ms > _MAX_ANIM_TOTAL_MS:
+        if _MAX_ANIM_TOTAL_MS and total_ms > _MAX_ANIM_TOTAL_MS:
             raise ConversionError(
                 f"that animation runs {total_ms // 1000}s — "
                 f"sticker→MP4 covers up to "

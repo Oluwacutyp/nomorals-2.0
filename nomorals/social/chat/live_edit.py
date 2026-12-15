@@ -59,6 +59,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ...core.limits import register_cap
+
 _log = logging.getLogger(__name__)
 
 __all__ = [
@@ -76,8 +78,15 @@ MIN_EDIT_INTERVAL_S = 1.0
 
 #: After this many consecutive failed sends to one message, the queue
 #: drops it (the message is gone or the surface refuses it); a later
-#: submit re-registers it.
-MAX_CONSECUTIVE_FAILURES = 3
+#: submit re-registers it. Registered cap (slice 28), protective;
+#: 0 = never drop a failing edit (retry it on every pass).
+MAX_CONSECUTIVE_FAILURES = register_cap(
+    "NM_SOCIAL_CHAT_LIVE_EDIT_MAX_CONSECUTIVE_FAILURES",
+    3,
+    area="social",
+    what="most consecutive failed live-edit sends before the message is dropped (0 = never drop)",
+    protective=True,
+)
 
 
 class LiveEditRateLimited(Exception):
@@ -246,7 +255,7 @@ class LiveEditQueue:
                     self._backoff_until.pop(key, None)
                 else:
                     fails = self._failures.get(key, 0) + 1
-                    if fails >= MAX_CONSECUTIVE_FAILURES:
+                    if MAX_CONSECUTIVE_FAILURES and fails >= MAX_CONSECUTIVE_FAILURES:
                         _log.debug(
                             "live-edit dropping %s after %d failed sends",
                             key, fails)

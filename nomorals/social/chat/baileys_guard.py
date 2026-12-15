@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ...core.limits import register_cap, tail
+
 __all__ = [
     "BaileysPacer",
     "WarningDetector",
@@ -54,7 +56,14 @@ __all__ = [
 ]
 
 #: Burst guard: at most this many sends inside the window.
-BURST_MAX = 5
+#: Registered cap (slice 25); 0 = no burst guard (the pacer
+#: never refuses — the owner's explicit opt-in; the first-warning
+#: latch is the ban protection that remains).
+BURST_MAX = register_cap(
+    "NM_SOCIAL_BAILEYS_BURST_MAX", 5, area="social",
+    what="most sends inside the burst window before pacing (0 = no guard)",
+    protective=True,
+)
 BURST_WINDOW_S = 60.0
 
 #: Account-level warning signals ONLY.  A latched warning stops every
@@ -152,7 +161,7 @@ class BaileysPacer:
         """``(ok, reason)`` — False when the burst guard trips."""
         now = self._clock()
         self._recent = [t for t in self._recent if now - t < BURST_WINDOW_S]
-        if len(self._recent) >= BURST_MAX:
+        if BURST_MAX and len(self._recent) >= BURST_MAX:
             return (False, f"burst guard: {BURST_MAX} sends in {BURST_WINDOW_S:.0f}s — pacing, not blasting")
         return (True, "")
 
@@ -170,7 +179,7 @@ class BaileysPacer:
         again and are ignored on load, never re-imposed as a cap.
         """
         return {
-            "recent": list(self._recent[-BURST_MAX:]),
+            "recent": tail(self._recent, BURST_MAX),
         }
 
     @classmethod

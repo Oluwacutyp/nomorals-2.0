@@ -305,6 +305,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from ..core.trust import SourceTrust
 from .source_registry_failures import record_failure
@@ -641,8 +642,18 @@ DISABLE_AFTER = 10
 CANDIDATE_SHED_AFTER = 3
 #: Health states that remove a source from the active ordering.
 _INACTIVE_HEALTH = frozenset({"stood-down", "disabled", "dead"})
-_MAX_CANDIDATES = 200
-_MAX_SHED = 50
+#: Most watched candidates kept; past it the stalest is evicted.
+#: ``NM_MEDIA_SOURCE_REGISTRY_MAX_CANDIDATES``; 0 = unlimited
+#: (candidates are never evicted for count).
+_MAX_CANDIDATES = register_cap(
+    "NM_MEDIA_SOURCE_REGISTRY_MAX_CANDIDATES", 200, area="media",
+    what="most watched candidates kept in the source registry")
+#: Most shed-candidate records kept.
+#: ``NM_MEDIA_SOURCE_REGISTRY_MAX_SHED``; 0 = unlimited (keep
+#: every shed record).
+_MAX_SHED = register_cap(
+    "NM_MEDIA_SOURCE_REGISTRY_MAX_SHED", 50, area="media",
+    what="most shed-candidate records kept in the source registry")
 #: A shed domain is not re-intaken for a week — no flap loop.
 _SHED_REINTAKE_S = 7 * 86400.0
 
@@ -1067,7 +1078,7 @@ class SourceRegistry:
                         and (entry.get("domain"), entry.get("at")) \
                         not in seen_shed:
                     self._shed.append(entry)
-            self._shed = self._shed[-_MAX_SHED:]
+            self._shed = tail(self._shed, _MAX_SHED)
         except Exception:  # noqa: BLE001
             _log.debug("source registry load failed", exc_info=True)
 
@@ -1677,7 +1688,8 @@ class SourceRegistry:
                         and now - float(entry.get("at") or 0) \
                         < _SHED_REINTAKE_S:
                     return False
-            if len(self._candidates) >= _MAX_CANDIDATES:
+            if (_MAX_CANDIDATES
+                    and len(self._candidates) >= _MAX_CANDIDATES):
                 oldest = min(
                     self._candidate_meta.items(),
                     key=lambda kv: float(kv[1].get("last_seen") or 0),
@@ -1785,7 +1797,7 @@ class SourceRegistry:
         self._health.pop(key, None)
         self._shed.append({"domain": desc.domain, "reason": reason,
                            "at": now})
-        self._shed = self._shed[-_MAX_SHED:]
+        self._shed = tail(self._shed, _MAX_SHED)
 
     # ── health loop (Pass #86) ──
     def _verify_one(self, key: tuple[str, str, str],
@@ -1981,7 +1993,7 @@ class SourceRegistry:
                     self._shed.append({"domain": desc.domain,
                                        "reason": "disabled",
                                        "at": now})
-                    self._shed = self._shed[-_MAX_SHED:]
+                    self._shed = tail(self._shed, _MAX_SHED)
                     summary["shed"] += 1
             self._persist()
         except Exception:  # noqa: BLE001 - the loop reports, never raises

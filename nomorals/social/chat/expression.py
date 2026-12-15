@@ -68,6 +68,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .failures import record_failure
 
@@ -552,8 +553,15 @@ def lone_emoji_char(text: str) -> str:
 #: ``message_animated_emoji_max``: a woven message never
 #: carries more custom-emoji entities than this, however
 #: many registered glyphs the text holds — the FIRST matches
-#: win, in reading order.
-WEAVE_MAX_CUSTOM_EMOJI = 25
+#: win, in reading order. Registered cap (slice 28); 0 = weave
+#: every registered glyph (opts out of the local stand-in;
+#: Telegram itself may still cap rendering).
+WEAVE_MAX_CUSTOM_EMOJI = register_cap(
+    "NM_SOCIAL_CHAT_EXPRESSION_WEAVE_MAX_CUSTOM_EMOJI",
+    25,
+    area="social",
+    what="most custom-emoji entities woven into one message (0 = unlimited)",
+)
 
 
 def _utf16_len(text: str) -> int:
@@ -589,7 +597,7 @@ def weave_custom_emoji_entities(
     Returns ``(entities, woven_count)``."""
     text = str(text or "")
     existing = [dict(e) for e in (existing_entities or ())]
-    if not text or not glyph_map or cap <= 0:
+    if not text or not glyph_map:
         return existing, 0
     covered = {
         (int(e.get("offset", -1)), int(e.get("length", 0)))
@@ -599,7 +607,7 @@ def weave_custom_emoji_entities(
     for cluster in _grapheme_clusters(text):
         span = _utf16_len(cluster)
         record = glyph_map.get(cluster)
-        if record is not None and len(woven) < cap \
+        if record is not None and (cap <= 0 or len(woven) < cap) \
                 and (offset, span) not in covered:
             woven.append({
                 "type": "custom_emoji", "offset": offset,
@@ -1230,8 +1238,12 @@ class ExpressionLibrary:
 #: by this; the bound exists so an ordinary busy (or sticker-
 #: happy) room cannot grow the shared library without limit
 #: just by existing.  At the bound, further captures from
-#: that room are plain no-ops.
-AUTO_COLLECT_ROOM_CAP = 300
+#: that room are plain no-ops. Registered cap (slice 25);
+#: 0 = no passive bound (rooms grow the library without limit).
+AUTO_COLLECT_ROOM_CAP = register_cap(
+    "NM_SOCIAL_EXPRESSION_AUTO_COLLECT_ROOM_CAP", 300, area="social",
+    what="most stickers one room may passively auto-collect (0 = unlimited)",
+)
 
 
 class CaptureError(RuntimeError):
@@ -1285,7 +1297,8 @@ def capture_library_sticker(library: ExpressionLibrary, *,
         return None
 
     def _cap_gate() -> None:
-        if auto_collected_from(library, origin) >= AUTO_COLLECT_ROOM_CAP:
+        if (AUTO_COLLECT_ROOM_CAP
+                and auto_collected_from(library, origin) >= AUTO_COLLECT_ROOM_CAP):
             raise CaptureError(
                 "this room has already auto-collected "
                 f"{AUTO_COLLECT_ROOM_CAP} stickers — the "

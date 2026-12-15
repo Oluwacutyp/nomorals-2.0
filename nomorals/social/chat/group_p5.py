@@ -27,6 +27,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ...core.limits import register_cap
+
 #: The P5 settings block (deep-merged into every group's
 #: settings like the other organs' blocks).  Both duties ship
 #: OFF — the §28 precedent: a configured system changes no
@@ -49,7 +51,11 @@ P5_DEFAULTS: dict[str, Any] = {
 #: Telegram's own tag law: 0–16 characters, no emoji.  The
 #: empty tag CLEARS.  Devon additionally refuses markup-shaped
 #: tags outright — a tag is rendered on presented surfaces.
-TAG_MAX = 16
+#: Registered cap (slice 23); 0 = unlimited (no length check).
+TAG_MAX = register_cap(
+    "NM_SOCIAL_GROUP_TAG_MAX", 16, area="social",
+    what="most chars of a member tag (0 = unlimited)",
+)
 
 _TAG_BAD = re.compile(r"[@<>{}\[\]`*_~|#]")
 
@@ -69,7 +75,7 @@ def validate_tag(raw: str) -> tuple[bool, str, str]:
     tag = " ".join(str(raw or "").split()).strip()
     if not tag:
         return True, "", ""
-    if len(tag) > TAG_MAX:
+    if TAG_MAX and len(tag) > TAG_MAX:
         return False, "", (f"tags run to {TAG_MAX} characters "
                            f"at most — that one's "
                            f"{len(tag)}.")

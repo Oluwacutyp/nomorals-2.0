@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 
 _log = get_logger("nomorals.research.extraction")
@@ -53,8 +54,31 @@ TIMEOUT = 15
 #: these are the fixed bounds for them.
 FETCH_MAX_BODY_BYTES = 5_308_416
 FETCH_MAX_DECOMPRESSED_BYTES = 5_242_880
-DEFAULT_LIMIT = 10
-MAX_PER_SOURCE = 25
+#: Default papers a retrieval returns. Registered cap
+#: (slice 24); 0 = unlimited (every paper fetched).
+DEFAULT_LIMIT = register_cap(
+    "NM_RESEARCH_EXTRACTION_DEFAULT_LIMIT", 10, area="research",
+    what="default papers a research retrieval returns (0 = unlimited)",
+)
+#: Most papers fetched per source. Registered cap (slice 24);
+#: 0 = unlimited (no per-source clamp — the API's own max
+#: applies instead).
+MAX_PER_SOURCE = register_cap(
+    "NM_RESEARCH_EXTRACTION_MAX_PER_SOURCE", 25, area="research",
+    what="most papers fetched per source (0 = unlimited)",
+)
+
+
+def _per_page(limit: int, api_max: int) -> int:
+    """One source's page size: the caller's limit, clamped by
+    MAX_PER_SOURCE when set, else the API's own max (0 =
+    unlimited → the API max)."""
+    if limit and limit > 0:
+        cap = MAX_PER_SOURCE if MAX_PER_SOURCE > 0 else api_max
+        return max(1, min(limit, cap))
+    return MAX_PER_SOURCE if MAX_PER_SOURCE > 0 else api_max
+
+
 REVIEWS_FILENAME = "evidence_reviews.json"
 TABLE_DIRNAME = "evidence"
 
@@ -668,14 +692,14 @@ def _reconstruct_openalex_abstract(index: dict[str, Any]) -> str:
 def _fetch_openalex(query: str, limit: int,
                     fetch_json: Callable[..., Any]) -> tuple[list[Paper], str]:
     url = "https://api.openalex.org/works?" + urllib.parse.urlencode(
-        {"search": query, "per_page": max(1, min(limit, MAX_PER_SOURCE)),
+        {"search": query, "per_page": _per_page(limit, 200),
          "sort": "cited_by_count:desc"})
     data = fetch_json(url, timeout=TIMEOUT)
     if not isinstance(data, dict):
         return [], ("OpenAlex: unavailable — no response (network down "
                     "or rate-limited). No results invented.")
     papers: list[Paper] = []
-    for work in (data.get("results") or [])[:limit]:
+    for work in take(data.get("results") or [], limit):
         papers.append(Paper(
             title=(work.get("title") or "").strip(),
             year=work.get("publication_year"),
@@ -695,7 +719,7 @@ def _fetch_semantic_scholar(
         fetch_json: Callable[..., Any]) -> tuple[list[Paper], str]:
     url = ("https://api.semanticscholar.org/graph/v1/paper/search?"
            + urllib.parse.urlencode(
-               {"query": query, "limit": max(1, min(limit, MAX_PER_SOURCE)),
+               {"query": query, "limit": _per_page(limit, 100),
                 "fields": "title,abstract,year,citationCount,"
                           "externalIds,url,authors"}))
     data = fetch_json(url, timeout=TIMEOUT)
@@ -704,7 +728,7 @@ def _fetch_semantic_scholar(
                     "(rate limit 100 req/5min unauthenticated). "
                     "No results invented.")
     papers: list[Paper] = []
-    for item in (data.get("data") or [])[:limit]:
+    for item in take(data.get("data") or [], limit):
         ext = item.get("externalIds") or {}
         papers.append(Paper(
             title=(item.get("title") or "").strip(),
@@ -725,7 +749,7 @@ def _fetch_arxiv(query: str, limit: int,
                  fetch_text: Callable[..., Any]) -> tuple[list[Paper], str]:
     url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
         {"search_query": f"all:{query}", "start": 0,
-         "max_results": max(1, min(limit, MAX_PER_SOURCE))})
+         "max_results": _per_page(limit, 200)})
     text = fetch_text(url, timeout=TIMEOUT)
     if text is None:
         return [], ("arXiv: unavailable — no response from the export "
@@ -775,19 +799,23 @@ def retrieve_papers(
     """
     fetch_json = fetch_json or _default_fetch_json
     fetch_text = fetch_text or _default_fetch_text
-    limit = max(1, int(limit))
+    limit = int(limit)
+    # 0 = unlimited combined set; each source still fetches at
+    # most MAX_PER_SOURCE (or 25 when that is unlimited too).
+    fetch_limit = (limit if limit > 0
+                   else MAX_PER_SOURCE if MAX_PER_SOURCE > 0 else 25)
     papers: list[Paper] = []
     notes: list[str] = []
     seen: set[str] = set()
     for name in sources:
         try:
             if name == "openalex":
-                found, note = _fetch_openalex(query, limit, fetch_json)
+                found, note = _fetch_openalex(query, fetch_limit, fetch_json)
             elif name == "semantic_scholar":
                 found, note = _fetch_semantic_scholar(
-                    query, limit, fetch_json)
+                    query, fetch_limit, fetch_json)
             elif name == "arxiv":
-                found, note = _fetch_arxiv(query, limit, fetch_text)
+                found, note = _fetch_arxiv(query, fetch_limit, fetch_text)
             else:
                 notes.append(f"{name}: unknown source — skipped.")
                 continue
@@ -805,7 +833,7 @@ def retrieve_papers(
             seen.add(key)
             papers.append(paper)
     papers.sort(key=lambda p: (p.citations or 0), reverse=True)
-    return papers[:limit], notes
+    return take(papers, limit), notes
 
 
 # ── durable review store ──────────────────────────────────────────────────

@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ...core.limits import register_cap
 from ..motion_studio._core import find_font, render_sequence
 from . import effects as fx_effects
 from .camera import Camera3D, apply_camera
@@ -50,7 +51,11 @@ DEFAULT_HTML_SEEK_JS = ("(t) => { if (window.__devon_seek) "
 
 #: An ``html`` layer's source is capped like the videogen code path —
 #: a whole page, not a video file smuggled into a composition.
-_HTML_MAX_BYTES = 2_000_000
+#: ``NM_MEDIA_EFFECTS_COMPOSITION_HTML_MAX_BYTES``; 0 = unlimited.
+_HTML_MAX_BYTES = register_cap(
+    "NM_MEDIA_EFFECTS_COMPOSITION_HTML_MAX_BYTES", 2_000_000,
+    area="media",
+    what="most bytes in one composition html layer", protective=True)
 
 
 class CompositionError(ValueError):
@@ -164,7 +169,8 @@ class Layer:
         if self.kind == "html":
             if not self.html:
                 raise CompositionError("an html layer needs html")
-            if len(self.html.encode("utf-8")) > _HTML_MAX_BYTES:
+            if (_HTML_MAX_BYTES
+                    and len(self.html.encode("utf-8")) > _HTML_MAX_BYTES):
                 raise CompositionError(
                     f"html layer exceeds {_HTML_MAX_BYTES} bytes")
         if self.size is not None and (self.size[0] <= 0 or self.size[1] <= 0):

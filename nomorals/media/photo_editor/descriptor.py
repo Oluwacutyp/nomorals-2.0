@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import struct
 from ..caps import max_photo_depth, max_photo_items
+from ...core.limits import register_cap
 from typing import Any
 
 __all__ = [
@@ -32,7 +33,13 @@ __all__ = [
 #: 64 is far past anything Photoshop writes).
 MAX_DEPTH = 64  # legacy default; NM_MEDIA_PHOTO_MAX_DEPTH
 #: Backstop against absurd counts in a hostile block.
-MAX_ITEMS = 1_000_000  # legacy default; NM_MEDIA_PHOTO_MAX_ITEMS
+#: ``NM_MEDIA_PHOTO_MAX_ITEMS`` — already registered in
+#: :mod:`nomorals.media.caps` with this same spec; re-registering
+#: here (identical spec) makes the enforcement point itself read
+#: the env knob at import, so the cap actually moves. 0 = unlimited.
+MAX_ITEMS = register_cap(
+    "NM_MEDIA_PHOTO_MAX_ITEMS", 1_000_000, area="media",
+    what="most items in one photo descriptor", protective=True)
 
 
 class DescError(Exception):
@@ -238,7 +245,7 @@ def _read_desc(reader: _Reader, depth: int) -> Desc:
     name = reader.ustr()
     class_id = reader.ident()
     count = reader.u32()
-    if count > MAX_ITEMS:
+    if MAX_ITEMS and count > MAX_ITEMS:
         raise DescError(f"descriptor item count {count}")
     items = []
     for _ in range(count):

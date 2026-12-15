@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .extraction import (
     Paper,
@@ -52,20 +53,48 @@ TIMEOUT = 15
 GRAPH_FILENAME = "paper_graphs.json"
 GRAPH_DIRNAME = "paper_graphs"
 
-#: seed references fetched per graph (quick depth).
-QUICK_REF_LIMIT = 50
-#: seed references fetched per graph (deep depth).
-DEEP_REF_LIMIT = 100
+#: seed references fetched per graph (quick depth). Registered
+#: cap (slice 24); 0 = unlimited (every reference).
+QUICK_REF_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_QUICK_REF_LIMIT", 50, area="research",
+    what="most seed references fetched per quick paper graph (0 = unlimited)",
+)
+#: seed references fetched per graph (deep depth). Registered
+#: cap (slice 24); 0 = unlimited.
+DEEP_REF_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_DEEP_REF_LIMIT", 100, area="research",
+    what="most seed references fetched per deep paper graph (0 = unlimited)",
+)
 #: papers citing the seed fetched per graph (quick depth).
-QUICK_CITING_LIMIT = 25
+#: Registered cap (slice 24); 0 = unlimited.
+QUICK_CITING_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_QUICK_CITING_LIMIT", 25, area="research",
+    what="most citing papers fetched per quick paper graph (0 = unlimited)",
+)
 #: papers citing the seed fetched per graph (deep depth).
-DEEP_CITING_LIMIT = 50
+#: Registered cap (slice 24); 0 = unlimited.
+DEEP_CITING_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_DEEP_CITING_LIMIT", 50, area="research",
+    what="most citing papers fetched per deep paper graph (0 = unlimited)",
+)
 #: nodes in the drawn graph (quick depth) — the reference shows ~40.
-QUICK_NODE_LIMIT = 40
-#: nodes in the drawn graph (deep depth).
-DEEP_NODE_LIMIT = 60
-#: edges kept in the drawn graph (top by raw score).
-MAX_EDGES = 80
+#: Registered cap (slice 24); 0 = unlimited (every node drawn).
+QUICK_NODE_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_QUICK_NODE_LIMIT", 40, area="research",
+    what="most nodes in a quick paper graph (0 = unlimited)",
+)
+#: nodes in the drawn graph (deep depth). Registered cap
+#: (slice 24); 0 = unlimited.
+DEEP_NODE_LIMIT = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_DEEP_NODE_LIMIT", 60, area="research",
+    what="most nodes in a deep paper graph (0 = unlimited)",
+)
+#: edges kept in the drawn graph (top by raw score). Registered
+#: cap (slice 24); 0 = unlimited (every edge kept).
+MAX_EDGES = register_cap(
+    "NM_RESEARCH_PAPER_GRAPH_MAX_EDGES", 80, area="research",
+    what="most edges kept in a paper graph (0 = unlimited)",
+)
 #: a raw (coupling + co-citation) at or above this joins a cluster.
 CLUSTER_MIN_RAW = 2
 
@@ -491,7 +520,7 @@ def _fetch_citing(seed_short: str, limit: int,
                   fetch_json: Any) -> list[dict[str, Any]]:
     url = ("https://api.openalex.org/works?filter=cites:"
            + seed_short + "&per-page="
-           + str(max(1, min(limit, 50)))
+           + str(max(1, min(limit, 50)) if limit > 0 else 50)
            + "&sort=cited_by_count:desc")
     try:
         data = fetch_json(url, timeout=TIMEOUT)
@@ -697,7 +726,7 @@ def build_graph(home: str | Path | None, seed_query: str, *,
     if fetched:
         seed_work_refs = [str(r) for r in
                           (fetched[0].get("referenced_works") or [])]
-    ref_ids = seed_work_refs[:limits["refs"]]
+    ref_ids = take(seed_work_refs, limits["refs"])
     citing = _fetch_citing(seed_short, limits["citing"], fetch_json)
     citing_ids = [_short_id(str(w.get("id", ""))) for w in citing
                   if _short_id(str(w.get("id", "")))]
@@ -735,12 +764,13 @@ def build_graph(home: str | Path | None, seed_query: str, *,
     rest = sorted(nodes[1:],
                   key=lambda n: (-seed_rank.get(n.paper_id, 0),
                                  -(n.citation_count or 0), n.title))
-    kept = [seed_node] + rest[:limits["nodes"] - 1]
+    kept = [seed_node] + (rest[:limits["nodes"] - 1]
+                         if limits["nodes"] > 0 else rest)
     kept_ids = {n.paper_id for n in kept}
     kept_refsets = {pid: refs for pid, refs in refsets.items()
                     if pid in kept_ids}
     edges = similarity_edges(sorted(kept_ids), kept_refsets)
-    edges = [e for e in edges if e.raw >= 1][:MAX_EDGES]
+    edges = take([e for e in edges if e.raw >= 1], MAX_EDGES)
     graph = PaperGraph(
         seed_id=seed_id, seed_title=seed_paper.title, nodes=kept,
         edges=edges, pool_size=len(pool_ids))

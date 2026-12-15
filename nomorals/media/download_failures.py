@@ -50,6 +50,7 @@ import urllib.error
 import urllib.parse
 
 from nomorals.core import failure_store as _failure_store
+from nomorals.core.limits import register_cap, tail
 
 __all__ = [
     "SOURCE_DEAD_KINDS",
@@ -102,7 +103,11 @@ SOURCE_DEAD_KINDS = frozenset(
 
 #: Ring size, mirroring media/failures.py — enough to see a failing
 #: URL's history, small enough to never grow.
-_MAX_ENTRIES = 200
+#: ``NM_MEDIA_DOWNLOAD_FAILURES_MAX_ENTRIES``; 0 = unlimited (keep
+#: every recorded failure).
+_MAX_ENTRIES = register_cap(
+    "NM_MEDIA_DOWNLOAD_FAILURES_MAX_ENTRIES", 200, area="media",
+    what="most download-failure entries kept in the ring")
 
 _STORE_NAMESPACE = "media-download-failures"
 
@@ -296,7 +301,7 @@ def _save_locked() -> None:
     """Write the ring through. Caller holds ``_lock``."""
     global _total
     _prune_locked()
-    kept = _ledger[-_MAX_ENTRIES:]
+    kept = tail(_ledger, _MAX_ENTRIES)
     _store.save([_to_store_row(e) for e in kept], _total)
 
 

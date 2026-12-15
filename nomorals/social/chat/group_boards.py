@@ -47,6 +47,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
 from .failures import record_failure
 
 __all__ = [
@@ -66,7 +67,11 @@ __all__ = [
 ]
 
 #: Rows kept per snapshot / shown per render.
-BOARD_LIMIT = 25
+#: Registered cap (slice 23); 0 = unlimited (all rows).
+BOARD_LIMIT = register_cap(
+    "NM_SOCIAL_GROUP_BOARDS_LIMIT", 25, area="social",
+    what="most rows kept per group-board snapshot (0 = unlimited)",
+)
 #: Published snapshots retained per board (bounded by design).
 SNAPSHOTS_KEPT = 4
 
@@ -297,7 +302,7 @@ class BoardBook:
             "ts": now,
             "rows": [{"key": str(r.get("key") or ""),
                       "value": int(r.get("value") or 0)}
-                     for r in rows[:BOARD_LIMIT]],
+                     for r in take(rows, BOARD_LIMIT)],
         }]
         entry["snapshots"] = entry["snapshots"][-SNAPSHOTS_KEPT:]
         entry["published"] = int(entry.get("published") or 0) + 1

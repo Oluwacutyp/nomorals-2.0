@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.http import HttpClient
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from ..base import ERROR_MEDIA, Account, PlatformAdapter, PostResult
 
@@ -28,16 +29,37 @@ _log = get_logger(__name__)
 
 DEFAULT_PDS = "https://bsky.social"
 
-#: A Bluesky post: 300 graphemes AND 3000 UTF-8 bytes.
-BSKY_GRAPHEME_LIMIT = 300
-BSKY_BYTE_LIMIT = 3000
+#: A Bluesky post: 300 graphemes AND 3000 UTF-8 bytes — the
+#: platform ceilings. Registered caps (slice 25); 0 = no local
+#: split (the whole text goes out as one post and the platform
+#: rejects it if it is too long — the user's explicit opt-in).
+BSKY_GRAPHEME_LIMIT = register_cap(
+    "NM_SOCIAL_BSKY_GRAPHEME_LIMIT", 300, area="social",
+    what="most graphemes in one Bluesky post chunk (0 = no local split)",
+    protective=True,
+)
+BSKY_BYTE_LIMIT = register_cap(
+    "NM_SOCIAL_BSKY_BYTE_LIMIT", 3000, area="social",
+    what="most UTF-8 bytes in one Bluesky post chunk (0 = no local split)",
+    protective=True,
+)
 #: Auto-thread cap: longer content is rejected, not silently eaten.
-BSKY_MAX_THREAD_POSTS = 10
+#: Registered cap (slice 25); 0 = no thread-length refusal.
+BSKY_MAX_THREAD_POSTS = register_cap(
+    "NM_SOCIAL_BSKY_MAX_THREAD_POSTS", 10, area="social",
+    what="most posts in one auto-thread (0 = unlimited)",
+)
 #: Images per post — the images embed's platform ceiling. Offered
 #: media beyond it (and non-image media: this adapter's post path
 #: embeds images only) is not attached; the publish layer records
 #: the shortfall from this adapter's ``media_attached`` report.
-BSKY_MAX_IMAGES = 4
+#: Registered cap (slice 25); 0 = attach every image offered
+#: (the platform rejects the post past its own ceiling).
+BSKY_MAX_IMAGES = register_cap(
+    "NM_SOCIAL_BSKY_MAX_IMAGES", 4, area="social",
+    what="most images attached to one Bluesky post (0 = unlimited)",
+    protective=True,
+)
 
 _URL_RE = re.compile(r"https?://[^\s<>\"]+")
 _MENTION_RE = re.compile(
@@ -133,8 +155,12 @@ def split_bluesky_text(text: str) -> list[str]:
         return [""]
 
     def _fits(chunk: str) -> bool:
-        return (_graphemes(chunk) <= BSKY_GRAPHEME_LIMIT
-                and len(chunk.encode("utf-8")) <= BSKY_BYTE_LIMIT)
+        # A 0 cap is no local bound (see the register_cap notes
+        # above); without the guards a 0 limit would fit nothing.
+        return ((not BSKY_GRAPHEME_LIMIT
+                 or _graphemes(chunk) <= BSKY_GRAPHEME_LIMIT)
+                and (not BSKY_BYTE_LIMIT
+                     or len(chunk.encode("utf-8")) <= BSKY_BYTE_LIMIT))
 
     if _fits(text):
         return [text]
@@ -173,7 +199,8 @@ def split_bluesky_text(text: str) -> list[str]:
             cur = word
     if cur:
         chunks.append(cur)
-    return [c for c in chunks if c] or [text[:BSKY_GRAPHEME_LIMIT]]
+    return [c for c in chunks if c] or [
+        text if not BSKY_GRAPHEME_LIMIT else text[:BSKY_GRAPHEME_LIMIT]]
 
 
 def external_embed(uri: str, title: str, description: str = "") -> dict[str, Any]:
@@ -227,7 +254,7 @@ class Adapter(PlatformAdapter):
             from ..base import ValidationError
             raise ValidationError("post content is empty", field="content")
         chunks = split_bluesky_text(text)
-        if len(chunks) > BSKY_MAX_THREAD_POSTS:
+        if BSKY_MAX_THREAD_POSTS and len(chunks) > BSKY_MAX_THREAD_POSTS:
             from ..base import ValidationError
             raise ValidationError(
                 f"bluesky thread would need {len(chunks)} posts "
@@ -297,7 +324,7 @@ class Adapter(PlatformAdapter):
                      f"Bearer {session.get('accessJwt', '')}"})
         blobs: list[dict[str, Any]] = []
         for path in paths:
-            if len(blobs) >= BSKY_MAX_IMAGES:
+            if BSKY_MAX_IMAGES and len(blobs) >= BSKY_MAX_IMAGES:
                 break
             mime = mimetypes.guess_type(str(path))[0] or ""
             if not mime.startswith("image/"):

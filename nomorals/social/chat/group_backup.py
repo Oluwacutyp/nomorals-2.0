@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...scheduler.ensure import ensure_job
 from .failures import record_failure
 
@@ -68,7 +69,13 @@ BACKUP_DEFAULTS: dict[str, Any] = {
 
 CADENCES = ("off", "daily", "weekly")
 DEFAULT_KEEP = 7
-MAX_KEEP = 30
+#: Most backups kept per group. Registered cap (slice 25);
+#: 0 = no upper bound on ``keep`` (the setting accepts any
+#: positive count and the clamp below stops binding).
+MAX_KEEP = register_cap(
+    "NM_SOCIAL_GROUP_BACKUP_MAX_KEEP", 30, area="social",
+    what="most backups kept per group (0 = unlimited)",
+)
 _STORE_KEYS = ("settings", "members", "changes", "audit",
                "join_requests", "acceptance_state", "extras")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
@@ -145,7 +152,8 @@ def backup_settings(surface: Any, group_key: str) -> dict[str, Any]:
         out["keep"] = int(out["keep"])
     except (TypeError, ValueError):
         out["keep"] = DEFAULT_KEEP
-    out["keep"] = max(1, min(MAX_KEEP, out["keep"]))
+    out["keep"] = max(1, out["keep"] if not MAX_KEEP
+                      else min(MAX_KEEP, out["keep"]))
     if str(out["cadence"]) not in CADENCES:
         out["cadence"] = "off"
     try:
@@ -719,9 +727,11 @@ def set_backup_schedule(surface: Any, group_key: str, *,
                 f"hour is 0–23 — not {hour}.")
         cfg["hour"] = int(hour)
     if keep is not None:
-        if not 1 <= int(keep) <= MAX_KEEP:
+        if not 1 <= int(keep) or (MAX_KEEP and int(keep) > MAX_KEEP):
             raise GroupBackupRefused(
-                f"keep is 1–{MAX_KEEP} — not {keep}.")
+                f"keep is 1–{MAX_KEEP} — not {keep}."
+                if MAX_KEEP else
+                f"keep is at least 1 — not {keep}.")
         cfg["keep"] = int(keep)
     _write_backup_settings(surface, group_key, cfg)
     surface._audit(group_key, "backup_schedule", by=str(by or ""),

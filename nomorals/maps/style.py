@@ -26,6 +26,14 @@ from typing import Any
 
 from .coords import MAX_ZOOM
 
+#: The style layer's default max zoom when the coords cap is
+#: unlimited (``NM_MAPS_COORDS_MAX_ZOOM=0``): the cap's own
+#: default, 22 — the standard Web-Mercator ceiling. A layer still
+#: needs a concrete number; "unlimited" means no ceiling below
+#: the standard max, not a max zoom of 0 (which would make every
+#: layer with a min zoom invalid and break the import).
+_DEFAULT_LAYER_MAX_ZOOM = MAX_ZOOM if MAX_ZOOM else 22
+
 __all__ = [
     "BACKGROUND", "BOUNDARY", "BUILDING_FILL", "BUILDING_STROKE",
     "LABEL_HALO", "LABEL_TEXT", "LANDCOVER_WOOD", "LANDUSE_RESIDENTIAL",
@@ -135,7 +143,7 @@ class StyleLayer:
     width: float = 1.0
     width_per_zoom: float = 0.0
     min_zoom: int = 0
-    max_zoom: int = MAX_ZOOM
+    max_zoom: int = _DEFAULT_LAYER_MAX_ZOOM
     class_fills: tuple[tuple[str, str], ...] = ()
     class_strokes: tuple[tuple[str, str], ...] = ()
     class_widths: tuple[tuple[str, float], ...] = ()
@@ -153,11 +161,15 @@ class StyleLayer:
             raise StyleError(
                 where + ": unknown layer kind " + repr(self.kind)
                 + " (known: " + ", ".join(_KINDS) + ")")
-        if not (0 <= int(self.min_zoom) <= int(self.max_zoom)
-                <= MAX_ZOOM):
+        if not (0 <= int(self.min_zoom) <= int(self.max_zoom)):
             raise StyleError(
                 where + ": bad zoom range " + repr(self.min_zoom)
                 + ".." + repr(self.max_zoom))
+        # 0 = unlimited: no ceiling below the standard max.
+        if MAX_ZOOM and int(self.max_zoom) > MAX_ZOOM:
+            raise StyleError(
+                where + ": max zoom " + repr(self.max_zoom)
+                + " past the cap of " + str(MAX_ZOOM))
         if self.fill:
             _check_color(self.fill, where + " fill")
         if self.stroke:
@@ -268,7 +280,7 @@ class StyleLayer:
             width=float(data.get("width", 1.0)),
             width_per_zoom=float(data.get("width_per_zoom", 0.0)),
             min_zoom=int(data.get("min_zoom", 0)),
-            max_zoom=int(data.get("max_zoom", MAX_ZOOM)),
+            max_zoom=int(data.get("max_zoom", _DEFAULT_LAYER_MAX_ZOOM)),
             class_fills=tuple((str(k), str(v)) for k, v
                               in data.get("class_fills", ())),
             class_strokes=tuple((str(k), str(v)) for k, v

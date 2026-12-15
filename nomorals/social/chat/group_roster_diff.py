@@ -38,6 +38,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...scheduler.ensure import ensure_job
 from .base import ChatRef
 from .failures import record_failure
@@ -66,8 +67,13 @@ CADENCES = ("off", "daily", "weekly")
 #: A per-member probe is only worth it for a small ledger: the
 #: Bot API has no member list, so each known member costs one
 #: getChatMember.  Above this the group is skipped with the
-#: reason recorded instead of hammering the API.
-MAX_PROBE_LEDGER = 200
+#: reason recorded instead of hammering the API. Registered cap
+#: (slice 25); 0 = probe any ledger size (the owner's explicit
+#: opt-in to the API hammering).
+MAX_PROBE_LEDGER = register_cap(
+    "NM_SOCIAL_GROUP_ROSTER_MAX_PROBE_LEDGER", 200, area="social",
+    what="most ledger members probed one by one (0 = unlimited)",
+)
 
 #: The full-list cap the adapter promises (admin_members_full).
 FULL_LIST_CAP = 20000
@@ -365,7 +371,7 @@ def fetch_live_roster(adapters: list, group_key: str, *,
                              "platform — the Bot API has no "
                              "member list and no adapter here "
                              "offers one"}
-        if len(ledger) > MAX_PROBE_LEDGER:
+        if MAX_PROBE_LEDGER and len(ledger) > MAX_PROBE_LEDGER:
             return {"ok": False,
                     "error": f"no member-list route and the "
                              f"ledger ({len(ledger)} members) is "

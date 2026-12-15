@@ -78,6 +78,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import Any
 
+from ....core.limits import register_cap
 from ....accounts.identity_bank import (
     DISPOSABLE_SURNAMES,
     INTERNATIONAL_FIRST_NAMES,
@@ -131,13 +132,21 @@ class DemoDataError(ValueError):
 REFERENCE_DATE: date = date(2026, 11, 11)
 
 #: Data-only generation ceiling (census §7.3: FakeDetail's
-#: address generator offers up to 999 at once).
-MAX_BULK_DATA = 999
+#: address generator offers up to 999 at once). Registered
+#: cap (slice 25); 0 = no bulk-data ceiling.
+MAX_BULK_DATA = register_cap(
+    "NM_SOCIAL_MOCK_SCREENS_MAX_BULK_DATA", 999, area="social",
+    what="most bulk data records generated at once (0 = unlimited)",
+)
 
 #: Populated-screen ceiling — a list row is ~64–72 px
 #: tall, so 200 rows is a ~14,000 px canvas; beyond that
-#: the PNG's own memory is the wall.
-MAX_BULK_SCREEN_ROWS = 200
+#: the PNG's own memory is the wall. Registered cap
+#: (slice 25); 0 = no screen-row ceiling.
+MAX_BULK_SCREEN_ROWS = register_cap(
+    "NM_SOCIAL_MOCK_SCREENS_MAX_BULK_SCREEN_ROWS", 200, area="social",
+    what="most rows on one populated bulk screen (0 = unlimited)",
+)
 
 #: Countries with a phone + address format in this organ.
 COUNTRIES: tuple[str, ...] = ("ng", "us", "gb", "de", "fr", "in")
@@ -294,7 +303,7 @@ def _check_count(count: int, cap: int, what: str) -> int:
         raise DemoDataError(
             what + " count must be at least 1, got "
             + str(n))
-    if n > cap:
+    if cap and n > cap:
         raise DemoDataError(
             what + " count " + str(n) + " is over the "
             + str(cap) + " cap — "

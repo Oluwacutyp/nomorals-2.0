@@ -73,6 +73,7 @@ from ...community.welcome_moderation import (
     render_goodbye,
     render_welcome,
 )
+from ...core.limits import register_cap, tail, trim_inplace
 from ...security.payload_inspection import (
     SignatureStore,
     inspect_payload,
@@ -149,7 +150,12 @@ from .moderation_store import (
 AUDIT_RING = 500
 NOTICE_RING = 100
 CHANGE_RING = 200
-IDENTITY_HISTORY_CAP = 50
+#: Most identity changes kept per member. Registered cap
+#: (slice 25); 0 = keep the whole history.
+IDENTITY_HISTORY_CAP = register_cap(
+    "NM_SOCIAL_GROUP_SURFACE_IDENTITY_HISTORY_CAP", 50, area="social",
+    what="most identity changes kept per member (0 = unlimited)",
+)
 MSG_CACHE_RING = 200
 
 #: Durable deleted-message store, per group: the FULL original of
@@ -1648,13 +1654,13 @@ class GroupSurface:
             # them instead of starting empty.  Runs even when this
             # observation changed nothing — the next change must
             # not be the first thing on the record.
-            member["identity_history"] = [
-                {"kind": event.get("kind", ""),
+            member["identity_history"] = tail(
+                [{"kind": event.get("kind", ""),
                  "old": event.get("old", ""),
                  "new": event.get("new", ""),
                  "ts": event.get("ts", ts)}
                 for event in entry.get("changes") or []
-                if event.get("user_id") == user_id][-IDENTITY_HISTORY_CAP:]
+                if event.get("user_id") == user_id], IDENTITY_HISTORY_CAP)
         if events:
             entry["changes"].extend(events)
             del entry["changes"][:-CHANGE_RING]
@@ -1663,7 +1669,10 @@ class GroupSurface:
                 "kind": event["kind"], "old": event["old"],
                 "new": event["new"], "ts": event["ts"]}
                 for event in events)
-            del history[:-IDENTITY_HISTORY_CAP]
+            # trim_inplace is a no-op at 0 (slice 25): the whole
+            # history is kept instead of `del history[:-0]`, which
+            # would delete nothing by accident.
+            trim_inplace(history, IDENTITY_HISTORY_CAP)
             for event in events:
                 self._audit(group_key, "identity_change",
                             change_kind=event["kind"],

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -963,7 +964,12 @@ MIN_TRAINED_ROWS = 8
 #: (DJ transitions vs producer song choice), same mechanism.
 _TASTE_LR = 0.35
 _TASTE_DECAY = 0.995
-_TASTE_W_MAX = 3.0
+#: Bound on learned taste weights (+/- this).
+#: ``NM_MEDIA_DJ_ENGINE_TASTE_W_MAX``; 0 = unclamped (weights grow
+#: freely with the update rule).
+_TASTE_W_MAX = register_cap(
+    "NM_MEDIA_DJ_ENGINE_TASTE_W_MAX", 3.0, area="media",
+    what="largest absolute learned DJ taste weight")
 
 #: Feature order for the learned ranker (must match TASTE_FEATURE_SCHEMA).
 _FEATURE_ORDER = ("bpm_delta_pct", "harmonic_score", "energy_delta",
@@ -1063,14 +1069,19 @@ class LearnedTaste:
     def _update(self, vec: list[float], label: int) -> None:
         z = self._bias + sum(w * x for w, x in zip(self._weights, vec, strict=True))
         err = label - math.tanh(z)
-        self._weights = [
-            max(-_TASTE_W_MAX,
-                min(_TASTE_W_MAX,
-                    (w + _TASTE_LR * err * x) * _TASTE_DECAY))
-            for w, x in zip(self._weights, vec, strict=True)]
-        self._bias = max(-_TASTE_W_MAX,
-                         min(_TASTE_W_MAX,
-                             (self._bias + _TASTE_LR * err) * _TASTE_DECAY))
+        if _TASTE_W_MAX:
+            self._weights = [
+                max(-_TASTE_W_MAX,
+                    min(_TASTE_W_MAX,
+                        (w + _TASTE_LR * err * x) * _TASTE_DECAY))
+                for w, x in zip(self._weights, vec, strict=True)]
+            self._bias = max(-_TASTE_W_MAX,
+                             min(_TASTE_W_MAX,
+                                 (self._bias + _TASTE_LR * err) * _TASTE_DECAY))
+        else:
+            self._weights = [(w + _TASTE_LR * err * x) * _TASTE_DECAY
+                             for w, x in zip(self._weights, vec, strict=True)]
+            self._bias = (self._bias + _TASTE_LR * err) * _TASTE_DECAY
         self._rows += 1
 
     def fit(self, rows: list[dict[str, Any]] | None) -> bool:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.http import HttpClient
+from ...core.limits import register_cap, take
 from ...core.logging_setup import get_logger
 from ..base import ERROR_MEDIA, Account, PlatformAdapter, PostResult
 
@@ -24,7 +25,13 @@ _log = get_logger(__name__)
 #: Attachments per status — the platform's own ceiling. Media
 #: offered beyond it is not attached; the publish layer records
 #: the shortfall from this adapter's ``media_attached`` report.
-MAX_ATTACHMENTS = 4
+#: Registered cap (slice 25); 0 = attach everything offered
+#: (the server rejects the status past its own ceiling).
+MAX_ATTACHMENTS = register_cap(
+    "NM_SOCIAL_MASTODON_MAX_ATTACHMENTS", 4, area="social",
+    what="most media attachments on one Mastodon status (0 = unlimited)",
+    protective=True,
+)
 
 
 class Adapter(PlatformAdapter):
@@ -99,7 +106,7 @@ class Adapter(PlatformAdapter):
         media_paths = [str(p) for p in (kwargs.get("media_paths") or []) if p]
         if media_paths and not media_ids:
             uploaded, problem = self._upload_media(
-                account, media_paths[:MAX_ATTACHMENTS])
+                account, take(media_paths, MAX_ATTACHMENTS))
             if problem:
                 return PostResult(
                     platform=self.name, ok=False, error=problem,

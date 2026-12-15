@@ -103,6 +103,8 @@ from typing import Any, Callable, Optional
 
 from nomorals.os.resources_failures import record_failure
 
+from ..core.limits import register_cap
+
 __all__ = [
     "ResourceSample",
     "ResourceManager",
@@ -1144,6 +1146,16 @@ class ResourceBudgets:
 # manager
 # ---------------------------------------------------------------------------
 
+#: Rolling sample history size. Registered cap (slice 24);
+#: 0 = unlimited (unbounded deque). The other NM_RESOURCE_*
+#: knobs are thresholds / durations / tick counts, not caps —
+#: see docs/CAPS_SWEEP_SLICE24.md.
+register_cap(
+    "NM_RESOURCE_HISTORY", 120, area="resource",
+    what="most rolling resource samples kept (0 = unlimited)",
+)
+
+
 class ResourceManager:
     """Sample resources and give advisory consults.  Advisory only.
 
@@ -1228,7 +1240,8 @@ class ResourceManager:
 
         # rolling history for trend/forecast (ts -> key -> value)
         self._history: deque[dict[str, Any]] = deque(
-            maxlen=max(2, self.history_size))
+            maxlen=None if self.history_size <= 0
+            else max(2, self.history_size))
         # delta samplers
         self._last_cpu_stat: Optional[tuple[float, tuple[int, int, int]]] = None
         self._last_swap_io: Optional[tuple[float, tuple[int, int]]] = None

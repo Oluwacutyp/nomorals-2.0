@@ -70,6 +70,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from ..core.limits import register_cap
+
 LRCLIB_BASE = "https://lrclib.net/api"
 LYRICS_OVH_BASE = "https://api.lyrics.ovh/v1"
 GENIUS_API_BASE = "https://api.genius.com"
@@ -81,7 +83,12 @@ _BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 _TIMEOUT_S = 15.0
 _CACHE_TTL_S = 3600.0
-_CACHE_MAX = 200
+#: Lyrics cached in memory. Registered cap (slice 24);
+#: 0 = unlimited (unbounded cache).
+_CACHE_MAX = register_cap(
+    "NM_MEDIA_LYRICS_CACHE_MAX", 200, area="media",
+    what="most lyrics cached in memory (0 = unlimited)",
+)
 _MUSIXMATCH_DISCLAIMER = ("******* This Lyrics is NOT for Commercial use *******")
 
 _LRC_RE = re.compile(
@@ -560,7 +567,7 @@ def fetch_lyrics(title: str, artist: str) -> LyricsResult:
         return hit[1]
 
     def _store(result: LyricsResult) -> LyricsResult:
-        if len(_cache) >= _CACHE_MAX:
+        if _CACHE_MAX and len(_cache) >= _CACHE_MAX:
             _cache.pop(next(iter(_cache)))
         _cache[key] = (time.monotonic(), result)
         return result

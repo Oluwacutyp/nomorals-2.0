@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from . import shaping
 from .fontparse import FontFace
@@ -88,7 +89,12 @@ PREVIEW_RENDERER_VERSION = "font-preview-1"
 DEFAULT_MAX_SIZE = 512
 DEFAULT_MAX_CHARS = 2000
 DEFAULT_MAX_DIMENSION = 4096
-DEFAULT_MAX_CONCURRENT = 4
+#: Most preview renders at once.
+#: ``NM_FONT_PREVIEW_MAX_CONCURRENT``; 0 = unlimited (no slot
+#: semaphore — renders run concurrently without a bound).
+DEFAULT_MAX_CONCURRENT = register_cap(
+    "NM_FONT_PREVIEW_MAX_CONCURRENT", 4, area="media",
+    what="most concurrent font preview renders")
 DEFAULT_QUEUE_TIMEOUT_S = 2.0
 
 #: style name -> (weight, italic). ``weight`` wins over the
@@ -283,10 +289,12 @@ class FontPreviewService:
             queue_timeout_s if queue_timeout_s is not None else \
             _env_float("NM_FONT_PREVIEW_QUEUE_TIMEOUT_S",
                        DEFAULT_QUEUE_TIMEOUT_S)
-        if self.max_concurrent < 1:
+        if self.max_concurrent < 0:
             raise ValueError(
-                "font preview: max_concurrent must be at least 1")
-        self._slots = threading.BoundedSemaphore(self.max_concurrent)
+                "font preview: max_concurrent must be at least 0")
+        # 0 = unlimited: no slot semaphore at all.
+        self._slots = (threading.BoundedSemaphore(self.max_concurrent)
+                       if self.max_concurrent else None)
 
     # health ──────────────────────────────────────────────────────
     def health(self) -> dict[str, Any]:
@@ -342,14 +350,16 @@ class FontPreviewService:
                 raise PreviewError(
                     "font preview: weight "
                     f"{request.weight!r} is not a number") from None
-        acquired = self._slots.acquire(timeout=self.queue_timeout_s)
+        acquired = (True if self._slots is None else
+                    self._slots.acquire(timeout=self.queue_timeout_s))
         if not acquired:
             raise PreviewBusy(self.queue_timeout_s)
         try:
             return self._render_locked(request, text, fmt, size, weight,
                                        style_italic)
         finally:
-            self._slots.release()
+            if self._slots is not None:
+                self._slots.release()
 
     def _render_locked(self, request: PreviewRequest, text: str,
                        fmt: str, size: int, weight: int | None,

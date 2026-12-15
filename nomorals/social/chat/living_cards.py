@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.progress_events import render_progress_text
 from .action_schema import Action, resolve_action
 from .gateway import present_outbound
@@ -300,7 +301,11 @@ def _matches_query(card: Card, where: str, params: tuple) -> bool:
 #: long-lived process where cards are saved and never read again.
 #: Eviction only loses the read-your-writes guarantee for the
 #: evicted card — the durable write still lands via the actor.
-_PENDING_CAP = 2048
+#: Registered cap (slice 25); 0 = no overlay eviction.
+_PENDING_CAP = register_cap(
+    "NM_SOCIAL_LIVING_CARDS_PENDING_CAP", 2048, area="social",
+    what="most submitted cards kept in the read-your-writes overlay (0 = unlimited)",
+)
 
 
 class CardStore:
@@ -389,7 +394,7 @@ class CardStore:
                     if _submit is not None:
                         self._pending[card.card_id] = \
                             Card.from_dict(card.to_dict())
-                        if len(self._pending) > _PENDING_CAP:
+                        if _PENDING_CAP and len(self._pending) > _PENDING_CAP:
                             oldest = min(
                                 self._pending,
                                 key=lambda k:

@@ -64,6 +64,7 @@ from __future__ import annotations
 import io
 
 from ...core.branding import BRAND_TEXT
+from ...core.limits import register_cap
 
 __all__ = [
     "BrandMarkError", "burn_brand_mark",
@@ -73,11 +74,23 @@ __all__ = [
 ]
 
 #: The designed values (see the module docstring for the why).
+#: The three bounds are registered caps (slice 25); 0 = no bound
+#: (the mark keeps its fitted size instead of being shrunk to a
+#: proportion of the frame).
 WIDTH_FRACTION = 0.34
 WIDTH_MIN_PX = 90
-WIDTH_MAX_PX = 460
-MAX_HEIGHT_FRACTION = 0.085
-MAX_HEIGHT_WIDTH_FRACTION = 0.03
+WIDTH_MAX_PX = register_cap(
+    "NM_SOCIAL_BRANDMARK_WIDTH_MAX_PX", 460, area="social",
+    what="most pixels wide a brand mark may be (0 = unlimited)",
+)
+MAX_HEIGHT_FRACTION = register_cap(
+    "NM_SOCIAL_BRANDMARK_MAX_HEIGHT_FRACTION", 0.085, area="social",
+    what="largest fraction of the frame height a brand mark may be (0 = no height cap)",
+)
+MAX_HEIGHT_WIDTH_FRACTION = register_cap(
+    "NM_SOCIAL_BRANDMARK_MAX_HEIGHT_WIDTH_FRACTION", 0.03, area="social",
+    what="largest fraction of the frame width a brand mark may be on landscape frames (0 = no width term)",
+)
 MIN_MARK_HEIGHT_PX = 8
 MARGIN_FRACTION = 0.03
 MARGIN_MARK_FRACTION = 0.75
@@ -181,8 +194,10 @@ def burn_brand_mark(data: bytes, text: str = "") -> bytes:
     if width < 8 or height < 8:
         raise BrandMarkError("image too small to carry a mark")
 
-    target = max(WIDTH_MIN_PX,
-                 min(WIDTH_MAX_PX, round(width * WIDTH_FRACTION)))
+    width_target = round(width * WIDTH_FRACTION)
+    if WIDTH_MAX_PX:
+        width_target = min(WIDTH_MAX_PX, width_target)
+    target = max(WIDTH_MIN_PX, width_target)
     target = min(target, width)  # a narrow image: the mark fits it
     font, (text_w, text_h), box = _fit_font(
         mark_text, target, start=max(10, round(width * 0.045)))
@@ -191,12 +206,16 @@ def burn_brand_mark(data: bytes, text: str = "") -> bytes:
     # The JOINT height cap: subordinate to the frame's height —
     # and, on landscape frames, to its width too (see the
     # docstring for why square/portrait frames skip the width
-    # term).
-    height_cap = height * MAX_HEIGHT_FRACTION
-    if width > height:
-        height_cap = min(height_cap,
-                         width * MAX_HEIGHT_WIDTH_FRACTION)
-    if text_h > height_cap:
+    # term). A 0 fraction is no cap at all (slice 25): the height
+    # term only exists when the fraction is set, and the width
+    # term only refines an existing height term.
+    height_cap = None
+    if MAX_HEIGHT_FRACTION:
+        height_cap = height * MAX_HEIGHT_FRACTION
+        if width > height and MAX_HEIGHT_WIDTH_FRACTION:
+            height_cap = min(height_cap,
+                             width * MAX_HEIGHT_WIDTH_FRACTION)
+    if height_cap is not None and text_h > height_cap:
         if height_cap < MIN_MARK_HEIGHT_PX:
             # The frame is too small for a legible mark at the
             # designed proportions — refuse honestly rather than

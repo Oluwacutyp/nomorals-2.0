@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -23,7 +24,11 @@ _log = get_logger(__name__)
 PROACTIVE_THRESHOLD = 0.55
 
 #: Cap on surfaced memories per message.
-PROACTIVE_LIMIT = 3
+#: ``NM_MEMORY_PROACTIVE_LIMIT``; 0 = unlimited (surface every
+#: memory that clears the threshold).
+PROACTIVE_LIMIT = register_cap(
+    "NM_MEMORY_PROACTIVE_LIMIT", 3, area="memory",
+    what="most memories surfaced unprompted per message")
 
 
 def surface(message_text: str, memory: Any, *,
@@ -37,7 +42,10 @@ def surface(message_text: str, memory: Any, *,
     if not message_text or not memory:
         return []
     try:
-        result = memory.recall(message_text, limit=limit * 2,
+        # 0 = unlimited: recall without a limit (None) instead of
+        # limit=0, which would fetch nothing.
+        result = memory.recall(message_text,
+                               limit=None if not limit else limit * 2,
                                origin=origin or None)
     except Exception as exc:  # noqa: BLE001
         _log.debug("proactive recall failed: %s", exc)
@@ -55,7 +63,7 @@ def surface(message_text: str, memory: Any, *,
             continue
         kind = getattr(record, "kind", "") or "memory"
         lines.append(f"💡 [remembered {kind}] {text}")
-        if len(lines) >= limit:
+        if limit and len(lines) >= limit:
             break
     return lines
 
