@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.ids import ulid_now
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..llm.base import Message, SamplingParams
 from ..llm.brain import brain_for
@@ -67,9 +68,22 @@ MIN_INTERVAL_MINUTES = 45
 #: (max_proactive_dm_per_day=10, max_group_posts_per_day=5). The
 #: runtime's _tuned_autonomy_caps still scales against the old 6/2
 #: defaults; that file is another chunk's — these constants are the
-#: correct values for it to consume.
-DEFAULT_MAX_DM_PER_DAY = 10
-DEFAULT_MAX_GROUP_PER_DAY = 5
+#: correct values for it to consume. Registered caps (slice 27);
+#: 0 = no daily cap (``_cap_reached`` already reads 0 that way).
+DEFAULT_MAX_DM_PER_DAY = register_cap(
+    "NM_AGENTS_AUTONOMY_MAX_DM_PER_DAY",
+    10,
+    area="agents",
+    what="most proactive DMs the autonomy agent sends per day (0 = unlimited)",
+    protective=True,
+)
+DEFAULT_MAX_GROUP_PER_DAY = register_cap(
+    "NM_AGENTS_AUTONOMY_MAX_GROUP_PER_DAY",
+    5,
+    area="agents",
+    what="most proactive group posts the autonomy agent sends per day (0 = unlimited)",
+    protective=True,
+)
 
 _STATE_KEY = "autonomy_agent.state"
 

@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .failures import record_failure
 
@@ -39,7 +40,15 @@ _INIT_LOCK = threading.Lock()
 _TEMP_MAIL_TTL_S = 86400.0
 _TEMP_SMS_TTL_S = 7200.0
 #: Chat replies stay bounded — a full email body is truncated, never dumped.
-_MAX_BODY_CHARS = 2000
+#: Registered cap (slice 27); 0 = no truncation (``BrowserSession.text``
+#: slices ``[:0]`` to empty, so the call site passes ``10**18`` at 0 —
+#: the same unlimited sentinel ``memory/manager.py`` uses).
+_MAX_BODY_CHARS = register_cap(
+    "NM_AGENTS_PARTNER_RUNTIME_REACH_MAX_BODY_CHARS",
+    2000,
+    area="agents",
+    what="most chars of a message body / page text shown in chat (0 = unlimited)",
+)
 
 
 def _tempmail_dies_in(expires_at: float) -> str:
@@ -354,7 +363,7 @@ class RuntimeReachMixin:
             except Exception as exc:  # noqa: BLE001
                 return f"couldn't read that message ({exc})"
             body = (full.body_text or "").strip()
-            if len(body) > _MAX_BODY_CHARS:
+            if _MAX_BODY_CHARS and len(body) > _MAX_BODY_CHARS:
                 body = body[:_MAX_BODY_CHARS] + "… [truncated]"
             code_line = f"\ncode: {full.code}" if full.code else ""
             return (f"from: {full.sender}\nsubject: {full.subject}\n"
@@ -649,7 +658,7 @@ class RuntimeReachMixin:
                 for h in heads[:40]:
                     out.append(f"  {'#' * int(h.get('level', 1))} {h.get('text', '')}")
                 return "\n".join(out)
-            res = sess.text(max_chars=_MAX_BODY_CHARS)
+            res = sess.text(max_chars=_MAX_BODY_CHARS or 10 ** 18)
             body = (res.get("text") or "").strip()
             title = res.get("title") or opened.get("title") or url
             if verb == "open":

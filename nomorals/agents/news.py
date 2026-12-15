@@ -76,6 +76,7 @@ from typing import Any
 
 from ..llm.brain import brain_for
 from ..core.ids import new_id
+from ..core.limits import register_cap, take
 from ..core.http import HttpClient
 from .search.engine import SearchEngine
 from .failures import record_failure
@@ -548,14 +549,39 @@ INTEREST_SEED_BEATS: tuple[tuple[str, float], ...] = (
 INTEREST_HIGH_DEFAULT = 0.75
 INTEREST_LOW_DEFAULT = 0.35
 #: Anytime-push budget per day (settings.news.push_cap_per_day wins).
-PUSH_CAP_DEFAULT = 6
+#: Registered cap (slice 27); 0 = no daily push budget.
+PUSH_CAP_DEFAULT = register_cap(
+    "NM_AGENTS_NEWS_PUSH_CAP_DEFAULT",
+    6,
+    area="agents",
+    what="most anytime news pushes per day (0 = unlimited)",
+    protective=True,
+)
 #: Bound on one delivered list — a slot's catch-up and the on-demand
-#: /news brief (settings.news.catchup_max wins).
-CATCHUP_MAX_DEFAULT = 10
+#: /news brief (settings.news.catchup_max wins). Registered cap
+#: (slice 27); 0 = deliver every held story.
+CATCHUP_MAX_DEFAULT = register_cap(
+    "NM_AGENTS_NEWS_CATCHUP_MAX_DEFAULT",
+    10,
+    area="agents",
+    what="most stories one news catch-up delivers (0 = unlimited)",
+)
 #: Bounds on per-poll work: stories scored / backlog rows tiered.
 _SCORE_BATCH = 20
-_SCORE_MAX_PER_POLL = 80
-_TIER_BACKLOG_MAX = 200
+#: Registered cap (slice 27); 0 = score every unscored story.
+_SCORE_MAX_PER_POLL = register_cap(
+    "NM_AGENTS_NEWS_SCORE_MAX_PER_POLL",
+    80,
+    area="agents",
+    what="most unscored stories scored per news poll (0 = unlimited)",
+)
+#: Registered cap (slice 23); 0 = unlimited (whole backlog tiered).
+#: The SQL path has no unlimited sentinel (LIMIT 0 returns nothing),
+#: so 0 is translated to 1_000_000 at the query site.
+_TIER_BACKLOG_MAX = register_cap(
+    "NM_AGENTS_NEWS_TIER_BACKLOG_MAX", 200, area="agents",
+    what="most undelivered news rows tiered per poll (0 = unlimited)",
+)
 #: Rows older than this are dropped by the retention prune.  The
 #: dedupe contracts live inside the window (14-day title window, feed
 #: horizon of days), and undelivered rows are live work that the prune
@@ -1586,12 +1612,13 @@ class NewsAgent:
                     rows = items.find(
                         {"delivery_state": STATE_UNDELIVERED})
                     rows.sort(key=lambda r: r.get("created_at") or 0)
-                    rows = rows[:_TIER_BACKLOG_MAX]
+                    rows = take(rows, _TIER_BACKLOG_MAX)
                 else:
                     rows = self.db.query(
                         "SELECT * FROM news_items WHERE delivery_state = ? "
                         "ORDER BY created_at ASC LIMIT ?",
-                        (STATE_UNDELIVERED, _TIER_BACKLOG_MAX))
+                        (STATE_UNDELIVERED,
+                         _TIER_BACKLOG_MAX or 1_000_000))
                 for r in rows or []:
                     candidates.setdefault(r["id"], dict(r))
             except Exception as exc:  # noqa: BLE001
@@ -1608,7 +1635,7 @@ class NewsAgent:
         unscored.sort(key=lambda r: float(r.get("created_at") or 0),
                       reverse=True)
         scores, state = self._score_interest(
-            unscored[:_SCORE_MAX_PER_POLL])
+            take(unscored, _SCORE_MAX_PER_POLL))
         out["interest"] = state
         out["scored"] = len(scores)
         for rid, val in scores.items():
@@ -1645,13 +1672,19 @@ class NewsAgent:
             elif self._quiet_now():
                 out["quiet_hold"] = True
             else:
-                remaining = self._push_cap() - self._pushes_today()
-                if remaining <= 0:
+                # Slice 27: a 0 push cap means no daily budget —
+                # ``remaining`` is None (push everything); the old
+                # arithmetic made 0 mean "budget already spent".
+                cap = self._push_cap()
+                remaining = None if not cap else cap - self._pushes_today()
+                if remaining is not None and remaining <= 0:
                     out["push_cap_reached"] = True
                 else:
-                    if len(push_candidates) > remaining:
+                    if remaining is not None \
+                            and len(push_candidates) > remaining:
                         out["push_cap_reached"] = True
-                    for row in push_candidates[:remaining]:
+                    for row in (push_candidates if remaining is None
+                                else push_candidates[:remaining]):
                         # Owner-language delivery (translation organ):
                         # the alert's headline + gist arrive translated,
                         # the original headline kept as a small line,
@@ -1678,9 +1711,14 @@ class NewsAgent:
         return out
 
     def catchup_max(self) -> int:
-        """Bound on one delivered list (settings.news.catchup_max)."""
+        """Bound on one delivered list (settings.news.catchup_max).
+
+        Slice 27: the old ``max(1, ...)`` forced a 0 cap to 1; 0 is
+        now honoured (unlimited) and the call sites go through
+        ``take()``.
+        """
         try:
-            return max(1, int(self._news_setting(
+            return max(0, int(self._news_setting(
                 "catchup_max", CATCHUP_MAX_DEFAULT)))
         except (TypeError, ValueError):
             return CATCHUP_MAX_DEFAULT
@@ -1707,8 +1745,11 @@ class NewsAgent:
             reverse=True)
         unscored = [r for r in rows if r.get("interest") is None]
         ranked = scored + unscored
-        shown = ranked[:bound]
-        rest = ranked[bound:]
+        # Slice 27: take() honours bound 0 = every held story; the
+        # remainder is computed off what was actually shown, since
+        # ``ranked[0:]`` would name everything as rest.
+        shown = take(ranked, bound)
+        rest = ranked[len(shown):]
         archivable = [r for r in rest if r.get("interest") is not None]
         held_rest = len(rest) - len(archivable)
         not_shown = len(archivable) + held_rest
@@ -2242,7 +2283,7 @@ class NewsAgent:
                 bound = max(0, int(limit))
             except (TypeError, ValueError):
                 bound = self.catchup_max()
-        shown = rows[:bound]
+        shown = take(rows, bound)
         if not shown:
             return {"ok": False, "items": 0, "digest": "",
                     "delivered_urls": [], "left_out": len(rows)}

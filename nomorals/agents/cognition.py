@@ -30,6 +30,7 @@ import time
 from typing import Any, Optional
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.kv import KVStore
 from .notifier import Notifier
@@ -98,7 +99,11 @@ _THINKING_CAPABILITY = "cognitive-loop"
 #: Cap on the outcome/error text copied into an act (and so into a
 #: trajectory row): executor results are unbounded, trajectory rows are
 #: not.  The store itself caps nothing here, so the seam does.
-_THINKING_TEXT_CAP = 500
+#: Registered cap (slice 23); 0 = unlimited (whole result copied).
+_THINKING_TEXT_CAP = register_cap(
+    "NM_AGENTS_COGNITION_THINKING_TEXT_CAP", 500, area="agents",
+    what="most chars of a thinking-step result copied into a trajectory row (0 = unlimited)",
+)
 
 
 def set_autonomy_enabled(context: Any, enabled: bool) -> bool:
@@ -1044,7 +1049,9 @@ class CognitiveLoop:
                 pos = next((i for i, s in enumerate(after.steps)
                             if s.id == step.id), 0)
                 ok = step.status == "done"
-                text = (step.result or "")[:_THINKING_TEXT_CAP]
+                text = (step.result or "")
+                if _THINKING_TEXT_CAP:
+                    text = text[:_THINKING_TEXT_CAP]
                 store.act(plan.id, pos, _THINKING_TASK_KIND, ok,
                           outcome=text,
                           error=text if step.status == "blocked" else "")

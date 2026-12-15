@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..llm.base import Message, SamplingParams
@@ -56,7 +57,17 @@ __all__ = [
     "export_run_json", "SCOREBOARD_NAME", "MODE_SELF_TEST", "MODE_MODEL",
 ]
 
-MAX_TASKS_PER_DIMENSION = 3
+#: Tasks run per benchmark dimension. Registered cap (slice 27);
+#: 0 = run every task in the dimension (``reasoning_eval`` already
+#: reads limit 0 as "all", and the other dimensions go through
+#: ``take()`` — the entry's ``limit=0`` still means "use this
+#: default", so an env 0 makes the default "all").
+MAX_TASKS_PER_DIMENSION = register_cap(
+    "NM_AGENTS_BENCHMARK_MAX_TASKS_PER_DIMENSION",
+    3,
+    area="agents",
+    what="most tasks run per benchmark dimension (0 = unlimited)",
+)
 _TOLERANCE = 0.05
 
 

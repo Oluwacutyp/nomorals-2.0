@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -32,10 +33,27 @@ _log = get_logger(__name__)
 __all__ = ["CodePlan", "is_complex", "render_plan", "PlanStore"]
 
 
-#: complexity thresholds
-_MAX_AUTO_FILES = 4
-_MAX_AUTO_NEW_FILES = 2
-_MAX_AUTO_MODULES = 2
+#: complexity thresholds. Registered caps (slice 27); 0 = a plan
+#: is never complex on that axis alone (any file/module count
+#: auto-approves).
+_MAX_AUTO_FILES = register_cap(
+    "NM_AGENTS_PLAN_MODE_MAX_AUTO_FILES",
+    4,
+    area="agents",
+    what="most files in a plan that still auto-approves (0 = unlimited)",
+)
+_MAX_AUTO_NEW_FILES = register_cap(
+    "NM_AGENTS_PLAN_MODE_MAX_AUTO_NEW_FILES",
+    2,
+    area="agents",
+    what="most new files in a plan that still auto-approves (0 = unlimited)",
+)
+_MAX_AUTO_MODULES = register_cap(
+    "NM_AGENTS_PLAN_MODE_MAX_AUTO_MODULES",
+    2,
+    area="agents",
+    what="most modules in a plan that still auto-approves (0 = unlimited)",
+)
 
 
 @dataclass
@@ -59,10 +77,10 @@ class CodePlan:
 
 def is_complex(file_specs: list[dict[str, Any]]) -> bool:
     """Classify a file plan as complex (needs approval)."""
-    if len(file_specs) > _MAX_AUTO_FILES:
+    if _MAX_AUTO_FILES and len(file_specs) > _MAX_AUTO_FILES:
         return True
     new_files = sum(1 for s in file_specs if s.get("new_file"))
-    if new_files > _MAX_AUTO_NEW_FILES:
+    if _MAX_AUTO_NEW_FILES and new_files > _MAX_AUTO_NEW_FILES:
         return True
     modules = set()
     for s in file_specs:
@@ -71,7 +89,7 @@ def is_complex(file_specs: list[dict[str, Any]]) -> bool:
             modules.add(parts[0])
         else:
             modules.add(".")
-    return len(modules) > _MAX_AUTO_MODULES
+    return bool(_MAX_AUTO_MODULES) and len(modules) > _MAX_AUTO_MODULES
 
 
 def render_plan(plan: CodePlan) -> str:

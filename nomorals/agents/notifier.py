@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .failures import record_failure
 
@@ -232,7 +233,16 @@ class DeliveryOutcome:
 #: :data:`DELIVERY_MAX_ATTEMPTS` failed attempts the row is dead-lettered
 #: (``delivery_state = "dead"``) instead of retried forever — a dead
 #: channel must page once, not spin the queue for weeks.
-DELIVERY_MAX_ATTEMPTS = 8
+#: Registered cap (slice 27); 0 = retry forever, never dead-letter
+#: (the ``retry_count < ?`` SQL gate is omitted at 0 — ``< 0``
+#: would match no rows at all).
+DELIVERY_MAX_ATTEMPTS = register_cap(
+    "NM_AGENTS_NOTIFIER_DELIVERY_MAX_ATTEMPTS",
+    8,
+    area="agents",
+    what="most failed delivery attempts before a notification is dead-lettered (0 = unlimited)",
+    protective=True,
+)
 DELIVERY_BACKOFF_BASE_SECONDS = 60.0
 DELIVERY_BACKOFF_CAP_SECONDS = 6 * 3600.0
 
@@ -2347,10 +2357,17 @@ class Notifier:
             return []
         now = time.time()
         try:
+            # Slice 27: the retry-count gate is omitted entirely at
+            # 0 (``retry_count < 0`` matches nothing — SQL has no
+            # unlimited sentinel, same as LIMIT 0).
+            retry_gate = ("AND retry_count < ? "
+                          if DELIVERY_MAX_ATTEMPTS else "")
+            retry_params = ((DELIVERY_MAX_ATTEMPTS,)
+                            if DELIVERY_MAX_ATTEMPTS else ())
             return self.db.query(
                 "SELECT * FROM notifications WHERE delivered = 0 "
                 "AND delivery_state IN (?, ?) AND next_retry_at <= ? "
-                "AND retry_count < ? "
+                f"{retry_gate}"
                 "UNION ALL "
                 "SELECT * FROM notifications WHERE delivered = 0 "
                 "AND delivery_state = ? AND next_retry_at <= ? "
@@ -2358,7 +2375,7 @@ class Notifier:
                 "SELECT * FROM notifications WHERE delivered = 0 "
                 "AND delivery_state = ? AND next_retry_at <= ? "
                 "ORDER BY created_at ASC LIMIT ?",
-                (STATE_PENDING, STATE_FAILED, now, DELIVERY_MAX_ATTEMPTS,
+                (STATE_PENDING, STATE_FAILED, now, *retry_params,
                  STATE_HELD_QUIET, now, STATE_HELD_FOCUS, now,
                  max(1, int(limit))),
             )
@@ -2614,7 +2631,7 @@ class Notifier:
                         "delivery_state = ?, channel = ? WHERE id = ?",
                         (STATE_SENT, channel, row["id"]),
                     )
-                elif attempts >= DELIVERY_MAX_ATTEMPTS:
+                elif DELIVERY_MAX_ATTEMPTS and attempts >= DELIVERY_MAX_ATTEMPTS:
                     # dead-letter: the channel is down for good (or gone —
                     # e.g. a banned token).  Page once in the log, keep
                     # the content readable via dead_letters().

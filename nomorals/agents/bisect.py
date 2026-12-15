@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -29,7 +30,26 @@ __all__ = ["bisect_regression", "BisectError"]
 _FIRST_BAD = re.compile(r"^([0-9a-f]{5,40}) is the first bad commit", re.MULTILINE)
 
 #: Safety bound so a confused bisect can never loop forever.
-_MAX_STEPS = 128
+#: Registered cap (slice 27); 0 = run until git bisect itself
+#: concludes (the commit range is finite, so the loop still ends).
+_MAX_STEPS = register_cap(
+    "NM_AGENTS_BISECT_MAX_STEPS",
+    128,
+    area="agents",
+    what="most steps one git-bisect regression hunt may take (0 = unlimited)",
+)
+
+
+def _step_iter() -> Any:
+    """Bisect steps: ``_MAX_STEPS`` rounds, or unbounded when the
+    cap is 0 (``range(0)`` would hit the ``for...else`` raise at
+    once). The ``for...else`` below still fires when a finite
+    iterator exhausts without a break."""
+    if _MAX_STEPS:
+        yield from range(_MAX_STEPS)
+    else:
+        while True:
+            yield 0
 
 
 class BisectError(RuntimeError):
@@ -124,7 +144,7 @@ def bisect_regression(
                 raise BisectError(
                     f"'git {' '.join(cmd)}' failed: "
                     f"{proc.stderr.strip() or proc.stdout.strip()}")
-        for _ in range(_MAX_STEPS):
+        for _ in _step_iter():
             cur = _git(root, "rev-parse", "HEAD").stdout.strip()
             verdict = _run_test(root, test_cmd, timeout)
             proc = _git(root, "bisect", verdict)

@@ -35,6 +35,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -48,7 +49,13 @@ _CELEBRATIONS = frozenset({
 #: 1024, Discord at 2000 — 900 stays whole everywhere, and a
 #: longer verdict keeps its full text as a reply instead of
 #: being truncated to fit a caption.
-_ADMIN_CAPTION_MAX = 900
+#: Registered cap (slice 24); 0 = unlimited (the whole verdict
+#: rides the caption).
+_ADMIN_CAPTION_MAX = register_cap(
+    "NM_AGENTS_RUNTIME_EXPRESSION_ADMIN_CAPTION_MAX", 900,
+    area="agents",
+    what="most chars of an admin expression caption (0 = unlimited)",
+)
 
 
 class RuntimeExpressionMixin:
@@ -72,7 +79,10 @@ class RuntimeExpressionMixin:
         if service is not None:
             return service
         from ...social.chat.expression import (
-            ExpressionLibrary, ExpressionService, default_providers)
+            ExpressionLibrary,
+            ExpressionService,
+            default_providers,
+        )
 
         root = self._expression_root()
         library = ExpressionLibrary(root / "expression_library.json")
@@ -384,7 +394,8 @@ class RuntimeExpressionMixin:
             fire = getattr(self, "_fire_expression", None)
             if fire is None:
                 return text
-            caption = text if len(text) <= _ADMIN_CAPTION_MAX else ""
+            caption = (text if not _ADMIN_CAPTION_MAX
+                       or len(text) <= _ADMIN_CAPTION_MAX else "")
             try:
                 out = fire(message, str(moment), caption=caption,
                            buttons=buttons)
@@ -572,8 +583,7 @@ class RuntimeExpressionMixin:
             if not surface.system_output_allowed(
                     key, via_platform=platform):
                 return
-            from ...social.chat.expression import (
-                CaptureError, capture_library_sticker)
+            from ...social.chat.expression import CaptureError, capture_library_sticker
 
             library = self._expression_library()
             media_dir = (self._expression_root()
@@ -641,8 +651,7 @@ class RuntimeExpressionMixin:
             # when the bytes never reached us).  A pack refusal
             # is the steal's refusal — nothing is claimed
             # anywhere until both captures can happen.
-            from ...social.chat.sticker_packs import (
-                PackError, capture_sticker)
+            from ...social.chat.sticker_packs import PackError, capture_sticker
 
             replied = (getattr(message, "meta", None) or {}).get(
                 "replied_media") or {}
@@ -1690,8 +1699,7 @@ class RuntimeExpressionMixin:
         one from the moment, through the §22 rules."""
         if message is None:
             return "reply to a message with /react [emoji]."
-        from ...social.chat.expression import (
-            pick_reaction, reaction_allowed)
+        from ...social.chat.expression import pick_reaction, reaction_allowed
 
         platform = str(message.chat.platform or "")
         words = str(tail or "").strip().split()

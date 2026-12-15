@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import cap_value, take
 from ...scheduler.ensure import ensure_job
 from .rank import DEFAULT_MAX_PROPOSALS, finding_to_ticket, rank_findings
 from .store import ArenaResearcherStore, default_arena_researcher_path
@@ -59,14 +60,14 @@ def arena_hours() -> float:
 
 
 def arena_max_proposals() -> int:
-    """Proposals filed per cycle from NM_ARENA_RESEARCHER_MAX (default 5)."""
-    try:
-        value = int(os.environ.get("NM_ARENA_RESEARCHER_MAX", "") or 0)
-    except ValueError:
-        value = 0
-    if value <= 0:
-        return DEFAULT_MAX_PROPOSALS
-    return min(20, value)
+    """Proposals filed per cycle from NM_ARENA_RESEARCHER_MAX (default 5).
+
+    Resolves at call time (``cap_value``): 0 = file every ranked
+    finding. Slice 28 removed the old ``min(20, value)`` hard clamp
+    and the 0-falls-back-to-default behaviour (slice 22's reason
+    for leaving this key unregistered).
+    """
+    return int(cap_value("NM_ARENA_RESEARCHER_MAX", DEFAULT_MAX_PROPOSALS))
 
 
 def arena_dedupe_days() -> int:
@@ -330,7 +331,7 @@ class ArenaResearcher:
                 self.context, arena_dedupe_days())
             created: list[str] = []
             deduped = 0
-            for finding in ranked[:self.max_proposals]:
+            for finding in take(ranked, self.max_proposals):
                 if str(finding.get("id") or "") in recent:
                     deduped += 1
                     continue
@@ -497,7 +498,7 @@ def register(registry: Any) -> None:
     )
     def arena_researcher(
         action: str = "status",
-        max_proposals: int = 0,
+        max_proposals: int | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         verb = (action or "status").strip().lower()
@@ -535,7 +536,9 @@ def register(registry: Any) -> None:
                     if r.get("source") == SOURCE]
             return {"ok": True, "proposals": rows}
         if verb == "tick":
+            # None = the resolver default (5); an explicit 0 is
+            # unlimited — the old ``or None`` conflated the two.
             loop = ArenaResearcher(
-                context, max_proposals=max_proposals or None)
+                context, max_proposals=max_proposals)
             return {"ok": True, **loop.tick()}
         raise ValueError(f"unknown action: {action!r}")

@@ -53,6 +53,7 @@ import logging
 import re
 from typing import Any, Mapping
 
+from ..core.limits import register_cap, take
 from ..social.chat.present import (Doc, Field, KV, Section, from_dict,
                                    humanize_key)
 
@@ -64,9 +65,17 @@ __all__ = ["job_report_doc", "failure_doc",
            "chat_failure_line"]
 
 #: Lists longer than this render their head + an explicit tail count.
-_LIST_LIMIT = 10
+#: Registered cap (slice 23); 0 = unlimited (whole list shown).
+_LIST_LIMIT = register_cap(
+    "NM_AGENTS_JOB_REPORT_LIST_LIMIT", 10, area="agents",
+    what="most list items shown in a job report (0 = unlimited)",
+)
 #: Long prose (a digest text, a fired-alert tail) caps its lines too.
-_PROSE_LINE_LIMIT = 40
+#: Registered cap (slice 23); 0 = unlimited (whole prose shown).
+_PROSE_LINE_LIMIT = register_cap(
+    "NM_AGENTS_JOB_REPORT_PROSE_LINE_LIMIT", 40, area="agents",
+    what="most prose lines shown in a job report (0 = unlimited)",
+)
 
 #: Dict keys a tool uses to state its own headline, in preference
 #: order.  A short single-line value becomes the report's summary
@@ -282,8 +291,8 @@ def _finance_alert_doc(tool: str, value: Mapping[str, Any], *,
                 if line:
                     lines.append(line)
     if lines:
-        shown = lines[:_PROSE_LINE_LIMIT]
-        if len(lines) > _PROSE_LINE_LIMIT:
+        shown = take(lines, _PROSE_LINE_LIMIT)
+        if _PROSE_LINE_LIMIT and len(lines) > _PROSE_LINE_LIMIT:
             shown = shown + [
                 f"… (+{len(lines) - _PROSE_LINE_LIMIT} more lines)"]
         sections.append(Section("Fired alerts", quote=tuple(shown),
@@ -561,8 +570,8 @@ def _generic_doc(tool: str, value: Mapping[str, Any], *,
                     summary=summary, include_unlisted=False)
     sections = list(doc.sections)
     if prose:
-        shown = prose[:_PROSE_LINE_LIMIT]
-        if len(prose) > _PROSE_LINE_LIMIT:
+        shown = take(prose, _PROSE_LINE_LIMIT)
+        if _PROSE_LINE_LIMIT and len(prose) > _PROSE_LINE_LIMIT:
             shown = shown + [
                 f"… (+{len(prose) - _PROSE_LINE_LIMIT} more lines)"]
         sections.append(Section("Detail", quote=tuple(shown),
@@ -614,9 +623,9 @@ def _value_doc(tool: str, value: Any, *, title: str) -> Doc:
         return Doc(title=title, icon="✅", tone="ok",
                    summary="No output.")
     if isinstance(value, (list, tuple)):
-        lines = [_item_line(x) for x in value[:_LIST_LIMIT]]
+        lines = [_item_line(x) for x in take(value, _LIST_LIMIT)]
         lines = [line for line in lines if line]
-        if len(value) > _LIST_LIMIT:
+        if _LIST_LIMIT and len(value) > _LIST_LIMIT:
             lines.append(f"… (+{len(value) - _LIST_LIMIT} more)")
         sections = (Section(lines=tuple(lines)),) if lines else ()
         return Doc(title=title, icon="✅", tone="ok",
@@ -744,8 +753,12 @@ def job_report_doc(tool: str, value: Any, *, job_name: str = "") -> Doc:
 # ask about the job by name and read the full detail there.
 
 #: A failure line bound for chat is one short line: the owner reads
-#: it on a phone.
-_CHAT_FAILURE_LINE_MAX = 200
+#: it on a phone.  Registered cap (slice 23); 0 = unlimited (whole
+#: failure line shown).
+_CHAT_FAILURE_LINE_MAX = register_cap(
+    "NM_AGENTS_JOB_REPORT_CHAT_FAILURE_LINE_MAX", 200, area="agents",
+    what="most chars of a job failure line shown in chat (0 = unlimited)",
+)
 
 #: Markers where the stored failure text stops being the failure and
 #: starts being journal detail — a chat line never carries either.
@@ -861,7 +874,7 @@ def chat_failure_line(summary: str) -> str:
         if not line:
             return "job failed"
         line = _collapse_chains(line)
-        if len(line) > _CHAT_FAILURE_LINE_MAX:
+        if _CHAT_FAILURE_LINE_MAX and len(line) > _CHAT_FAILURE_LINE_MAX:
             cut = line[:_CHAT_FAILURE_LINE_MAX].rsplit(" ", 1)[0]
             line = (cut or line[:_CHAT_FAILURE_LINE_MAX]).rstrip() + "…"
         return line

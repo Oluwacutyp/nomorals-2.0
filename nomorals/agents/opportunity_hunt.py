@@ -53,6 +53,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlsplit
 
+from ..core.limits import register_cap, tail
+
 __all__ = [
     "SHORTLIST_MAX",
     "VERIFY_BUDGET",
@@ -69,7 +71,11 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 #: Entries in one week's shortlist — a briefing section, not a dump.
-SHORTLIST_MAX = 5
+#: Registered cap (slice 23); 0 = unlimited (whole shortlist shown).
+SHORTLIST_MAX = register_cap(
+    "NM_AGENTS_OPPORTUNITY_SHORTLIST_MAX", 5, area="agents",
+    what="most entries in one weekly opportunity shortlist (0 = unlimited)",
+)
 #: Verification fetches per run, in hunter rank order.  Bounded so a
 #: fat scan week cannot turn the job into an unbounded crawl.  Every
 #: vetting fetch counts against it: the candidate page, the link
@@ -77,7 +83,11 @@ SHORTLIST_MAX = 5
 VERIFY_BUDGET = 12
 #: Payout docs followed per candidate when its own page names no
 #: qualifying rail — same-domain payments/fees/how-it-works pages.
-MAX_PAYOUT_DOCS = 3
+#: Registered cap (slice 23); 0 = unlimited (follow every payout doc).
+MAX_PAYOUT_DOCS = register_cap(
+    "NM_AGENTS_OPPORTUNITY_MAX_PAYOUT_DOCS", 3, area="agents",
+    what="most payout docs followed per opportunity candidate (0 = unlimited)",
+)
 #: Consecutive failed verifications before a platform is deprioritized.
 DEPRIORITIZE_STREAK = 3
 #: A deprioritized platform is re-probed at most this often — platforms
@@ -90,7 +100,11 @@ FRESH_S = 8 * 86400.0
 #: it is unverifiable by construction and fails closed.
 MIN_EVIDENCE_CHARS = 200
 #: Run records kept in state (one year of weeks).
-MAX_RUNS_KEPT = 52
+#: Registered cap (slice 23); 0 = unlimited (keep every run).
+MAX_RUNS_KEPT = register_cap(
+    "NM_AGENTS_OPPORTUNITY_MAX_RUNS_KEPT", 52, area="agents",
+    what="most weekly hunt run records kept (0 = unlimited)",
+)
 
 STATE_FILE = "weekly_hunt.json"
 
@@ -225,7 +239,7 @@ def payout_doc_links(candidate_url: str,
             continue
         if href not in out:
             out.append(href)
-        if len(out) >= MAX_PAYOUT_DOCS:
+        if MAX_PAYOUT_DOCS and len(out) >= MAX_PAYOUT_DOCS:
             break
     return out
 
@@ -540,8 +554,8 @@ class WeeklyOpportunityHunt:
         except Exception as exc:  # noqa: BLE001 - recorded, not raised
             _log.warning("opportunity hunt: scan failed: %s", exc)
             record["error"] = f"{type(exc).__name__}: {exc}"
-            state["runs"] = (state.get("runs") or [])[-MAX_RUNS_KEPT:] \
-                + [record]
+            state["runs"] = tail(state.get("runs") or [],
+                               MAX_RUNS_KEPT) + [record]
             state["latest"] = {"run_at": now, "entries": [],
                                "error": record["error"],
                                "newly_accepting": []}
@@ -555,7 +569,7 @@ class WeeklyOpportunityHunt:
         newly: list[str] = []
         checks = passes = fetches = 0
         for opp in candidates:
-            if len(entries) >= SHORTLIST_MAX \
+            if (SHORTLIST_MAX and len(entries) >= SHORTLIST_MAX) \
                     or fetches >= VERIFY_BUDGET:
                 break
             if opp.id in shown:
@@ -616,8 +630,8 @@ class WeeklyOpportunityHunt:
         for e in entries:
             shown[e["id"]] = {"at": now, "platform": e["platform"],
                               "title": e["title"]}
-        state["runs"] = (state.get("runs") or [])[-MAX_RUNS_KEPT:] \
-            + [record]
+        state["runs"] = tail(state.get("runs") or [],
+                           MAX_RUNS_KEPT) + [record]
         state["latest"] = {"run_at": now, "entries": entries,
                             "error": "", "newly_accepting": newly}
         self._save_state(state)

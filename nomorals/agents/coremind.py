@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..storage import router_telemetry
 from ..storage.db import release_thread_connection
 from .failures import record_failure
@@ -117,9 +118,32 @@ BROWSE_TAKEOVER_BUDGET_S = 600.0
 #:
 #: Dynamic per the owner's principle: read-only intents retry more freely;
 #: write intents (side effects) retry conservatively. See
-#: ``_dispatch_budget()``.
-_DISPATCH_MAX_ATTEMPTS = 2
+#: ``_dispatch_budget()``. Registered cap (slice 27); 0 = retry an
+#: unknown-kind dispatch until it succeeds. The backoff between
+#: attempts is capped at ``_DISPATCH_MAX_BACKOFF_S`` (slice 28),
+#: so the unbounded retry can never sleep for days between
+#: attempts. The readonly (3) and write (2) budgets in
+#: ``_dispatch_budget()`` are fixed per-kind policy, not this cap.
+_DISPATCH_MAX_ATTEMPTS = register_cap(
+    "NM_AGENTS_COREMIND_DISPATCH_MAX_ATTEMPTS",
+    2,
+    area="agents",
+    what="most dispatch attempts for unknown-kind intents (0 = retry until success)",
+    protective=True,
+)
 _DISPATCH_RETRY_BACKOFF_S = 1.0
+
+#: Backoff ceiling for dispatch retries (slice 28): the retry loop
+#: grows its sleep exponentially (``base * 2**(attempts-1)``), so at
+#: the registered 0 = retry-until-success an unknown-kind dispatch
+#: that keeps crashing would eventually sleep for days between
+#: attempts — the job never completes and the owner sees nothing.
+#: The ceiling keeps "retry until success" implementable: attempts
+#: stay unbounded, the wait between them never exceeds a minute.
+#: Deliberately NOT a registered cap: 0 would mean "no ceiling",
+#: which reintroduces the unbounded sleep (the same reason
+#: timeouts/durations are excluded from the registry).
+_DISPATCH_MAX_BACKOFF_S = 60.0
 
 #: Intent kinds whose dispatch is read-only (safe to retry more).
 _DISPATCH_READONLY_KINDS = frozenset({
@@ -2441,7 +2465,7 @@ class CoreMind:
                 reply = fn(intent, job_id, chat_key, message)
                 break
             except Exception as exc:  # noqa: BLE001
-                if attempts >= max_attempts:
+                if max_attempts and attempts >= max_attempts:
                     _log.exception("coremind dispatch failed for %s",
                                    intent.kind)
                     self._job_done(
@@ -2450,8 +2474,12 @@ class CoreMind:
                         f"{str(exc)[:200]}")
                     return (f"that route just failed: {str(exc)[:160]} — "
                             "/mind status shows the detail.")
-                # exponential backoff: base * 2^(attempts-1)
-                backoff = base_backoff * (2 ** (attempts - 1))
+                # exponential backoff: base * 2^(attempts-1),
+                # capped so an unbounded retry (max_attempts=0)
+                # never sleeps longer than _DISPATCH_MAX_BACKOFF_S
+                # between attempts (slice 28).
+                backoff = min(base_backoff * (2 ** (attempts - 1)),
+                              _DISPATCH_MAX_BACKOFF_S)
                 _log.warning("coremind dispatch attempt %d/%d for %s failed "
                              "(%s) — retrying in %.1fs",
                              attempts, max_attempts, intent.kind,

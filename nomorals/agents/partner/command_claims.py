@@ -60,6 +60,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
+
 #: The shared claims file both runtimes derive with no new
 #: config (groupdup2, 2026-11-12): the two runtimes run as the
 #: same OS user on one host, so both can reach the default data
@@ -173,7 +175,12 @@ _log = logging.getLogger(__name__)
 #: runtime's bot-claim probe TTL — past it, a delivery is a new
 #: event (adapter replays are held by the stale-replay gate).
 WINDOW_S = 600.0
-MAX_KEYS = 1024
+#: Keys kept per table. Registered cap (slice 24); 0 = unlimited
+#: (nothing evicted).
+MAX_KEYS = register_cap(
+    "NM_AGENTS_COMMAND_CLAIMS_MAX_KEYS", 1024, area="agents",
+    what="most command-claim keys kept (0 = unlimited)",
+)
 
 #: How long a PROVEN answer outlives the claim that guarded it.
 #: A claim says "I saw this command"; an answer says "I replied
@@ -221,7 +228,7 @@ class CommandClaimLedger:
             self._answers[key] = (str(surface or ""), ts,
                                   str(build_stamp or ""))
             self._answers.move_to_end(key)
-            while len(self._answers) > MAX_KEYS:
+            while MAX_KEYS and len(self._answers) > MAX_KEYS:
                 self._answers.popitem(last=False)
 
     def has_answer(self, key: str, *,
@@ -295,7 +302,7 @@ class CommandClaimLedger:
                     return False
             self._claims[key] = (surface, ts, stamp)
             self._claims.move_to_end(key)
-            while len(self._claims) > MAX_KEYS:
+            while MAX_KEYS and len(self._claims) > MAX_KEYS:
                 self._claims.popitem(last=False)
             return True
 

@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.jobs import JobRegistry, shared_registry
+from ..core.limits import register_cap, take
 from ..missions.mission import MissionStatus, MissionStore, mission_liveness
 from ..scheduler.ensure import ensure_job
 from ..storage.delivery_records import DeliveryRecordStore
@@ -134,7 +135,11 @@ PENDING_STALE_S = 24 * 3600.0
 UNSEEN_RESULT_S = 600.0
 #: Hard cap on evidence items per run (the contract's step budget is
 #: the second bound; both are stated, neither is silent).
-MAX_EVIDENCE_PER_RUN = 6
+#: Registered cap (slice 23); 0 = unlimited (all evidence kept).
+MAX_EVIDENCE_PER_RUN = register_cap(
+    "NM_AGENTS_OUTCOME_MAX_EVIDENCE_PER_RUN", 6, area="agents",
+    what="most evidence items kept per outcome-steward run (0 = unlimited)",
+)
 
 #: A delegation contract still open this long past creation, with no
 #: deadline to judge it by, is stalled (P5).
@@ -1334,7 +1339,7 @@ class OutcomeSteward:
         self.cases.note_run(case_id, contract_id=contract.id,
                             generation=generation)
         try:
-            items = adapter.collect(case, now)[:MAX_EVIDENCE_PER_RUN]
+            items = take(adapter.collect(case, now), MAX_EVIDENCE_PER_RUN)
         except Exception as exc:  # noqa: BLE001 - a failed probe is data
             self.cases.add_receipt(
                 case_id, kind="check", source="outcome-steward",

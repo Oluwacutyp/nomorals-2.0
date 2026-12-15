@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from ..social.chat.present import SIGNPOSTS
@@ -42,10 +43,18 @@ _log = get_logger(__name__)
 #: per-section line budgets by adaptive_section_budget.  NOT a cap on
 #: what a briefing may carry — the complete story list rides the
 #: pulse's own uncapped story segments (F6); this sizes the summary
-#: sections only.
-MAX_WORDS = 600
-#: anti-monopoly: max items from a single source per section
-MAX_PER_SOURCE = 3
+#: sections only.  Registered cap (slice 23); 0 = unlimited (every
+#: section gets its 15-line ceiling).
+MAX_WORDS = register_cap(
+    "NM_AGENTS_BRIEFING_MAX_WORDS", 600, area="agents",
+    what="word budget sizing briefing summary sections (0 = unlimited)",
+)
+#: anti-monopoly: max items from a single source per section.
+#: Registered cap (slice 23); 0 = unlimited (all items per source).
+MAX_PER_SOURCE = register_cap(
+    "NM_AGENTS_BRIEFING_MAX_PER_SOURCE", 3, area="agents",
+    what="most items from one source per briefing section (0 = unlimited)",
+)
 #: scheduler job name (idempotent by name)
 BRIEFING_JOB_NAME = "briefing"
 #: avg words assumed per rendered line when sizing adaptive section budgets
@@ -73,7 +82,8 @@ def adaptive_section_budget(ctx: Any, priorities: list[int]) -> list[int]:
         except (TypeError, ValueError) as exc:
             _log.debug("invalid max_items_per_section pref %r (%s); using defaults",
                        pref, exc)
-    slots = MAX_WORDS // _AVG_WORDS_PER_LINE
+    slots = (MAX_WORDS // _AVG_WORDS_PER_LINE if MAX_WORDS
+             else 15 * n)
     weights = [1.0 / max(1.0, p / 10.0) for p in priorities]
     total = sum(weights) or 1.0
     return [max(3, min(15, int(round(w / total * slots))))
@@ -370,7 +380,7 @@ class OvernightAlertsProvider(_Provider):
             by_w.setdefault(a.get("watcher_id", "?"), []).append(a)
         items = []
         for wid, alerts in by_w.items():
-            for a in alerts[:MAX_PER_SOURCE]:
+            for a in take(alerts, MAX_PER_SOURCE):
                 items.append({
                     "id": a.get("id"), "title": a.get("title", ""),
                     "body": (a.get("body", "") or "")[:300],
@@ -599,7 +609,7 @@ class RepoProvider(_Provider):
             by_w.setdefault(a.get("watcher_id", "?"), []).append(a)
         items = []
         for wid, alerts in by_w.items():
-            for a in alerts[:MAX_PER_SOURCE]:
+            for a in take(alerts, MAX_PER_SOURCE):
                 items.append({
                     "id": a.get("id"), "title": a.get("title", ""),
                     "body": (a.get("body", "") or "")[:300],
@@ -666,7 +676,7 @@ class NewsProvider(_Provider):
             by_src.setdefault(publisher_of(i) or "?", []).append(i)
         picked = []
         for src, src_items in by_src.items():
-            for i in src_items[:MAX_PER_SOURCE]:
+            for i in take(src_items, MAX_PER_SOURCE):
                 picked.append({
                     "id": f"news-{i.get('id', '')}",
                     "title": i.get("title", ""),

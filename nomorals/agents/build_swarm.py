@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.tool_render import describe_exc, emit_progress
 from ..llm.brain import brain_for
@@ -65,8 +66,15 @@ __all__ = [
 ]
 
 #: Worker cap default: 0 = unlimited (agents.build_swarm_max_workers
-#: configures it per context). Was a hard 5.
-MAX_WORKERS = 0
+#: configures it per context). Was a hard 5. Registered cap
+#: (slice 27); the enforcement sites already read 0 as unlimited
+#: (``if self.max_workers > 0``).
+MAX_WORKERS = register_cap(
+    "NM_AGENTS_BUILD_SWARM_MAX_WORKERS",
+    0,
+    area="agents",
+    what="most concurrent build-swarm workers (0 = unlimited)",
+)
 
 #: Language rungs. ``probe`` is the toolchain binary that must be on
 #: PATH; ``test_cmd`` runs the worker's tests; ``check_cmd`` is the

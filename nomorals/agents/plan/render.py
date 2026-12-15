@@ -10,9 +10,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...core.limits import register_cap, take
+
 __all__ = ["render_plan_md", "plan_display"]
 
-_MAX_DISPLAY_STEPS = 8
+#: Most steps shown in the short chat render of a saved plan.
+#: Registered cap (slice 27); 0 = show every step.
+_MAX_DISPLAY_STEPS = register_cap(
+    "NM_AGENTS_PLAN_RENDER_MAX_DISPLAY_STEPS",
+    8,
+    area="agents",
+    what="most plan steps shown in the short chat render (0 = unlimited)",
+)
 
 
 def _steps(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -124,10 +133,10 @@ def plan_display(record: dict[str, Any]) -> str:
     if record.get("plan_error"):
         lines.append(f"Note: template plan — {record['plan_error']}")
         lines.append("")
-    shown = steps[:_MAX_DISPLAY_STEPS]
+    shown = take(steps, _MAX_DISPLAY_STEPS)
     for step in shown:
         lines.append(_step_line(step))
-    if len(steps) > _MAX_DISPLAY_STEPS:
+    if _MAX_DISPLAY_STEPS and len(steps) > _MAX_DISPLAY_STEPS:
         lines.append(f"… and {len(steps) - _MAX_DISPLAY_STEPS} more steps")
     if not steps:
         lines.append("No steps — the planner returned an empty plan.")

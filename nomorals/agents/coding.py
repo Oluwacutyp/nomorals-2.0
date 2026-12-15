@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..llm.base import LLMResponse, Message, SamplingParams
 from ..tools.filesystem import safe_path
@@ -38,6 +39,18 @@ from .patch import apply_unified_diff, parse_unified_diff
 from .repo_map import build_repo_map
 
 _log = get_logger(__name__)
+
+#: Unlimited-rounds sentinel for the coding loop (slice 28): at
+#: ``max_iterations=0`` the loop runs until green / error /
+#: cap-stop, with no round cap. The sentinel is provably
+#: unreachable — every step has a finite draft budget
+#: (``min_budget`` + the shared ``repair_pool``), the re-plan
+#: happens at most once, and the review gate breaks after 2
+#: rounds, so the loop always exits through "every step spent,
+#: done, or dependency-blocked" (or green / cap-stop) long
+#: before 2**30 rounds. Named so the contract is explicit
+#: instead of a magic ``1 << 30`` at the use site.
+_UNLIMITED_ROUNDS = 1 << 30
 
 #: Markers of context that the project layer INJECTS into a build task
 #: before the coding agent sees it.  The owner's actual request is what
@@ -300,8 +313,12 @@ _RISK_CHECKS = {
         "every file the diff touches"),
 }
 
-#: per-file review-call cap at deep tier (plus one combined call)
-_DEEP_FILE_CAP = 6
+#: per-file review-call cap at deep tier (plus one combined call).
+#: Registered cap (slice 23); 0 = unlimited (every file reviewed).
+_DEEP_FILE_CAP = register_cap(
+    "NM_AGENTS_CODING_DEEP_FILE_CAP", 6, area="agents",
+    what="most files reviewed individually at the deep tier (0 = unlimited)",
+)
 
 
 def _sensitive_path(path: str) -> bool:
@@ -640,15 +657,35 @@ def _blank_step_verify(note: str) -> dict[str, Any]:
 #: skipped / planned / unverified / verify-failed) named individually,
 #: and one summary line for the done-and-verified remainder — a
 #: collapse never hides a failure.
-STEP_ACCOUNT_FULL_LIMIT = 8
+#: Registered cap (slice 23); 0 = unlimited (every step rendered).
+STEP_ACCOUNT_FULL_LIMIT = register_cap(
+    "NM_AGENTS_CODING_STEP_ACCOUNT_FULL_LIMIT", 8, area="agents",
+    what="most steps rendered in full before a plan account folds (0 = unlimited)",
+)
 
 #: Chat discipline: one step = one line, never longer than this.
-_STEP_LINE_CAP = 150
-_STEP_GIST_CAP = 56
-_STEP_REASON_CAP = 64
-_STEP_TEST_ID_CAP = 48
+#: Registered caps (slice 23); 0 = unlimited (no clip).
+_STEP_LINE_CAP = register_cap(
+    "NM_AGENTS_CODING_STEP_LINE_CAP", 150, area="agents",
+    what="most chars per step-account line (0 = unlimited)",
+)
+_STEP_GIST_CAP = register_cap(
+    "NM_AGENTS_CODING_STEP_GIST_CAP", 56, area="agents",
+    what="most chars of a step gist (0 = unlimited)",
+)
+_STEP_REASON_CAP = register_cap(
+    "NM_AGENTS_CODING_STEP_REASON_CAP", 64, area="agents",
+    what="most chars of a step reason (0 = unlimited)",
+)
+_STEP_TEST_ID_CAP = register_cap(
+    "NM_AGENTS_CODING_STEP_TEST_ID_CAP", 48, area="agents",
+    what="most chars of a failing test id (0 = unlimited)",
+)
 _STEP_TEST_NAMES_SHOWN = 3
-_RUN_LINE_CAP = 140
+_RUN_LINE_CAP = register_cap(
+    "NM_AGENTS_CODING_RUN_LINE_CAP", 140, area="agents",
+    what="most chars per run-review line (0 = unlimited)",
+)
 
 _STEP_MARKS = {"done": "✓", "failed": "✗", "skipped": "↷",
                "planned": "•"}
@@ -668,7 +705,7 @@ def _one_line(text: Any, cap: int, *, tail: bool = False) -> str:
     ``tail=True`` keeps the END (step reasons carry their payload
     last — pass #68 places failing test names at the tail)."""
     flat = " ".join(str(text or "").split())
-    if len(flat) <= cap:
+    if cap <= 0 or len(flat) <= cap:
         return flat
     if tail:
         return "…" + flat[-(cap - 1):]
@@ -727,7 +764,7 @@ def _step_account_line(step: dict[str, Any]) -> str:
                                   tail=True)
     # Final length cap only — the segments are already collapsed, and
     # a whitespace-collapsing pass would eat the line's indent.
-    if len(line) > _STEP_LINE_CAP:
+    if _STEP_LINE_CAP and len(line) > _STEP_LINE_CAP:
         line = line[:_STEP_LINE_CAP - 1].rstrip() + "…"
     return line
 
@@ -765,7 +802,7 @@ def render_step_account(result: Any) -> str:
     if replans:
         header += f" · {replans} re-plan(s)"
     lines = [header]
-    if len(steps) <= STEP_ACCOUNT_FULL_LIMIT:
+    if not STEP_ACCOUNT_FULL_LIMIT or len(steps) <= STEP_ACCOUNT_FULL_LIMIT:
         lines.extend(_step_account_line(s) for s in steps)
     else:
         folded = 0
@@ -2242,7 +2279,12 @@ class CodingAgent:
         # Pass #64 (W6): context-pack metadata, harvested after every
         # _draft_change call from self._last_context_pack.
         context_packs: list[dict[str, Any]] = []
-        rounds = max(1, max_iterations)
+        # Slice 27: 0 = unlimited rounds — the old ``max(1, ...)``
+        # forced 0 to exactly one round. Slice 28: the sentinel is
+        # named ``_UNLIMITED_ROUNDS`` (see the module constant —
+        # the per-step budgets guarantee the loop exits long
+        # before it is reached).
+        rounds = max(1, max_iterations) if max_iterations else _UNLIMITED_ROUNDS
         # Pass #60 (W4): re-plan bookkeeping — steps attempted last round
         # (for fail streaks) and the one-shot re-plan flags.
         prev_attempted: set[str] = set()
@@ -3509,11 +3551,11 @@ class CodingAgent:
                     "the applied diff for ONE file below: undefined "
                     "names, wrong indices, unhandled edge cases, broken "
                     "internal consistency")
-                for path, chunk in chunks[:_DEEP_FILE_CAP]:
+                for path, chunk in take(chunks, _DEEP_FILE_CAP):
                     absorb(*self._call_reviewer(
                         chunk, per_file_focus, max_calls=None),
                         prefix=f"[{path}] " if path else "")
-                if len(chunks) > _DEEP_FILE_CAP:
+                if _DEEP_FILE_CAP and len(chunks) > _DEEP_FILE_CAP:
                     rest = "\n".join(c for _, c in
                                      chunks[_DEEP_FILE_CAP:])
                     absorb(*self._call_reviewer(rest, deep_focus,

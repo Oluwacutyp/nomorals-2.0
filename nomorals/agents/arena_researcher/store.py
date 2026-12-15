@@ -14,11 +14,18 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
+
 #: Default store filename under ``<home>/data/``.
 STORE_FILENAME = "arena_researcher.json"
 
 #: Runs kept in the store (newest first on read).
-MAX_RUNS = 50
+#: Runs kept on disk. Registered cap (slice 24); 0 = unlimited
+#: (every run kept).
+MAX_RUNS = register_cap(
+    "NM_AGENTS_ARENA_RESEARCHER_MAX_RUNS", 50, area="agents",
+    what="most arena-researcher runs kept on disk (0 = unlimited)",
+)
 
 
 def default_arena_researcher_path(home: str | Path | None) -> Path | None:
@@ -74,7 +81,7 @@ class ArenaResearcherStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(
-                json.dumps({"runs": self._memory[:MAX_RUNS]},
+                json.dumps({"runs": take(self._memory, MAX_RUNS)},
                            indent=2, sort_keys=True),
                 encoding="utf-8")
             os.replace(tmp, self.path)
@@ -88,7 +95,8 @@ class ArenaResearcherStore:
         record = dict(record)
         record["id"] = rid
         runs.insert(0, record)
-        del runs[MAX_RUNS:]
+        if MAX_RUNS:
+            del runs[MAX_RUNS:]
         self._save()
         return rid
 

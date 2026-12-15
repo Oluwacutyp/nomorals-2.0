@@ -42,17 +42,27 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from ...core.jobs import shared_registry
+from ...core.limits import register_cap
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
 
 #: Default max characters of a tool result shown to the model in one
 #: observation (partner.tool_loop_observation_chars; 0 = no truncation).
-_OBSERVATION_LIMIT = 4000
+#: Registered cap (slice 23); the renderer already treats 0 as
+#: unlimited (``_limit <= 0`` returns the value whole).
+_OBSERVATION_LIMIT = register_cap(
+    "NM_AGENTS_TOOL_LOOP_OBSERVATION_LIMIT", 4000, area="agents",
+    what="most chars of a tool result shown to the model in one observation (0 = unlimited)",
+)
 #: Bounded remainder store: full results behind truncated observations.
 #: Keyed ``rem-<hex>``; oldest entries evicted past the cap so a long run
-#: cannot grow memory without bound.
-_REMAINDER_LIMIT = 64
+#: cannot grow memory without bound.  Registered cap (slice 23);
+#: ``store_remainder`` already treats 0 as unlimited (``while limit > 0``).
+_REMAINDER_LIMIT = register_cap(
+    "NM_AGENTS_TOOL_LOOP_REMAINDER_LIMIT", 64, area="agents",
+    what="most full results kept in the remainder store (0 = unlimited)",
+)
 _REMAINDER_STORE: dict[str, str] = {}
 _REMAINDER_LOCK = threading.Lock()
 

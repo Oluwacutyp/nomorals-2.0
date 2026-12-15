@@ -36,6 +36,7 @@ import time
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.policy import Capability
 
 __all__ = [
@@ -51,10 +52,24 @@ __all__ = [
     "unified_content_diff",
 ]
 
-#: how much previous content to keep around so a change can be diffed
-_MAX_STORED_CONTENT = 100_000
-#: a fetch body larger than this is hashed but not stored/diffed
-_MAX_FETCH_BYTES = 1_000_000
+#: how much previous content to keep around so a change can be diffed.
+#: Registered cap (slice 27); 0 = store content of any size.
+_MAX_STORED_CONTENT = register_cap(
+    "NM_AGENTS_MONITOR_MAX_STORED_CONTENT",
+    100_000,
+    area="agents",
+    what="most bytes of previous content kept for change diffing (0 = unlimited)",
+)
+#: a fetch body larger than this is hashed but not stored/diffed.
+#: Registered cap (slice 27); 0 = fetch the whole body
+#: (``body[:0]`` / ``read(0)`` would return nothing).
+_MAX_FETCH_BYTES = register_cap(
+    "NM_AGENTS_MONITOR_MAX_FETCH_BYTES",
+    1_000_000,
+    area="agents",
+    what="most bytes one monitor fetch returns (0 = unlimited)",
+    protective=True,
+)
 #: consecutive errors before a "watch is down" alert (and until recovery)
 _ERROR_ALERT_STREAK = 3
 #: consecutive errors before a permanently-broken watch auto-disables.
@@ -85,7 +100,7 @@ def fetch_url_bytes(url: str, *,
     body = getattr(resp, "body", b"") or b""
     if not body and getattr(resp, "text", ""):
         body = resp.text.encode("utf-8", "ignore")
-    return body[:max_bytes]
+    return body if not max_bytes else body[:max_bytes]
 
 
 def fetch_file_bytes(context: Any, path: str, *,
@@ -95,7 +110,7 @@ def fetch_file_bytes(context: Any, path: str, *,
 
     target = safe_path(context, path, must_exist=True)
     with target.open("rb") as fh:
-        return fh.read(max_bytes)
+        return fh.read() if not max_bytes else fh.read(max_bytes)
 
 
 def fetch_page_bytes(target: str, *, volatile: str = "",
@@ -153,7 +168,8 @@ def fetch_page_bytes(target: str, *, volatile: str = "",
     while tight and tight[-1] == "":
         tight.pop()
     rendered = "\n".join(tight)
-    return rendered.encode("utf-8", "ignore")[:max_bytes]
+    encoded = rendered.encode("utf-8", "ignore")
+    return encoded if not max_bytes else encoded[:max_bytes]
 
 
 def hash_bytes(data: bytes) -> str:
@@ -499,7 +515,8 @@ class MonitorAgent:
         is_change = bool(prev) and digest != prev
         stored = ""
         watch = row["watch"]
-        if watch == "content" and len(content) <= _MAX_STORED_CONTENT:
+        if watch == "content" and (not _MAX_STORED_CONTENT
+                                    or len(content) <= _MAX_STORED_CONTENT):
             try:
                 stored = content.decode("utf-8", "ignore")
             except Exception:  # noqa: BLE001

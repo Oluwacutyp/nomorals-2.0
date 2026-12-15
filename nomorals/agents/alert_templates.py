@@ -36,6 +36,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..core.limits import register_cap, take
 from ..social.chat.present import Doc, KV, Section, from_dict
 
 _log = logging.getLogger(__name__)
@@ -56,7 +57,11 @@ __all__ = [
 #: Long prose tails (a directive result, a research brief) ride in an
 #: expandable section, capped with an explicit counted tail — the
 #: house pattern from job_reports, never a silent mid-sentence cut.
-_PROSE_LINE_LIMIT = 40
+#: Registered cap (slice 23); 0 = unlimited (whole tail shown).
+_PROSE_LINE_LIMIT = register_cap(
+    "NM_AGENTS_ALERT_PROSE_LINE_LIMIT", 40, area="agents",
+    what="most prose lines shown in an alert expandable section (0 = unlimited)",
+)
 
 
 def _split_icon(title: str) -> tuple[str, str]:
@@ -89,8 +94,8 @@ def _prose_sections(text: str, *, section_title: str = "Detail",
         lines.pop()
     if not lines:
         return []
-    shown = lines[:limit]
-    if len(lines) > limit:
+    shown = take(lines, limit)
+    if limit and len(lines) > limit:
         shown = shown + [f"… (+{len(lines) - limit} more lines)"]
     return [Section(section_title, quote=tuple(shown), expandable=True)]
 

@@ -13626,7 +13626,7 @@ class PartnerRuntime(
             from ...social.chat.control import MAX_STACK_DEPTH, split_command_stack
             _segments = split_command_stack(text)
             if _segments is not None and len(_segments) > 1:
-                if len(_segments) > MAX_STACK_DEPTH:
+                if MAX_STACK_DEPTH and len(_segments) > MAX_STACK_DEPTH:
                     return (f"stack too deep: {len(_segments)} commands, "
                             f"max is {MAX_STACK_DEPTH} — split it into "
                             "smaller stacks. Nothing ran.")

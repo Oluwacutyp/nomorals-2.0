@@ -59,6 +59,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.db import connect_hardened
 
@@ -107,7 +108,16 @@ BUILD_STALE_SECONDS = 10 * 60
 #: Free space the build needs: the SQLite copy holds ~9.7M usable
 #: rows (~2 GB with indexes) plus working room.  The parquet set
 #: itself (~4.6 GB) is streamed, never stored.
-NEED_BYTES = 3 * 1024 ** 3
+#: Registered cap (slice 28); 0 = no free-space gate (the build
+#: proceeds with whatever space exists; the write is atomic, so
+#: a disk-full failure leaves the previous copy untouched).
+NEED_BYTES = register_cap(
+    "NM_AGENTS_OSINT_TELEGRAMDB_NEED_BYTES",
+    3 * 1024 ** 3,
+    area="agents",
+    what="free bytes required before building the Telegram DB copy (0 = no gate)",
+    protective=True,
+)
 
 #: A usable row: a real account, a handle, a digit phone.
 _PHONE_RE = re.compile(r"^[0-9]{7,15}$")

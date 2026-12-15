@@ -25,14 +25,26 @@ the targeting the chat-only store could not express:
 
 from __future__ import annotations
 
+from ...core.limits import register_cap, take
 from ...core.operations import OperationStore, PickResult, PickStatus
 
 __all__ = ["ButtonPickStore", "TTL_S", "MAX_CHATS", "MAX_PICKS",
            "STALE_PICK_MESSAGE"]
 
 TTL_S = 600.0
-MAX_CHATS = 256
-MAX_PICKS = 12
+#: (chat, owner) slots kept. Registered cap (slice 24);
+#: 0 = unlimited slots (the operation store already treats
+#: max_slots=0 as unlimited).
+MAX_CHATS = register_cap(
+    "NM_AGENTS_BUTTON_PICKS_MAX_CHATS", 256, area="agents",
+    what="most (chat, owner) slots the button-pick store keeps (0 = unlimited)",
+)
+#: Picks registered for one control-reply card. Registered cap
+#: (slice 24); 0 = unlimited (every pick registered).
+MAX_PICKS = register_cap(
+    "NM_AGENTS_BUTTON_PICKS_MAX_PICKS", 12, area="agents",
+    what="most picks registered for one control-reply card (0 = unlimited)",
+)
 
 #: The honest answer to a pick against a card that is gone: it
 #: was replaced by a newer card or it expired. Never an action.
@@ -59,7 +71,7 @@ class ButtonPickStore:
         picks = [str(c) for c in (commands or []) if str(c).strip()]
         if not str(chat_key or "") or not picks:
             return ""
-        op = self._ops.open(str(chat_key), picks[:MAX_PICKS],
+        op = self._ops.open(str(chat_key), take(picks, MAX_PICKS),
                             owner_key=str(owner_key or ""),
                             kind="button-fallback")
         return op.operation_id if op is not None else ""

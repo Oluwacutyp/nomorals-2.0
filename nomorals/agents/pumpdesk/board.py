@@ -28,6 +28,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from ...core.limits import register_cap, take
 from . import chain
 from . import learn as _learn
 from . import score as _score
@@ -38,8 +39,18 @@ __all__ = [
 ]
 
 #: Default / maximum rows the board shows.
-DEFAULT_LIMIT = 10
-MAX_LIMIT = 50
+#: Default rows a board lists. Registered cap (slice 24);
+#: 0 = unlimited (every matching row).
+DEFAULT_LIMIT = register_cap(
+    "NM_AGENTS_PUMPDESK_BOARD_DEFAULT_LIMIT", 10, area="agents",
+    what="default rows a pumpdesk board lists (0 = unlimited)",
+)
+#: Most rows a board lists. Registered cap (slice 24);
+#: 0 = unlimited (no clamp).
+MAX_LIMIT = register_cap(
+    "NM_AGENTS_PUMPDESK_BOARD_MAX_LIMIT", 50, area="agents",
+    what="most rows a pumpdesk board lists (0 = unlimited)",
+)
 
 #: Verdict rank for board ordering (candidates first).
 _VERDICT_RANK = {"CALL_CANDIDATE": 0, "NO_CALL": 1,
@@ -63,7 +74,7 @@ def parse_board_filters(text: str) -> tuple[dict[str, Any], list[str]]:
     ``watched`` / ``only_watched``, ``limit=10``.  Bad tokens are
     reported, never fatal — the board still renders with the good
     ones.  Floats must parse and sit in [0, 1]; limit clamps to
-    [1, 50].
+    [1, MAX_LIMIT] (NM_AGENTS_PUMPDESK_BOARD_MAX_LIMIT; 0 = no clamp).
     """
     filters: dict[str, Any] = {
         "min_composite": 0.0, "max_rug": 1.0, "min_momentum": 0.0,
@@ -104,7 +115,14 @@ def parse_board_filters(text: str) -> tuple[dict[str, Any], list[str]]:
             else:
                 bad.append(token)
         elif key == "limit":
-            filters["limit"] = max(1, min(MAX_LIMIT, int(value)))
+            raw_limit = int(value)
+            if not MAX_LIMIT:
+                # Unlimited clamp: no upper bound; a typed 0 falls
+                # through to the default limit in board_rows (0 there
+                # means "use default" — only DEFAULT_LIMIT=0 unlimits).
+                filters["limit"] = raw_limit
+            else:
+                filters["limit"] = max(1, min(MAX_LIMIT, raw_limit))
         else:
             bad.append(token)
     return filters, bad
@@ -193,7 +211,10 @@ def board_rows(store: Any, *,
         0 if r["watched"] else 1,
         _VERDICT_RANK.get(r["verdict"], 3),
         -r["composite"]))
-    return rows[:max(1, min(MAX_LIMIT, int(limit or DEFAULT_LIMIT)))], total
+    eff_limit = int(limit) if limit else DEFAULT_LIMIT
+    if MAX_LIMIT and eff_limit > 0:
+        eff_limit = min(MAX_LIMIT, eff_limit)
+    return take(rows, eff_limit), total
 
 
 def open_rows(store: Any, calls: list[Any], *,

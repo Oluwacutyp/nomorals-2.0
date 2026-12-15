@@ -17,6 +17,7 @@ sibling idiom.
 
 from __future__ import annotations
 
+from ...core.limits import register_cap, take
 from .failures import record_failure
 
 _FONTS_USAGE = (
@@ -24,7 +25,12 @@ _FONTS_USAGE = (
     "/fonts search <words> — find families · "
     "/fonts category <name> — one shelf · "
     "/fonts info <family> — one family's record")
-_LIST_CAP = 24
+#: Families shown per /fonts reply. Registered cap (slice 24);
+#: 0 = unlimited (every match shown).
+_LIST_CAP = register_cap(
+    "NM_AGENTS_RUNTIME_FONTS_LIST_CAP", 24, area="agents",
+    what="most font families shown per reply (0 = unlimited)",
+)
 
 
 class RuntimeFontsMixin:
@@ -144,9 +150,9 @@ class RuntimeFontsMixin:
             else:
                 card.block_lines(
                     [self._fonts_row(fam) for fam in
-                     hits[:_LIST_CAP]],
+                     take(hits, _LIST_CAP)],
                     title=f"{len(hits)} families")
-                if len(hits) > _LIST_CAP:
+                if _LIST_CAP and len(hits) > _LIST_CAP:
                     card.note(f"first {_LIST_CAP} shown — "
                               "narrow the search to see the rest")
             return self._render_fonts_card(card, message)
@@ -164,9 +170,9 @@ class RuntimeFontsMixin:
             else:
                 card.block_lines(
                     [self._fonts_row(fam) for fam in
-                     hits[:_LIST_CAP]],
+                     take(hits, _LIST_CAP)],
                     title=f"{len(hits)} families")
-                if len(hits) > _LIST_CAP:
+                if _LIST_CAP and len(hits) > _LIST_CAP:
                     card.note(f"first {_LIST_CAP} shown")
             return self._render_fonts_card(card, message)
 

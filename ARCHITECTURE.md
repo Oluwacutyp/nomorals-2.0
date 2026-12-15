@@ -261,12 +261,6 @@ No-morals-ai/
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
 │   │   │                  command from the live code; 83 of 1086 tools need
-│   │   ├── runtime.py     the 550-branch slash-command dispatch chain
-│   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
-│   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 83 of 1086 tools need
-│   │   │                  command from the live code; 83 of 1086 tools need
-│   │   │                  command from the live code; 82 of 1074 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -619,9 +613,6 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
 | L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 550-branch chain, 83 of 1086 tools needs-brain |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 550-branch chain, 83 of 1086 tools needs-brain |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 539-branch chain, 83 of 1086 tools needs-brain |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 546-branch chain, 82 of 1074 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

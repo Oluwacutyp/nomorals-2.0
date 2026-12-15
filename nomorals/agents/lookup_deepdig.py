@@ -37,9 +37,24 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-MESSAGE_DIG_LIMIT = 5
-SWEEP_LIMIT = 8
-LOCAL_DETAIL_LIMIT = 3
+from ..core.limits import register_cap, take, tail
+
+#: Registered caps (slice 23); 0 = unlimited (see the call sites for
+#: the per-backend translation — Telegram's SearchGlobal takes at
+#: most 100 per request, the username sweep is bounded by its site
+#: list, so "unlimited" means the backend's own maximum).
+MESSAGE_DIG_LIMIT = register_cap(
+    "NM_AGENTS_LOOKUP_MESSAGE_DIG_LIMIT", 5, area="agents",
+    what="most message-dig hits per lookup (0 = unlimited)",
+)
+SWEEP_LIMIT = register_cap(
+    "NM_AGENTS_LOOKUP_SWEEP_LIMIT", 8, area="agents",
+    what="most username-sweep hits per lookup (0 = unlimited)",
+)
+LOCAL_DETAIL_LIMIT = register_cap(
+    "NM_AGENTS_LOOKUP_LOCAL_DETAIL_LIMIT", 3, area="agents",
+    what="most warns/strikes/activity records shown per local lookup (0 = unlimited)",
+)
 _SNIPPET_LEN = 120
 # LeakCheck / Hudson Rock / Truecaller all bot-block plain-urllib
 # requests from this box (Cloudflare 1010 / closed connections);
@@ -98,7 +113,7 @@ def message_dig(adapter: Any, *, username: str = "",
         return {"status": "down", "hits": [], "query": query,
                 "tried": "message dig: userbot has no search"}
     try:
-        res = fn(query, limit=MESSAGE_DIG_LIMIT) or {}
+        res = fn(query, limit=MESSAGE_DIG_LIMIT or 100) or {}
     except Exception as exc:  # noqa: BLE001 - a failed dig is a status
         return {"status": "error", "hits": [], "query": query,
                 "tried": "message dig: failed (" +
@@ -189,7 +204,7 @@ def username_sweep(username: str) -> dict[str, Any]:
         from ..search.osint import UsernameSweepAdapter
 
         found = UsernameSweepAdapter().search(
-            user, limit=SWEEP_LIMIT) or []
+            user, limit=SWEEP_LIMIT or 1_000_000) or []
     except Exception as exc:  # noqa: BLE001 - a failed sweep is a status
         return {"status": "error", "hits": [], "engine": "",
                 "tried": "username sweep: failed (" +
@@ -900,8 +915,8 @@ def local_depth(surface: Any, group_key: str, target_id: str, *,
         member = surface.member(group_key, target_id) or {}
     except Exception:  # noqa: BLE001 - no record, no detail
         member = {}
-    for warn in list(reversed(member.get("warns") or []))[
-            :LOCAL_DETAIL_LIMIT]:
+    for warn in take(list(reversed(member.get("warns") or [])),
+                    LOCAL_DETAIL_LIMIT):
         if not isinstance(warn, dict):
             continue
         out["warns"].append({
@@ -914,7 +929,7 @@ def local_depth(surface: Any, group_key: str, target_id: str, *,
                    .get("strikes") or [])
     except Exception:  # noqa: BLE001 - no ledger, no detail
         strikes = []
-    for strike in list(reversed(strikes))[:LOCAL_DETAIL_LIMIT]:
+    for strike in take(list(reversed(strikes)), LOCAL_DETAIL_LIMIT):
         if not isinstance(strike, dict):
             continue
         out["strikes"].append({
@@ -938,13 +953,13 @@ def local_depth(surface: Any, group_key: str, target_id: str, *,
                 "count": count,
             })
     activity.sort(key=lambda row: row["count"], reverse=True)
-    out["activity"] = activity[:LOCAL_DETAIL_LIMIT]
+    out["activity"] = take(activity, LOCAL_DETAIL_LIMIT)
     try:
         records = (surface.reputation_view(group_key, target_id)
                    .get("records") or [])
     except Exception:  # noqa: BLE001 - no book, no detail
         records = []
-    for rec in list(records)[-LOCAL_DETAIL_LIMIT:]:
+    for rec in tail(list(records), LOCAL_DETAIL_LIMIT):
         if not isinstance(rec, dict):
             continue
         text = (str(rec.get("text") or rec.get("reason")

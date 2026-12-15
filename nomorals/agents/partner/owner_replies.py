@@ -27,6 +27,8 @@ import threading
 import time
 from collections import OrderedDict
 
+from ...core.limits import register_cap
+
 __all__ = ["OwnerReplyLedger", "WINDOW_S", "MAX_CHATS", "MAX_TARGETS"]
 
 
@@ -51,8 +53,18 @@ def _family_key(key: str) -> str:
 #: window is generous on purpose — the owner's presence in the
 #: chat, not a race, is the signal.
 WINDOW_S = 120.0
-MAX_CHATS = 512
-MAX_TARGETS = 256
+#: Chats tracked. Registered cap (slice 24); 0 = unlimited.
+MAX_CHATS = register_cap(
+    "NM_AGENTS_OWNER_REPLIES_MAX_CHATS", 512, area="agents",
+    what="most chats the owner-reply ledger tracks (0 = unlimited)",
+)
+#: Reply targets tracked per chat. Registered cap (slice 24);
+#: 0 = unlimited.
+MAX_TARGETS = register_cap(
+    "NM_AGENTS_OWNER_REPLIES_MAX_TARGETS", 256, area="agents",
+    what="most reply targets tracked per chat (0 = unlimited)",
+)
+
 
 
 class OwnerReplyLedger:
@@ -97,7 +109,7 @@ class OwnerReplyLedger:
         if entry is None:
             entry = (ts, OrderedDict())
             self._chats[key] = entry
-            while len(self._chats) > MAX_CHATS:
+            while MAX_CHATS and len(self._chats) > MAX_CHATS:
                 self._chats.popitem(last=False)
         else:
             entry = (ts, entry[1])
@@ -107,7 +119,7 @@ class OwnerReplyLedger:
             targets = entry[1]
             targets[target] = ts
             targets.move_to_end(target)
-            while len(targets) > MAX_TARGETS:
+            while MAX_TARGETS and len(targets) > MAX_TARGETS:
                 targets.popitem(last=False)
 
     def owner_answered(self, chat_key: str, message_id: str = "",

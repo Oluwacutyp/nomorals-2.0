@@ -17,6 +17,8 @@ like the research loop's tickets, with source ``"arena_researcher"``.
 """
 from __future__ import annotations
 
+from ...core.limits import register_cap
+
 _RANK_WEIGHTS = {
     "dead_module": 100,
     "stub": 80,
@@ -25,7 +27,16 @@ _RANK_WEIGHTS = {
 }
 
 #: Maximum proposals filed per cycle (see loop.arena_max_proposals).
-DEFAULT_MAX_PROPOSALS = 5
+#: Registered cap (slice 28); 0 = file every ranked finding.
+#: Slice 22 deliberately left this key unregistered because 0 fell
+#: back to the default and the resolver hard-clamped at 20 — both
+#: fixed in loop.py by this slice.
+DEFAULT_MAX_PROPOSALS = register_cap(
+    "NM_ARENA_RESEARCHER_MAX",
+    5,
+    area="arena",
+    what="most proposals filed per arena-researcher cycle (0 = unlimited)",
+)
 
 
 def finding_score(finding: dict) -> int:

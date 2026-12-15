@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap, take
 from ..core.policy import CapabilitySet
 from ..core.ids import new_short_id
 from ..core.jobs import shared_registry
@@ -58,7 +59,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Hard budgets. Kept small so a single /devon call can never hold the chat
 # thread hostage or burn the model budget on one question.
-_DEFAULT_MAX_STEPS = 6
+#: Registered cap (slice 27); 0 = plan/execute every step the
+#: planner produced (the run's wall-clock budget —
+#: ``step_timeout * max(2, max_steps)`` — still bounds it).
+_DEFAULT_MAX_STEPS = register_cap(
+    "NM_AGENTS_DEVON_DEFAULT_MAX_STEPS",
+    6,
+    area="agents",
+    what="most steps one /devon run plans and executes (0 = unlimited)",
+)
 _STEP_TIMEOUT = 90.0
 _OBSERVATION_CHARS = 1400  # how much of each tool's output the planner sees
 _DIGEST_MEMORY = 3          # prior digests carried forward as context
@@ -252,7 +261,7 @@ class DevonAgent:
         self.context = context
         self.brain = brain
         self.gateway = gateway
-        self.max_steps = max(1, int(max_steps))
+        self.max_steps = max(0, int(max_steps))
         # NOTE: ``step_timeout`` is NOT a per-step timeout anymore — steps
         # run as background jobs with heartbeats and are never timed out.
         # It survives as the run's wall-clock budget basis
@@ -447,7 +456,10 @@ class DevonAgent:
             background.append(self._job_outcome(job, background=True))
 
         parked: list[tuple[str, int]] = []  # (memory id, observations index)
-        for idx, step in enumerate(steps_plan[: self.max_steps], start=1):
+        # Slice 27: take() honours max_steps 0 = every planned step
+        # (a plain [:0] would execute nothing).
+        steps_plan = take(steps_plan, self.max_steps)
+        for idx, step in enumerate(steps_plan, start=1):
             name = str(step.get("tool") or "").strip()
             args = step.get("args") or {}
             if not isinstance(args, dict):
@@ -457,10 +469,10 @@ class DevonAgent:
                                       f"unknown tool {name!r}", 0.0, error="not a valid tool")
                 mem_id = self._remember(run_id, chat_key, task, idx, outcome)
             else:
-                emit_progress(on_progress, idx, len(steps_plan[: self.max_steps]),
+                emit_progress(on_progress, idx, len(steps_plan),
                               name, "start")
                 outcome = self._execute(name, args)
-                emit_progress(on_progress, idx, len(steps_plan[: self.max_steps]),
+                emit_progress(on_progress, idx, len(steps_plan),
                               name, "parked")
                 mem_id = self._remember(run_id, chat_key, task, idx, outcome)
                 if outcome.parked:
@@ -476,7 +488,7 @@ class DevonAgent:
         # that keeps heartbeating runs as long as it needs; only a silent
         # job is presumed dead (honest UNKNOWN via the dead-man's switch).
         deadline = started + self.step_timeout * max(2, self.max_steps)
-        total_steps = len(steps_plan[: self.max_steps])
+        total_steps = len(steps_plan)
         for mem_id, pos in parked:
             outcome = observations[pos]
             remaining = max(0.0, deadline - time.time())
@@ -766,7 +778,7 @@ class DevonAgent:
             cleaned.append({"tool": tool, "args": args,
                             "why": str(item.get("why") or "")})
         if cleaned:
-            return cleaned[: self.max_steps]
+            return take(cleaned, self.max_steps)
         return steps
 
     def _llm_plan(self, task: str, memory: str,
@@ -850,7 +862,7 @@ class DevonAgent:
             cleaned.append({"tool": tool, "args": args, "why": str(item.get("why") or "")})
         if not cleaned:
             return [], "", "unparseable: no known tools in reply"
-        return cleaned[: self.max_steps], getattr(response, "model", "") or "", ""
+        return take(cleaned, self.max_steps), getattr(response, "model", "") or "", ""
 
     @staticmethod
     def _extract_json(text: str) -> dict[str, Any] | None:
@@ -956,8 +968,8 @@ class DevonAgent:
             add("git_status")
             add("message_flow", limit=8)
             add("mood")
-        # Always cap at the budget.
-        return plan[: self.max_steps]
+        # Always cap at the budget (take() honours 0 = all).
+        return take(plan, self.max_steps)
 
     # ── executor ────────────────────────────────────────────────────────────
 

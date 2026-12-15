@@ -11,7 +11,6 @@ it *does* at runtime — and says so on its face.
 """
 
 from __future__ import annotations
-from .failures import record_failure
 
 import hashlib
 import re
@@ -20,6 +19,9 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from ...core.limits import register_cap, take
+from .failures import record_failure
 
 __all__ = [
     "dissect_apk",
@@ -39,7 +41,12 @@ except Exception as e:
     record_failure("dissect.loguru_import", e)
 
 _NS = "{http://schemas.android.com/apk/res/android}"
-_CLASS_NAMES_CAP = 20000
+#: Class names listed in a dissection report. Registered cap
+#: (slice 24); 0 = unlimited (every class name listed).
+_CLASS_NAMES_CAP = register_cap(
+    "NM_AGENTS_APKFORGE_CLASS_NAMES_CAP", 20000, area="agents",
+    what="most class names listed in an APK dissection (0 = unlimited)",
+)
 
 # Seed SDK/tracker signature list (package prefixes, Exodus-style).
 # Deliberately small in A1 and labeled as a seed in every dossier —
@@ -398,9 +405,9 @@ def _dex_census(a: Any,
                         "sha256": _sha256_bytes(blob)})
     rollup = Counter(_pkg_of(c) for c in class_names)
     ref_rollup = Counter(_pkg_of(c) for c in ref_types if _pkg_of(c))
-    truncated = len(class_names) > _CLASS_NAMES_CAP
+    truncated = bool(_CLASS_NAMES_CAP) and len(class_names) > _CLASS_NAMES_CAP
     ref_dotted = sorted({_dotted(c) for c in ref_types})
-    ref_truncated = len(ref_dotted) > _CLASS_NAMES_CAP
+    ref_truncated = bool(_CLASS_NAMES_CAP) and len(ref_dotted) > _CLASS_NAMES_CAP
     urls = sorted({u for s in all_strings for u in _URL_RE.findall(s)})
     domains = sorted({dom.lower() for s in all_strings
                       for dom in _DOMAIN_RE.findall(s)} - {
@@ -436,7 +443,7 @@ def _dex_census(a: Any,
             {"package": pkg, "classes": n}
             for pkg, n in rollup.most_common(30) if pkg],
         "notable_apis": notable,
-        "class_names": sorted(set(class_names))[:_CLASS_NAMES_CAP],
+        "class_names": take(sorted(set(class_names)), _CLASS_NAMES_CAP),
         "class_names_truncated": truncated,
         "class_hashes": class_hashes,
         # The full referenced-type set (A5): every type the dex
@@ -445,7 +452,7 @@ def _dex_census(a: Any,
         # rollup.  Signature discovery (signatures.py) reads this:
         # an SDK an app merely *calls* leaves its evidence here,
         # not in class_names.
-        "referenced_types": ref_dotted[:_CLASS_NAMES_CAP],
+        "referenced_types": take(ref_dotted, _CLASS_NAMES_CAP),
         "referenced_types_truncated": ref_truncated,
         "referenced_packages": {pkg: n for pkg, n
                                 in sorted(ref_rollup.items()) if pkg},

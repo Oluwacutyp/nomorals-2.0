@@ -10,38 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-12, HEAD `95452d6`
-- **Test files:** 2,567 (`tests/test_*.py`)
-- **Test functions:** 53,280 test functions (`def test_` in
 - **Date:** 2026-12-13, branch `feat/games-classes-improve-slice5`
-- **Test files:** 2,567 (`tests/test_*.py`)
-- **Test functions:** 53,280 test functions (`def test_` in
-- **Test files:** 2,537 (`tests/test_*.py`)
-- **Test functions:** 52,596 test functions (`def test_` in
-- **Test files:** 2,521 (`tests/test_*.py`)
-- **Test functions:** 52,205 test functions (`def test_` in
+- **Test files:** 2,574 (`tests/test_*.py`)
+- **Test functions:** 53,496 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,287,464 non-blank, non-comment lines across
-  5,957 files (1,501,588 lines in `nomorals/` across 3,356 files)
-- **Tool census:** 1086 tools (measured 2026-12-12 at HEAD `95452d6`
-- **Python in repo:** 2,252,804 non-blank, non-comment lines across
-  5,883 files (1,478,536 lines in `nomorals/` across 3,316 files)
-- **Tool census:** 1072 tools (measured 2026-12-12 at HEAD `95452d6`
-  with numpy/Pillow installed): 1072 names, 1072 schemas, 0 failed
-  modules, 0 aliases, 0 deprecated, 79 needs-brain — pinned in
-- **Python in repo:** 2,287,464 non-blank, non-comment lines across
-  5,957 files (1,501,588 lines in `nomorals/` across 3,356 files)
-- **Tool census:** 1086 tools (measured live 2026-12-14 on `feat/games-classes-improve-slice12`
-  with numpy/Pillow installed): 1067 names, 1067 schemas, 0 failed
-  modules, 0 aliases, 0 deprecated, 80 needs-brain — pinned in
-- **Python in repo:** 2,223,601 non-blank, non-comment lines across
-  5,806 files (1,457,676 lines in `nomorals/` across 3,259 files)
+- **Python in repo:** 2,294,484 non-blank, non-comment lines across
+  5,971 files (1,504,264 lines in `nomorals/` across 3,363 files)
 - **Tool census:** 1086 tools (measured live 2026-12-14 on `feat/games-classes-improve-slice17`
-  with numpy/Pillow installed): 1070 names, 1070 schemas, 0 failed
-  modules, 0 aliases, 0 deprecated, 81 needs-brain — pinned in
+  with numpy/Pillow installed): 1086 names, 1086 schemas, 0 failed
+  modules, 0 aliases, 0 deprecated, 83 needs-brain — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on

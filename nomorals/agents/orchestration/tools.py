@@ -15,6 +15,7 @@ import json
 import re
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger, scrub_secrets
 from ...core.policy import CapabilitySet
 from ...core.result import Outcome
@@ -27,7 +28,16 @@ _STOP_TOKENS = frozenset(
     "please can could would should will just get set make have has had this "
     "that what when how".split()
 )
-_MAX_PARALLEL_CALLS = 8
+#: Most tool calls run in parallel through the registry's
+#: ``call_many`` (profile ``max_parallel`` wins when set).
+#: Registered cap (slice 27); 0 = run every call in parallel
+#: (``min(0, n)`` would hand ``call_many`` zero workers).
+_MAX_PARALLEL_CALLS = register_cap(
+    "NM_AGENTS_ORCHESTRATION_MAX_PARALLEL_CALLS",
+    8,
+    area="agents",
+    what="most tool calls run in parallel by the orchestrator (0 = unlimited)",
+)
 
 #: Dict keys whose values are treated as secrets for audit scrubbing.
 #: Matched as a whole key segment (snake_case / kebab-case / camelCase
@@ -333,7 +343,10 @@ class ToolAdapter:
             try:
                 outcomes = call_many_fn(
                     normed,
-                    max_workers=min(_max_par, len(normed)),
+                    # Slice 27: 0 = no parallelism cap — every call
+                    # runs in parallel instead of zero workers.
+                    max_workers=(min(_max_par, len(normed))
+                                 if _max_par else len(normed)),
                     actor=self.actor,
                     capabilities=self.capabilities,
                 )

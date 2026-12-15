@@ -57,6 +57,7 @@ from typing import Any
 
 from ..core.errors import TaskCancelled
 from ..core.ids import new_id
+from ..core.limits import register_cap, trim_inplace
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.profile import (
@@ -87,7 +88,13 @@ DEFAULT_POLL_S = 1.0
 
 #: Cap on recorded restart events kept in memory (a restart storm must
 #: not grow the list without bound — the count keeps the total).
-_MAX_RESTART_EVENTS = 200
+#: Registered cap (slice 27); 0 = keep every restart event.
+_MAX_RESTART_EVENTS = register_cap(
+    "NM_AGENTS_DB_AGENT_MAX_RESTART_EVENTS",
+    200,
+    area="agents",
+    what="most restart events kept in the db-agent memory list (0 = unlimited)",
+)
 
 #: Process-global publication, mirroring the ambient-document-store
 #: pattern (agents/context.py): the composition root starts the agent
@@ -123,8 +130,19 @@ CREATE TABLE IF NOT EXISTS db_agent_inbox_journal (
 
 #: Caps on the in-memory receipt registry + dead-letter list (the
 #: durable journal table is the unbounded record; these stay bounded).
-_MAX_INBOX_RECEIPTS = 500
-_MAX_DEAD_LETTERS = 200
+#: Registered caps (slice 27); 0 = keep every receipt / dead letter.
+_MAX_INBOX_RECEIPTS = register_cap(
+    "NM_AGENTS_DB_AGENT_MAX_INBOX_RECEIPTS",
+    500,
+    area="agents",
+    what="most inbox receipts kept in the db-agent memory registry (0 = unlimited)",
+)
+_MAX_DEAD_LETTERS = register_cap(
+    "NM_AGENTS_DB_AGENT_MAX_DEAD_LETTERS",
+    200,
+    area="agents",
+    what="most dead letters kept in the db-agent memory list (0 = unlimited)",
+)
 
 #: Profiles with headroom to fan arranging out. Everything else — termux,
 #: mobile, embedded, and vps (the small cloud box, including the owner's
@@ -560,8 +578,9 @@ class DbAgent(Agent):
                     "restarted": bool(healed),
                 }
                 self.restarts.append(event)
-                if len(self.restarts) > _MAX_RESTART_EVENTS:
-                    del self.restarts[: len(self.restarts) - _MAX_RESTART_EVENTS]
+                # Slice 27: trim_inplace() is a no-op at 0 (the old
+                # ``del [:len - 0]`` would have emptied the list).
+                trim_inplace(self.restarts, _MAX_RESTART_EVENTS)
                 self.restart_count += 1
                 if healed:
                     restarted += 1
@@ -979,8 +998,7 @@ class DbAgent(Agent):
                  "table": table, "reason": reason, "summary": summary}
         with self._inbox_lock:
             self.dead_letters.append(entry)
-            if len(self.dead_letters) > _MAX_DEAD_LETTERS:
-                del self.dead_letters[:len(self.dead_letters) - _MAX_DEAD_LETTERS]
+            trim_inplace(self.dead_letters, _MAX_DEAD_LETTERS)
             self._set_receipt(receipt, "dead", reason)
         self._inbox_bump("dead")
         record_failure(
@@ -997,7 +1015,7 @@ class DbAgent(Agent):
                 "receipt": receipt, "owner": owner, "table": table,
                 "status": "submitted", "reason": "", "ts": time.time(),
             }
-            if len(self._inbox_receipts) > _MAX_INBOX_RECEIPTS:
+            if _MAX_INBOX_RECEIPTS and len(self._inbox_receipts) > _MAX_INBOX_RECEIPTS:
                 oldest = sorted(
                     self._inbox_receipts,
                     key=lambda r: self._inbox_receipts[r]["ts"],

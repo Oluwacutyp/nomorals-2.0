@@ -20,6 +20,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
+
 __all__ = ["survey_task", "survey_text", "default_repo_root"]
 
 _STOPWORDS = frozenset({
@@ -29,9 +31,26 @@ _STOPWORDS = frozenset({
     "can", "could", "should", "would", "will", "make", "take",
 })
 
-_MAX_KEYWORDS = 8
-_MAX_FILES = 12
-_MAX_SYMBOLS = 8
+#: Survey bounds. Registered caps (slice 27); 0 = no bound on that
+#: axis (every keyword / file / symbol the survey finds).
+_MAX_KEYWORDS = register_cap(
+    "NM_AGENTS_PLAN_SURVEY_MAX_KEYWORDS",
+    8,
+    area="agents",
+    what="most keywords a plan survey extracts (0 = unlimited)",
+)
+_MAX_FILES = register_cap(
+    "NM_AGENTS_PLAN_SURVEY_MAX_FILES",
+    12,
+    area="agents",
+    what="most files a plan survey lists (0 = unlimited)",
+)
+_MAX_SYMBOLS = register_cap(
+    "NM_AGENTS_PLAN_SURVEY_MAX_SYMBOLS",
+    8,
+    area="agents",
+    what="most symbols a plan survey lists (0 = unlimited)",
+)
 
 
 def default_repo_root() -> Path:
@@ -45,7 +64,7 @@ def _keywords(task: str) -> list[str]:
     for word in words:
         if word not in _STOPWORDS and word not in out:
             out.append(word)
-        if len(out) >= _MAX_KEYWORDS:
+        if _MAX_KEYWORDS and len(out) >= _MAX_KEYWORDS:
             break
     return out
 
@@ -96,7 +115,8 @@ def survey_task(task: str, *, graph: Any = None,
                 if path:
                     files[path] = files.get(path, 0) + 1
                 name = _name_of(row)
-                if name and len(symbols) < _MAX_SYMBOLS:
+                if name and (not _MAX_SYMBOLS
+                             or len(symbols) < _MAX_SYMBOLS):
                     symbols.append({
                         "name": name, "file": path,
                         "kind": str(row.get("kind") or "") if isinstance(row, dict) else "",
@@ -116,7 +136,7 @@ def survey_task(task: str, *, graph: Any = None,
     return {
         "keywords": keywords,
         "files": [{"path": path, "hits": hits}
-                  for path, hits in ranked[:_MAX_FILES]],
+                  for path, hits in take(ranked, _MAX_FILES)],
         "symbols": symbols,
         "unavailable": "",
     }

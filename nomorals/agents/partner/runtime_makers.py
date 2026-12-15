@@ -37,6 +37,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from ...core.limits import register_cap, take
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
@@ -44,7 +45,12 @@ _log = logging.getLogger(__name__)
 #: Verses shown per /bible reply — a chapter can run past a
 #: hundred; the rest is one more command away, named in the
 #: closing line.
-_BIBLE_VERSE_CAP = 40
+#: Registered cap (slice 24); 0 = unlimited (the whole stretch
+#: shown).
+_BIBLE_VERSE_CAP = register_cap(
+    "NM_AGENTS_RUNTIME_MAKERS_BIBLE_VERSE_CAP", 40, area="agents",
+    what="most Bible verses shown per reply (0 = unlimited)",
+)
 
 
 def _parse_productshot_tail(tail: str) -> dict[str, object]:
@@ -321,10 +327,9 @@ class RuntimeMakersMixin:
         is one honest text line. No buttons: the picture is the
         deliverable.
         """
-        from ...social.chat.base import MediaRef
-
         from ...media_edit.chat import IMGEDIT_USAGE, run_imgedit
         from ...media_edit.images import MediaEditError
+        from ...social.chat.base import MediaRef
 
         tail = str(tail or "").strip()
         if message is None:
@@ -697,7 +702,7 @@ class RuntimeMakersMixin:
                 lines.append(f"• {hit['reference']} — {text}")
             return "\n".join(lines)
         verses = out.get("verses") or []
-        shown = verses[:_BIBLE_VERSE_CAP]
+        shown = take(verses, _BIBLE_VERSE_CAP)
         lines = [f"📖 {out.get('reference')} — "
                  f"{out.get('translation')} "
                  f"(via {out.get('source')})", ""]

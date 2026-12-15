@@ -29,6 +29,8 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+
+from ..core.limits import register_cap
 from pathlib import Path
 from typing import Any
 
@@ -67,11 +69,25 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
         raise
 
 #: How many checkpoints survive pruning (oldest deleted first).
-CHECKPOINT_KEEP = 10
+#: Registered cap (slice 28); 0 = keep every checkpoint (prune
+#: removes nothing).
+CHECKPOINT_KEEP = register_cap(
+    "NM_AGENTS_CHECKPOINTS_KEEP",
+    10,
+    area="agents",
+    what="most checkpoints kept per store (0 = keep all)",
+)
 
 #: Untracked files bigger than this are skipped at capture time (noted in
 #: the checkpoint metadata) — checkpoints stay small and fast.
-MAX_UNTRACKED_BYTES = 5 * 1024 * 1024
+#: Registered cap (slice 28); 0 = capture untracked files of any size.
+MAX_UNTRACKED_BYTES = register_cap(
+    "NM_AGENTS_CHECKPOINTS_MAX_UNTRACKED_BYTES",
+    5 * 1024 * 1024,
+    area="agents",
+    what="largest untracked file captured into a checkpoint, bytes (0 = unlimited)",
+    protective=True,
+)
 
 #: Schema version for generic agent-state snapshots (save_state/load_state).
 #: Bump when the payload shape changes; load_state refuses older versions
@@ -381,7 +397,7 @@ class CheckpointStore:
     @staticmethod
     def _store_one(src: Path, rel: str, dest_root: Path) -> bool:
         try:
-            if src.stat().st_size > MAX_UNTRACKED_BYTES:
+            if MAX_UNTRACKED_BYTES and src.stat().st_size > MAX_UNTRACKED_BYTES:
                 return False
             data = src.read_bytes()
         except OSError:
@@ -458,11 +474,15 @@ class CheckpointStore:
         return items[n - 1] if len(items) >= n else None
 
     def prune(self, keep: int = CHECKPOINT_KEEP) -> int:
-        """Drop oldest checkpoints beyond ``keep``. Returns # removed."""
+        """Drop oldest checkpoints beyond ``keep``. Returns # removed.
+
+        ``keep`` of 0 keeps everything (prune removes nothing) —
+        the old ``while len(ids) > 0`` deleted the whole store.
+        """
         removed = 0
         with self._lock:
             ids = self._read_index()
-            while len(ids) > keep:
+            while keep and len(ids) > keep:
                 old = ids.pop(0)
                 for path in (self._meta_path(old), self.base / old):
                     try:

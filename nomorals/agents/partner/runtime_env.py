@@ -8,12 +8,18 @@ from typing import Any
 
 from ...core import easyenv
 from ...core.config import config_env_status
+from ...core.limits import register_cap, take
 from ...core.logging_setup import get_logger
 from .failures import record_failure
 
 _log = get_logger(__name__)
 
-_LIST_CAP = 60
+#: Env names listed for one prefix. Registered cap (slice 24);
+#: 0 = unlimited (every name listed).
+_LIST_CAP = register_cap(
+    "NM_AGENTS_RUNTIME_ENV_LIST_CAP", 60, area="agents",
+    what="most env names listed for one prefix (0 = unlimited)",
+)
 
 
 class RuntimeEnvMixin:
@@ -58,11 +64,11 @@ class RuntimeEnvMixin:
                     return f"no variables with prefix {prefix!r}"
                 lines = [f"{len(names)} variables with prefix "
                          f"{prefix!r}:"]
-                for key in names[:_LIST_CAP]:
+                for key in take(names, _LIST_CAP):
                     lines.append(
                         f"  {key}="
                         f"{easyenv.display_value(key, os.environ[key])}")
-                if len(names) > _LIST_CAP:
+                if _LIST_CAP and len(names) > _LIST_CAP:
                     lines.append(f"  …and {len(names) - _LIST_CAP} more")
                 return "\n".join(lines)
             if verb == "check":

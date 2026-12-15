@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import take
 from ...core.logging_setup import get_logger
 from ...music import variants as _music_variants
 from ...search.adaptive import adaptive_result_limit
@@ -1245,7 +1246,13 @@ class RuntimeMediaMixin:
                     try:
                         candidates = SourceResolver(
                             self.context).search_candidates(
-                                clean_rest, limit=PICK_LIMIT)
+                                clean_rest,
+                                # 0 = unlimited: the resolver's
+                                # ``limit or 8`` would cap it at 8,
+                                # so an unlimited list asks for
+                                # everything (10**18 sentinel, slice
+                                # 27's BrowserSession.text() precedent).
+                                limit=PICK_LIMIT or 10 ** 18)
                     except Exception as e:
                         record_failure("runtime_media.RuntimeMediaMixin._control_play:579", e)
                         candidates = []
@@ -2249,7 +2256,7 @@ class RuntimeMediaMixin:
         if not text.isdigit():
             return None
         n = int(text)
-        if n < 1 or n > PICK_LIMIT:
+        if n < 1 or (PICK_LIMIT and n > PICK_LIMIT):
             return None
         # Same owner derivation as _pick_owner_key (runtime.py):
         # WhatsApp reports one human as phone JID or LID "in
@@ -8225,7 +8232,7 @@ class RuntimeMediaMixin:
                     kind=str(it.get("kind", "") or ""),
                     source_name=str(it.get("kind", "") or ""),
                     downloadable=True)
-                for it in pick_items[:PICK_LIMIT]]
+                for it in take(pick_items, PICK_LIMIT)]
             if not cands:
                 return ""
             chat_key = ""

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap, trim_inplace
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..storage.kv import KVStore
@@ -56,8 +57,38 @@ __all__ = [
 ]
 
 _GRAPH_KEY = "osint.graph"
-_MAX_NODES = 5000
-_MAX_EDGES = 20000
+#: Most nodes / edges one identity graph holds. Registered caps
+#: (slice 27); 0 = grow without bound.
+_MAX_NODES = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_MAX_NODES",
+    5000,
+    area="agents",
+    what="most nodes one OSINT identity graph holds (0 = unlimited)",
+)
+_MAX_EDGES = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_MAX_EDGES",
+    20000,
+    area="agents",
+    what="most edges one OSINT identity graph holds (0 = unlimited)",
+)
+#: Most events one identity graph keeps (the audit trail of
+#: associations); oldest pruned past the cap. Registered cap
+#: (slice 28); 0 = keep every event.
+_MAX_EVENTS = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_MAX_EVENTS",
+    2000,
+    area="agents",
+    what="most events kept per OSINT identity graph (0 = unlimited)",
+)
+#: Most entities one campaign may consider — the hard 2000 clamp
+#: on the caller's ``max_entities``. Registered cap (slice 28);
+#: 0 = no clamp (the caller's value stands).
+_MAX_ENTITIES = register_cap(
+    "NM_AGENTS_OSINT_GRAPH_MAX_ENTITIES",
+    2000,
+    area="agents",
+    what="most entities an OSINT campaign may consider (0 = no clamp)",
+)
 
 
 # ── entity extraction ────────────────────────────────────────────────────────
@@ -280,7 +311,7 @@ class IdentityGraph:
                      ts: float) -> None:
         nodes = self.data["nodes"]
         key = self._key(kind, value)
-        if len(nodes) >= _MAX_NODES:
+        if _MAX_NODES and len(nodes) >= _MAX_NODES:
             return
         node = nodes.get(key)
         if node is None:
@@ -382,13 +413,12 @@ class IdentityGraph:
     def _event(self, ts: float, kind: str, detail: str) -> None:
         events = self.data["events"]
         events.append({"ts": ts, "kind": kind, "detail": detail[:300]})
-        if len(events) > 2000:
-            del events[:len(events) - 2000]
+        trim_inplace(events, _MAX_EVENTS)
 
     def _associate(self, a: str, b: str, source: str, weight: float,
                    note: str, ts: float) -> None:
         edges = self.data["edges"]
-        if len(edges) >= _MAX_EDGES:
+        if _MAX_EDGES and len(edges) >= _MAX_EDGES:
             return
         for edge in edges:
             if edge["class"] == "associated" and {edge["a"], edge["b"]} == {a, b}:
@@ -1013,9 +1043,11 @@ def register(registry: Any) -> None:
         except ValueError:
             steps = 40
         try:
-            max_ent = max(1, min(int(max_entities or 300), 2000))
+            max_ent = max(1, int(max_entities or 300))
         except ValueError:
             max_ent = 300
+        if _MAX_ENTITIES:
+            max_ent = min(max_ent, _MAX_ENTITIES)
         try:
             budget = max(10.0, min(float(time_budget or 300), 1800))
         except ValueError:

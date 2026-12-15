@@ -128,6 +128,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -162,14 +163,24 @@ DEFAULT_RECURRENCE_WINDOW_S = 6 * 3600.0
 #: the decision journal keeps the whole reason, the delivered line
 #: never carries a wall (the scheduler's timeout reason used to
 #: arrive as a 500-char slice of a sampled stack chain).
-POLICY_LINE_REASON_MAX = 200
+#: Registered cap (slice 23); 0 = unlimited (no cut).
+POLICY_LINE_REASON_MAX = register_cap(
+    "NM_AGENTS_ALERT_POLICY_LINE_REASON_MAX", 200, area="agents",
+    what="most chars of a policy reason shown on a delivered alert line (0 = unlimited)",
+)
 
 #: the durable decision journal (kv_store, alongside the ops-alert
 #: cooldowns — same substrate, no second store).
 JOURNAL_KEY = "alert_policy:journal:v1"
 #: bounded: the journal is an audit trail for recent paging decisions,
-#: not an archive.  Older rows prune on write.
-JOURNAL_MAX_ROWS = 500
+#: not an archive.  Older rows prune on write. Registered cap
+#: (slice 27); 0 = keep every row.
+JOURNAL_MAX_ROWS = register_cap(
+    "NM_AGENTS_ALERT_POLICY_JOURNAL_MAX_ROWS",
+    500,
+    area="agents",
+    what="most rows kept in the alert-policy decision journal (0 = unlimited)",
+)
 
 #: the candidate journal (Doc 15, Pass 1): one row per publish —
 #: hinted or not — carrying the ReportCandidate the legacy adapter
@@ -179,7 +190,14 @@ JOURNAL_MAX_ROWS = 500
 #: journal) is untouched.  This is what makes coverage measurable:
 #: before Pass 1, an unhinted publish left no record of *why* at all.
 CANDIDATE_JOURNAL_KEY = "alert_policy:candidates:v1"
-CANDIDATE_JOURNAL_MAX_ROWS = 500
+#: Same prune discipline as the decision journal, under its own
+#: key. Registered cap (slice 27); 0 = keep every row.
+CANDIDATE_JOURNAL_MAX_ROWS = register_cap(
+    "NM_AGENTS_ALERT_POLICY_CANDIDATE_JOURNAL_MAX_ROWS",
+    500,
+    area="agents",
+    what="most rows kept in the alert-policy candidate journal (0 = unlimited)",
+)
 
 
 @dataclass
@@ -287,7 +305,7 @@ class AlertDecision:
         owner reads.
         """
         reason = " ".join(str(self.reason or "").split())
-        if len(reason) > POLICY_LINE_REASON_MAX:
+        if POLICY_LINE_REASON_MAX and len(reason) > POLICY_LINE_REASON_MAX:
             cut = reason[:POLICY_LINE_REASON_MAX].rsplit(" ", 1)[0]
             reason = (cut or reason[:POLICY_LINE_REASON_MAX]).rstrip() + "…"
         return (f"alert policy: {self.tier} — {reason} "
@@ -355,7 +373,7 @@ class AlertPolicy:
             keep_after = now - max(window_s * 4.0, 24 * 3600.0)
             rows = [r for r in rows
                     if float(r.get("ts") or 0) >= keep_after]
-            rows = rows[-max_rows:]
+            rows = tail(rows, max_rows)
             KVStore(db).set_raw(key, json.dumps(rows), "json")
         except Exception:  # noqa: BLE001 - journal is best-effort
             _log.debug("alert policy: journal write failed", exc_info=True)
@@ -432,7 +450,14 @@ class AlertPolicy:
 
     #: release records retained per candidate row — a held item's
     #: release history is an audit trail, not an archive.
-    RELEASE_RECORDS_MAX = 10
+    #: Registered cap (slice 28); 0 = keep every release record.
+    RELEASE_RECORDS_MAX = register_cap(
+        "NM_AGENTS_ALERT_POLICY_RELEASE_RECORDS_MAX",
+        10,
+        area="agents",
+        what="most release records kept per candidate row (0 = unlimited)",
+        protective=True,
+    )
 
     @staticmethod
     def _update_candidate_row(db: Any, event_id: str, mutate: Any,
@@ -530,8 +555,8 @@ class AlertPolicy:
             if not isinstance(releases, list):
                 releases = []
             releases.append(record)
-            row["releases"] = releases[
-                -AlertPolicy.RELEASE_RECORDS_MAX:]
+            row["releases"] = tail(releases,
+                                   AlertPolicy.RELEASE_RECORDS_MAX)
             if ack:
                 row["delivery"] = {
                     "state": str(ack),

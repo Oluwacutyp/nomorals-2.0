@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap, take
 from . import effects as _effects
 from .caller import Caller
 from .engine import CallOptions, CraftEngine
@@ -35,7 +36,13 @@ from .specs import EFFECTS_TABLE
 __all__ = ["CraftPlanStep", "PlanStep", "CraftPlan", "Plan", "CraftAgent"]
 
 #: How many steps one plan may hold (upstream's turn budget, deterministic).
-MAX_STEPS = 12
+#: Registered cap (slice 27); 0 = a plan may hold any number of steps.
+MAX_STEPS = register_cap(
+    "NM_AGENTS_CRAFTANYTHING_MAX_STEPS",
+    12,
+    area="agents",
+    what="most steps one craftanything plan may hold (0 = unlimited)",
+)
 #: Document suffix each media tool writes, so the planner can thread the
 #: document from an import/create step into the steps that follow it.
 _DOC_SUFFIX = {
@@ -160,10 +167,10 @@ class CraftAgent:
                     effects=_effects.effect_names(
                         self._action_effects(tool, action))))
         self._fill_params(plan, paths)
-        if len(plan.steps) > MAX_STEPS:
+        if MAX_STEPS and len(plan.steps) > MAX_STEPS:
             plan.warnings.append(
                 f"plan capped at {MAX_STEPS} steps")
-            plan.steps = plan.steps[:MAX_STEPS]
+            plan.steps = take(plan.steps, MAX_STEPS)
         return plan
 
     @staticmethod

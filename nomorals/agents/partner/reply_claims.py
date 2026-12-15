@@ -53,6 +53,8 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from ...core.limits import register_cap
+
 __all__ = ["ReplyClaimLedger", "reply_claim_key",
            "reply_content_key", "WINDOW_S", "CONTENT_WINDOW_S",
            "MAX_KEYS"]
@@ -67,7 +69,12 @@ WINDOW_S = 600.0
 #: after the original. Past it the same words from the same
 #: sender are a new event — a genuine repeat, not a replay.
 CONTENT_WINDOW_S = 30.0
-MAX_KEYS = 1024
+#: Claim keys kept. Registered cap (slice 24); 0 = unlimited
+#: (nothing evicted).
+MAX_KEYS = register_cap(
+    "NM_AGENTS_REPLY_CLAIMS_MAX_KEYS", 1024, area="agents",
+    what="most reply-claim keys kept (0 = unlimited)",
+)
 
 
 def reply_claim_key(message: Any) -> str:
@@ -161,6 +168,6 @@ class ReplyClaimLedger:
                 return False
             self._claims[key] = ts
             self._claims.move_to_end(key)
-            while len(self._claims) > MAX_KEYS:
+            while MAX_KEYS and len(self._claims) > MAX_KEYS:
                 self._claims.popitem(last=False)
             return True

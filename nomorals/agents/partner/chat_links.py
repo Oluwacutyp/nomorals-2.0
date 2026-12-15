@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from ...core.limits import register_cap
+
 __all__ = [
     "OPEN_LINK_NOTE_CHARS",
     "OPEN_LINK_STORE_CHARS",
@@ -52,8 +54,14 @@ OPEN_LINK_STORE_CHARS = 50_000
 _LINK_FETCH_TIMEOUT_S = 10.0
 
 #: How many URLs in one message are even considered (the first is
-#: opened; the rest are only logged, like documents).
-_MAX_LINKS_PER_MESSAGE = 5
+#: opened; the rest are only logged, like documents). Registered cap
+#: (slice 27); 0 = consider every URL in the message.
+_MAX_LINKS_PER_MESSAGE = register_cap(
+    "NM_AGENTS_PARTNER_CHAT_LINKS_MAX_PER_MESSAGE",
+    5,
+    area="agents",
+    what="most URLs considered in one partner message (0 = unlimited)",
+)
 
 #: Trailing punctuation that is sentence punctuation, not part of a URL.
 _TRAILING_PUNCT = ".,;:!?)]}\"'`"
@@ -114,7 +122,7 @@ def find_links(text: str) -> list[str]:
             continue
         seen.add(url)
         out.append(url)
-        if len(out) >= _MAX_LINKS_PER_MESSAGE:
+        if _MAX_LINKS_PER_MESSAGE and len(out) >= _MAX_LINKS_PER_MESSAGE:
             break
     return out
 

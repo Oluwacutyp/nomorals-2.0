@@ -116,6 +116,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..finance import trading_journal
 from ..finance.budgets import finance_paths
 from ..finance.trading_desk import DeskError, RiskPolicy
@@ -133,8 +134,25 @@ _log = logging.getLogger(__name__)
 
 FRICTION_LIMIT = 0.10          # spread / stop distance
 MAX_DRAWDOWN_PCT = 15.0        # sole account halt
-MAX_OPEN_POSITIONS = 3
-MAX_CONSECUTIVE_LOSSES = 6
+#: Most system positions open at once. Registered cap (slice 27);
+#: 0 = no position-count gate (the desk gate in
+#: ``finance.trading_desk`` reads 0 the same way).
+MAX_OPEN_POSITIONS = register_cap(
+    "NM_AGENTS_EXECUTION_MAX_OPEN_POSITIONS",
+    3,
+    area="agents",
+    what="most system positions open at once (0 = unlimited)",
+    protective=True,
+)
+#: Consecutive losses before the system halts new setups.
+#: Registered cap (slice 27); 0 = never halt on a loss streak.
+MAX_CONSECUTIVE_LOSSES = register_cap(
+    "NM_AGENTS_EXECUTION_MAX_CONSECUTIVE_LOSSES",
+    6,
+    area="agents",
+    what="most consecutive losses before new setups halt (0 = never halt)",
+    protective=True,
+)
 MIN_LOT = 0.01
 PARTIAL_MIN_VOLUME = 0.03      # partial tiers need >= this to start
 GENERIC_TIERS: tuple[tuple[float, float], ...] = (
@@ -628,14 +646,14 @@ class ExecutionEngine:
                 judgment_rec=judgment_rec,
                 extra={"equity": equity, "peak_equity": peak})
         open_now = self.open_positions()
-        if len(open_now) >= MAX_OPEN_POSITIONS:
+        if MAX_OPEN_POSITIONS and len(open_now) >= MAX_OPEN_POSITIONS:
             return self._refuse(
                 setup, "max_positions",
                 f"{len(open_now)} system positions already open "
                 f"(max {MAX_OPEN_POSITIONS})",
                 judgment_rec=judgment_rec)
         streak = self._loss_streak()
-        if streak >= MAX_CONSECUTIVE_LOSSES:
+        if MAX_CONSECUTIVE_LOSSES and streak >= MAX_CONSECUTIVE_LOSSES:
             return self._refuse(
                 setup, "loss_streak_halt",
                 f"{streak} consecutive losses — halted until the "

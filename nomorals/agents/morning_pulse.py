@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..llm.brain import brain_for
 from ..scheduler.ensure import ensure_job, remove_job_by_name
 from .failures import record_failure
@@ -1219,8 +1220,14 @@ STORY_SEGMENT_CHARS = 2800
 #: Segments delivered inline before the remainder overflows into ONE
 #: large publish of everything left (the gateway chunks it, and past
 #: ~10 chunks the bot adapter routes it to a single document — the
-#: existing overflow route for extreme news days).
-STORY_MAX_INLINE_SEGMENTS = 10
+#: existing overflow route for extreme news days). Registered cap
+#: (slice 27); 0 = never merge into an overflow segment.
+STORY_MAX_INLINE_SEGMENTS = register_cap(
+    "NM_AGENTS_MORNING_PULSE_STORY_MAX_INLINE_SEGMENTS",
+    10,
+    area="agents",
+    what="most story segments delivered inline before the overflow merge (0 = unlimited)",
+)
 
 #: Title every story-list segment carries (the "(i/n)" continuation
 #: label is appended per segment when there is more than one).
@@ -1293,7 +1300,7 @@ def _pack_story_segments(
         cur_len += add
     if cur:
         segments.append(("\n".join(cur), cur_keys))
-    if len(segments) > max_inline:
+    if max_inline and len(segments) > max_inline:
         head = segments[:max_inline - 1]
         tail = segments[max_inline - 1:]
         head.append(("\n".join(t for t, _ in tail),

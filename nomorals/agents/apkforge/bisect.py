@@ -42,6 +42,7 @@ instead of re-dissecting versions it already judged.
 
 from __future__ import annotations
 from ..bisect import BisectError  # noqa: F401  (canonical: nomorals.agents.bisect)
+from ...core.limits import register_cap
 from .failures import record_failure
 
 import hashlib
@@ -82,7 +83,14 @@ COMPONENT_STATES = (COMPONENT_ABSENT, COMPONENT_NOT_EXPORTED,
 _STATE_RANK = {name: i for i, name in enumerate(COMPONENT_STATES)}
 
 #: Safety bound, mirroring the git organ's _MAX_STEPS discipline.
-_MAX_PROBES = 128
+#: Registered cap (slice 27); 0 = probe until the predicate
+#: decides (the item list is finite, so the search still ends).
+_MAX_PROBES = register_cap(
+    "NM_AGENTS_APKFORGE_BISECT_MAX_PROBES",
+    128,
+    area="agents",
+    what="most probe calls one apkforge bisect may make (0 = unlimited)",
+)
 
 _PREDICATE_KINDS = ("permission", "class", "tracker", "sdk",
                     "exported", "endpoint", "string", "cert",
@@ -282,7 +290,7 @@ def halve(items: list[str],
         nonlocal probes
         if item in verdicts:
             return verdicts[item]
-        if probes >= _MAX_PROBES:
+        if _MAX_PROBES and probes >= _MAX_PROBES:
             raise BisectError(
                 f"bisect did not converge in {_MAX_PROBES} probes")
         probes += 1
@@ -399,7 +407,7 @@ def halve_states(items: list[str],
         nonlocal probes
         if item in states:
             return states[item]
-        if probes >= _MAX_PROBES:
+        if _MAX_PROBES and probes >= _MAX_PROBES:
             raise BisectError(
                 f"bisect did not converge in {_MAX_PROBES} probes")
         probes += 1
