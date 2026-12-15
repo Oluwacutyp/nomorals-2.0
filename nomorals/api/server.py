@@ -81,6 +81,7 @@ from ..core.errors import (
     CapabilityDenied, NoMoralsError, PaymentRequired, RateLimited,
     classify)
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability, CapabilitySet
 from ..version import __version__
@@ -115,15 +116,28 @@ def _new_request_id(headers: Any) -> str:
 #: cap via the constructor arguments or ``settings.api.max_body_mb``.
 #: Previously the body default was 1 MiB, with JSON depth 64, string
 #: 1 MiB, total string payload 4 MiB, and 10,000 elements.
-DEFAULT_MAX_BODY_BYTES = 0
+#: Registered caps (slice 30); each 0 = unlimited at its check
+#: (``_read_capped`` takes cap <= 0 as unlimited; ``_json_limit_error``
+#: guards every check with the cap's truthiness).
+DEFAULT_MAX_BODY_BYTES = register_cap(
+    "NM_API_MAX_BODY_BYTES", 0, area="api",
+    what="largest API request body, bytes (0 = unlimited)")
 #: Default cap on JSON nesting depth (0 = unlimited).
-DEFAULT_MAX_JSON_DEPTH = 0
+DEFAULT_MAX_JSON_DEPTH = register_cap(
+    "NM_API_MAX_JSON_DEPTH", 0, area="api",
+    what="deepest API request JSON nesting (0 = unlimited)")
 #: Default cap on the length of any single JSON string (characters; 0 = unlimited).
-DEFAULT_MAX_JSON_STRING_LEN = 0
+DEFAULT_MAX_JSON_STRING_LEN = register_cap(
+    "NM_API_MAX_JSON_STRING_LEN", 0, area="api",
+    what="longest single JSON string in an API request, chars (0 = unlimited)")
 #: Default cap on total JSON string payload (UTF-8 bytes, keys included; 0 = unlimited).
-DEFAULT_MAX_JSON_TOTAL_STRING_BYTES = 0
+DEFAULT_MAX_JSON_TOTAL_STRING_BYTES = register_cap(
+    "NM_API_MAX_JSON_TOTAL_STRING_BYTES", 0, area="api",
+    what="largest total JSON string payload in an API request, bytes (0 = unlimited)")
 #: Default cap on the element count of any single JSON array or object (0 = unlimited).
-DEFAULT_MAX_JSON_ELEMENTS = 0
+DEFAULT_MAX_JSON_ELEMENTS = register_cap(
+    "NM_API_MAX_JSON_ELEMENTS", 0, area="api",
+    what="most elements in one API request JSON array/object (0 = unlimited)")
 
 #: Content-Security-Policy for every response (MWG legacy-scan audit,
 #: 2026-11-14 — the API set none before this). The HTML pages it serves

@@ -76,16 +76,16 @@ EXPECTED_AREAS = {
     "property": 7,
     "search": 7,
     "skill": 8, "social": 59, "tools": 42,
-    "storage": 3,
+    "storage": 10,
     "adaptive": 2,
-    "llm": 3,
+    "llm": 4,
     "power": 1,
     "train": 6,
     "research": 13,
     "scam": 3,
     "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 10, "api": 5, "immune": 5, "workspace": 5,
 }
 
 SLICE21_KEYS = {
@@ -102,9 +102,9 @@ def test_registry_totals_after_slice21():
     """449 -> 484: +2 archive, +11 context, +4 novel, +7 scheduler, +11 voice."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 867
-    assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 258
+    assert data["count"] == 892
+    assert data["unlimited_count"] == 224
+    assert data["protective_count"] == 263
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

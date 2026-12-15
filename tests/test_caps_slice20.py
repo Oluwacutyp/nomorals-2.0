@@ -43,11 +43,11 @@ EXPECTED_AREAS = {
     "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
     "retrieval": 2, "arena": 6, "memory": 7, "property": 7,
-    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 3, "adaptive": 2,
-    "llm": 3, "power": 1, "train": 6, "research": 13, "scam": 3,
+    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 10, "adaptive": 2,
+    "llm": 4, "power": 1, "train": 6, "research": 13, "scam": 3,
     "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 10, "api": 5, "immune": 5, "workspace": 5,
 }
 
 # New-media keys registered in slice 20 (area "media").
@@ -83,9 +83,9 @@ def test_registry_totals_after_slice20():
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 867
-    assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 258
+    assert data["count"] == 892
+    assert data["unlimited_count"] == 224
+    assert data["protective_count"] == 263
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -134,7 +134,7 @@ def test_visuals_caps_registered_with_right_defaults():
     specs = {s.env_key: s for s in registered_caps()}
     registered = {env for env, _d, _k, _m in VISUALS_LIMIT_SPECS
                   if env not in VISUALS_EXCLUDED}
-    assert len(registered) == 12
+    assert len(registered) == 16
     for env, default, _kind, _meaning in VISUALS_LIMIT_SPECS:
         if env in VISUALS_EXCLUDED:
             continue

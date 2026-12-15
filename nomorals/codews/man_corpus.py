@@ -78,12 +78,34 @@ _MAX_EXCERPT_CHARS = register_cap(
     area="codews",
     what="most chars in one man-page excerpt (0 = unlimited)",
 )
+#: DESCRIPTION / SYNOPSIS sections are capped before indexing (the
+#: same family as the excerpt cap, with their own bounds — a
+#: DESCRIPTION runs longer than an option excerpt).
+#: Registered caps (slice 30); 0 = keep the whole section.
+_MAX_DESCRIPTION_CHARS = register_cap(
+    "NM_CODEWS_MAN_DESCRIPTION_MAX_CHARS",
+    2000,
+    area="codews",
+    what="most chars of a man-page DESCRIPTION indexed (0 = unlimited)",
+)
+_MAX_SYNOPSIS_CHARS = register_cap(
+    "NM_CODEWS_MAN_SYNOPSIS_MAX_CHARS",
+    1000,
+    area="codews",
+    what="most chars of a man-page SYNOPSIS indexed (0 = unlimited)",
+)
 
 
 def _excerpt(text: str) -> str:
     """Truncate *text* to the excerpt cap — whole at 0 (``[:0]``
     would empty it, so the 0 branch returns the text untouched)."""
     return text[:_MAX_EXCERPT_CHARS] if _MAX_EXCERPT_CHARS else text
+
+
+def _clip(text: str, cap: int) -> str:
+    """Truncate *text* to *cap* chars — whole at 0, same ``[:0]`` trap
+    as :func:`_excerpt` (slice 30: DESCRIPTION / SYNOPSIS caps)."""
+    return text[:cap] if cap else text
 #: tldr platforms tried in order for one command.
 _TLDR_PLATFORMS = ("common", "linux", "osx", "sunos", "windows", "android")
 _TLDR_BASE = ("https://raw.githubusercontent.com/tldr-pages/tldr"
@@ -398,8 +420,9 @@ def parse_man_page_text(text: str, *, name: str = "",
             page.summary = name_text.split(" \\- ", 1)[1].strip()
         else:
             page.summary = name_text
-    page.description = _clean(" ".join(desc_lines))[:2000]
-    synopsis = _clean(" ".join(syn_lines))[:1000]
+    page.description = _clip(_clean(" ".join(desc_lines)),
+                             _MAX_DESCRIPTION_CHARS)
+    synopsis = _clip(_clean(" ".join(syn_lines)), _MAX_SYNOPSIS_CHARS)
     parts = [f"{page.name}({page.section})", page.summary,
              page.description, synopsis]
     for flag, rec in page.options.items():

@@ -60,6 +60,16 @@ CORE_BLOCK_LIMIT = register_cap(
     what="default char limit per memory core block")
 
 
+#: Unlimited-recall sentinel: a recall ``limit`` of 0 means "rank
+#: everything" (``memory.recall_limit``, 0 = unlimited), but the lanes
+#: below take the limit literally (``[:0]`` / ``LIMIT 0`` return
+#: nothing), so 0 is translated to this bound at the top of
+#: :meth:`MemoryManager.recall` and :meth:`MemoryManager._recent`.
+#: 10**9 rows is effectively unbounded for a memory store — the same
+#: sentinel the fetch further down this file already uses.
+_UNLIMITED_LIMIT = 10 ** 9
+
+
 class CoreBlocks:
     """Letta-style self-editing core memory: pinned blocks, always in context.
 
@@ -812,6 +822,11 @@ class MemoryManager:
         scope_wanted = normalize_scope(scope)
         started = time.perf_counter()
         limit = limit or self.limit
+        if limit == 0:
+            # 0 = unlimited (memory.recall_limit): a bare [:0] /
+            # LIMIT 0 below would recall nothing, so rank everything
+            # the lanes return instead.
+            limit = _UNLIMITED_LIMIT
         if not query.strip():
             recents = self._recent(limit, kind=kind, trust_filter=trust_wanted,
                                    scope=scope_wanted)
@@ -1051,7 +1066,10 @@ class MemoryManager:
     def _recent(self, limit: int, *, kind: str = "",
                 trust_filter: str = "", scope: str = "") -> list[MemoryRecord]:
         # Scoped recent: over-fetch then gate, so the limit still holds
-        # after the anti-leak filter runs.
+        # after the anti-leak filter runs. 0 = unlimited (same contract
+        # as recall()): LIMIT 0 would return no rows at all.
+        if limit == 0:
+            limit = _UNLIMITED_LIMIT
         fetch = limit * 4 if scope else limit
         query = self.repo.query().order_by("created_at DESC").limit(fetch)
         if kind:

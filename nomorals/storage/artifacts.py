@@ -28,6 +28,7 @@ from typing import Any
 
 from ..core.events import Event, global_bus
 from ..core.ids import ulid_now
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines
 from .failures import record_failure
@@ -55,11 +56,21 @@ CONTENT_FTS_TABLE = "artifacts_fts"
 CONTENT_FTS_COLUMNS = ("title", "body")
 
 #: Bodies larger than this are counted as skipped, never read for
-#: indexing (a search index is not a streaming reader).
-_MAX_INDEX_BODY_BYTES = 4_000_000
+#: indexing (a search index is not a streaming reader). Registered
+#: cap (slice 30); 0 = index bodies of any size.
+_MAX_INDEX_BODY_BYTES = register_cap(
+    "NM_STORAGE_ARTIFACT_MAX_INDEX_BODY_BYTES", 4_000_000,
+    area="storage",
+    what="largest artifact body read for indexing, bytes (0 = unlimited)",
+    protective=True)
 #: Indexed text is capped per artifact; the tail of a huge text body
 #: is not searchable (the head, where titles/abstracts live, is).
-_MAX_INDEX_TEXT_CHARS = 1_000_000
+#: Registered cap (slice 30); 0 = index the whole text.
+_MAX_INDEX_TEXT_CHARS = register_cap(
+    "NM_STORAGE_ARTIFACT_MAX_INDEX_TEXT_CHARS", 1_000_000,
+    area="storage",
+    what="most chars of one artifact indexed (0 = unlimited)",
+    protective=True)
 
 _PLAIN_TEXT_MIMES = {
     "text/plain", "text/markdown", "text/x-markdown", "application/json",

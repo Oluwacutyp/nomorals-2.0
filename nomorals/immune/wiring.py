@@ -92,6 +92,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, trim_inplace
 from ..scheduler.ensure import ensure_job
 from .antibodies import AntibodyStore
 from .baseline import (
@@ -188,8 +189,13 @@ _SAMPLER_STALE_AFTER_S = 2.5 * IMMUNE_SAMPLER_INTERVAL_S
 
 #: Receipts/announcements kept in memory for status (disk keeps the
 #: samples; receipts are a live view, not an archive).
-_MAX_RECEIPTS = 100
-_MAX_ANNOUNCEMENTS = 20
+#: Registered caps (slice 30); 0 = keep every receipt/announcement.
+_MAX_RECEIPTS = register_cap(
+    "NM_IMMUNE_WIRING_MAX_RECEIPTS", 100, area="immune",
+    what="most receipts kept in memory (0 = unlimited)")
+_MAX_ANNOUNCEMENTS = register_cap(
+    "NM_IMMUNE_WIRING_MAX_ANNOUNCEMENTS", 20, area="immune",
+    what="most announcements kept in memory (0 = unlimited)")
 
 
 # ── store path ────────────────────────────────────────────────────
@@ -490,9 +496,11 @@ class ImmuneMonitor:
 
     def _announce(self, message: str) -> None:
         self.announcements.append(message)
-        del self.announcements[:-_MAX_ANNOUNCEMENTS]
+        # trim_inplace(): the old `del x[:-0]` deleted nothing by
+        # accident (-0 == 0, so x[:0] is empty); 0 = keep everything.
+        trim_inplace(self.announcements, _MAX_ANNOUNCEMENTS)
         self._pending_announcements.append(message)
-        del self._pending_announcements[:-_MAX_ANNOUNCEMENTS]
+        trim_inplace(self._pending_announcements, _MAX_ANNOUNCEMENTS)
         _log.info("immune: %s", message)
 
     def drain_announcements(self) -> list[str]:
@@ -548,7 +556,7 @@ class ImmuneMonitor:
 
     def _remember_receipt(self, receipt: Any) -> None:
         self.receipts.append(receipt)
-        del self.receipts[:-_MAX_RECEIPTS]
+        trim_inplace(self.receipts, _MAX_RECEIPTS)
 
     # ── persistence ───────────────────────────────────────────────
 

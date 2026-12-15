@@ -47,7 +47,7 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**53,555 test functions across 2,576 test files** (measured 2026-12-15 on
+**53,581 test functions across 2,577 test files** (measured 2026-12-15 on
 `feat/fedban-global`; `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,296,841 non-blank, non-comment lines of Python across 5,975 files
-(1,505,293 lines in `nomorals/` across 3,365 files), with 53,555 test
-functions in 2,576 test files. Measured 2026-12-15 on `feat/fedban-global` with
+around. 2,297,554 non-blank, non-comment lines of Python across 5,976 files
+(1,505,447 lines in `nomorals/` across 3,365 files), with 53,581 test
+functions in 2,577 test files. Measured 2026-12-15 on `feat/fedban-global` with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 53,555 test functions (measured 2026-12-15 on feat/fedban-global; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 53,581 test functions (measured 2026-12-15 on feat/fedban-global; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

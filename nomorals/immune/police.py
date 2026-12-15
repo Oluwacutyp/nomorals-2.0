@@ -42,7 +42,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from ..core.limits import env_limit
+from ..core.limits import register_cap
 
 __all__ = [
     "RUNGS",
@@ -68,7 +68,11 @@ RUNG_NAMES = dict(RUNGS)
 
 #: Cancer threshold: a system process spawning at/above this many
 #: processes is treated as unbounded growth (see consult_then_enforce).
-CANCER_MAX_PROCESSES = 100
+#: Registered cap (slice 30); 0 = the count alone never flags cancer
+#: (the explicit ``unbounded`` flag and the growth rule still apply).
+CANCER_MAX_PROCESSES = register_cap(
+    "NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES", 100, area="immune",
+    what="processes spawned before a process counts as cancer (0 = never)")
 
 
 @dataclass
@@ -494,11 +498,7 @@ def _exceeds_cancer(sample: Dict[str, Any]) -> bool:
     growth = sample.get("process_growth", sample.get("growth", 0)) or 0
     if sample.get("unbounded") is True:
         return True
-    # Kill-count cap: NM_IMMUNE_CANCER_MAX_PROCESSES (default 100,
-    # 0 = unlimited = never fire on count alone).
-    _cap = env_limit("NM_IMMUNE_CANCER_MAX_PROCESSES",
-                     CANCER_MAX_PROCESSES)
-    if _cap > 0 and spawned >= _cap:
+    if CANCER_MAX_PROCESSES and spawned >= CANCER_MAX_PROCESSES:
         return True
     if spawned >= 20 and growth >= 3:
         return True

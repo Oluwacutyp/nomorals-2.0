@@ -304,6 +304,23 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.codews.man_corpus",
     "nomorals.codews.run",
     "nomorals.agents.arena_researcher.loop",
+    # Slice 30: storage (6) + immune (4) + api (1) + llm (1) +
+    # workspace (3).
+    "nomorals.storage.artifacts",
+    "nomorals.storage.kv",
+    "nomorals.storage.parity",
+    "nomorals.storage.router_telemetry",
+    "nomorals.storage.share",
+    "nomorals.storage.db",
+    "nomorals.immune.chat",
+    "nomorals.immune.feeds",
+    "nomorals.immune.police",
+    "nomorals.immune.wiring",
+    "nomorals.api.server",
+    "nomorals.llm.adjudicate",
+    "nomorals.workspace.rooms",
+    "nomorals.workspace.vcpu",
+    "nomorals.workspace.workspace",
 )
 
 

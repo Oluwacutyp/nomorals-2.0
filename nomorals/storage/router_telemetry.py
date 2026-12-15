@@ -27,6 +27,7 @@ import json
 import time
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines, styled_table
 from .failures import record_failure
@@ -58,7 +59,16 @@ KEY_LAST_PLAN_ERROR = "last_plan_error"
 KEY_LAST_REEVALUATION = "last_reevaluation"
 
 #: Hard cap on the error text we persist (full tracebacks stay in logs).
-_MAX_ERROR_LEN = 500
+#: Registered cap (slice 30); 0 = persist the whole error text.
+_MAX_ERROR_LEN = register_cap(
+    "NM_STORAGE_ROUTER_TELEMETRY_MAX_ERROR_LEN", 500, area="storage",
+    what="most chars of a plan error persisted (0 = unlimited)")
+
+
+def _clip_error(text: str) -> str:
+    """Persisted error text, clipped at the cap (0 = whole text)."""
+    stripped = (text or "").strip()
+    return stripped if not _MAX_ERROR_LEN else stripped[:_MAX_ERROR_LEN]
 
 
 def _now() -> float:
@@ -110,7 +120,7 @@ def record_model_check(db: Any, *, timed_out: bool = False) -> None:
 def record_plan_error(db: Any, error: str, *, route: str = "") -> None:
     """Persist the latest plan failure with a timestamp. Never raises."""
     try:
-        text = (error or "").strip()[:_MAX_ERROR_LEN]
+        text = _clip_error(error)
         if not text:
             return
         payload = json.dumps(
@@ -128,7 +138,7 @@ def record_reevaluation(db: Any, action: str, reason: str, *,
     try:
         payload = json.dumps(
             {"action": (action or "continue").strip(),
-             "reason": (reason or "").strip()[:_MAX_ERROR_LEN],
+             "reason": _clip_error(reason),
              "goal": (goal or "").strip()[:200],
              "at": _now()},
             ensure_ascii=False,

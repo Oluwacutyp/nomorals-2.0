@@ -101,13 +101,29 @@ class TimingStoreTests(unittest.TestCase):
 
     def test_ring_cap_keeps_newest(self) -> None:
         timing = _timing()
-        store = self._store()
-        for i in range(timing.MAX_SAMPLES + 10):
-            store.record(float(i))
-        self.assertEqual(store.count, timing.MAX_SAMPLES)
-        self.assertEqual(store.durations()[0], 10.0)
-        self.assertEqual(store.durations()[-1],
-                         float(timing.MAX_SAMPLES + 9))
+        # The ring cap is the registered knob, not the legacy
+        # constant: NM_MEDIA_TIMING_MAX_SAMPLES defaults to 0 (keep
+        # all), so the ring behaviour is proven with the knob set to
+        # the legacy 50 (slice 30: the knob default and this test
+        # disagreed on the baseline; the 0 default stands — see
+        # test_timing_samples_unlimited_by_default in
+        # test_caps_slice6 — and the ring is exercised via the knob).
+        with patch.dict(os.environ,
+                        {"NM_MEDIA_TIMING_MAX_SAMPLES": "50"}):
+            store = self._store()
+            for i in range(timing.MAX_SAMPLES + 10):
+                store.record(float(i))
+            self.assertEqual(store.count, timing.MAX_SAMPLES)
+            self.assertEqual(store.durations()[0], 10.0)
+            self.assertEqual(store.durations()[-1],
+                             float(timing.MAX_SAMPLES + 9))
+        # ... and at 0 (the default) nothing is dropped.
+        with patch.dict(os.environ,
+                        {"NM_MEDIA_TIMING_MAX_SAMPLES": "0"}):
+            store = self._store("unlimited.json")
+            for i in range(timing.MAX_SAMPLES + 10):
+                store.record(float(i))
+            self.assertEqual(store.count, timing.MAX_SAMPLES + 10)
 
     def test_slow_reason_names_median_and_threshold(self) -> None:
         timing = _timing()

@@ -36,6 +36,8 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = ["VirtualCPU", "VcpuStatus"]
 
 
@@ -51,8 +53,14 @@ class VcpuStatus:
 KINDS = ("balanced", "io", "cpu")
 
 #: how many consecutive worker-level (not task-level) crashes before a
-#: VCPU gives up and goes offline
-MAX_RESTARTS = 3
+#: VCPU gives up and goes offline. Registered cap (slice 30); the
+#: resolver below already reads the env at call time and the crash
+#: site already guards 0 — registration only, behaviour unchanged.
+#: 0 = restart forever (the owner's explicit choice).
+MAX_RESTARTS = register_cap(
+    "NM_WORKSPACE_MAX_RESTARTS", 3, area="workspace",
+    what="most consecutive worker crashes before a VCPU gives up (0 = unlimited)",
+    protective=True)
 
 
 def max_restarts() -> int:

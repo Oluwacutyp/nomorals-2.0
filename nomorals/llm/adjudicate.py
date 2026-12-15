@@ -16,6 +16,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .base import LLMResponse, Message, SamplingParams
 from .prompts import rubric_prompt, system_prompt_for
@@ -35,8 +36,24 @@ _log = get_logger(__name__)
 #: Candidates longer than this are truncated for the judge — the judge
 #: needs the shape of each answer, not every token.
 _JUDGE_CANDIDATE_CHARS = 3000
-#: Judge call budget.
-_JUDGE_MAX_TOKENS = 600
+#: Judge call budget. Registered cap (slice 30); 0 = no judge-specific
+#: budget (the SamplingParams default applies — a provider call with
+#: max_tokens=0 would return nothing, so 0 means "omit", not "0").
+_JUDGE_MAX_TOKENS = register_cap(
+    "NM_LLM_JUDGE_MAX_TOKENS", 600, area="llm",
+    what="most tokens a judge call may emit (0 = no judge budget)")
+
+
+def _judge_params() -> SamplingParams:
+    """Judge decoding params: T=0.0, and the judge token budget.
+
+    0 means no judge-specific budget: the ``SamplingParams`` default
+    (1024) applies instead of passing ``max_tokens=0`` to a provider,
+    which would return nothing.
+    """
+    if _JUDGE_MAX_TOKENS:
+        return SamplingParams(temperature=0.0, max_tokens=_JUDGE_MAX_TOKENS)
+    return SamplingParams(temperature=0.0)
 
 
 @dataclass
@@ -155,8 +172,7 @@ class Judge:
         ]
         # T=0.0: judge consistency is ~1.0 at near-zero temperature and
         # collapses as temperature rises — a judge must not be creative.
-        params = SamplingParams(temperature=0.0,
-                                max_tokens=_JUDGE_MAX_TOKENS)
+        params = _judge_params()
         try:
             kw: dict[str, Any] = {"task_kind": "judge"}
             if timeout_s is not None:
@@ -235,7 +251,7 @@ class Judge:
                 f"question: {question[:2000]}\n\n{numbered}\n\n"
                 "Pick exactly ONE winner (no ties)."),
         ]
-        params = SamplingParams(temperature=0.0, max_tokens=_JUDGE_MAX_TOKENS)
+        params = _judge_params()
         try:
             kw: dict[str, Any] = {"task_kind": "judge"}
             if timeout_s is not None:

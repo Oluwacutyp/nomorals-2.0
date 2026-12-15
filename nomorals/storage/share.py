@@ -51,6 +51,7 @@ from datetime import time as _time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail, trim_inplace
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .atomic_write import atomic_write_json, file_lock
@@ -80,7 +81,10 @@ _log = get_logger(__name__)
 #: How long a share lives when no expiry is given (File.io's default).
 DEFAULT_TTL_S = 14 * 24 * 3600.0
 #: The share journal keeps the last N receipts (id + reason only).
-SHARE_LOG_MAX = 200
+#: Registered cap (slice 30); 0 = keep every receipt.
+SHARE_LOG_MAX = register_cap(
+    "NM_STORAGE_SHARE_LOG_MAX", 200, area="storage",
+    what="most receipts kept in the share journal (0 = unlimited)")
 
 #: Scheduler job (hourly sweep of expired/exhausted shares).
 SHARE_JOB = "share sweep"
@@ -367,7 +371,9 @@ class ShareStore:
             return
         _atomic_json_write(Path(self.path), {
             "shares": {sid: rec.to_dict() for sid, rec in self.shares.items()},
-            "journal": self.journal[-SHARE_LOG_MAX:],
+            # tail(): [-0:] would return everything by accident and a
+            # bare [-N:] needs the 0 guard; 0 = keep every receipt.
+            "journal": tail(self.journal, SHARE_LOG_MAX),
         })
 
     # ── blob store ───────────────────────────────────────────────
@@ -410,8 +416,9 @@ class ShareStore:
             "share_id": share_id, "action": action,
             "at": time.time(),
         })
-        if len(self.journal) > SHARE_LOG_MAX:
-            del self.journal[: len(self.journal) - SHARE_LOG_MAX]
+        # trim_inplace(): at 0 the journal is unbounded; the old
+        # `del journal[:len - 0]` deleted every receipt instead.
+        trim_inplace(self.journal, SHARE_LOG_MAX)
 
     # ── shares ───────────────────────────────────────────────────
     def get(self, share_id: str) -> ShareRecord | None:

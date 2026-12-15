@@ -22,6 +22,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job, remove_job_by_name
 from .failures import record_failure
@@ -39,7 +40,10 @@ __all__ = [
 _log = get_logger(__name__)
 
 #: Report at most this many divergent ids in detail; counts stay exact.
-_MAX_REPORTED = 50
+#: Registered cap (slice 30); 0 = report every divergent id.
+_MAX_REPORTED = register_cap(
+    "NM_STORAGE_PARITY_MAX_REPORTED", 50, area="storage",
+    what="most divergent ids listed in a parity report (0 = unlimited)")
 
 
 @dataclass

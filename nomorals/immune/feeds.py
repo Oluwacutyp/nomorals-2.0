@@ -59,6 +59,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from .casefile import CaseFile, build_case
 
 __all__ = [
@@ -99,7 +100,10 @@ OBSERVATION_KINDS = (
 #: item cites EVERY failure id in the group; the detail items are
 #: the first rows spelled out (id, time, error) so a reader can
 #: open the ledger at the right places without a second query.
-_MAX_DETAIL_CITATIONS = 10
+#: Registered cap (slice 30); 0 = cite every row in detail.
+_MAX_DETAIL_CITATIONS = register_cap(
+    "NM_IMMUNE_FEED_MAX_DETAIL_CITATIONS", 10, area="immune",
+    what="most detailed row citations on a feed case (0 = unlimited)")
 
 
 def feed_policy() -> tuple[int, float]:
@@ -426,7 +430,7 @@ def _open_feed_case(casefiles: list[CaseFile], feed_key: str,
         "last_ts": event["last_ts"],
         "failure_ids": ids,
     })
-    for row in group[:_MAX_DETAIL_CITATIONS]:
+    for row in take(group, _MAX_DETAIL_CITATIONS):
         case.add_evidence({
             "kind": "failure_ledger_row",
             "source": "failure_ledger_feed",

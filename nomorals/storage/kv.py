@@ -55,6 +55,7 @@ from contextlib import nullcontext
 from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 from ..core.errors import StorageError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines, styled_table
 
@@ -68,7 +69,11 @@ _log = get_logger(__name__)
 _SEP = ":"
 
 #: Hard cap on a scan page so a runaway ``keys()`` can't OOM a phone.
-_MAX_SCAN = 100_000
+#: Registered cap (slice 30); 0 = no scan-page ceiling.
+_MAX_SCAN = register_cap(
+    "NM_STORAGE_KV_MAX_SCAN", 100_000, area="storage",
+    what="most keys one KV scan page returns (0 = unlimited)",
+    protective=True)
 
 #: The DocumentStore collection KV entries live in on the seam backend.
 _DOC_COLLECTION = "kv_store"
@@ -447,7 +452,9 @@ class _DocKvBackend:
         return self._store.count(_DOC_COLLECTION, self._range(scoped))
 
     def namespaces(self, now: float) -> list[str]:
-        docs = self._store.find(_DOC_COLLECTION, limit=_MAX_SCAN)
+        # find(limit=None) reads the whole collection; limit=0 would
+        # return nothing (SQL LIMIT 0), so 0 = unlimited passes None.
+        docs = self._store.find(_DOC_COLLECTION, limit=_MAX_SCAN or None)
         found = set()
         for doc in docs:
             key = doc["_id"]
@@ -847,7 +854,9 @@ class KVStore:
         the scan is complete. Keys are ordered, so the cursor is simply the
         last key returned.
         """
-        count = min(max(1, count), _MAX_SCAN)
+        count = max(1, count)
+        if _MAX_SCAN:
+            count = min(count, _MAX_SCAN)
         after = (self._prefix() + cursor) if cursor else None
         rows = self._backend.list_entries(
             self._scoped(prefix), self._now(), after=after, limit=count + 1)
@@ -977,7 +986,9 @@ class KVStore:
     # ── inspection ───────────────────────────────────────────────────────────
     def keys(self, prefix: str = "", limit: int = 1000) -> list[str]:
         """Live keys under this namespace starting with ``prefix`` (unprefixed)."""
-        limit = min(max(1, limit), _MAX_SCAN)
+        limit = max(1, limit)
+        if _MAX_SCAN:
+            limit = min(limit, _MAX_SCAN)
         rows = self._backend.list_entries(
             self._scoped(prefix), self._now(), limit=limit)
         n = len(self._prefix())
@@ -985,7 +996,9 @@ class KVStore:
 
     def scan(self, prefix: str = "", limit: int = 1000) -> list[tuple[str, Any]]:
         """``(key, decoded value)`` pairs under this namespace (unprefixed keys)."""
-        limit = min(max(1, limit), _MAX_SCAN)
+        limit = max(1, limit)
+        if _MAX_SCAN:
+            limit = min(limit, _MAX_SCAN)
         rows = self._backend.list_entries(
             self._scoped(prefix), self._now(), limit=limit)
         n = len(self._prefix())

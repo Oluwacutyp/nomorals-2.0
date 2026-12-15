@@ -1,8 +1,9 @@
 """Local render timing — the record behind the CPU-slow route trigger.
 
 Every successful local render records how long the pipeline took.
-The store is a small atomic JSON ring (the last ``MAX_SAMPLES``
-durations) beside the checkpoints, so the median survives restarts
+The store is a small atomic JSON ring (the last
+``NM_MEDIA_TIMING_MAX_SAMPLES`` durations, 0 = keep all) beside the
+checkpoints, so the median survives restarts
 without a database. When the local median exceeds
 ``SLOW_LOCAL_P50_S``, :meth:`Studio.generate <.studio.Studio.generate>`
 routes the next single-image job to the attested forwarded GPU

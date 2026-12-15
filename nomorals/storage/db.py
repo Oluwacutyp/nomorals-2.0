@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ConstraintViolation, NotFound, StorageError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.progress import observe_count as _observe_progress_count
 from ..core.style import active_theme, header, kv_lines, paint
@@ -107,7 +108,12 @@ _WRITE_LOCK_TIMEOUT_S = 30.0
 #: A rapidly-dying pool means a poisoned database, and a hot restart
 #: loop on the write path is worse than a loud failure. The db-agent's
 #: supervise loop is unaffected — it restarts on its own poll.
-_INLINE_RESTART_MAX = 3
+#: Registered cap (slice 30); 0 removes the guard (restarts unbounded
+#: — the owner's explicit choice, a hot loop included).
+_INLINE_RESTART_MAX = register_cap(
+    "NM_STORAGE_DB_INLINE_RESTART_MAX", 3, area="storage",
+    what="most inline write-agent restarts in the guard window (0 = unlimited)",
+    protective=True)
 _INLINE_RESTART_WINDOW_S = 60.0
 #: Bound (seconds) for how long one transaction may hold the writer
 #: before the agents' watchdog rolls it back (see
@@ -778,7 +784,7 @@ class Database:
         restarts = self._writer_inline_restarts
         while restarts and now - restarts[0] > _INLINE_RESTART_WINDOW_S:
             restarts.popleft()
-        if len(restarts) >= _INLINE_RESTART_MAX:
+        if _INLINE_RESTART_MAX and len(restarts) >= _INLINE_RESTART_MAX:
             return False
         restarts.append(now)
         return True

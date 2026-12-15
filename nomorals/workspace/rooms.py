@@ -42,6 +42,7 @@ from typing import Any
 
 from ..core.errors import ToolError
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .inbox import redact_secrets
@@ -86,10 +87,18 @@ ROOM_TEMPLATES: dict[str, dict[str, Any]] = {
     },
 }
 
-_MAX_SLUG = 60
+#: Filesystem-safe slug length cap. Registered cap (slice 30);
+#: 0 = no truncation (the full slugified title is the slug).
+_MAX_SLUG = register_cap(
+    "NM_WORKSPACE_ROOM_MAX_SLUG", 60, area="workspace",
+    what="most chars in a room slug (0 = unlimited)")
 #: Decision-log tail kept per room — configurable via
 #: NM_WORKSPACE_ROOM_MAX_DECISIONS, 0 = unlimited.
-_MAX_DECISIONS = 100
+#: Registered cap (slice 30); the resolver below already reads the
+#: env at call time — registration only, behaviour unchanged.
+_MAX_DECISIONS = register_cap(
+    "NM_WORKSPACE_ROOM_MAX_DECISIONS", 100, area="workspace",
+    what="most decisions kept per room log (0 = unlimited)")
 
 
 def max_decisions() -> int:
@@ -113,7 +122,10 @@ def slugify(title: str) -> str:
     s = (title or "").strip().lower()
     s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
     s = re.sub(r"-{2,}", "-", s)
-    return (s[:_MAX_SLUG].rstrip("-") or f"room-{new_short_id()[:8]}")
+    # 0 = unlimited: a bare s[:0] would empty every slug and force
+    # the room-<id> fallback.
+    truncated = s if not _MAX_SLUG else s[:_MAX_SLUG]
+    return (truncated.rstrip("-") or f"room-{new_short_id()[:8]}")
 
 
 def _utcnow() -> float:
@@ -524,7 +536,10 @@ class RoomManager:
             n = 2
             while self._slug_taken(slug):
                 suffix = f"-{n}"
-                slug = (base[:_MAX_SLUG - len(suffix)] + suffix)
+                # 0 = unlimited: a bare base[:0 - len(suffix)] would
+                # chop the tail instead of appending the suffix.
+                slug = (base + suffix if not _MAX_SLUG else
+                        base[:_MAX_SLUG - len(suffix)] + suffix)
                 n += 1
             now = _utcnow()
             room = Room(

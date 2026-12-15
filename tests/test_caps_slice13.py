@@ -41,11 +41,11 @@ EXPECTED_AREAS = {
     "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
     "retrieval": 2, "arena": 6, "memory": 7, "property": 7,
-    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 3, "adaptive": 2,
-    "llm": 3, "power": 1, "train": 6, "research": 13, "scam": 3,
+    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 10, "adaptive": 2,
+    "llm": 4, "power": 1, "train": 6, "research": 13, "scam": 3,
     "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 8,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,    "codews": 10, "api": 5, "immune": 5, "workspace": 5,
 }
 
 
@@ -67,9 +67,9 @@ def test_registry_totals_after_slice13():
 
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 867
-    assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 258
+    assert data["count"] == 892
+    assert data["unlimited_count"] == 224
+    assert data["protective_count"] == 263
     from collections import Counter
 
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)

@@ -247,7 +247,6 @@ class JobStore:
 # small helpers
 # ---------------------------------------------------------------------------
 
-MAX_INLINE_B64_BYTES = 0  # 0 = unlimited; uploads are streamed to disk
 
 
 def _b64_json(data: bytes) -> str:

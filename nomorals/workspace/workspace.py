@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.profile import EnvironmentProfile, resolve_profile
 from .remote_vcpu import CAPABILITY_CPU, RemoteFarm, RemoteWorker
 from .vcpu import KINDS, VcpuStatus, VirtualCPU
@@ -44,25 +45,43 @@ _SCALE_UP_BUSY = 0.7      # fleet busy fraction that earns new cores
 _SCALE_DOWN_BUSY = 0.1    # fleet busy fraction that loses one
 _SCALE_DOWN_IDLE_S = 45.0  # must be near-idle this long before shrinking
 _SCALE_TOLERANCE = 0.10    # deadband: |ratio - 1| <= tol → no action
-_SCALE_UP_MAX_STEP = 2     # rate limit: at most +2 cores per decision
-_SCALE_DOWN_MAX_STEP = 1   # ... and -1 per decision (conservative shrink)
+#: rate limit: at most +2 cores per decision. Registered cap
+#: (slice 30); 0 = no per-decision rate limit (scale to the desired
+#: count in one step).
+_SCALE_UP_MAX_STEP = register_cap(
+    "NM_WORKSPACE_SCALE_UP_STEP", 2, area="workspace",
+    what="most cores added in one autoscale decision (0 = unlimited)")
+#: ... and -1 per decision (conservative shrink). Registered cap
+#: (slice 30); 0 = no per-decision rate limit (shrink to the floor
+#: in one step).
+_SCALE_DOWN_MAX_STEP = register_cap(
+    "NM_WORKSPACE_SCALE_DOWN_STEP", 1, area="workspace",
+    what="most cores removed in one autoscale decision (0 = unlimited)")
 _SCALE_UP_PRESSURE = 0.5   # queue pressure that earns new cores
 _SCALE_DOWN_PRESSURE = 0.05
 
 
 def scale_up_step() -> int:
-    """Configured autoscale step up: ``NM_WORKSPACE_SCALE_UP_STEP``."""
+    """Configured autoscale step up: ``NM_WORKSPACE_SCALE_UP_STEP``.
+
+    0 = no per-decision rate limit. Read at the decision point so
+    the setting takes effect without a restart.
+    """
     try:
-        return max(1, int(os.environ.get("NM_WORKSPACE_SCALE_UP_STEP",
+        return max(0, int(os.environ.get("NM_WORKSPACE_SCALE_UP_STEP",
                                          "2") or 0))
     except ValueError:
         return _SCALE_UP_MAX_STEP
 
 
 def scale_down_step() -> int:
-    """Configured autoscale step down: ``NM_WORKSPACE_SCALE_DOWN_STEP``."""
+    """Configured autoscale step down: ``NM_WORKSPACE_SCALE_DOWN_STEP``.
+
+    0 = no per-decision rate limit. Read at the decision point so
+    the setting takes effect without a restart.
+    """
     try:
-        return max(1, int(os.environ.get("NM_WORKSPACE_SCALE_DOWN_STEP",
+        return max(0, int(os.environ.get("NM_WORKSPACE_SCALE_DOWN_STEP",
                                          "1") or 0))
     except ValueError:
         return _SCALE_DOWN_MAX_STEP
@@ -557,7 +576,9 @@ class Workspace:
                     and current < self.max_vcpus:
                 desired = min(self.max_vcpus,
                               max(current + 1, math.ceil(current * hot)))
-                step = min(scale_up_step(), desired - current)
+                # 0 = unlimited: min(0, ...) would scale by zero cores.
+                _up = scale_up_step()
+                step = desired - current if _up == 0 else min(_up, desired - current)
                 why = (f"autoscale: hot (busy {busy:.0%}, pressure "
                        f"{pressure:.0%}, forecast {forecast:.0%})")
                 self.scale_up(step, reason=why)
@@ -574,7 +595,11 @@ class Workspace:
                 idle_for = now - (self._idle_since or now)
                 why = (f"autoscale: idle {idle_for:.0f}s "
                        f"(busy {busy:.0%})")
-                self.scale_down(scale_down_step(), reason=why)
+                # 0 = unlimited: scale_down(0) would remove zero cores.
+                _down = scale_down_step()
+                _shrink = (current - self.min_vcpus if _down == 0
+                           else _down)
+                self.scale_down(_shrink, reason=why)
                 self._idle_since = None
                 return f"scaled down → {len(self._vcpus)} ({why})"
         else:

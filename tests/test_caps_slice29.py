@@ -12,8 +12,8 @@ dedupe days, SOTA organs, tick budget, survey budget), agents 2
 resolver-wide ``limit or 8`` in media/resolver.py (an explicit 0 is
 now unlimited; only None falls back to 8) and the stale
 DAILY_STREAK_CAP display in social/site.py (the page now reads the
-live per-group cap; the constant is deleted). Then deletes 102
-provably-unused dead constants plus DAILY_STREAK_CAP (103 total),
+live per-group cap; the constant is deleted). Then deletes 103
+provably-unused dead constants plus DAILY_STREAK_CAP (104 total),
 with a guard test so they cannot silently regrow.
 
 Every enforcement point was verified at 0: first-N sites go through
@@ -27,8 +27,8 @@ and the survey already treats a 0 ``deadline_s`` as unbounded; the
 resolver fans out with a 10**18 sentinel at 0 because per-source
 adapters take limit literally (``[:limit]`` / API params).
 
-Registry: 844 -> 862 caps (218 unlimited unchanged, protective
-249 -> 257).
+Registry: 849 -> 867 caps (219 unlimited unchanged, protective
+250 -> 258).
 """
 
 from __future__ import annotations
@@ -103,25 +103,25 @@ EXPECTED_AREAS = {
     "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
     "retrieval": 2, "arena": 6, "memory": 7, "property": 7,
-    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 3,
-    "adaptive": 2, "llm": 3, "power": 1, "train": 6, "research": 13,
+    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 10,
+    "adaptive": 2, "llm": 4, "power": 1, "train": 6, "research": 13,
     "scam": 3, "resource": 1,
     "community": 6, "decoder": 2, "failure": 1, "heal": 1,
     "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
-    "codews": 8,
+    "codews": 10, "api": 5, "immune": 5, "workspace": 5,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice29():
-    """844 -> 862: +4 media, +8 codews, +4 arena, +2 agents.
-    Unlimited 218 unchanged, protective 249 -> 257."""
+    """849 -> 867: +4 media, +8 codews, +4 arena, +2 agents.
+    Unlimited 219 unchanged, protective 250 -> 258."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 867
-    assert data["unlimited_count"] == 219
-    assert data["protective_count"] == 258
+    assert data["count"] == 892
+    assert data["unlimited_count"] == 224
+    assert data["protective_count"] == 263
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -601,6 +601,7 @@ def test_streak_display_reads_live_group_cap():
 #: -> definition-only legacy with no enforcement site).
 DELETED_DEAD: tuple[tuple[str, str], ...] = (
     ("nomorals.agents.orchestration.loop", "DEFAULT_MAX_THINK_CHARS"),
+    ("nomorals.api.devon_endpoints", "MAX_INLINE_B64_BYTES"),
     ("nomorals.browser.click_solver", "MAX_GRID_ROUNDS"),
     ("nomorals.browser.daemon", "_MAX_BUFFERED_EVENTS"),
     ("nomorals.browser.daemon", "_MAX_FRAME"),
@@ -742,24 +743,23 @@ KEPT_DEAD: tuple[tuple[str, str, str], ...] = (
     # Promised-but-unused adapter ceiling (admin_members_full).
     ("nomorals.social.chat.group_roster_diff", "FULL_LIST_CAP",
      "promised adapter ceiling, pinned by slice-25 test exclusion"),
-    # Main-side documented unlimited marker (0 = unlimited, uploads
-    # streamed to disk); kept as the named contract.
-    ("nomorals.api.devon_endpoints", "MAX_INLINE_B64_BYTES",
-     "documented unlimited marker, main-side"),
 )
 
 
 def test_deleted_dead_constants_are_gone():
-    """103 deleted names: no module attribute, no word anywhere in
+    """104 deleted names: no module attribute, no word anywhere in
     nomorals/ source (comments/docstrings included)."""
     repo = Path(__file__).resolve().parent.parent / "nomorals"
     for module, name in DELETED_DEAD:
         obj = importlib.import_module(module)
         assert not hasattr(obj, name), f"{module}.{name}"
     # Word-grep the whole tree: a deleted name must not survive
-    # even as a docstring or comment mention — with one exception:
+    # even as a docstring or comment mention — with two exceptions:
     # group_economy.py keeps a comment recording that
-    # DAILY_STREAK_CAP was deleted (the deletion record itself).
+    # DAILY_STREAK_CAP was deleted (the deletion record itself), and
+    # partner/group_context.py defines its OWN live MAX_MESSAGES
+    # (default for max_messages) — a different module's constant,
+    # not the deleted commerce/cart_recovery one.
     word = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
     survivors: list[str] = []
     for path in repo.rglob("*.py"):
@@ -771,9 +771,6 @@ def test_deleted_dead_constants_are_gone():
                 survivors.append(f"{name} in {path.relative_to(repo)}")
     assert survivors == [
         "DAILY_STREAK_CAP in community/group_economy.py",
-        # MAX_MESSAGES is a live constant in partner/group_context.py
-        # (main-side group-context work), unrelated to the deleted
-        # commerce.cart_recovery.MAX_MESSAGES.
         "MAX_MESSAGES in partner/group_context.py"], survivors
 
 

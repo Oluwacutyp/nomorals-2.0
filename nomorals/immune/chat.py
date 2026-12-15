@@ -62,10 +62,10 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List
 
-from ..core.limits import env_limit
 
 import logging
 
+from ..core.limits import register_cap
 from .corpus import SEED_TEXTS
 
 _log = logging.getLogger(__name__)
@@ -669,9 +669,11 @@ def _scan(state: _ImmuneState, text: str) -> str:
 
 
 #: Cap on new antibodies per scan — one pasted blob must not flood
-#: the store; remaining hits stay reported, unlearned. The live cap
-#: is ``NM_IMMUNE_LEARN_PER_SCAN`` (default 3, 0 = unlimited).
-_MAX_LEARN_PER_SCAN = 3
+#: the store; remaining hits stay reported, unlearned.
+#: Registered cap (slice 30); 0 = learn every labelled hit.
+_MAX_LEARN_PER_SCAN = register_cap(
+    "NM_IMMUNE_CHAT_MAX_LEARN_PER_SCAN", 3, area="immune",
+    what="most new antibodies learned per scan (0 = unlimited)")
 
 
 def _label_and_learn(state: _ImmuneState, text: str,
@@ -721,9 +723,7 @@ def _label_and_learn(state: _ImmuneState, text: str,
             f"(confidence {labelled.confidence:.2f}) — {labelled.reasoning}")
         if not should_create_antibody(labelled):
             continue
-        _learn_cap = env_limit("NM_IMMUNE_LEARN_PER_SCAN",
-                               _MAX_LEARN_PER_SCAN)
-        if _learn_cap > 0 and learned >= _learn_cap:
+        if _MAX_LEARN_PER_SCAN and learned >= _MAX_LEARN_PER_SCAN:
             continue
         pattern = str((patterns_by_id.get(hit.pattern_id) or {}).get(
             "pattern") or "")

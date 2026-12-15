@@ -367,7 +367,7 @@ class ProvisioningSettings:
 
 @dataclass
 class MemorySettings:
-    recall_limit: int = 12
+    recall_limit: int = 12  # 0 = unlimited (recall ranks everything)
     context_budget_tokens: int = 6000
     decay_half_life_hours: float = 72.0
     forget_threshold: float = 0.02
@@ -2818,7 +2818,6 @@ _ENV_MAP: dict[str, str] = {
     "NM_DECODER_MATERIALIZE_BYTES": "direct:nomorals/core/decoder.py",
     # template-documented keys read outside Settings (config truth:
     # classified direct, never silently ignored)
-    "NM_MASTODON_TOKEN": "direct:nomorals/social/__init__.py",
     "NM_TOR_CONTROL_PASSWORD": "direct:nomorals/security/onion.py",
     "NM_TOR_COOKIE": "direct:nomorals/security/onion.py",
     "NM_TOR_SOCKS": "direct:nomorals/security/onion.py",
@@ -2921,6 +2920,11 @@ _ENV_MAP: dict[str, str] = {
     "NM_ACCOUNT_PASSWORD": "direct:nomorals/cmdline/commands/account.py",
     "NM_AGENTIC_MODE": "direct:nomorals/agents/orchestration/bridge.py",
     "NM_AGENT_MODES_STORE": "direct:nomorals/agents/modes.py",
+    "NM_API_MAX_BODY_BYTES": "direct:nomorals/api/server.py",
+    "NM_API_MAX_JSON_DEPTH": "direct:nomorals/api/server.py",
+    "NM_API_MAX_JSON_ELEMENTS": "direct:nomorals/api/server.py",
+    "NM_API_MAX_JSON_STRING_LEN": "direct:nomorals/api/server.py",
+    "NM_API_MAX_JSON_TOTAL_STRING_BYTES": "direct:nomorals/api/server.py",
     "NM_ARCHIVE_MAX_EXTRACT_FILES": "direct:nomorals/tools/archive.py",
     "NM_ARCHIVE_MAX_EXTRACT_MB": "direct:nomorals/tools/archive.py",
     "NM_AV": "direct:nomorals/core/antivirus.py",
@@ -2959,6 +2963,8 @@ _ENV_MAP: dict[str, str] = {
     "NM_CLOUD": "direct:nomorals/core/profile.py",
     "NM_CMUDICT_PATH": "direct:nomorals/media/g2p_en.py",
     "NM_CODEBEAST_MODEL": "direct:nomorals/llm/defaults.py",
+    "NM_CODEWS_MAN_DESCRIPTION_MAX_CHARS": "direct:nomorals/codews/man_corpus.py",
+    "NM_CODEWS_MAN_SYNOPSIS_MAX_CHARS": "direct:nomorals/codews/man_corpus.py",
     "NM_CODEWS_MAX_COMMAND_CHARS": "direct:nomorals/codews/explain.py",
     "NM_CODEWS_MAX_EXCERPT_CHARS": "direct:nomorals/codews/man_corpus.py",
     "NM_CODEWS_MAX_FRAGMENTS": "direct:nomorals/codews/explain.py",
@@ -3006,15 +3012,21 @@ _ENV_MAP: dict[str, str] = {
     "NM_I18N_CATALOG_DIRS": "direct:nomorals/i18n/catalog.py",
     "NM_IMMUNE_ANTIBODIES_STORE": "direct:nomorals/immune/wiring.py",
     "NM_IMMUNE_BASELINE_STORE": "direct:nomorals/immune/wiring.py",
+    "NM_IMMUNE_CHAT_MAX_LEARN_PER_SCAN": "direct:nomorals/immune/chat.py",
     "NM_IMMUNE_CORPUS_STORE": "direct:nomorals/immune/wiring.py",
+    "NM_IMMUNE_FEED_MAX_DETAIL_CITATIONS": "direct:nomorals/immune/feeds.py",
     "NM_IMMUNE_FEED_MIN_FAILURES": "direct:nomorals/immune/feeds.py",
     "NM_IMMUNE_FEED_WINDOW_S": "direct:nomorals/immune/feeds.py",
     "NM_IMMUNE_OBSERVATIONS_LOG": "direct:nomorals/immune/wiring.py",
+    "NM_IMMUNE_POLICE_CANCER_MAX_PROCESSES": "direct:nomorals/immune/police.py",
     "NM_IMMUNE_PROMOTION_MIN_MATCHES": "direct:nomorals/immune/antibodies.py",
     "NM_IMMUNE_PROMOTION_WINDOW_S": "direct:nomorals/immune/antibodies.py",
+    "NM_IMMUNE_WIRING_MAX_ANNOUNCEMENTS": "direct:nomorals/immune/wiring.py",
+    "NM_IMMUNE_WIRING_MAX_RECEIPTS": "direct:nomorals/immune/wiring.py",
     "NM_JAMENDO_CLIENT_ID": "direct:nomorals/media/sources.py",
     "NM_LLM_CASSETTE": "direct:nomorals/llm/cassette.py",
     "NM_LLM_CASSETTE_DIR": "direct:nomorals/llm/cassette.py",
+    "NM_LLM_JUDGE_MAX_TOKENS": "direct:nomorals/llm/adjudicate.py",
     "NM_LLM_REPLAY": "direct:nomorals/llm/cassette.py",
     "NM_LLM_MAX_TOKENS_CAP": "direct:nomorals/llm/base.py",
     "NM_POWER_DEFERRAL_BACKOFF_CAP": "direct:nomorals/power/config.py",
@@ -3263,6 +3275,10 @@ _ENV_MAP: dict[str, str] = {
     "NM_MEDIA_EDIT_MAX_VIDEO_BYTES": "direct:nomorals/media_edit/limits.py",
     "NM_MEDIA_EDIT_PRUNA_API_KEY": "direct:nomorals/media_edit/avatar.py",
     "NM_MEDIA_EDIT_SMART_CROP_MODE": "direct:nomorals/media_edit/limits.py",
+    "NM_VISUALS_3D_CHROMIUM_BUDGET_MS": "direct:nomorals/visuals/limits.py",
+    "NM_VISUALS_3D_CHROMIUM_TIMEOUT_S": "direct:nomorals/visuals/limits.py",
+    "NM_VISUALS_3D_MAX_PIXELS": "direct:nomorals/visuals/limits.py",
+    "NM_VISUALS_3D_SEGMENTS": "direct:nomorals/visuals/limits.py",
     "NM_VISUALS_ANNOTATION_TIMEOUT_MS": "direct:nomorals/visuals/limits.py",
     "NM_VISUALS_BRIDGE_MAX_BODY_BYTES": "direct:nomorals/visuals/limits.py",
     "NM_VISUALS_BRIDGE_PORT": "direct:nomorals/visuals/limits.py",
@@ -3494,6 +3510,13 @@ _ENV_MAP: dict[str, str] = {
     "NM_GAMES_TRIVIA_BANK_CAP": "direct:nomorals/games/limits.py",
     "NM_GAMES_UPGRADE_MAX": "direct:nomorals/games/limits.py",
     "NM_GAMES_WA_CHUNK_LIMIT": "direct:nomorals/games/limits.py",
+    "NM_STORAGE_ARTIFACT_MAX_INDEX_BODY_BYTES": "direct:nomorals/storage/artifacts.py",
+    "NM_STORAGE_ARTIFACT_MAX_INDEX_TEXT_CHARS": "direct:nomorals/storage/artifacts.py",
+    "NM_STORAGE_DB_INLINE_RESTART_MAX": "direct:nomorals/storage/db.py",
+    "NM_STORAGE_KV_MAX_SCAN": "direct:nomorals/storage/kv.py",
+    "NM_STORAGE_PARITY_MAX_REPORTED": "direct:nomorals/storage/parity.py",
+    "NM_STORAGE_ROUTER_TELEMETRY_MAX_ERROR_LEN": "direct:nomorals/storage/router_telemetry.py",
+    "NM_STORAGE_SHARE_LOG_MAX": "direct:nomorals/storage/share.py",
     "NM_STUDIO_MAX_APPS": "direct:nomorals/studio/limits.py",
     "NM_STUDIO_MAX_APP_ID": "direct:nomorals/studio/limits.py",
     "NM_STUDIO_MAX_DEPTH": "direct:nomorals/studio/limits.py",
@@ -3609,6 +3632,11 @@ _ENV_MAP: dict[str, str] = {
     "NM_AGENTS_ROLES_MISSION_CODING_MAX_ITERATIONS": "direct:nomorals/agents/roles/__init__.py",
     "NM_AGENTS_SUBAGENTS_MAX_PLAN_FILES": "direct:nomorals/agents/subagents.py",
     "NM_AGENTS_SWARM_BOARD_MAX_VERIFIER_WORKERS": "direct:nomorals/agents/swarm_board.py",
+    "NM_WORKSPACE_MAX_RESTARTS": "direct:nomorals/workspace/vcpu.py",
+    "NM_WORKSPACE_ROOM_MAX_DECISIONS": "direct:nomorals/workspace/rooms.py",
+    "NM_WORKSPACE_ROOM_MAX_SLUG": "direct:nomorals/workspace/rooms.py",
+    "NM_WORKSPACE_SCALE_DOWN_STEP": "direct:nomorals/workspace/workspace.py",
+    "NM_WORKSPACE_SCALE_UP_STEP": "direct:nomorals/workspace/workspace.py",
 }
 
 
@@ -4169,8 +4197,6 @@ def _validate(settings: Settings) -> None:
                    "housekeeping_analytics_exports_retention_seconds"):
         if getattr(settings.storage, _field) < 0:
             problems.append(f"storage.{_field} must be >= 0 (0 = keep forever)")
-    if settings.memory.recall_limit < 1:
-        problems.append("memory.recall_limit must be >= 1")
     if settings.backup.interval_seconds < 0:
         problems.append("backup.interval_seconds must be >= 0 (0 = no scheduled backup)")
     if settings.memory.recall_limit < 0:
