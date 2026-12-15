@@ -34,13 +34,20 @@ from nomorals.tools.core_surfaces import (
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 127, "core": 38, "books": 33, "craftlibs": 32,
-    "browser": 29, "connectors": 16, "studio": 15, "games": 15,
+    "media": 147, "core": 42, "books": 33, "craftlibs": 32,
+    "characters": 1,
+    "browser": 30, "connectors": 16, "studio": 15, "games": 26,
     "finance": 15, "sync": 14, "commerce": 12, "documents": 10,
-    "health": 9, "marketing": 8, "agents": 4, "legal": 4,
-    "hub": 3, "maps": 1, "trigger": 26, "security": 16,
-    "audio": 10, "visuals": 12, "archive": 2, "context": 11,
+    "health": 9, "marketing": 8, "agents": 130, "legal": 4,
+    "hub": 3, "maps": 11, "trigger": 26, "security": 16,
+    "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
+    "retrieval": 2, "arena": 2, "memory": 7, "property": 7,
+    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 3, "adaptive": 2,
+    "llm": 3, "power": 1, "train": 6, "research": 13, "scam": 3,
+    "resource": 1,
+    "community": 6, "decoder": 2, "failure": 1, "heal": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
 }
 
 
@@ -50,13 +57,16 @@ def test_registry_totals_after_slice19():
     Kept current by later slices: slice 20 adds TRIGGER (26) +
     SECURITY (16) + MEDIA (3) + AUDIO (10) + VISUALS (12): 382 -> 449.
     Slice 21 adds ARCHIVE (2) + CONTEXT (11) + NOVEL (4) +
-    SCHEDULER (7) + VOICE (11): 449 -> 484.
+    SCHEDULER (7) + VOICE (11): 449 -> 484. Slice 22 adds
+    RETRIEVAL (2) + ARENA (1) + MEMORY (3) + PROPERTY (7) +
+    SEARCH (7) + SKILL (8) + STORAGE (3) + ADAPTIVE (2) + LLM (1)
+    + POWER (1) + TRAIN (6): 484 -> 525. Slice 23 converts 41 hardcoded constants (agents 29 + social 8 + tools 4): 525 -> 566. Slice 24 converts 47 hardcoded constants (agents 25 + research 12 + media 6 + scam 3 + resource 1): 566 -> 613. Slice 25 converts 45 hardcoded constants (social 32 + tools 13): 613 -> 658.
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 484
-    assert data["unlimited_count"] == 187
-    assert data["protective_count"] == 163
+    assert data["count"] == 849
+    assert data["unlimited_count"] == 219
+    assert data["protective_count"] == 250
     from collections import Counter
 
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
@@ -350,8 +360,8 @@ def test_media_edit_smart_crop_mode_not_a_cap():
 def test_caps_show_default_is_40_with_honest_remainder(monkeypatch):
     monkeypatch.delenv("NM_CORE_CAPS_SHOW", raising=False)
     text = format_core_reply(caps_data(), title="core caps")
-    assert text.splitlines()[1].startswith("│ caps: 484 ·")
-    assert "│  … +444 more " in text
+    assert text.splitlines()[1].startswith("│ caps: 844 ·")
+    assert "│  … +804 more " in text
     assert "NM_CORE_CAPS_SHOW=0" in text
     assert text.count("│  NM_") == 40
 
@@ -361,11 +371,11 @@ def test_caps_show_zero_shows_all(monkeypatch):
     text = format_core_reply(caps_data(), title="core caps")
     assert "… +" not in text  # no remainder line: everything is shown
     assert "NM_X_MAX_TWEET_CHARS" in text  # a late-registry key
-    assert text.count("│  NM_") == 484
+    assert text.count("│  NM_") == 844
 
 
 def test_caps_show_small_number(monkeypatch):
     monkeypatch.setenv("NM_CORE_CAPS_SHOW", "2")
     text = format_core_reply(caps_data(), title="core caps")
     assert text.count("│  NM_") == 2
-    assert "… +482 more " in text
+    assert "… +842 more " in text

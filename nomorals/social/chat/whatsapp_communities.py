@@ -27,6 +27,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ...core.limits import register_cap
+
 __all__ = [
     "CommunityPost",
     "CrosspostPlan",
@@ -39,7 +41,13 @@ __all__ = [
 #: Max community posts per minute (a broadcast is expensive attention).
 DEFAULT_POSTS_PER_MINUTE = 1
 #: Max groups in one cross-post (a community with more needs batching).
-DEFAULT_MAX_GROUPS_PER_POST = 20
+#: Registered cap (slice 28); 0 = blast to every listed group at once.
+DEFAULT_MAX_GROUPS_PER_POST = register_cap(
+    "NM_SOCIAL_CHAT_WHATSAPP_MAX_GROUPS_PER_POST",
+    20,
+    area="social",
+    what="most groups in one WhatsApp cross-post (0 = unlimited)",
+)
 
 
 @dataclass
@@ -108,7 +116,7 @@ def plan_crosspost(post: CommunityPost, *,
         return CrosspostPlan(ok=False, reason="empty announcement text — nothing to post")
     if not post.groups:
         return CrosspostPlan(ok=False, reason="no target groups — refusing an empty blast")
-    if len(post.groups) > max_groups:
+    if max_groups and len(post.groups) > max_groups:
         return CrosspostPlan(
             ok=False,
             reason=f"{len(post.groups)} groups exceeds the per-post cap ({max_groups}) — split into batches")

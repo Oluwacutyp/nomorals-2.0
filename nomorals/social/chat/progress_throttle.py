@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from ...core.limits import register_cap
 from .platform_limits import for_platform
 
 __all__ = [
@@ -39,7 +40,14 @@ __all__ = [
 #: steps (a 3s gate + 5s ticker showed 1s, then jumped to 6s).
 DEFAULT_EDIT_INTERVAL_S = 1.0
 #: Past this many 4096-char chunks, the output goes out as a document.
-DEFAULT_MAX_CHUNKS = 10
+#: Registered cap (slice 28); 0 = never route to a document (chunk
+#: everything, however many chunks that takes).
+DEFAULT_MAX_CHUNKS = register_cap(
+    "NM_SOCIAL_CHAT_PROGRESS_THROTTLE_MAX_CHUNKS",
+    10,
+    area="social",
+    what="most message chunks before long output goes out as a document (0 = unlimited)",
+)
 #: Document suffix for long output.
 DOCUMENT_SUFFIX = ".txt"
 
@@ -116,9 +124,9 @@ class LongOutput:
         original text, UTF-8, nothing truncated.
         """
         chunks = _chunk_text(text or "", self.chunk_limit)
-        if len(chunks) <= self.max_chunks:
-            return ("chunks", chunks)
-        return ("document", (text or "").encode("utf-8"))
+        if self.max_chunks and len(chunks) > self.max_chunks:
+            return ("document", (text or "").encode("utf-8"))
+        return ("chunks", chunks)
 
     def document_name(self, stem: str = "output") -> str:
         safe = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in stem) or "output"

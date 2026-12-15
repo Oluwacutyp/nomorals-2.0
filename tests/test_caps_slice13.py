@@ -32,13 +32,20 @@ from nomorals.tools.core_surfaces import CAP_OWNER_MODULES, caps_data
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 127, "core": 38, "books": 33, "craftlibs": 32,
-    "browser": 29, "connectors": 16, "studio": 15, "games": 15,
+    "media": 147, "core": 42, "books": 33, "craftlibs": 32,
+    "characters": 1,
+    "browser": 30, "connectors": 16, "studio": 15, "games": 26,
     "finance": 15, "sync": 14, "commerce": 12, "documents": 10,
-    "health": 9, "marketing": 8, "agents": 4, "legal": 4,
-    "hub": 3, "maps": 1, "trigger": 26, "security": 16,
-    "audio": 10, "visuals": 12, "archive": 2, "context": 11,
+    "health": 9, "marketing": 8, "agents": 130, "legal": 4,
+    "hub": 3, "maps": 11, "trigger": 26, "security": 16,
+    "audio": 10, "visuals": 16, "archive": 2, "context": 11,
     "novel": 4, "scheduler": 7, "voice": 11,
+    "retrieval": 2, "arena": 2, "memory": 7, "property": 7,
+    "search": 7, "skill": 8, "social": 59, "tools": 42, "storage": 3, "adaptive": 2,
+    "llm": 3, "power": 1, "train": 6, "research": 13, "scam": 3,
+    "resource": 1,
+    "community": 6, "decoder": 2, "failure": 1, "heal": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
 }
 
 
@@ -52,15 +59,17 @@ def test_registry_totals_after_slice13():
     TRIGGER table (26) + SECURITY (16) + MEDIA (3) + AUDIO (10) +
     VISUALS (12): 382 -> 449. Slice 21 adds the ARCHIVE fix (2) +
     CONTEXT (11) + NOVEL (4) + SCHEDULER (7) + VOICE (11):
-    449 -> 484.
+    449 -> 484. Slice 22 adds RETRIEVAL (2) + ARENA (1) + MEMORY (3)
+    + PROPERTY (7) + SEARCH (7) + SKILL (8) + STORAGE (3) +
+    ADAPTIVE (2) + LLM (1) + POWER (1) + TRAIN (6): 484 -> 525. Slice 23 converts 41 hardcoded constants (agents 29 + social 8 + tools 4): 525 -> 566. Slice 24 converts 47 hardcoded constants (agents 25 + research 12 + media 6 + scam 3 + resource 1): 566 -> 613. Slice 25 converts 45 hardcoded constants (social 32 + tools 13): 613 -> 658.
     """
     import nomorals.maps.limits  # noqa: F401 — new owner module
 
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 484
-    assert data["unlimited_count"] == 187
-    assert data["protective_count"] == 163
+    assert data["count"] == 849
+    assert data["unlimited_count"] == 219
+    assert data["protective_count"] == 250
     from collections import Counter
 
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)

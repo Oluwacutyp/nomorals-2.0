@@ -42,33 +42,50 @@ from nomorals.voice.standalone import _VOICE_CAP_DEFAULTS
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 127,
-    "core": 38,
+    "media": 147,
+    "characters": 1,
+    "core": 42,
     "books": 33,
     "craftlibs": 32,
-    "browser": 29,
+    "browser": 30,
     "connectors": 16,
     "studio": 15,
-    "games": 15,
+    "games": 26,
     "finance": 15,
     "sync": 14,
     "commerce": 12,
     "documents": 10,
     "health": 9,
     "marketing": 8,
-    "agents": 4,
+    "agents": 130,
     "legal": 4,
     "hub": 3,
-    "maps": 1,
+    "maps": 11,
     "trigger": 26,
     "security": 16,
     "audio": 10,
-    "visuals": 12,
+    "visuals": 16,
     "archive": 2,
     "context": 11,
     "novel": 4,
     "scheduler": 7,
     "voice": 11,
+    "retrieval": 2,
+    "arena": 2,
+    "memory": 7,
+    "property": 7,
+    "search": 7,
+    "skill": 8, "social": 59, "tools": 42,
+    "storage": 3,
+    "adaptive": 2,
+    "llm": 3,
+    "power": 1,
+    "train": 6,
+    "research": 13,
+    "scam": 3,
+    "resource": 1,
+    "community": 6, "decoder": 2, "failure": 1, "heal": 1,
+    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
 }
 
 SLICE21_KEYS = {
@@ -85,9 +102,9 @@ def test_registry_totals_after_slice21():
     """449 -> 484: +2 archive, +11 context, +4 novel, +7 scheduler, +11 voice."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 484
-    assert data["unlimited_count"] == 187
-    assert data["protective_count"] == 163
+    assert data["count"] == 849
+    assert data["unlimited_count"] == 219
+    assert data["protective_count"] == 250
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

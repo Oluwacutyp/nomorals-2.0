@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.text import slugify
@@ -69,10 +70,24 @@ SUPPORTED_PLATFORMS = ("local", "telegram", "telegram-bot", "discord",
 
 #: hard size caps.  Oversized input is truncated and the truncation is
 #: reported (bundle/report warnings + log) — never silent.
-MAX_TOPIC_CHARS = 200
-MAX_TITLE_CHARS = 200
-MAX_SECTION_TITLE_CHARS = 200
-MAX_SECTION_BODY_CHARS = 100_000
+#: Registered caps (slice 23); 0 = unlimited (no truncation, and no
+#: warning fires — the warning only names a cap that actually bit).
+MAX_TOPIC_CHARS = register_cap(
+    "NM_TOOLS_DELIVER_MAX_TOPIC_CHARS", 200, area="tools",
+    what="most chars of a delivered report topic (0 = unlimited)",
+)
+MAX_TITLE_CHARS = register_cap(
+    "NM_TOOLS_DELIVER_MAX_TITLE_CHARS", 200, area="tools",
+    what="most chars of a delivered report title (0 = unlimited)",
+)
+MAX_SECTION_TITLE_CHARS = register_cap(
+    "NM_TOOLS_DELIVER_MAX_SECTION_TITLE_CHARS", 200, area="tools",
+    what="most chars of a delivered report section title (0 = unlimited)",
+)
+MAX_SECTION_BODY_CHARS = register_cap(
+    "NM_TOOLS_DELIVER_MAX_SECTION_BODY_CHARS", 100_000, area="tools",
+    what="most chars of a delivered report section body (0 = unlimited)",
+)
 
 
 # ── section / bundle models ───────────────────────────────────────────────
@@ -265,23 +280,23 @@ def _apply_size_caps(
     deliver output, and the log.
     """
     warnings: list[str] = []
-    if len(topic) > MAX_TOPIC_CHARS:
+    if MAX_TOPIC_CHARS and len(topic) > MAX_TOPIC_CHARS:
         warnings.append(
             f"topic capped from {len(topic)} to {MAX_TOPIC_CHARS} characters")
         topic = topic[:MAX_TOPIC_CHARS].rstrip()
-    if len(title) > MAX_TITLE_CHARS:
+    if MAX_TITLE_CHARS and len(title) > MAX_TITLE_CHARS:
         warnings.append(
             f"title capped from {len(title)} to {MAX_TITLE_CHARS} characters")
         title = title[:MAX_TITLE_CHARS].rstrip()
     capped_sections: list[ReportSection] = []
     for section in sections:
         sec_title, sec_body = section.title, section.body
-        if len(sec_title) > MAX_SECTION_TITLE_CHARS:
+        if MAX_SECTION_TITLE_CHARS and len(sec_title) > MAX_SECTION_TITLE_CHARS:
             warnings.append(
                 f"section title {sec_title[:40]!r}… capped from "
                 f"{len(sec_title)} to {MAX_SECTION_TITLE_CHARS} characters")
             sec_title = sec_title[:MAX_SECTION_TITLE_CHARS].rstrip()
-        if len(sec_body) > MAX_SECTION_BODY_CHARS:
+        if MAX_SECTION_BODY_CHARS and len(sec_body) > MAX_SECTION_BODY_CHARS:
             warnings.append(
                 f"section {section.title[:40]!r} body capped from "
                 f"{len(sec_body)} to {MAX_SECTION_BODY_CHARS} characters")

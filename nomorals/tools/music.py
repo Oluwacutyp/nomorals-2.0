@@ -12,6 +12,7 @@ import re as _re
 from typing import Any
 
 from ..core.failures import record_failure
+from ..core.limits import register_cap
 
 log = logging.getLogger(__name__)
 
@@ -300,7 +301,15 @@ _DEFAULT_GROOVE: dict[str, Any] = {
     "snare_style": "backbeat", "hat_style": "8th hats", "percussion": "",
 }
 
-_MAX_SEND_BACKS = 2
+#: Most A&R send-backs (targeted reworks) per composed track.
+#: Registered cap (slice 28); 0 = rework until the ears and A&R
+#: both pass (the loop still exits when no untried fix remains).
+_MAX_SEND_BACKS = register_cap(
+    "NM_TOOLS_MUSIC_MAX_SEND_BACKS",
+    2,
+    area="tools",
+    what="most A&R send-backs per composed track (0 = unlimited)",
+)
 
 
 def _label_slug(topic: str) -> str:
@@ -1257,7 +1266,7 @@ def run_label(topic: str, *, style: str = "afrobeats", ctx: Any = None,
         send_backs: list[str] = []
         tried: set[str] = set()
         while (not lb.ok or anr["decision"] == "rework") and \
-                len(send_backs) < _MAX_SEND_BACKS:
+                (not _MAX_SEND_BACKS or len(send_backs) < _MAX_SEND_BACKS):
             # every department that owns a failure, in priority order —
             # take the first ACTION not already tried. A send-back is
             # never repeated: a re-sing that didn't fix the vocal

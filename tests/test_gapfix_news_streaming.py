@@ -374,9 +374,14 @@ class NoDigestTests(unittest.TestCase):
     """(f) no scheduled digest exists on a seeded pile."""
 
     def test_seeded_pile_never_produces_a_full_digest(self):
-        ctx = _make_ctx(self, push_cap=0, catchup_max=10)
+        # Slice 27: push_cap=0 used to mean "no pushes" (the old
+        # remaining arithmetic made 0 mean "budget spent"); 0 is now
+        # unlimited, so "pushes off" is expressed the way the poll
+        # itself expresses it — no notifier, so every candidate is
+        # held (push_held_no_notifier) and the pile stays undelivered.
+        ctx = _make_ctx(self, catchup_max=10)
         agent = _seed(ctx, 60, interest=0.5, prefix="Pile")
-        _, report = _poll_empty(ctx, notifier=_StubNotifier())
+        _, report = _poll_empty(ctx)
         self.assertEqual(report["pushed"], 0)
         self.assertEqual(report["held"], 60)
         # the slot's catch-up is bounded (the pick changes no state)

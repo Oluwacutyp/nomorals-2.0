@@ -66,6 +66,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -93,7 +94,16 @@ SESSION_STATUSES = (
 
 QR_TTL_S = 120.0
 PAIRING_CODE_TTL_S = 120.0
-_DEFAULT_MAX_ATTEMPTS = 5
+#: Most pairing-code attempts per session before a fresh session
+#: is required. Registered cap (slice 28), protective: a
+#: brute-force guard on the 8-digit code; 0 = unlimited attempts.
+_DEFAULT_MAX_ATTEMPTS = register_cap(
+    "NM_SOCIAL_WA_PROVISIONER_MAX_ATTEMPTS",
+    5,
+    area="social",
+    what="most pairing-code attempts per provisioning session (0 = unlimited)",
+    protective=True,
+)
 
 
 class UnauthenticatedError(PermissionError):
@@ -359,7 +369,7 @@ class WhatsAppProvisioner:
                 raise ProvisioningError("session is not a pairing-code session")
             if rec.status == "linked":
                 raise ProvisioningError("session already linked")
-            if rec.attempts >= _DEFAULT_MAX_ATTEMPTS:
+            if _DEFAULT_MAX_ATTEMPTS and rec.attempts >= _DEFAULT_MAX_ATTEMPTS:
                 raise ProvisioningError(
                     "too many pairing attempts — create a fresh session"
                 )

@@ -30,6 +30,7 @@ import re
 import time
 from typing import Any
 
+from ...core.limits import register_cap
 from ...scheduler.ensure import ensure_job
 
 __all__ = [
@@ -70,7 +71,13 @@ DIGEST_WINDOW_S = 24 * 3600.0
 
 #: Cap on log rows read per group per digest (the organ shows at most
 #: max_items per section; the read cap bounds the query, not the text).
-DIGEST_READ_LIMIT = 500
+#: Registered cap (slice 23); 0 = unlimited (whole window read).
+#: ``messages_after`` has no unlimited sentinel (LIMIT 0 returns
+#: nothing), so 0 is translated to 1_000_000 at the read site.
+DIGEST_READ_LIMIT = register_cap(
+    "NM_SOCIAL_DIGEST_READ_LIMIT", 500, area="social",
+    what="most log rows read per group per digest (0 = unlimited)",
+)
 
 _DECISION_RES = (
     re.compile(r"\?+\s*$"),
@@ -241,7 +248,7 @@ def read_group_digest(log: Any, group_key: str, *,
     now = now if now is not None else time.time()
     since = now - DIGEST_WINDOW_S if since is None else float(since)
     rows = log.messages_after(group_key, since,
-                              limit=DIGEST_READ_LIMIT) or []
+                              limit=DIGEST_READ_LIMIT or 1_000_000) or []
     # messages_after is newest-first; the digest shows the most
     # recent mentions/decisions first (build_digest slices the
     # first max_items per section).

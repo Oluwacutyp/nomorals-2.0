@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 
 __all__ = [
@@ -73,9 +74,17 @@ SKIP_DIRS = frozenset({
 #: Only Python files get AST treatment (symbols, imports, docstrings).
 PYTHON_SUFFIX = ".py"
 
-#: Repo-map tree shape bounds.
-MAX_TREE_DEPTH = 6
-MAX_TREE_WIDTH = 80
+#: Repo-map tree shape bounds. Registered caps (slice 25);
+#: 0 = no depth collapse / no width truncation (the whole
+#: tree rides, however deep or wide the repo is).
+MAX_TREE_DEPTH = register_cap(
+    "NM_TOOLS_REPO_INDEX_MAX_TREE_DEPTH", 6, area="tools",
+    what="deepest repo-map tree depth before the tail collapses (0 = unlimited)",
+)
+MAX_TREE_WIDTH = register_cap(
+    "NM_TOOLS_REPO_INDEX_MAX_TREE_WIDTH", 80, area="tools",
+    what="most children per repo-map directory (0 = unlimited)",
+)
 
 #: Words ignored when scoring symbol-name overlap with task text.
 _TASK_STOPWORDS = frozenset({
@@ -783,7 +792,7 @@ def _build_tree(files: list[str], root_name: str) -> tuple[dict[str, Any], bool]
 
     for rel in files:
         parts = rel.split("/")
-        if len(parts) > MAX_TREE_DEPTH:
+        if MAX_TREE_DEPTH and len(parts) > MAX_TREE_DEPTH:
             # collapse the deep tail into one node
             parts = (parts[:MAX_TREE_DEPTH - 1]
                      + ["/".join(parts[MAX_TREE_DEPTH - 1:])])
@@ -796,9 +805,9 @@ def _build_tree(files: list[str], root_name: str) -> tuple[dict[str, Any], bool]
             return {"name": name, "type": "file"}
         children = [convert(child_name, node[child_name])
                     for child_name in sorted(node)]
-        if len(children) > MAX_TREE_WIDTH:
+        if MAX_TREE_WIDTH and len(children) > MAX_TREE_WIDTH:
             capped = True
-            children = (children[:MAX_TREE_WIDTH]
+            children = (take(children, MAX_TREE_WIDTH)
                         + [{"name": f"… +{len(children) - MAX_TREE_WIDTH} more",
                             "type": "truncated"}])
         return {"name": name, "type": "dir", "children": children}

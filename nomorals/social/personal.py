@@ -67,6 +67,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from .failures import record_failure
 from .pairing import PERSONAL_TOGGLES, AccountRecord, PairingRegistry, resolve_account
 
@@ -74,14 +75,30 @@ from .pairing import PERSONAL_TOGGLES, AccountRecord, PairingRegistry, resolve_a
 DM_CACHE_PER_CHAT = 100        # messages kept per conversation
 DM_CACHE_CHATS = 200           # conversations kept per account
 SAVED_PER_ACCOUNT = 500        # saved status/view-once items
-SAVED_MAX_BYTES = 512 * 1024 * 1024
+#: Most bytes in one account's saved store. Registered cap
+#: (slice 27); 0 = no byte bound (the count cap still applies).
+SAVED_MAX_BYTES = register_cap(
+    "NM_SOCIAL_PERSONAL_SAVED_MAX_BYTES",
+    512 * 1024 * 1024,
+    area="social",
+    what="most bytes in one account's saved-media store (0 = unlimited)",
+    protective=True,
+)
 #: Days a saved status/view-once item is kept (Septorch's vault
 #: keeps a week; the owner asked for the same window): the
 #: retention rule in _prune_account, alongside the count/bytes
 #: caps, which stay as a backstop.
 SAVED_MAX_AGE_DAYS = 7
 ORIGINALS_PER_ACCOUNT = 500    # DM originals held for delete/edit recovery
-ORIGINALS_MAX_BYTES = 512 * 1024 * 1024
+#: Most bytes in one account's originals store. Registered cap
+#: (slice 27); 0 = no byte bound (the count cap still applies).
+ORIGINALS_MAX_BYTES = register_cap(
+    "NM_SOCIAL_PERSONAL_ORIGINALS_MAX_BYTES",
+    512 * 1024 * 1024,
+    area="social",
+    what="most bytes in one account's DM-originals store (0 = unlimited)",
+    protective=True,
+)
 #: The WhatsApp bridges' inbound-media download cache bound
 #: (media-cache discipline, 2026-11-08): one hard cap per paired
 #: account's cache directory, oldest first, swept on the
@@ -91,7 +108,15 @@ ORIGINALS_MAX_BYTES = 512 * 1024 * 1024
 #: record points at.  The live incident: the owner's cache grew
 #: to 11.07 GB of re-downloaded channel media and filled his
 #: disk; the session store beside it was 0.03 GB.
-MEDIA_CACHE_MAX_BYTES = 512 * 1024 * 1024
+#: Registered cap (slice 27); 0 = never evict (the sweep in
+#: ``core.diskspace.evict_cache_dir`` treats 0 as unlimited).
+MEDIA_CACHE_MAX_BYTES = register_cap(
+    "NM_SOCIAL_PERSONAL_MEDIA_CACHE_MAX_BYTES",
+    512 * 1024 * 1024,
+    area="social",
+    what="most bytes in one account's WhatsApp media cache (0 = unlimited)",
+    protective=True,
+)
 #: Files younger than this are evicted only when the older files
 #: alone cannot satisfy the cap (the cap is hard; the grace only
 #: orders one sweep, so a capture in flight is never the first
@@ -224,7 +249,8 @@ class PersonalVault:
             total += int(st.st_size)
         files.sort(key=lambda f: f[0])
         while files and (len(files) > ORIGINALS_PER_ACCOUNT
-                         or total > ORIGINALS_MAX_BYTES):
+                         or (ORIGINALS_MAX_BYTES
+                             and total > ORIGINALS_MAX_BYTES)):
             _mtime, size, victim = files.pop(0)
             total -= size
             try:
@@ -358,7 +384,8 @@ class PersonalVault:
             total -= int(victim.get("bytes") or 0)
             _drop(victim, "age (7-day retention)")
         while rows and (len(rows) > self.saved_per_account
-                        or total > self.saved_max_bytes):
+                        or (self.saved_max_bytes
+                            and total > self.saved_max_bytes)):
             victim = rows.pop(0)
             total -= int(victim.get("bytes") or 0)
             _drop(victim, "cap")

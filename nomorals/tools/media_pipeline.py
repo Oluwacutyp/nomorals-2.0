@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.errors import MediaError, ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from .filesystem import safe_path
@@ -84,7 +85,15 @@ def _env_int(name: str, default: int) -> int:
 
 #: default per-kind compress settings (env-overridable)
 DEFAULT_MAX_MB = 200.0          # NM_MEDIA_MAX_MB — refuse inputs over this
-DEFAULT_IMAGE_MAX_WIDTH = 1600  # NM_MEDIA_IMAGE_MAX_WIDTH
+#: Widest image edge after downscale. Registered cap (slice 28);
+#: the knob already existed (``NM_MEDIA_IMAGE_MAX_WIDTH``) but was
+#: never registered; 0 = never downscale (send at original size).
+DEFAULT_IMAGE_MAX_WIDTH = register_cap(
+    "NM_MEDIA_IMAGE_MAX_WIDTH",
+    1600,
+    area="media",
+    what="widest image edge after pipeline downscale, px (0 = never downscale)",
+)
 DEFAULT_IMAGE_QUALITY = 80      # NM_MEDIA_IMAGE_QUALITY (JPEG)
 DEFAULT_VIDEO_CRF = 28          # NM_MEDIA_VIDEO_CRF
 DEFAULT_VIDEO_PRESET = "veryfast"  # NM_MEDIA_VIDEO_PRESET
@@ -132,7 +141,9 @@ def compress_image_for_send(
     width, height = img.size
     resized = img
     note = ""
-    if width > max_width:
+    # 0 = never downscale: resizing to a 0-wide edge would raise in
+    # Pillow, so the width check is skipped entirely at 0.
+    if max_width and width > max_width:
         try:
             from PIL import Image as _PILImage
         except ImportError as exc:

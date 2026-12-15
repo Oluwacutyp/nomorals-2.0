@@ -22,12 +22,28 @@ import re
 from typing import Any
 
 from ..core.errors import ToolError, ValidationError
+from ..core.limits import register_cap
 from ..core.policy import Capability
 
 __all__ = ["is_select_only", "register"]
 
-_MAX_LIMIT = 5000  # it's the owner's own state DB — deep queries are legal
-_ROW_LIMIT_DEFAULT = 25
+#: Most rows one db_query may return. Registered cap (slice 25);
+#: 0 = no forced clamp (the caller's limit — or the default —
+#: rides as typed; a caller-supplied LIMIT in the SQL still binds
+#: when it is smaller). It's the owner's own state DB — deep
+#: queries are legal.
+_MAX_LIMIT = register_cap(
+    "NM_TOOLS_DATABASE_MAX_LIMIT", 5000, area="tools",
+    what="most rows one db_query may return (0 = no clamp)",
+    protective=True,
+)
+#: Default row limit when db_query carries no limit. Registered
+#: cap (slice 25 — an infix ``*_LIMIT_*`` name the AST scan
+#: misses); 0 = no forced LIMIT at all (the query runs as typed).
+_ROW_LIMIT_DEFAULT = register_cap(
+    "NM_TOOLS_DATABASE_ROW_LIMIT_DEFAULT", 25, area="tools",
+    what="default row limit for db_query (0 = no forced LIMIT)",
+)
 
 
 def is_select_only(sql: str) -> bool:
@@ -146,8 +162,13 @@ def register(registry: Any) -> None:
             raise ToolError("no database attached to this context")
         if not is_select_only(sql):
             raise ToolError("only single read statements (SELECT / WITH ... SELECT) are allowed")
-        limit = max(1, min(int(limit or _ROW_LIMIT_DEFAULT), _MAX_LIMIT))
-        safe_sql = _force_limit(sql, limit)
+        limit = int(limit or _ROW_LIMIT_DEFAULT)
+        if _MAX_LIMIT:
+            limit = min(limit, _MAX_LIMIT)
+        # A 0 limit is unlimited (slice 25): the query runs as
+        # typed, with no LIMIT forced — _force_limit(sql, 0) would
+        # append "limit 0" and return nothing.
+        safe_sql = sql if limit <= 0 else _force_limit(sql, limit)
         rows = _rows_to_dicts(db.query(safe_sql))
         cols = list(rows[0].keys()) if rows else []
         return {"sql": safe_sql, "rows": len(rows), "columns": cols, "data": rows}

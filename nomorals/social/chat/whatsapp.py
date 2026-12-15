@@ -97,6 +97,7 @@ import time
 import uuid
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .baileys_guard import BURST_MAX, BURST_WINDOW_S, BaileysPacer, WarningDetector
 from .base import (
@@ -179,7 +180,12 @@ GROUP_CAPABILITIES: tuple[tuple[str, str, str], ...] = (
 )
 
 #: How many unsent messages the outbox holds (oldest dropped past this).
-OUTBOX_MAX_ENTRIES = 200
+#: Registered cap (slice 25 — an infix ``*_MAX_*`` name the AST scan
+#: misses); 0 = the outbox grows without bound (no oldest-drop).
+OUTBOX_MAX_ENTRIES = register_cap(
+    "NM_SOCIAL_WHATSAPP_OUTBOX_MAX_ENTRIES", 200, area="social",
+    what="most unsent messages the WhatsApp outbox holds (0 = unlimited)",
+)
 #: Entries older than this are dropped on flush, never delivered. A
 #: queued entry is a reply to a moment — a bridge flap or a restart —
 #: and past a few minutes the moment is gone: replaying it at the
@@ -284,7 +290,9 @@ class Outbox:
     def __init__(self, path: str, *, max_entries: int = OUTBOX_MAX_ENTRIES,
                  ttl_s: float = OUTBOX_TTL_S) -> None:
         self.path = path
-        self.max_entries = max(1, int(max_entries))
+        # A 0 max is an unbounded queue (slice 25): max(1, 0) would
+        # silently shrink it to one entry.
+        self.max_entries = int(max_entries) if int(max_entries) > 0 else 0
         self.ttl_s = float(ttl_s)
         self._lock = threading.Lock()
 
@@ -322,8 +330,8 @@ class Outbox:
         with self._lock:
             entries = self._read_all()
             entries.append({**entry, "enqueued_at": time.time()})
-            # Bound: drop oldest first.
-            if len(entries) > self.max_entries:
+            # Bound: drop oldest first (skipped entirely at 0).
+            if self.max_entries and len(entries) > self.max_entries:
                 dropped = len(entries) - self.max_entries
                 entries = entries[dropped:]
                 _log.warning("whatsapp outbox full — dropped %d oldest", dropped)

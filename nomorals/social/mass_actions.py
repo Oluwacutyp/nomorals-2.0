@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from ..core.limits import register_cap, take
 from .pairing import AccountRecord, PairingRegistry
 
 #: The three mass tools, by their chat command names.
@@ -75,7 +76,14 @@ PACING_FLOOR_S = 20.0
 DEFAULT_JITTER_S = 10.0
 
 #: Hard cap on accounts in one run, whatever the pool holds.
-MAX_ACCOUNTS_PER_RUN = 200
+#: Registered cap (slice 23); 0 = unlimited (whole pool).
+#: Protective default: one run touching every linked account is
+#: the runaway this bound exists to prevent.
+MAX_ACCOUNTS_PER_RUN = register_cap(
+    "NM_SOCIAL_MASS_ACTIONS_MAX_ACCOUNTS_PER_RUN", 200, area="social",
+    what="most accounts touched in one mass-action run (0 = unlimited)",
+    protective=True,
+)
 
 #: The warn-first text (owner's standing rule): shown when a
 #: tool is armed, in its status, and in every refusal.  Plain
@@ -835,7 +843,7 @@ class MassRunner:
         capable = [a for a in linked if tool in a.capabilities]
         if count:
             capable = capable[:max(0, int(count))]
-        return capable[:MAX_ACCOUNTS_PER_RUN]
+        return take(capable, MAX_ACCOUNTS_PER_RUN)
 
     def _gaps(self, n: int, pacing: float) -> list[float]:
         return [0.0] + [pacing + self._rng.uniform(0.0, self.jitter_s)

@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap, take
 from ..core.policy import Capability
 from ..storage.conversations import ConversationLog
 from ..storage.rowstore import attached_rows
@@ -112,10 +113,22 @@ PAGE_CONTENT_CHARS = 2000
 CLI_CONTENT_CHARS = 500
 
 #: A trace's spans, newest-first cap for the list view is the caller's.
-DEFAULT_LIST_LIMIT = 10
+#: Registered cap (slice 25); 0 = list every conversation (no break).
+DEFAULT_LIST_LIMIT = register_cap(
+    "NM_TOOLS_TRACE_VIEW_DEFAULT_LIST_LIMIT", 10, area="tools",
+    what="most conversations trace_list returns by default (0 = unlimited)",
+)
 
-#: Replay bounds.
-DEFAULT_MAX_SPANS = 50
+#: Replay bounds. Registered cap (slice 27); 0 = replay every
+#: recorded span (each span can cost a model call, so the finite
+#: default stays until the owner opts in).
+DEFAULT_MAX_SPANS = register_cap(
+    "NM_TOOLS_TRACE_VIEW_MAX_SPANS",
+    50,
+    area="tools",
+    what="most trace spans one replay re-runs (0 = unlimited)",
+    protective=True,
+)
 DEFAULT_SPAN_TIMEOUT_S = 30.0
 
 #: Journal tables a trace reads (fixed names, never user input).
@@ -356,7 +369,7 @@ class TraceBuilder:
                 "tokens": int(_num(row.get("tokens"))),
                 "messages": self._count("messages", "conversation_id", conv_id),
             })
-            if len(out) >= max(1, limit):
+            if limit and len(out) >= limit:
                 break
         return out
 
@@ -623,8 +636,10 @@ def replay_trace(
     tool_runner = tool_runner if tool_runner is not None else _tool_runner
     tool_args = tool_args or {}
     spans = trace.spans
-    truncated = len(spans) > max(1, max_spans)
-    considered = spans[:max(1, max_spans)]
+    # Slice 27: take() honours 0 = all spans; the old
+    # ``spans[:max(1, max_spans)]`` forced a 0 cap to exactly one.
+    considered = take(spans, max_spans)
+    truncated = len(spans) > len(considered)
 
     # The recorded prompt at each assistant message: every message span
     # before it, in order.

@@ -31,6 +31,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..security.audit_patterns import entropy_hits, scan_text_for_secrets
 
@@ -52,7 +53,12 @@ ALLOWLIST_FILENAME = ".secret-scan-allowlist.json"
 #: Files larger than this are skipped (and the skip is reported as
 #: data): the battery is a text scan, and multi-MB blobs are the
 #: oversized-blob problem verify-then-install guards, not this gate's.
-MAX_FILE_BYTES = 2_000_000
+#: Registered cap (slice 25); 0 = scan files of any size.
+MAX_FILE_BYTES = register_cap(
+    "NM_TOOLS_SECRET_SCAN_MAX_FILE_BYTES", 2_000_000, area="tools",
+    what="most bytes of a file the secret scan reads (0 = unlimited)",
+    protective=True,
+)
 
 _SKIP_DIRS = {".git", "__pycache__", "node_modules", ".ruff_cache"}
 
@@ -146,7 +152,7 @@ def scan_repo(repo: str | Path | None = None) -> dict[str, Any]:
             data = path.read_bytes()
         except OSError:
             continue
-        if len(data) > MAX_FILE_BYTES:
+        if MAX_FILE_BYTES and len(data) > MAX_FILE_BYTES:
             skipped_large += 1
             continue
         if _is_binary(data):

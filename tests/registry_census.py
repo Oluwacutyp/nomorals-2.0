@@ -69,12 +69,10 @@ from __future__ import annotations
 TOOL_CENSUS = 1086
 
 #: Tools whose derived needs-brain flag is set, same registry.
-NEEDS_BRAIN_CENSUS = 83
-
-#: Tools whose derived needs-brain flag is set, same registry.
 #: voice_status is excluded (its derivation raises ImportError without
 #: torch — see test_registry_counts_hold); the count is the live total
 #: minus that one known error.
+NEEDS_BRAIN_CENSUS = 83
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.

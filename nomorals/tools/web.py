@@ -56,6 +56,7 @@ from typing import Any
 
 from ..core.errors import ToolError, classify
 from ..core.http import HttpClient, unwrap_redirect_url
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.text import approx_token_count, normalize_text
@@ -716,8 +717,14 @@ SEARX_DIRECTORY_URL = "https://searx.space/data/instances.json"
 
 #: Discovery is bounded per run: the directory lists hundreds of
 #: instances; a run intakes at most this many NEW candidates (the
-#: health loop's promotion budget is the real gate).
-_DISCOVERY_MAX_CANDIDATES = 48
+#: health loop's promotion budget is the real gate). Registered cap
+#: (slice 27); 0 = intake every listed candidate.
+_DISCOVERY_MAX_CANDIDATES = register_cap(
+    "NM_TOOLS_WEB_DISCOVERY_MAX_CANDIDATES",
+    48,
+    area="tools",
+    what="most new SearXNG discovery candidates intaken per run (0 = unlimited)",
+)
 
 
 def grown_search_engines(reg: Any) -> list[str]:
@@ -800,7 +807,7 @@ def discover_search_engines(reg: Any, client: Any = None) -> dict[str, Any]:
         summary["listed"] = len(instances)
         noted = 0
         for url, meta in instances.items():
-            if noted >= _DISCOVERY_MAX_CANDIDATES:
+            if _DISCOVERY_MAX_CANDIDATES and noted >= _DISCOVERY_MAX_CANDIDATES:
                 break
             try:
                 parsed = urllib.parse.urlparse(str(url or ""))

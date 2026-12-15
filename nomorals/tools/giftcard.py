@@ -33,9 +33,19 @@ from ..core.barcode import (analyze, card_number, ean_check_digit,
                             recover_luhn, recover_scanline,
                             scanline_from_any, upc_check_digit)
 from ..core.errors import ToolError
+from ..core.limits import register_cap
 from ..core.policy import Capability
 
-_MAX_SCANLINE = 1_000_000
+#: Most modules in one scanned barcode row. Registered cap
+#: (slice 28), protective: it bounds the parse work; 0 = accept
+#: scanlines of any length.
+_MAX_SCANLINE = register_cap(
+    "NM_TOOLS_GIFTCARD_MAX_SCANLINE",
+    1_000_000,
+    area="tools",
+    what="most modules in one scanned barcode row (0 = unlimited)",
+    protective=True,
+)
 
 #: what the vision model is asked to read off a card photo — structured so
 #: the deterministic core can act on each line without guessing
@@ -62,7 +72,7 @@ def _scanline(data: str) -> str:
         raise ToolError(
             "could not parse a scanline from data= (expected a 0/1 "
             "bitstring, a runs list, JSON, or a path to one)")
-    if len(bits) > _MAX_SCANLINE:
+    if _MAX_SCANLINE and len(bits) > _MAX_SCANLINE:
         raise ToolError(f"scanline too long ({len(bits)} modules)")
     return bits
 
@@ -116,8 +126,10 @@ def giftcard(action: str = "analyze", *,
             raise ToolError("giftcard scanline needs data= (scanned row)")
         unknown = None
         if unknown_start >= 0:
-            end = unknown_end if unknown_end >= 0 else min(
-                unknown_start + 11 * max_symbols, _MAX_SCANLINE)
+            end = unknown_end if unknown_end >= 0 else (
+                unknown_start + 11 * max_symbols
+                if not _MAX_SCANLINE else min(
+                    unknown_start + 11 * max_symbols, _MAX_SCANLINE))
             unknown = (unknown_start, end)
         return recover_scanline(
             _scanline(data),
@@ -241,7 +253,8 @@ def photo_recover(seen_text: str, *, known: str = "") -> dict[str, Any]:
     if "scanner" in templates:
         bits = scanline_from_any(templates["scanner"])
         if bits:
-            rep = analyze(bits) if len(bits) <= _MAX_SCANLINE else {
+            rep = analyze(bits) if (not _MAX_SCANLINE
+                                  or len(bits) <= _MAX_SCANLINE) else {
                 "ok": False, "note": "scanline too long", "candidates": []}
             for c in (rep.get("candidates") or [])[:50]:
                 candidates.append(dict(c, source="scanner"))

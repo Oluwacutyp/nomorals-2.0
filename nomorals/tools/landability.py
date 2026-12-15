@@ -38,6 +38,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..security.audit_patterns import scan_text_for_secrets
 
@@ -67,7 +68,13 @@ OVERSIZED_DIFF_LINES = 800
 
 _NO_TESTS_DEDUCTION = 25
 _SILENT_FAILURE_DEDUCTION = 10
-_SILENT_FAILURE_CAP = 30
+#: Most points silent-failure shapes may deduct from a landing
+#: score. Registered cap (slice 25); 0 = no points ceiling
+#: (every silent-failure shape deducts).
+_SILENT_FAILURE_CAP = register_cap(
+    "NM_TOOLS_LANDABILITY_SILENT_FAILURE_CAP", 30, area="tools",
+    what="most points silent-failure shapes may deduct (0 = unlimited)",
+)
 _OVERSIZED_DEDUCTION = 10
 _LANDABLE_FLOOR = 80
 
@@ -167,8 +174,9 @@ def score_patch(patch_text: str, *,
             shape = _silent_failure_shape(line)
             if shape:
                 silent_shapes += 1
-                if silent_shapes * _SILENT_FAILURE_DEDUCTION \
-                        <= _SILENT_FAILURE_CAP:
+                if (not _SILENT_FAILURE_CAP
+                        or silent_shapes * _SILENT_FAILURE_DEDUCTION
+                        <= _SILENT_FAILURE_CAP):
                     deductions.append({
                         "kind": "silent_failure_shape", "path": path,
                         "shape": shape,

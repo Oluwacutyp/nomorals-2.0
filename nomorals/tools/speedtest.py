@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.profile import is_termux
@@ -59,11 +60,26 @@ __all__ = [
     "register",
 ]
 
-#: Desktop default: a full test may move tens of MB.
-DESKTOP_MAX_BYTES = 32 * 1024 * 1024
+#: Desktop default: a full test may move tens of MB. Registered caps
+#: (slice 27); 0 = no byte budget — the run is then bounded only by
+#: the seconds budget (``DESKTOP_MAX_SECONDS`` / ``PHONE_MAX_SECONDS``,
+#: which stay timeouts, not caps).
+DESKTOP_MAX_BYTES = register_cap(
+    "NM_TOOLS_SPEEDTEST_DESKTOP_MAX_BYTES",
+    32 * 1024 * 1024,
+    area="tools",
+    what="most bytes one desktop speed test may move (0 = unlimited)",
+    protective=True,
+)
 DESKTOP_MAX_SECONDS = 30.0
 #: Phone (Termux) default: the budget shrinks, and the result says so.
-PHONE_MAX_BYTES = 8 * 1024 * 1024
+PHONE_MAX_BYTES = register_cap(
+    "NM_TOOLS_SPEEDTEST_PHONE_MAX_BYTES",
+    8 * 1024 * 1024,
+    area="tools",
+    what="most bytes one phone speed test may move (0 = unlimited)",
+    protective=True,
+)
 PHONE_MAX_SECONDS = 15.0
 #: Ramp sizes: grow until throughput plateaus or the budget is hit.
 RAMP_SIZES = (256 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024)
@@ -77,9 +93,22 @@ DEGRADED_RATIO = 0.6
 #: Baseline: median down over this window, with at least this many samples.
 BASELINE_DAYS = 14
 BASELINE_MIN_SAMPLES = 3
-#: History retention.
-HISTORY_MAX_DAYS = 90
-HISTORY_MAX_ROWS = 500
+#: History retention. Registered caps (slice 27); 0 = keep history
+#: forever (no age prune / no row trim — ``cutoff = now`` at 0 would
+#: prune everything, and ``rows[-0:]`` only keeps everything by
+#: accident, so both sites are explicit now).
+HISTORY_MAX_DAYS = register_cap(
+    "NM_TOOLS_SPEEDTEST_HISTORY_MAX_DAYS",
+    90,
+    area="tools",
+    what="most days of speed-test history kept (0 = keep forever)",
+)
+HISTORY_MAX_ROWS = register_cap(
+    "NM_TOOLS_SPEEDTEST_HISTORY_MAX_ROWS",
+    500,
+    area="tools",
+    what="most speed-test history rows kept (0 = keep all)",
+)
 #: Per-request ceiling; the overall budget is enforced separately.
 REQUEST_TIMEOUT_S = 10.0
 
@@ -417,10 +446,11 @@ class SpeedHistoryStore:
     def append(self, result: SpeedResult) -> None:
         rows = self._read()
         rows.append(result.to_dict())
-        cutoff = time.time() - HISTORY_MAX_DAYS * 86400.0
-        rows = [r for r in rows
-                if float(r.get("recorded_at", 0.0) or 0.0) >= cutoff]
-        rows = rows[-HISTORY_MAX_ROWS:]
+        if HISTORY_MAX_DAYS:
+            cutoff = time.time() - HISTORY_MAX_DAYS * 86400.0
+            rows = [r for r in rows
+                    if float(r.get("recorded_at", 0.0) or 0.0) >= cutoff]
+        rows = tail(rows, HISTORY_MAX_ROWS)
         self._write(rows)
 
     def list(self, target: str | None = None) -> list[SpeedResult]:
@@ -567,7 +597,7 @@ def _run_one_seed(seed: SeedEndpoint, *, max_bytes: int, max_seconds: float,
     last_mbps = 0.0
     try:
         for size in RAMP_SIZES:
-            if total_bytes + size > max_bytes:
+            if max_bytes and total_bytes + size > max_bytes:
                 break
             if time.monotonic() >= deadline:
                 break
@@ -609,7 +639,10 @@ def _run_one_seed(seed: SeedEndpoint, *, max_bytes: int, max_seconds: float,
     if not down_only and seed.up_url:
         remaining = max(deadline - time.monotonic(), 0.0)
         if remaining > 2.0:
-            up_size = min(4 * 1024 * 1024, max_bytes // 4)
+            # Slice 27: a 0 byte budget means "no byte budget" — the
+            # upload rung still runs at the full 4 MiB, not 0 bytes.
+            up_size = (min(4 * 1024 * 1024, max_bytes // 4)
+                       if max_bytes else 4 * 1024 * 1024)
             try:
                 got, spent = _measure_upload(
                     seed.up_url, up_size, REQUEST_TIMEOUT_S, deadline)

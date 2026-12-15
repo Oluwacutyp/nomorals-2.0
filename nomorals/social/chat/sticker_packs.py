@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.ids import new_short_id
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .failures import record_failure
 
@@ -58,7 +59,13 @@ __all__ = [
 
 #: A pack is a working collection, not an archive: full is a
 #: plain refusal, never a silent eviction of someone's media.
-MAX_PACK_ITEMS = 200
+#: Registered cap (slice 25); 0 = no pack-full refusal (the
+#: pack grows without bound — the owner's explicit opt-in).
+MAX_PACK_ITEMS = register_cap(
+    "NM_SOCIAL_STICKER_PACKS_MAX_PACK_ITEMS", 200, area="social",
+    what="most stickers in one person's pack (0 = unlimited)",
+    protective=True,
+)
 
 
 class PackError(RuntimeError):
@@ -160,7 +167,7 @@ class StickerPackStore:
     def add(self, person: str, item: dict[str, Any]) -> dict[str, Any]:
         packs = self.data.setdefault("packs", {})
         items = packs.setdefault(person, [])
-        if len(items) >= MAX_PACK_ITEMS:
+        if MAX_PACK_ITEMS and len(items) >= MAX_PACK_ITEMS:
             raise PackError(
                 f"your sticker pack is full ({MAX_PACK_ITEMS}) "
                 f"— it's a working collection, not an archive")
@@ -241,7 +248,7 @@ def capture_sticker(store: StickerPackStore, person: str, *,
     twin = store.find(person, sha=sha, file_ids=file_ids)
     if twin is not None:
         return twin
-    if len(store.pack(person)) >= MAX_PACK_ITEMS:
+    if MAX_PACK_ITEMS and len(store.pack(person)) >= MAX_PACK_ITEMS:
         raise PackError(
             f"your sticker pack is full ({MAX_PACK_ITEMS}) "
             f"— it's a working collection, not an archive")

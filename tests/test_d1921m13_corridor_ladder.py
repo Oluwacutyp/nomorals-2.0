@@ -299,16 +299,18 @@ class TestTileCap:
         assert result.ok and result.distance_m == 11702.0
         assert result.detour_class == DETOUR_NETWORK_DETOUR
 
-    def test_first_attempt_over_cap_is_the_shipped_refusal(
+    def test_zero_cap_means_unlimited_routing(
             self, tmp_path, monkeypatch):
+        # Slice 26: 0 = unlimited (registered cap
+        # NM_MAPS_ROUTING_MAX_CORRIDOR_TILES). The old 0-means-refuse
+        # reading is gone: the first attempt runs, the ladder never
+        # stops on the tile cap, and the healthy route is served.
         monkeypatch.setattr(routing, "MAX_CORRIDOR_TILES", 0)
         result, scripted = _route(
             tmp_path, monkeypatch, LAGOS, [("route", 1000.0)])
-        assert scripted.calls == 0
-        assert not result.ok
-        assert result.reason == "corridor-too-large"
-        assert "corridor bound" in result.detail
-        # The ladder never engaged: no steps, no classification.
-        assert result.ladder_steps == ()
-        assert result.detour_class == ""
+        assert scripted.calls == 1
+        assert result.ok
+        assert result.distance_m == 1000.0
+        assert len(result.ladder_steps) == 1
         assert result.ladder_stop == ""
+        assert result.detour_class == DETOUR_UNREMARKABLE

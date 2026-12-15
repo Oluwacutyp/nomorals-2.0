@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError, ValidationError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
@@ -36,7 +37,12 @@ __all__ = [
 _log = get_logger(__name__)
 
 _DEFAULT_TIMEOUT = 60
-_DIFF_CAP = 50_000  # characters; larger diffs are truncated with a note
+#: Most diff characters returned; larger diffs are truncated
+#: with a note. Registered cap (slice 25); 0 = the whole diff.
+_DIFF_CAP = register_cap(
+    "NM_TOOLS_GIT_DIFF_CAP", 50_000, area="tools",
+    what="most diff characters returned by git_diff (0 = unlimited)",
+)
 
 
 def _reject_option(value: Any, field: str) -> None:
@@ -127,7 +133,7 @@ def git_diff(ref: str | None = None, paths: list[str] | None = None, repo: str |
         raise ToolError(f"git diff failed: {proc.stderr.strip()}")
     diff = proc.stdout
     truncated = False
-    if len(diff) > _DIFF_CAP:
+    if _DIFF_CAP and len(diff) > _DIFF_CAP:
         diff = diff[:_DIFF_CAP]
         truncated = True
     return {"repo": str(root), "ref": ref, "diff": diff, "truncated": truncated,

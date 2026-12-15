@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.failure_store import home_dir as _devon_home_dir
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from .repo_index import SKIP_DIRS as _SKIP_DIRS
@@ -70,8 +71,15 @@ GRAPH_VERSION = 1
 
 #: Files larger than this are not parsed (generated blobs, vendored
 #: data modules) — they contribute no edges. Same bound as the
-#: import graph (tools/import_graph.py).
-_MAX_PARSE_BYTES = 2_000_000
+#: import graph (tools/import_graph.py). Registered cap (slice 27);
+#: 0 = parse files of any size.
+_MAX_PARSE_BYTES = register_cap(
+    "NM_TOOLS_CODE_GRAPH_MAX_PARSE_BYTES",
+    2_000_000,
+    area="tools",
+    what="most bytes in a file the code graph will parse (0 = unlimited)",
+    protective=True,
+)
 
 #: Chunk size for the batched ``WHERE url IN (...)``-style lookups and
 #: for executemany batches (SQLite's variable limit is 999 by default
@@ -789,7 +797,7 @@ class CodeGraph:
                 data = path.read_bytes()
             except OSError:
                 continue
-            if len(data) > _MAX_PARSE_BYTES:
+            if _MAX_PARSE_BYTES and len(data) > _MAX_PARSE_BYTES:
                 stats.skipped += 1
                 continue
             digest = hashlib.sha256(data).hexdigest()

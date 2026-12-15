@@ -82,6 +82,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.http import http_urlopen
 
@@ -121,8 +122,25 @@ CLIENT_NAME = "devon"
 CLIENT_VERSION = "2.0"
 
 DEFAULT_TIMEOUT_S = 30.0
-DEFAULT_MAX_PAYLOAD_BYTES = 1_000_000
-DEFAULT_MAX_AGENTS = 8
+#: Most bytes in one agent-card / JSON-RPC response body. Registered
+#: cap (slice 27); 0 = unlimited — the read-all path and the length
+#: check below both honour it (``HttpClient`` already treats a 0
+#: ``max_body_bytes`` as unlimited).
+DEFAULT_MAX_PAYLOAD_BYTES = register_cap(
+    "NM_TOOLS_A2A_MAX_PAYLOAD_BYTES",
+    1_000_000,
+    area="tools",
+    what="most bytes in one A2A agent response body (0 = unlimited)",
+    protective=True,
+)
+#: Most simultaneous live agent connections the manager holds.
+#: Registered cap (slice 27); 0 = no connection budget.
+DEFAULT_MAX_AGENTS = register_cap(
+    "NM_TOOLS_A2A_MAX_AGENTS",
+    8,
+    area="tools",
+    what="most simultaneous live A2A agent connections (0 = unlimited)",
+)
 DEFAULT_WAIT_S = 120.0
 _MIN_POLL_S = 0.25
 
@@ -323,20 +341,33 @@ def _a2a_default_timeout(settings: Any) -> float:
 
 
 def _a2a_max_payload(settings: Any) -> int:
+    """Payload cap from settings, or the module default when the
+    setting is absent (slice 27: the default is the env-driven
+    ``DEFAULT_MAX_PAYLOAD_BYTES``). An explicit 0 stays 0 =
+    unlimited — it is never coerced back to the default."""
+    raw = _field(_field(settings, "a2a", None), "max_payload_bytes", None)
+    if raw is None:
+        return DEFAULT_MAX_PAYLOAD_BYTES
     try:
-        return int(
-            _field(_field(settings, "a2a", None), "max_payload_bytes", 0)
-            or 0)
+        value = int(raw)
     except (TypeError, ValueError):
-        return 0
+        return DEFAULT_MAX_PAYLOAD_BYTES
+    return value if value > 0 else 0
 
 
 def _a2a_max_agents(settings: Any) -> int:
+    """Agent-connection cap from settings, or the module default
+    when the setting is absent (slice 27: the default is the
+    env-driven ``DEFAULT_MAX_AGENTS``). An explicit 0 stays 0 =
+    unlimited."""
+    raw = _field(_field(settings, "a2a", None), "max_agents", None)
+    if raw is None:
+        return DEFAULT_MAX_AGENTS
     try:
-        return int(
-            _field(_field(settings, "a2a", None), "max_agents", 0) or 0)
+        value = int(raw)
     except (TypeError, ValueError):
-        return 0
+        return DEFAULT_MAX_AGENTS
+    return value if value > 0 else 0
 
 
 # ── agent card ──────────────────────────────────────────────────────────
@@ -476,7 +507,8 @@ def _http_get_json(url: str, *, timeout: float,
         url, headers={"Accept": "application/json"})
     try:
         with http_urlopen(req, timeout=timeout, max_body_bytes=max_payload_bytes, allow_private_ips=True) as resp:
-            body = resp.read(max_payload_bytes + 1)
+            body = resp.read() if not max_payload_bytes \
+                else resp.read(max_payload_bytes + 1)
     except urllib.error.HTTPError as exc:
         raise A2AClientError(
             f"a2a: HTTP {exc.code} from {url}") from exc
@@ -490,7 +522,7 @@ def _http_get_json(url: str, *, timeout: float,
     except TimeoutError as exc:
         raise A2ATimeoutError(
             f"a2a: no reply from {url} after {timeout:g}s") from exc
-    if len(body) > max_payload_bytes:
+    if max_payload_bytes and len(body) > max_payload_bytes:
         raise A2AClientError(
             f"a2a: response from {url} past the "
             f"{max_payload_bytes}-byte payload cap")
@@ -702,7 +734,11 @@ class A2AClient:
         config.validate()
         self.config = config
         self.timeout_s = (config.timeout_s or timeout_s or DEFAULT_TIMEOUT_S)
-        self._max_payload = max_payload_bytes or DEFAULT_MAX_PAYLOAD_BYTES
+        # Slice 27: an explicit 0 is unlimited, not "use the default"
+        # (the old ``or`` coerced it back to the cap).
+        self._max_payload = (max_payload_bytes
+                             if max_payload_bytes is not None
+                             else DEFAULT_MAX_PAYLOAD_BYTES)
         self._lock = threading.RLock()
         self._next_id = 0
         self.connected = False
@@ -774,7 +810,8 @@ class A2AClient:
         try:
             with http_urlopen(req, timeout=timeout, max_body_bytes=self._max_payload, allow_private_ips=True) as resp:
                 ctype = (resp.headers.get("Content-Type") or "").lower()
-                body = resp.read(self._max_payload + 1)
+                body = resp.read() if not self._max_payload \
+                    else resp.read(self._max_payload + 1)
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise A2AClientError(
@@ -798,7 +835,7 @@ class A2AClient:
             raise A2ATimeoutError(
                 f"a2a[{self.config.name}]: no reply after "
                 f"{timeout:g}s") from exc
-        if len(body) > self._max_payload:
+        if self._max_payload and len(body) > self._max_payload:
             raise A2AClientError(
                 f"a2a[{self.config.name}]: response past the "
                 f"{self._max_payload}-byte payload cap")
@@ -1094,10 +1131,8 @@ class A2AClientManager:
         self._enabled = _a2a_enabled(settings)
         self._default_timeout = (
             _a2a_default_timeout(settings) or DEFAULT_TIMEOUT_S)
-        self._max_payload = (
-            _a2a_max_payload(settings) or DEFAULT_MAX_PAYLOAD_BYTES)
-        self._max_agents = (
-            _a2a_max_agents(settings) or DEFAULT_MAX_AGENTS)
+        self._max_payload = _a2a_max_payload(settings)
+        self._max_agents = _a2a_max_agents(settings)
         self._clients: dict[str, A2AClient] = {}
         self._lock = threading.RLock()
         # Identity store for peer reputation (AgentStamp). None means
@@ -1242,7 +1277,7 @@ class A2AClientManager:
             if existing is not None and existing.connected:
                 return existing
             live = len([c for c in self._clients.values() if c.connected])
-            if live >= self._max_agents:
+            if self._max_agents and live >= self._max_agents:
                 raise A2AClientError(
                     f"a2a connection budget spent ({self._max_agents} "
                     f"agents); close one first")
@@ -1684,8 +1719,12 @@ _A2A_USAGE = (
 )
 
 #: Chat replies cap tool text at this many chars, with an explicit
-#: truncation notice (never truncate silently).
-_A2A_CHAT_TEXT_CAP = 4000
+#: truncation notice (never truncate silently). Registered cap
+#: (slice 25); 0 = no truncation (the whole answer rides).
+_A2A_CHAT_TEXT_CAP = register_cap(
+    "NM_TOOLS_A2A_CHAT_TEXT_CAP", 4000, area="tools",
+    what="most chars of A2A tool text shown in a chat reply (0 = unlimited)",
+)
 
 
 def control_a2a(tail: str, settings: Any = None, *,
@@ -1890,7 +1929,7 @@ def control_a2a(tail: str, settings: Any = None, *,
         head = f"task {task_id} — {state}"
         if not answer:
             return head
-        if len(answer) > _A2A_CHAT_TEXT_CAP:
+        if _A2A_CHAT_TEXT_CAP and len(answer) > _A2A_CHAT_TEXT_CAP:
             answer = (answer[:_A2A_CHAT_TEXT_CAP] +
                       f"\n…(truncated, {len(answer)} chars total)")
         return head + "\n" + answer
@@ -1908,7 +1947,7 @@ def control_a2a(tail: str, settings: Any = None, *,
         head = f"task {task_id} — {state}"
         if not answer:
             return head
-        if len(answer) > _A2A_CHAT_TEXT_CAP:
+        if _A2A_CHAT_TEXT_CAP and len(answer) > _A2A_CHAT_TEXT_CAP:
             answer = (answer[:_A2A_CHAT_TEXT_CAP] +
                       f"\n…(truncated, {len(answer)} chars total)")
         return head + "\n" + answer

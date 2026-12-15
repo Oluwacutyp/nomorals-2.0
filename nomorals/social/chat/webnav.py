@@ -49,6 +49,7 @@ from ...browser.gate_discovery import (
     host_of,
     run_gate_pass,
 )
+from ...core.limits import register_cap
 
 __all__ = [
     "DEFAULT_PRESENTATION",
@@ -100,7 +101,16 @@ SETTLE_BUDGET_S = 8.0
 MANAGED_BUDGET_S = 25.0
 TAKEOVER_BUDGET_S = 120.0
 REC_MIN_S = 5.0
-REC_MAX_S = 60.0
+#: Ceiling for one recording (60 s normally). Registered cap
+#: (slice 28), protective: it bounds how long a capture runs and
+#: how large its file grows; 0 = record as long as requested.
+REC_MAX_S = register_cap(
+    "NM_SOCIAL_CHAT_WEBNAV_REC_MAX_S",
+    60.0,
+    area="social",
+    what="longest webnav recording, seconds (0 = unlimited)",
+    protective=True,
+)
 
 StepHook = Callable[[str], None]
 
@@ -3023,7 +3033,15 @@ def _convert_to_mp4(webm: Path) -> Path | None:
 #: The ceiling for a LONG recording (`/webrec long`):
 #: sustained capture past the 60 s chat-video ceiling,
 #: for watching a page over minutes rather than seconds.
-REC_MAX_LONG_S = 300.0
+#: Registered cap (slice 28), protective; 0 = record as long
+#: as requested.
+REC_MAX_LONG_S = register_cap(
+    "NM_SOCIAL_CHAT_WEBNAV_REC_MAX_LONG_S",
+    300.0,
+    area="social",
+    what="longest LONG webnav recording, seconds (0 = unlimited)",
+    protective=True,
+)
 
 
 @dataclass
@@ -3167,8 +3185,12 @@ def record_page(url: str, *, seconds: float,
     (60 s normally, 300 s for a `long` recording);
     ``navigate_fn`` / ``session_factory`` are injectable
     seams (tests drive a fake page through them)."""
-    seconds = max(REC_MIN_S, min(float(max_seconds),
-                                 float(seconds)))
+    # 0 = unlimited: no ceiling on the requested duration (the
+    # REC_MIN_S floor still applies — a recording shorter than
+    # 5 s is degenerate either way).
+    seconds = (max(REC_MIN_S, float(seconds)) if not max_seconds
+               else max(REC_MIN_S, min(float(max_seconds),
+                                       float(seconds))))
     memory = GateMemory()
     device, warm_nav = _warm_up(
         url, device=device, ladder=ladder, scheme=scheme,
@@ -3284,8 +3306,12 @@ def record_frames(url: str, *, seconds: float,
     frames are real stills of the live page at real
     times; a page that never changes yields identical
     frames, honestly."""
-    seconds = max(REC_MIN_S, min(float(max_seconds),
-                                 float(seconds)))
+    # 0 = unlimited: no ceiling on the requested duration (the
+    # REC_MIN_S floor still applies — a recording shorter than
+    # 5 s is degenerate either way).
+    seconds = (max(REC_MIN_S, float(seconds)) if not max_seconds
+               else max(REC_MIN_S, min(float(max_seconds),
+                                       float(seconds))))
     interval = max(1.0, float(interval_s))
     memory = GateMemory()
     device, warm_nav = _warm_up(

@@ -31,6 +31,7 @@ from typing import Any
 
 from ..core.errors import ToolError
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.policy import Capability
 from .shell import SandboxLimits, detect_backend, run_sandboxed
 
@@ -45,7 +46,15 @@ MAX_TIMEOUT = 300.0
 #: preps) are legitimate work; the cap exists to stop runaway loops, not
 #: to ration real computation.
 MAX_TIMEOUT_POWER = 1800.0
-MAX_OUTPUT = 20_000
+#: Most stdout/stderr chars returned per run. Registered cap
+#: (slice 25); 0 = the whole output rides (the sandbox's own
+#: capture is given a 1 GiB ceiling — effectively unbounded for
+#: a REPL — because run_sandboxed truncates at its max_output
+#: and 0 there would capture nothing).
+MAX_OUTPUT = register_cap(
+    "NM_TOOLS_SANDBOX_MAX_OUTPUT", 20_000, area="tools",
+    what="most stdout/stderr chars returned per sandbox run (0 = unlimited)",
+)
 
 
 def _session_path(root: Path, session: str) -> Path:
@@ -213,7 +222,7 @@ class CodeInterpreter:
                     file_size_mb=256,
                     max_processes=32,
                 ),
-                max_output=MAX_OUTPUT * 4,
+                max_output=MAX_OUTPUT * 4 if MAX_OUTPUT else 1_000_000_000,
             )
         except Exception as exc:  # noqa: BLE001 - sandbox launch failure is a result
             return {"ok": False, "error": f"sandbox failed to start: {exc}", "seconds":
@@ -242,8 +251,8 @@ class CodeInterpreter:
             "session": (session or "default").strip() or "default",
             "exit_code": raw.get("exit_code"),
             "timed_out": bool(raw.get("timed_out")),
-            "stdout": (stdout or "")[:MAX_OUTPUT],
-            "stderr": (stderr or "")[:MAX_OUTPUT],
+            "stdout": (stdout or "") if not MAX_OUTPUT else (stdout or "")[:MAX_OUTPUT],
+            "stderr": (stderr or "") if not MAX_OUTPUT else (stderr or "")[:MAX_OUTPUT],
             "result": captured,
             "files": files,
             "workdir": str(workdir),

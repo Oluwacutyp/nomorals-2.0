@@ -36,6 +36,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from .base import ChatAdapter, ChatKind, ChatMessage, ChatRef, IncomingHandler, MediaRef, SendResult
 
@@ -44,7 +45,15 @@ __all__ = ["WebAdapter"]
 _log = get_logger(__name__)
 
 #: Largest console request body accepted (1 MiB, the webhook adapter's bound).
-_MAX_BODY_BYTES = 1_000_000
+#: Registered cap (slice 28), protective; 0 = accept bodies of any
+#: size (the empty-body refusal below still applies).
+_MAX_BODY_BYTES = register_cap(
+    "NM_SOCIAL_CHAT_WEB_MAX_BODY_BYTES",
+    1_000_000,
+    area="social",
+    what="largest web-console request body accepted, bytes (0 = unlimited)",
+    protective=True,
+)
 
 
 class _ConsoleHandler(BaseHTTPRequestHandler):
@@ -83,7 +92,7 @@ class _ConsoleHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             length = 0
-        if length <= 0 or length > _MAX_BODY_BYTES:
+        if length <= 0 or (_MAX_BODY_BYTES and length > _MAX_BODY_BYTES):
             self._send_json(400, {"ok": False, "error": "empty or oversized body"})
             return
         try:

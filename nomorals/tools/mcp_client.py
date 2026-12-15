@@ -58,6 +58,7 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from ..core.http import http_urlopen
+from ..core.limits import register_cap
 
 _log = get_logger(__name__)
 
@@ -85,8 +86,16 @@ CLIENT_NAME = "devon"
 CLIENT_VERSION = "2.0"
 
 DEFAULT_TIMEOUT_S = 30.0
-#: 0 = unlimited (the default everywhere a cap exists).
-DEFAULT_MAX_PAYLOAD_BYTES = 0
+#: Most bytes in one MCP response body. Registered cap (slice 27);
+#: 0 = unlimited (the default everywhere a cap exists — every
+#: enforcement site already guards with ``> 0``).
+DEFAULT_MAX_PAYLOAD_BYTES = register_cap(
+    "NM_TOOLS_MCP_MAX_PAYLOAD_BYTES",
+    0,
+    area="tools",
+    what="most bytes in one MCP server response body (0 = unlimited)",
+    protective=True,
+)
 DEFAULT_MAX_SERVERS = 0
 
 #: JSON-RPC error codes (mirrors the server module).
@@ -462,10 +471,18 @@ def _mcp_default_timeout(settings: Any) -> float:
 
 
 def _mcp_max_payload(settings: Any) -> int:
+    """Payload cap from settings, or the module default when the
+    setting is absent (slice 27: the default is the env-driven
+    ``DEFAULT_MAX_PAYLOAD_BYTES``). An explicit 0 stays 0 =
+    unlimited — it is never coerced back to the default."""
+    raw = _mcp_setting(settings, "max_payload_bytes", None)
+    if raw is None:
+        return DEFAULT_MAX_PAYLOAD_BYTES
     try:
-        return int(_mcp_setting(settings, "max_payload_bytes", 0) or 0)
+        value = int(raw)
     except (TypeError, ValueError):
-        return 0
+        return DEFAULT_MAX_PAYLOAD_BYTES
+    return value if value > 0 else 0
 
 
 def _mcp_max_servers(settings: Any) -> int:

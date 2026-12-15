@@ -143,6 +143,8 @@ def visuals_limits() -> dict[str, Any]:
                        if k["kind"] == "cap"
                        and isinstance(k["value"], (int, float))
                        and k["value"] > 0]}
+
+
 # ── caps registry (hard-cap sweep, slice 20) ─────────────────────────
 # Every LIMIT_SPECS entry that is a cap/floor/value with a defined
 # 0 meaning, registered so ``/core caps`` lists it. Registration

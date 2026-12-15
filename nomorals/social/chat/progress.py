@@ -45,6 +45,7 @@ import threading
 import time
 from typing import Callable
 
+from ...core.limits import register_cap
 from .progress_throttle import ProgressThrottler
 
 _log = logging.getLogger(__name__)
@@ -71,8 +72,12 @@ SPIN_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
 
 #: Completed steps shown in the running trace before the oldest
 #: fold into one elision line (the present layer's "… (+N more)"
-#: shape) — one message, never a split dump.
-MAX_TRACE_STEPS = 12
+#: shape) — one message, never a split dump. Registered cap
+#: (slice 25); 0 = show every step (no elision line).
+MAX_TRACE_STEPS = register_cap(
+    "NM_SOCIAL_PROGRESS_MAX_TRACE_STEPS", 12, area="social",
+    what="most completed steps shown in a running trace (0 = show all)",
+)
 
 #: Live-ticker cadence for titled reporters: the ticker thread calls
 #: :meth:`ProgressReporter.tick` this often so the elapsed readout
@@ -327,7 +332,7 @@ class ProgressReporter:
         lines = [f"{frame} {self._title} · {elapsed}"]
         steps = self._steps
         hidden = 0
-        if len(steps) > MAX_TRACE_STEPS:
+        if MAX_TRACE_STEPS and len(steps) > MAX_TRACE_STEPS:
             hidden = len(steps) - MAX_TRACE_STEPS
             steps = steps[hidden:]
             lines.append(f"… (+{hidden} earlier steps)")

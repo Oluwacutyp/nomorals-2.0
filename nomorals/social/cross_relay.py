@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from .chat.base import ChatKind, ChatRef, MediaRef
 
 #: Pacing floor between two targets in one run (seconds).  The
@@ -49,7 +50,13 @@ DEFAULT_PACE_S = 3.0
 #: Hard cap on targets in one run, whatever the target list holds
 #: — the plan_crosspost discipline.  Split bigger relays into
 #: batches instead of blocking one chat turn for ten minutes.
-MAX_TARGETS_PER_RUN = 50
+#: Registered cap (slice 23); 0 = unlimited (relay to every target).
+#: Protective default: an unbounded fan-out in one run is the
+#: runaway this bound exists to prevent.
+MAX_TARGETS_PER_RUN = register_cap(
+    "NM_SOCIAL_RELAY_MAX_TARGETS_PER_RUN", 50, area="social",
+    what="most relay targets in one run (0 = unlimited)", protective=True,
+)
 
 #: The warn-first text (owner's standing rule): shown when the
 #: tool is armed, in its status, and in every refusal.  Plain
@@ -173,7 +180,7 @@ def plan_relay(source: RelaySource, targets: list[RelayTarget], *,
             f"{pace_seconds:g}s is below it. The floor is the safety "
             "control, not a suggestion; raise it freely, it cannot "
             "go under.")
-    if len(targets) > MAX_TARGETS_PER_RUN:
+    if MAX_TARGETS_PER_RUN and len(targets) > MAX_TARGETS_PER_RUN:
         raise RelayRefused(
             f"{len(targets)} rooms exceeds the per-run cap "
             f"({MAX_TARGETS_PER_RUN}) — split into batches.")

@@ -32,6 +32,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from ..core.errors import ToolError, classify
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.trust import domain_tier
@@ -53,7 +54,16 @@ _BLOCK = frozenset({
     "ul", "ol", "li", "table", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
     "blockquote", "pre", "form", "fieldset", "nav", "figure", "details",
 })
-_MAX_BODY = 5_000_000  # 5 MB per page is plenty; bigger is a PDF or a bug
+#: Most bytes read from one response body (5 MB per page is plenty;
+#: bigger is a PDF or a bug). Registered cap (slice 27); 0 = unlimited
+#: (read the whole body — ``response.read(0)`` would return ``b""``).
+_MAX_BODY = register_cap(
+    "NM_TOOLS_BROWSER_MAX_BODY_BYTES",
+    5_000_000,
+    area="tools",
+    what="most bytes read from one fetched page body (0 = unlimited)",
+    protective=True,
+)
 
 
 # ── tiny DOM ─────────────────────────────────────────────────────────────────
@@ -524,13 +534,16 @@ class BrowserSession:
         for attempt in range(attempts):
             try:
                 with self._opener.open(request, timeout=self.timeout) as response:
-                    body = response.read(_MAX_BODY)
+                    body = response.read() if not _MAX_BODY \
+                        else response.read(_MAX_BODY)
                     final_url = response.geturl()
                     status = getattr(response, "status", 200)
                     content_type = response.headers.get("Content-Type", "")
                 break
             except urllib.error.HTTPError as exc:
-                body = exc.read(_MAX_BODY) if hasattr(exc, "read") else b""
+                body = (exc.read() if not _MAX_BODY
+                        else exc.read(_MAX_BODY)) \
+                    if hasattr(exc, "read") else b""
                 final_url = url
                 status = exc.code
                 content_type = exc.headers.get("Content-Type", "") if exc.headers else ""

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import NotFound, ToolError, ValidationError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from ..core.text import approx_token_count
@@ -35,12 +36,43 @@ TEXT_SUFFIXES = {
 #: to a cap by passing an explicit ``max_bytes`` / ``max_write_bytes``
 #: (see fs_read / fs_write / fs_copy); the default is unlimited, per the
 #: owner's "no limitations" rule. Previously (H-22) these were 8 MiB.
-MAX_READ_BYTES = 0
-MAX_WRITE_BYTES = 0
+#: Registered caps (slice 28); the enforcement sites already treat 0
+#: as unlimited (``if cap and ...`` guards), so this only registers
+#: the knobs.
+MAX_READ_BYTES = register_cap(
+    "NM_TOOLS_FILESYSTEM_MAX_READ_BYTES",
+    0,
+    area="tools",
+    what="most bytes read in one fs_read call (0 = unlimited)",
+    protective=True,
+)
+MAX_WRITE_BYTES = register_cap(
+    "NM_TOOLS_FILESYSTEM_MAX_WRITE_BYTES",
+    0,
+    area="tools",
+    what="most bytes written in one fs_write / fs_copy call (0 = unlimited)",
+    protective=True,
+)
 DEFAULT_RANGE_BYTES = 64 * 1024
-MAX_RANGE_LINES = int(__import__('os').environ.get('NM_FS_MAX_RANGE_LINES', '0'))  # 0 = unlimited
+#: Most lines a ranged read may return. Registration only (slice 28):
+#: the knob was already env-driven (``NM_FS_MAX_RANGE_LINES``) with
+#: 0 = unlimited and 0-guarded enforcement; this makes it visible.
+MAX_RANGE_LINES = register_cap(
+    "NM_FS_MAX_RANGE_LINES",
+    0,
+    area="tools",
+    what="most lines a ranged fs read may return (0 = unlimited)",
+)
 DEFAULT_SEARCH_MATCHES = 100
-MAX_SEARCH_MATCHES = int(__import__('os').environ.get('NM_FS_MAX_SEARCH_MATCHES', '0'))  # 0 = unlimited
+#: Most matches a search may return. Registration only (slice 28):
+#: the knob was already env-driven (``NM_FS_MAX_SEARCH_MATCHES``)
+#: with 0 = unlimited; the enforcement caps ``max_matches`` at it.
+MAX_SEARCH_MATCHES = register_cap(
+    "NM_FS_MAX_SEARCH_MATCHES",
+    0,
+    area="tools",
+    what="most matches an fs search may return (0 = unlimited)",
+)
 SEARCH_SNIFF_BYTES = 8192
 SNIPPET_CHARS = 240
 HASH_ALGORITHMS = ("sha256", "sha1", "md5")

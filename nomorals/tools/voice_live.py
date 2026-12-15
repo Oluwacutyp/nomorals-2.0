@@ -48,6 +48,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from ..voice.livekit_call import (
     LiveKitCallSession,
@@ -73,7 +74,15 @@ __all__ = ["register"]
 #: Rolling brain history per live session (tool path only): the brain's
 #: chat is stateless per call, so the session carries its own turns.
 _HISTORY: dict[str, list[Any]] = {}
-_MAX_HISTORY_TURNS = 20
+#: Most turns of history handed to the brain per live call.
+#: Registered cap (slice 28); 0 = hand over the whole session
+#: history (the old ``history[-0:]`` already did that by accident).
+_MAX_HISTORY_TURNS = register_cap(
+    "NM_TOOLS_VOICE_LIVE_MAX_HISTORY_TURNS",
+    20,
+    area="tools",
+    what="most history turns handed to the brain per live call (0 = unlimited)",
+)
 
 
 def _voice_data_dir(context: Any) -> str:
@@ -95,7 +104,7 @@ def _build_think(context: Any, session_id: str
 
     def _think(transcript: str) -> str:
         history.append(Message.user(transcript))
-        messages = history[-_MAX_HISTORY_TURNS * 2:]
+        messages = tail(history, _MAX_HISTORY_TURNS * 2)
         try:
             response = brain.chat(
                 messages,
@@ -181,7 +190,7 @@ def _build_agent_think(context: Any, registry: Any, session_id: str,
         try:
             result = loop.run(
                 transcript, actor="owner",
-                history=list(history[-_MAX_HISTORY_TURNS * 2:]),
+                history=list(tail(history, _MAX_HISTORY_TURNS * 2)),
                 loop_ctx={"chat_kind": "dm", "platform": "livekit",
                           "chat_key": f"livekit:{session_id}"})
         except Exception as exc:  # noqa: BLE001 — a dead loop is silence

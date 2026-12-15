@@ -56,6 +56,7 @@ import json
 import time
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .base import Account, PlatformAdapter
 
@@ -77,7 +78,14 @@ REFRESH_INTERVAL_S = 6 * 3600.0
 #: as the post's one outcome.
 OUTCOME_MIN_AGE_S = 24 * 3600.0
 #: Bounded work per run, freshest posts first.
-DEFAULT_LIMIT = 200
+#: Registered cap (slice 28); 0 = refresh every posted row in
+#: the window (the SQL LIMIT clause is omitted, not set to 0).
+DEFAULT_LIMIT = register_cap(
+    "NM_SOCIAL_METRICS_DEFAULT_LIMIT",
+    200,
+    area="social",
+    what="most posted rows one metrics refresh considers (0 = unlimited)",
+)
 
 
 def adapter_supports_metrics(adapter: PlatformAdapter) -> bool:
@@ -187,13 +195,16 @@ def refresh_post_metrics(
         "claims_failed": 0,
         "failures": [],
     }
+    # 0 = unlimited: SQL has no unlimited LIMIT, so the clause
+    # (and its parameter) is omitted instead of LIMIT 0.
+    limit_clause = "LIMIT ?" if limit else ""
     rows = manager.db.query(
         "SELECT * FROM social_posts WHERE status = 'posted' "
         "AND posted_at IS NOT NULL AND external_id != '' "
         "AND posted_at > ? AND posted_at <= ? "
-        "ORDER BY posted_at DESC LIMIT ?",
-        (moment - window_days * 86400.0, moment - min_age_s,
-         max(1, int(limit))),
+        f"ORDER BY posted_at DESC {limit_clause}",
+        (moment - window_days * 86400.0, moment - min_age_s)
+        + ((max(1, int(limit)),) if limit else ()),
     )
     unavailable: set[str] = set()
     store: Any = brief_store
@@ -217,7 +228,7 @@ def refresh_post_metrics(
                 external_id, platform)
             continue
         account = Account.from_row(account_row)
-        adapter = manager.adapters.get(platform)
+        adapter = (getattr(manager, 'adapters', None) or {}).get(platform)
         if adapter is None:
             report["skipped_no_adapter"] += 1
             _log.warning(

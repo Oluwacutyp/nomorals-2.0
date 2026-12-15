@@ -31,6 +31,8 @@ import ast
 import os
 from pathlib import Path
 
+from ..core.limits import register_cap
+
 __all__ = ["ImportGraph", "build_import_graph", "graph_test_selection",
            "module_name_for", "clear_cache"]
 
@@ -43,10 +45,21 @@ _PRUNE_DIRS = frozenset({
 })
 
 #: Files larger than this are not parsed (generated blobs, vendored
-#: data modules) — they contribute no edges.
-_MAX_PARSE_BYTES = 2_000_000
+#: data modules) — they contribute no edges. Registered cap
+#: (slice 25 — an infix ``*_MAX_*`` name the AST scan misses);
+#: 0 = parse files of any size.
+_MAX_PARSE_BYTES = register_cap(
+    "NM_TOOLS_IMPORT_GRAPH_MAX_PARSE_BYTES", 2_000_000, area="tools",
+    what="most bytes of a file the import graph parses (0 = unlimited)",
+    protective=True,
+)
 
-_CACHE_LIMIT = 8
+#: Most cached graphs. Registered cap (slice 25); 0 = the cache
+#: grows without bound (no oldest eviction).
+_CACHE_LIMIT = register_cap(
+    "NM_TOOLS_IMPORT_GRAPH_CACHE_LIMIT", 8, area="tools",
+    what="most import graphs kept in the cache (0 = unlimited)",
+)
 _CACHE: dict[str, tuple[tuple, "ImportGraph"]] = {}
 
 
@@ -287,7 +300,7 @@ def build_import_graph(root: str | Path) -> ImportGraph:
         rel = str(path.relative_to(root))
         name = names[rel]
         try:
-            if path.stat().st_size > _MAX_PARSE_BYTES:
+            if _MAX_PARSE_BYTES and path.stat().st_size > _MAX_PARSE_BYTES:
                 unparsed.append(rel)
                 continue
             imports = _file_imports(
@@ -300,7 +313,7 @@ def build_import_graph(root: str | Path) -> ImportGraph:
         if name:
             edges.setdefault(name, set()).update(imports)
     graph = ImportGraph(root, edges, file_edges, unparsed)
-    if len(_CACHE) >= _CACHE_LIMIT:
+    if _CACHE_LIMIT and len(_CACHE) >= _CACHE_LIMIT:
         _CACHE.pop(next(iter(_CACHE)))
     _CACHE[key] = (signature, graph)
     return graph

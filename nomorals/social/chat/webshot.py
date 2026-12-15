@@ -64,6 +64,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
+
 __all__ = [
     "ShotOptions", "CaptureResult", "ShotUsageError",
     "WebshotUnavailable", "WebshotStoreError",
@@ -97,7 +99,14 @@ WATCH_DEFAULT_INTERVAL_S = 3600
 CHANGE_THRESHOLD = 0.02
 
 _JOURNAL_RING = 300
-_FETCH_CAP = 12_000_000
+#: Most bytes one webshot fetch reads. Registered cap
+#: (slice 25); 0 = read the whole body (the owner's explicit
+#: opt-in past the egress budget).
+_FETCH_CAP = register_cap(
+    "NM_SOCIAL_WEBSHOT_FETCH_CAP", 12_000_000, area="social",
+    what="most bytes one webshot fetch reads (0 = unlimited)",
+    protective=True,
+)
 _UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 
@@ -770,7 +779,9 @@ def _fetch(url: str, *, cap: int = _FETCH_CAP,
         "User-Agent": _UA, "Accept": "*/*"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read(cap), ""
+            # A 0 cap reads the whole body (slice 25): resp.read(0)
+            # would return nothing.
+            return int(resp.status), resp.read() if not cap else resp.read(cap), ""
     except urllib.error.HTTPError as exc:
         try:
             body = exc.read()[:200_000]
@@ -1004,9 +1015,23 @@ def capture(url: str, opts: ShotOptions, *,
 #: recording (``/webrec long``) stretches the ceiling to
 #: 300s — sustained capture over minutes, for watching a
 #: page change rather than a single scroll-through.
+#: Registered caps (slice 28), protective; 0 = record as long
+#: as requested (no ceiling on the requested duration).
 REC_MIN_S = 5.0
-REC_MAX_S = 60.0
-REC_MAX_LONG_S = 300.0
+REC_MAX_S = register_cap(
+    "NM_SOCIAL_CHAT_WEBSHOT_REC_MAX_S",
+    60.0,
+    area="social",
+    what="longest /webrec recording, seconds (0 = unlimited)",
+    protective=True,
+)
+REC_MAX_LONG_S = register_cap(
+    "NM_SOCIAL_CHAT_WEBSHOT_REC_MAX_LONG_S",
+    300.0,
+    area="social",
+    what="longest LONG /webrec recording, seconds (0 = unlimited)",
+    protective=True,
+)
 REC_DEFAULT_S = 10.0
 
 _REC_SECONDS = None  # compiled lazily in parse_rec_tail
@@ -1100,7 +1125,7 @@ def parse_rec_tail(tail: str, *, reply_url: str = ""
     if opts.seconds < REC_MIN_S:
         opts.seconds = REC_MIN_S
         opts.clamped = "min"
-    elif opts.seconds > ceiling:
+    elif ceiling and opts.seconds > ceiling:
         opts.seconds = ceiling
         opts.clamped = "max"
     return url, opts

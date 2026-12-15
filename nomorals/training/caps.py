@@ -64,6 +64,30 @@ CAPS: dict[str, int] = {
     "NM_TRAIN_MAX_PENDING": 500,
 }
 
+#: env var -> registry description (caps sweep, slice 22).
+_WHAT: dict[str, str] = {
+    "NM_TRAIN_MAX_STEPS": "most steps per training session (0 = whole epoch)",
+    "NM_TRAIN_MAX_ROW_CHARS": "most chars kept per training row (0 = no trim)",
+    "NM_TRAIN_MAX_ROWS": "most rows fetched per dataset (0 = unlimited)",
+    "NM_TRAIN_BUFFER_CAPACITY": "most pairs kept in the replay buffer (0 = keep all)",
+    "NM_TRAIN_MAX_RUNS": "most run-history rows kept (0 = keep all)",
+    "NM_TRAIN_MAX_PENDING": "most pending distill turns kept (0 = keep all)",
+}
+
+# ── cap registry (caps sweep, slice 22) ─────────────────────────────
+# Registration only: the CAPS table above already drove every knob;
+# this loop only makes them show up in the caps-status view
+# (``/core caps``, ``nm core caps``). All six keep their protective
+# finite defaults (the module docstring: a bound that protects
+# against a runaway cost keeps a protective default) but every one
+# is overridable to 0 = unlimited. Call sites keep their own
+# ``env_int`` resolution, so behaviour is unchanged.
+for _env, _default in CAPS.items():
+    from ..core.limits import register_cap as _register_cap
+
+    _register_cap(_env, _default, area="train", what=_WHAT[_env], protective=True)
+del _env, _default, _register_cap
+
 
 def env_int(name: str, default: int) -> int:
     """Read an int env var; unparseable / negative falls back to default."""

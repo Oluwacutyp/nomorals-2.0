@@ -34,9 +34,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..core.errors import ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.http import http_urlopen
 
@@ -672,7 +673,27 @@ def rate_limiter(settings: Any = None) -> SolverRateLimiter:
 
 _DEFAULT_API_URL = "https://2captcha.com"
 _POLL_INTERVAL = 5.0
-_MAX_POLLS = 24  # ~2 minutes
+#: Poll rounds while waiting for a paid solve (~2 minutes at the
+#: default). Registered cap (slice 27); 0 = poll until the solver
+#: answers (the solve call has no other bound then — opt in only
+#: when the backend is trusted to answer).
+_MAX_POLLS = register_cap(
+    "NM_TOOLS_CAPTCHA_MAX_POLLS",
+    24,
+    area="tools",
+    what="most status polls while waiting for a paid captcha solve (0 = unlimited)",
+    protective=True,
+)
+
+
+def _poll_rounds() -> Iterator[int]:
+    """Poll-round iterator: ``_MAX_POLLS`` rounds, or unbounded
+    when the cap is 0 (``range(0)`` would never poll at all)."""
+    if _MAX_POLLS:
+        yield from range(_MAX_POLLS)
+    else:
+        while True:
+            yield 0
 
 _METHOD_FOR_KIND = {
     CaptchaKind.RECAPTCHA_V2: "userrecaptcha",
@@ -899,7 +920,7 @@ class ServiceBackend(CaptchaBackend):
 
         token = ""
         cost = 0.0
-        for _ in range(_MAX_POLLS):
+        for _ in _poll_rounds():
             self._sleep(_POLL_INTERVAL)
             got = self._get("/res.php", {"key": self._key, "json": "1",
                                          "action": "get", "id": task_id})
@@ -1020,7 +1041,7 @@ class ServiceBackend(CaptchaBackend):
             raise CaptchaError("solver returned no taskId")
         token = ""
         cost = 0.0
-        for _ in range(_MAX_POLLS):
+        for _ in _poll_rounds():
             self._sleep(_POLL_INTERVAL)
             got = self._post_json("/getTaskResult", {
                 "clientKey": self._key, "taskId": task_id})

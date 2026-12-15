@@ -85,6 +85,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .base import PlatformAdapter
 
@@ -137,7 +138,14 @@ WINDOW_DAYS = 90
 #: noise; a day's is a fair read to stamp once.
 OUTCOME_MIN_AGE_S = 24 * 3600.0
 #: Bounded work per run, freshest posts first.
-DEFAULT_LIMIT = 200
+#: Registered cap (slice 28); 0 = poll every posted row in the
+#: window (the SQL LIMIT clause is omitted, not set to 0).
+DEFAULT_LIMIT = register_cap(
+    "NM_SOCIAL_ENGAGEMENT_DEFAULT_LIMIT",
+    200,
+    area="social",
+    what="most posted rows one engagement poll considers (0 = unlimited)",
+)
 
 
 _DDL = """
@@ -413,13 +421,16 @@ def poll_engagement(
         "escalated": 0,
         "failures": [],
     }
+    # 0 = unlimited: SQL has no unlimited LIMIT, so the clause
+    # (and its parameter) is omitted instead of LIMIT 0.
+    limit_clause = "LIMIT ?" if limit else ""
     rows = manager.db.query(
         "SELECT * FROM social_posts WHERE status = 'posted' "
         "AND posted_at IS NOT NULL AND external_id != '' "
         "AND posted_at > ? AND posted_at <= ? "
-        "ORDER BY posted_at DESC LIMIT ?",
-        (moment - window_days * 86400.0, moment,
-         max(1, int(limit))))
+        f"ORDER BY posted_at DESC {limit_clause}",
+        (moment - window_days * 86400.0, moment)
+        + ((max(1, int(limit)),) if limit else ()))
     unavailable: set[str] = set()
     gated: dict[str, str] = {}
     briefs: Any = brief_store
@@ -440,7 +451,7 @@ def poll_engagement(
         from .base import Account
 
         account = Account.from_row(account_row)
-        adapter = manager.adapters.get(platform)
+        adapter = (getattr(manager, 'adapters', None) or {}).get(platform)
         if adapter is None:
             report["skipped_no_adapter"] += 1
             _log.warning(
@@ -550,8 +561,8 @@ def poll_engagement(
     # CONVERSATION id as post_external_id — the reply draft's
     # address. A platform's DM failure is recorded by name and
     # never blocks the others, exactly like a post-read failure.
-    for platform in sorted(manager.adapters):
-        adapter = manager.adapters[platform]
+    for platform in sorted(getattr(manager, 'adapters', None) or {}):
+        adapter = manager.adapters[platform]  # present: iterated from adapters
         if type(adapter).read_direct_messages is \
                 PlatformAdapter.read_direct_messages:
             continue

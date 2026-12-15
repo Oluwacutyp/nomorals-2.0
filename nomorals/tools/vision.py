@@ -35,6 +35,7 @@ from typing import Any
 
 from ..llm.brain import brain_for
 from ..core.errors import ModelError, ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
@@ -56,8 +57,25 @@ __all__ = [
 
 _log = get_logger(__name__)
 
-DEFAULT_MAX_DIMENSION = 1568
-DEFAULT_MAX_IMAGE_BYTES = 25 * 1024 * 1024
+#: Longest side an image may keep before downscaling (model input
+#: bound). Registered cap (slice 27); 0 = never downscale, send the
+#: original size (``thumbnail((0, 0))`` would fail outright).
+DEFAULT_MAX_DIMENSION = register_cap(
+    "NM_TOOLS_VISION_MAX_DIMENSION",
+    1568,
+    area="tools",
+    what="longest side an image may keep before vision downscales it (0 = never downscale)",
+    protective=True,
+)
+#: Most bytes in one image handed to vision. Registered cap
+#: (slice 27); 0 = no size refusal.
+DEFAULT_MAX_IMAGE_BYTES = register_cap(
+    "NM_TOOLS_VISION_MAX_IMAGE_BYTES",
+    25 * 1024 * 1024,
+    area="tools",
+    what="most bytes in one image handed to vision (0 = unlimited)",
+    protective=True,
+)
 
 _LOCATE_DISCLAIMER = (
     "Coordinates are approximate (0-1000 normalized, origin top-left). "
@@ -277,7 +295,7 @@ def _check_size(data: bytes, context: Any) -> None:
     cap = _knob(vision, "max_image_bytes", DEFAULT_MAX_IMAGE_BYTES)
     if not data:
         raise ToolError("vision got empty image bytes")
-    if len(data) > cap:
+    if cap and len(data) > cap:
         raise ToolError(
             f"image is {len(data)} bytes — over the {cap}-byte vision cap; "
             "downscale it first or raise vision.max_image_bytes"
@@ -285,7 +303,13 @@ def _check_size(data: bytes, context: Any) -> None:
 
 
 def _downscale(data: bytes, max_dim: int) -> tuple[bytes, str]:
-    """Shrink images over ``max_dim`` before sending. Originals untouched."""
+    """Shrink images over ``max_dim`` before sending. Originals untouched.
+
+    Slice 27: ``max_dim`` 0 = never downscale — without the guard,
+    ``thumbnail((0, 0))`` would raise / produce a zero-size image.
+    """
+    if not max_dim:
+        return data, ""
     try:
         from PIL import Image, ImageOps
     except ImportError:

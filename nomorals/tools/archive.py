@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import ToolError
-from ..core.limits import register_cap
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 from .filesystem import safe_path
@@ -94,8 +94,14 @@ MAX_EXTRACT_FILES = register_cap(
     area="archive",
     what="most entries one archive extraction may land (0 = unlimited)",
 )
-#: how many extracted files one unzip_send call will forward
-DEFAULT_MAX_SEND_FILES = 10
+#: how many extracted files one unzip_send call will forward.
+#: Registered cap (slice 27); 0 = forward every extracted file.
+DEFAULT_MAX_SEND_FILES = register_cap(
+    "NM_TOOLS_ARCHIVE_MAX_SEND_FILES",
+    10,
+    area="tools",
+    what="most extracted files one unzip_send call forwards (0 = unlimited)",
+)
 
 
 def _workspace_root(context: Any) -> Path:
@@ -313,13 +319,16 @@ def unzip_send(
         raise ToolError("unzip: send needs a platform (telegram | whatsapp | …)")
     if not (chat_id or "").strip():
         raise ToolError("unzip: send needs a chat_id")
-    if max_files < 1:
-        raise ToolError("unzip: max_files must be ≥ 1")
+    if max_files < 0:
+        raise ToolError("unzip: max_files must be ≥ 0 (0 = send every file)")
     extracted = zip_extract(context, archive, destination=destination)
     dest_dir = Path(extracted["destination"])
     files = sorted(p for p in dest_dir.rglob("*") if p.is_file())
-    to_send = files[:max_files]
-    skipped = [str(p.relative_to(dest_dir)) for p in files[max_files:]]
+    # Slice 27: take() honours 0 = all; ``files[max_files:]`` would
+    # list EVERYTHING as skipped at 0, so skipped is the remainder
+    # after what was actually taken.
+    to_send = take(files, max_files)
+    skipped = [str(p.relative_to(dest_dir)) for p in files[len(to_send):]]
 
     sent: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []

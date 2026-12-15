@@ -57,7 +57,7 @@ def test_registry_covers_every_slice6_knob():
         assert key in keys, key
     for _name, key, _default, _what, _prot in media_caps._MEDIA_CAP_SPECS:
         assert key in keys, key
-    for key, _default, _what in media_caps._ALREADY_CONVERTED_SPECS:
+    for key, _default, _what, *_rest in media_caps._ALREADY_CONVERTED_SPECS:
         assert key in keys, key
     for prefix in ("NM_CRAFTLIBS_", "NM_GAMES_", "NM_STUDIO_"):
         assert any(k.startswith(prefix) for k in keys), prefix
@@ -128,7 +128,7 @@ def test_media_already_converted_knobs_still_env_driven(monkeypatch):
     """The pre-slice knobs keep their env behaviour (0 = unlimited)."""
     from nomorals.media import caps
 
-    for key, default, _what in caps._ALREADY_CONVERTED_SPECS:
+    for key, default, _what, *_rest in caps._ALREADY_CONVERTED_SPECS:
         _check_int_knob(monkeypatch, key, default) \
             if isinstance(default, int) \
             else _check_float_knob(monkeypatch, key, default)

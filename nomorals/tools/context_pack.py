@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from . import repo_context
 from .import_graph import module_name_for
@@ -75,12 +76,36 @@ _TESTS_SHARE = 0.18
 _MIN_SEGMENT_SCORE = 20
 
 #: Bounds inside the imports/tests sections.
-_NEIGHBOR_DEF_MAX_CHARS = 1_400
+#: Registered caps (slice 28); 0 = keep the whole definition /
+#: signature line / assert segment (no clip).
+_NEIGHBOR_DEF_MAX_CHARS = register_cap(
+    "NM_TOOLS_CONTEXT_PACK_NEIGHBOR_DEF_MAX_CHARS",
+    1_400,
+    area="tools",
+    what="most chars of a neighbour definition kept in a context pack (0 = unlimited)",
+)
 _SIGS_PER_MODULE = 14
-_SIG_LINE_MAX_CHARS = 200
-_TEST_FILES_MAX = 3
+_SIG_LINE_MAX_CHARS = register_cap(
+    "NM_TOOLS_CONTEXT_PACK_SIG_LINE_MAX_CHARS",
+    200,
+    area="tools",
+    what="most chars of a signature line kept in a context pack (0 = unlimited)",
+)
+#: Most covering test files named in a pack. Registered cap
+#: (slice 25); 0 = name every covering test found.
+_TEST_FILES_MAX = register_cap(
+    "NM_TOOLS_CONTEXT_PACK_TEST_FILES_MAX", 3, area="tools",
+    what="most covering test files named in a context pack (0 = unlimited)",
+)
 _ASSERTS_PER_FILE = 10
-_ASSERT_MAX_CHARS = 200
+#: Most chars of one assert segment kept in a context pack.
+#: Registered cap (slice 28); 0 = keep the whole segment.
+_ASSERT_MAX_CHARS = register_cap(
+    "NM_TOOLS_CONTEXT_PACK_ASSERT_MAX_CHARS",
+    200,
+    area="tools",
+    what="most chars of an assert segment kept in a context pack (0 = unlimited)",
+)
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -606,7 +631,8 @@ def _signature_lines(path: Path) -> list[str]:
                 sig += ":"
             except Exception:  # noqa: BLE001 — unparse is best-effort
                 sig = f"def {node.name}(...):"
-            out.append(sig[:_SIG_LINE_MAX_CHARS])
+            out.append(sig if not _SIG_LINE_MAX_CHARS
+                       else sig[:_SIG_LINE_MAX_CHARS])
             doc = (ast.get_docstring(node) or "").split("\n", 1)[0]
             if doc:
                 out.append(f"    # {doc[:120]}")
@@ -629,7 +655,8 @@ def _signature_lines(path: Path) -> list[str]:
                             f"({ast.unparse(m.args)}):")
                 except Exception:  # noqa: BLE001
                     msig = f"    def {m.name}(...):"
-                out.append(msig[:_SIG_LINE_MAX_CHARS])
+                out.append(msig if not _SIG_LINE_MAX_CHARS
+                           else msig[:_SIG_LINE_MAX_CHARS])
         if len(out) >= _SIGS_PER_MODULE * 2:
             break
     return out[:_SIGS_PER_MODULE * 2]
@@ -669,7 +696,7 @@ def _imports_section(root: Path, rel: str, tree: ast.Module,
         if body is None:
             continue
         label = f"{path.relative_to(root)}: {name} (referenced)"
-        if len(body) > _NEIGHBOR_DEF_MAX_CHARS:
+        if _NEIGHBOR_DEF_MAX_CHARS and len(body) > _NEIGHBOR_DEF_MAX_CHARS:
             sigs = _signature_lines(path)
             start = next((i for i, s in enumerate(sigs)
                           if s.startswith(f"def {name}(")
@@ -748,7 +775,7 @@ def _test_items(root: Path, rel: str, share: int,
     covered: list[str] = []
     used = 0
     for test_rel, reason in selected:
-        if len(covered) >= _TEST_FILES_MAX:
+        if _TEST_FILES_MAX and len(covered) >= _TEST_FILES_MAX:
             trimmed.append(TrimmedItem(
                 "tests", test_rel, 0,
                 f"covering-test cap ({_TEST_FILES_MAX} files)"))
@@ -773,7 +800,9 @@ def _test_items(root: Path, rel: str, share: int,
                         seg = ast.get_source_segment(text, sub) or ""
                         seg = " ".join(seg.split())
                         if seg:
-                            asserts.append(seg[:_ASSERT_MAX_CHARS])
+                            asserts.append(
+                                seg if not _ASSERT_MAX_CHARS
+                                else seg[:_ASSERT_MAX_CHARS])
                 lines_out.append(f"def {node.name}(...):")
                 for a in asserts[:_ASSERTS_PER_FILE]:
                     lines_out.append(f"    {a}")
