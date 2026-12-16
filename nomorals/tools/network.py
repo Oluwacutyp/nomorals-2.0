@@ -33,6 +33,7 @@ from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.http import HttpClient, default_proxy_handler
+from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
 
@@ -41,9 +42,35 @@ _log = get_logger(__name__)
 __all__ = [
     "dns_query", "parse_dns_response", "is_scannable", "tcp_probe",
     "local_listeners", "rdap_domain", "http_craft", "register",
+    "NET_MAX_PROBE_PORTS", "max_probe_ports_live",
 ]
 
 _PUBLIC_RESOLVERS = ("1.1.1.1", "8.8.8.8", "9.9.9.9")
+
+#: Port-scan breadth cap (slice 35): ``NM_NET_MAX_PROBE_PORTS`` —
+#: most ports one scan may cover. Default 100
+#: (net.max_probe_ports — the settings default); 0 = no
+#: port-count check (scan any number of ports); a positive value
+#: refuses scans above it. The no-settings fallback (1024) still
+#: applies when no settings object exists at all — it is not the
+#: knob. The module constant is the import-time value;
+#: max_probe_ports_live() re-reads env at call time so the knob
+#: takes effect without a restart (slice 33/34 pattern). Before
+#: this slice 0 meant deny-all (any non-empty port list raised
+#: "too many ports (1 > 0)").
+NET_MAX_PROBE_PORTS = register_cap(
+    "NM_NET_MAX_PROBE_PORTS", 100, area="tools",
+    what="most ports one port scan may cover (0 = no port-count check)",
+    protective=True)
+
+
+def max_probe_ports_live(net: Any = None) -> int:
+    """Live probe-ports cap: env wins when set, else settings, else 1024."""
+    if "NM_NET_MAX_PROBE_PORTS" in os.environ:
+        return max(0, int(cap_value("NM_NET_MAX_PROBE_PORTS", 100) or 0))
+    if net is not None:
+        return max(0, int(getattr(net, "max_probe_ports", 1024) or 0))
+    return 1024
 _TYPE_IDS = {
     "a": 1, "ns": 2, "cname": 5, "soa": 6, "ptr": 12, "mx": 15,
     "txt": 16, "aaaa": 28, "srv": 33, "caa": 257, "spf": 16,
@@ -519,14 +546,17 @@ def register(registry: Any) -> None:
         net = getattr(settings, "net", None) if settings is not None else None
         allowed = getattr(net, "allowed_targets", "") if net is not None else ""
         timeout = float(getattr(net, "probe_timeout", 1.5)) if net is not None else 1.5
-        max_ports = int(getattr(net, "max_probe_ports", 1024)) if net is not None else 1024
+        # Slice 35: live knob — env wins when set, else settings,
+        # else the 1024 no-settings fallback. 0 = no port-count
+        # check (was deny-all before this slice).
+        max_ports = max_probe_ports_live(net)
         use_banner = (banner or "").lower() in {"1", "true", "yes", "on"}
 
         ips = _assert_scannable(target, allowed)
         port_list = _expand_ports(ports or (getattr(net, "default_ports", "") if net else ""))
         if not port_list:
             raise ToolError("no ports to scan")
-        if len(port_list) > max_ports:
+        if max_ports > 0 and len(port_list) > max_ports:
             raise ToolError(f"too many ports ({len(port_list)} > {max_ports})")
 
         started = time.monotonic()

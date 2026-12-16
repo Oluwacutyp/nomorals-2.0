@@ -2551,6 +2551,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_BROWSER_SNAPSHOT_MAX_TOTAL_BYTES": "direct:nomorals/browser/limits.py",
     "NM_BROWSER_SNAPSHOT_RETENTION_DAYS": "direct:nomorals/browser/limits.py",
     "NM_BROWSER_NAVIGATOR_MAX_NODES": "direct:nomorals/browser/limits.py",
+    "NM_BROWSER_DOM_SCROLL_ROUNDS": "direct:nomorals/browser/limits.py",
     "NM_BROWSER_NAVIGATOR_MAX_CHARS": "direct:nomorals/browser/limits.py",
     "NM_BROWSER_FAILURES_KEPT": "direct:nomorals/browser/limits.py",
     "NM_BROWSER_DAEMON_BUFFERED_EVENTS": "direct:nomorals/browser/limits.py",

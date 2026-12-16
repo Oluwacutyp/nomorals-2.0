@@ -356,13 +356,16 @@ def build_context(
         _log.debug("policy audit sink attach failed", exc_info=True)
 
     if with_executor:
-        from .runtime import HybridExecutor
+        from .runtime import HybridExecutor, max_subagents_live
 
         context.executor = HybridExecutor(
             threads=settings.concurrency.threads,
             processes=settings.concurrency.processes,
             use_processes=settings.concurrency.use_processes,
-            max_in_flight=settings.concurrency.max_subagents,
+            # Slice 35: the live resolver lets NM_MAX_SUBAGENTS take
+            # effect at construction time when the env knob is set
+            # (0 = unlimited); otherwise the settings value applies.
+            max_in_flight=max_subagents_live(settings.concurrency.max_subagents),
         )
 
     if with_router:

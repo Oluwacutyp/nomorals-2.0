@@ -282,9 +282,9 @@ def _flood_wait_seconds(exc: BaseException) -> int:
 #: re-reads env at call time when set, so the knob takes effect
 #: without a restart (the parties freeze-fix pattern, slice 33).
 #: When the env knob is unset, the adapter's configured value
-#: applies — including the 25.0 direct-construction defaults on
-#: TelegramBotAdapter / TwoBotConfig, which predate the settings
-#: path and are not the env knob.
+#: applies. Slice 35 unified the direct-construction defaults to
+#: 20.0 (TelegramBotAdapter / TwoBotConfig were 25.0, predating the
+#: settings path) — every path now agrees on the settings default.
 CHAT_MEDIA_MAX_MB = register_cap(
     "NM_CHAT_MEDIA_MAX_MB", 20.0, area="social",
     what="largest inbound media file downloaded, in MiB (0 = no cap)",
@@ -7012,7 +7012,7 @@ class TelegramBotAdapter(ChatAdapter):
         chat_allow: str = "",
         media_dir: str = "data/media/telegram-bot",
         media_in_groups: bool = False,
-        media_max_mb: float = 25.0,
+        media_max_mb: float = 20.0,
         poll_timeout: int = 30,
         session: Any = None,
         lock_path: str = "data/telegram-bot.lock",

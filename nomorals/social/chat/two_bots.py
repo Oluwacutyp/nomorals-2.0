@@ -106,7 +106,12 @@ class TwoBotConfig:
     owner_chat_keys: set[str] = field(default_factory=set)
     # Shared Bot API knobs.
     media_in_groups: bool = False
-    media_max_mb: float = 25.0
+    # Slice 35: unified to 20.0 — the ChatSettings.media_max_mb /
+    # registry default. The 25.0 direct-construction defaults on
+    # TelegramBotAdapter / TwoBotConfig predated the settings path
+    # and disagreed with it; every path now agrees on 20.0, and an
+    # explicit argument still wins.
+    media_max_mb: float = 20.0
     # Data-home root for resolving relative lock/offset paths
     # (2026-11-11 scheduler incident: a bare relative lock path
     # resolves under the process's CWD, so a restart launched

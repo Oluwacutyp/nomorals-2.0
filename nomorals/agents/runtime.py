@@ -36,13 +36,41 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
 from ..core.errors import DeadlineExceeded, TaskCancelled, TaskFailed, classify
+from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..core.platform import detect_platform
 from ..core.tasks import Task, TaskGraph, TaskKind, TaskState
 
-__all__ = ["ExecutionReport", "HybridExecutor", "run_pickled", "run_pickled_timed"]
+__all__ = ["ExecutionReport", "HybridExecutor", "MAX_SUBAGENTS",
+           "max_subagents_live", "run_pickled", "run_pickled_timed"]
 
 _log = get_logger(__name__)
+
+
+#: Subagent concurrency cap (slice 35): ``NM_MAX_SUBAGENTS`` — most
+#: tasks in flight at once. Default 64 (concurrency.max_subagents —
+#: the settings default); 0 = unlimited (every ready task
+#: dispatches at once); a positive value bounds the in-flight set.
+#: The derived fallback ``max(threads, processes) * 2`` applies
+#: ONLY when the bound is unset (``max_in_flight=None``) — never
+#: for an explicit 0, which used to silently become 16 on an
+#: 8-thread box (slice 34 exclusion, fixed here). The module
+#: constant is the import-time value; max_subagents_live() re-reads
+#: env at call time so the knob takes effect on the next executor
+#: construction without a restart (slice 33/34 pattern). The
+#: settings validator already said 0 = unlimited
+#: (core/config.py); the executor was the part that disagreed.
+MAX_SUBAGENTS = register_cap(
+    "NM_MAX_SUBAGENTS", 64, area="agents",
+    what="most subagent tasks in flight at once (0 = unlimited)",
+    protective=True)
+
+
+def max_subagents_live(fallback: int = 64) -> int:
+    """Live subagent cap: env wins when set, else the fallback."""
+    if "NM_MAX_SUBAGENTS" in os.environ:
+        return max(0, int(cap_value("NM_MAX_SUBAGENTS", 64) or 0))
+    return max(0, int(fallback or 0))
 
 
 def run_pickled(fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
@@ -217,7 +245,7 @@ class HybridExecutor:
         threads: int = 0,
         processes: int = 0,
         use_processes: bool | None = None,
-        max_in_flight: int = 0,
+        max_in_flight: int | None = None,
         poll_interval: float = 0.01,
         mp_context: str = "",
     ) -> None:
@@ -230,7 +258,15 @@ class HybridExecutor:
             use_processes = detect_platform().supports("process_pool")
         self.use_processes = use_processes
         self.processes = default_process_workers(processes if processes else None)
-        self.max_in_flight = max_in_flight or max(self.threads, self.processes) * 2
+        # Slice 35: None = derive from the pools (the old 0 behaviour);
+        # 0 = unlimited (every ready task dispatches at once); a
+        # positive value bounds the in-flight set. An explicit 0 must
+        # never silently become the derived value again.
+        self.max_in_flight = (
+            max(self.threads, self.processes) * 2
+            if max_in_flight is None
+            else max(0, int(max_in_flight))
+        )
         self.poll_interval = poll_interval
 
         self._thread_pool = cf.ThreadPoolExecutor(
@@ -428,9 +464,17 @@ class HybridExecutor:
                         in_flight.pop(future, None)
                         task.mark_failed(f"timed out after {task.timeout}s")
 
-                slots = self.max_in_flight - len(in_flight)
+                # Slice 35: max_in_flight == 0 means unlimited — dispatch
+                # everything ready now. A positive bound still caps the
+                # in-flight set; the old code computed a negative slot
+                # count at 0 and dispatched nothing.
+                ready = graph.ready()
+                if self.max_in_flight <= 0:
+                    slots = len(ready)
+                else:
+                    slots = self.max_in_flight - len(in_flight)
                 if slots > 0:
-                    for task in graph.ready()[:slots]:
+                    for task in ready[:slots]:
                         task.mark_running()
                         try:
                             in_flight[self.submit(task)] = task

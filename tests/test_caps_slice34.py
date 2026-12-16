@@ -20,18 +20,19 @@ contract yet — each probed live at its enforcement point here):
   default), 0 = no cap (media_download_allowed() is
   truthiness-guarded). A live media_max_mb_live() resolver feeds
   the four gate call sites; when env is unset the adapter's
-  configured value applies (including the 25.0 direct-construction
-  defaults on TelegramBotAdapter / TwoBotConfig, which are not the
-  env knob).
-* NM_MAX_SUBAGENTS — EXCLUDED. 0 does not mean unlimited: the
-  executor derives max_in_flight = max(threads, processes) * 2
-  when 0 (runtime.py:233), so env 0 silently becomes 16 on an
-  8-thread box. No single honest default either (settings say 64,
-  the executor's own fallback is the derived value).
-* NM_NET_MAX_PROBE_PORTS — EXCLUDED. 0 means deny-all, not
-  unlimited: port_scan raises "too many ports (1 > 0)" for any
-  non-empty port list (tools/network.py:522-532). Also two
-  defaults (settings 100 vs the no-settings fallback 1024).
+  configured value applies. Slice 35 unified the 25.0
+  direct-construction defaults on TelegramBotAdapter / TwoBotConfig
+  to 20.0, so every path now agrees on the settings default.
+* NM_MAX_SUBAGENTS — EXCLUDED in slice 34, CONVERTED in slice 35.
+  0 used to mean 'derive' (max_in_flight = max(threads, processes)
+  * 2, silently 16 on an 8-thread box). Slice 35 changed the
+  executor: None = derive, 0 = unlimited, positive = bound; the
+  settings validator already said 0 = unlimited.
+* NM_NET_MAX_PROBE_PORTS — EXCLUDED in slice 34, CONVERTED in
+  slice 35. 0 used to mean deny-all ("too many ports (1 > 0)").
+  Slice 35 made 0 = no port-count check; the settings default
+  (100) vs the no-settings fallback (1024) both survive, the
+  fallback only applying with no settings object at all.
 
 Registry: 999 -> 1002 caps (unlimited 257 -> 258, protective
 280 -> 282, areas 96 -> 96). Agents area +2 (delegation, news),
@@ -85,8 +86,8 @@ SLICE34_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 BOUND_SPECS = tuple(s for s in SLICE34_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 152, "agents": 135, "social": 61, "core": 42,
-    "tools": 43, "books": 33, "craftlibs": 32, "browser": 30,
+    "media": 152, "agents": 136, "social": 61, "core": 42,
+    "tools": 44, "books": 33, "craftlibs": 32, "browser": 30,
     "games": 29, "trigger": 26, "security": 16, "connectors": 16,
     "voice": 16, "finance": 15, "studio": 15, "research": 14,
     "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
@@ -123,9 +124,9 @@ def test_registry_totals_after_slice34():
     opt-in). No new areas (96)."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1003
+    assert data["count"] == 1005
     assert data["unlimited_count"] == 259
-    assert data["protective_count"] == 282
+    assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -399,40 +400,38 @@ def test_bot_adapter_media_gate_uses_live_env(monkeypatch, tmp_path):
     assert adapter._inbound_media(msg, ChatKind.DM) == []
 
 
-# ── exclusions (verified, with evidence) ─────────────────────────────
+# ── former exclusions, converted in slice 35 ─────────────────────
+# The slice-34 exclusion evidence is now historical: slice 35
+# changed the 0 semantics (executor: None = derive, 0 = unlimited;
+# port scan: 0 = no port-count check) and registered both keys.
+# The full conversion tests live in tests/test_caps_slice35.py;
+# these two keep the slice-34 file truthful about the new
+# behaviour at the exact points the old tests pinned.
 
-def test_slice34_exclusions_not_registered():
-    """Not caps under the registry contract (see the slice-34 doc
-    for the per-key evidence):
-    - NM_MAX_SUBAGENTS: 0 means 'derive' — the executor sets
-      max_in_flight = max(threads, processes) * 2 (runtime.py:233),
-      so env 0 silently becomes 16 on an 8-thread box, not
-      unlimited; and the settings default (64) disagrees with the
-      executor's own fallback.
-    - NM_NET_MAX_PROBE_PORTS: 0 means deny-all — port_scan raises
-      'too many ports (1 > 0)' for any non-empty port list
-      (tools/network.py:522-532); and the settings default (100)
-      disagrees with the no-settings fallback (1024).
-    """
+def test_slice34_exclusions_converted_in_slice35():
+    """Both former exclusions are registered caps now."""
     keys = {s.env_key for s in registered_caps()}
-    assert "NM_MAX_SUBAGENTS" not in keys
-    assert "NM_NET_MAX_PROBE_PORTS" not in keys
+    assert "NM_MAX_SUBAGENTS" in keys
+    assert "NM_NET_MAX_PROBE_PORTS" in keys
 
 
-def test_max_subagents_zero_derives_instead_of_unlimiting():
-    """0 is a derive instruction, not unlimited: an 8-thread
-    executor with max_in_flight=0 ends up bounded at 16."""
+def test_max_subagents_zero_is_unlimited_not_derived():
+    """0 is unlimited now, not a derive instruction: an 8-thread
+    executor with max_in_flight=0 ends up at 0 (unlimited), while
+    an unset bound still derives 16."""
     from nomorals.agents.runtime import HybridExecutor
 
     ex = HybridExecutor(threads=8, processes=0, max_in_flight=0)
-    assert ex.max_in_flight == 16
+    assert ex.max_in_flight == 0
+    exd = HybridExecutor(threads=8, processes=0)
+    assert exd.max_in_flight == 16
     ex64 = HybridExecutor(threads=8, processes=0, max_in_flight=64)
     assert ex64.max_in_flight == 64
 
 
-def test_net_probe_ports_zero_denies_every_scan():
-    """0 is deny-all, not unlimited: a single-port scan is refused
-    outright at max_ports=0, while the same scan runs at 100."""
+def test_net_probe_ports_zero_no_longer_denies_scans():
+    """0 is no port-count check now, not deny-all: a single-port
+    scan runs at max_ports=0, and the >100 refusal still holds."""
     from nomorals.tools import network as net_mod
 
     class _FakeRegistry:
@@ -446,20 +445,21 @@ def test_net_probe_ports_zero_denies_every_scan():
                 return fn
             return deco
 
-    def _scan(max_ports):
+    def _scan(max_ports, ports="80"):
         ctx = SimpleNamespace(settings=SimpleNamespace(
             net=SimpleNamespace(max_probe_ports=max_ports,
                                 allowed_targets="",
                                 probe_timeout=0.1, default_ports="")))
         reg = _FakeRegistry(ctx)
         net_mod.register(reg)
-        return reg.fns["port_scan"]("127.0.0.1", ports="80")
+        return reg.fns["port_scan"]("127.0.0.1", ports=ports)
 
     from nomorals.core.errors import ToolError
 
-    with pytest.raises(ToolError, match="too many ports"):
-        _scan(0)
+    assert _scan(0)["open"] == []
     assert _scan(100)["open"] == []
+    with pytest.raises(ToolError, match="too many ports"):
+        _scan(2, ports="80,81,82")
 
 
 # ── autoscale tick (slice 30 tested only the resolvers) ─────────────
