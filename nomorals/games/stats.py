@@ -74,13 +74,14 @@ LEVELUP_MODE_DEFAULT = "auto"
 #: Auto-spend allocations (only used when mode == ``"auto"``):
 #:
 #: * ``"balanced"`` (default) — even split across strength/stamina.
+#: * ``"balanced_all"`` — even split across all four attributes.
 #: * ``"last_used"`` — all points into the attribute the player last
 #:   spent points on with ``/stats`` (falls back to ``"balanced"``
 #:   when they have never spent any).
 #: * ``"strength"`` / ``"stamina"`` / ``"mana"`` / ``"intelligence"``
 #:   — all points into that one player-chosen attribute.
-LEVELUP_ALLOCS = ("balanced", "last_used", "strength", "stamina",
-                  "mana", "intelligence")
+LEVELUP_ALLOCS = ("balanced", "balanced_all", "last_used", "strength",
+                  "stamina", "mana", "intelligence")
 LEVELUP_ALLOC_DEFAULT = "balanced"
 
 #: Mana restored at the start of each of the player's turns.
@@ -411,7 +412,8 @@ class StatStore:
 
         * mode ``"auto"`` (default): the new points are spent at
           grant time per the player's allocation — ``"balanced"``
-          splits them evenly across strength/stamina, ``"last_used"``
+          splits them evenly across strength/stamina, ``"balanced_all"``
+          splits them evenly across all four attributes, ``"last_used"``
           puts them all into the last attribute the player spent on
           (balanced fallback when none), and a named attribute puts
           them all there. ``spent`` maps attribute → points spent.
@@ -438,6 +440,13 @@ class StatStore:
             plan[alloc] = points
         elif alloc == "last_used" and pref["last_used"] in STAT_NAMES:
             plan[pref["last_used"]] = points
+        elif alloc == "balanced_all":
+            # even split across all four attributes; the remainder
+            # (points % 4) goes to the earliest attributes in
+            # display order, so no point is ever dropped.
+            share, rem = divmod(points, len(STAT_NAMES))
+            for i, name in enumerate(STAT_NAMES):
+                plan[name] = share + (1 if i < rem else 0)
         else:  # "balanced" (and any unknown value): even str/sta split
             plan["strength"] = (points + 1) // 2
             plan["stamina"] = points // 2

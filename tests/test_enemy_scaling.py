@@ -21,6 +21,7 @@ from nomorals.games.power import (
     skills_power,
 )
 from nomorals.games.skills import SKILL_CATALOG
+from nomorals.social.chat.design import plain as plain_text
 
 
 class FakeRoom:
@@ -238,8 +239,10 @@ class HouseSkillCastTest(unittest.TestCase):
         msg = game._cast_skill(room, None, "dragon_punch", mind,
                                src="house", dst="you")
         self.assertIsNotNone(msg)
-        self.assertIn("Dragon Punch", msg)
-        self.assertIn("the house", msg)
+        # The cast line is styled (script capitals), so the plain
+        # name never appears — normalize before asserting.
+        self.assertIn("Dragon Punch", plain_text(msg))
+        self.assertIn("the house", plain_text(msg))
         self.assertLess(room.state["you"]["hp"],
                         room.state["you"]["max_hp"])
 
@@ -278,7 +281,9 @@ class HouseSkillCastTest(unittest.TestCase):
         room.state["you"]["hp"] = 200
         room.state["you"]["max_hp"] = 200
         msg = game._hit(room, "house", "you", mind)
-        self.assertIn("test combo", msg)
+        # The combo name is styled (script), so the plain name never
+        # appears — normalize before asserting.
+        self.assertIn("test combo", plain_text(msg))
 
 
 class XpScalingTest(unittest.TestCase):

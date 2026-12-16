@@ -1637,7 +1637,9 @@ class BattleArenaGame(MultiGame):
 
     def xp_reward(self, won: bool | None, room, player) -> int:
         """Rich arena XP: wins pay, losses still move the bar, and clean
-        fighting earns bonuses (capped so farming one trick stalls).
+        fighting earns bonuses — the style bonus is uncapped by
+        default (``NM_GAMES_ARENA_STYLE_BONUS_CAP``, 0 = unlimited);
+        set the knob to cap it again.
 
         The payout scales with the opponent: higher hunter ranks multiply
         the win, and beating a stronger foe (higher power than you) adds
@@ -1658,7 +1660,17 @@ class BattleArenaGame(MultiGame):
             bonus += 10
         # set combos actually fired
         bonus += 5 * int(s.get("combo_triggers", 0))
-        total = xp + min(30, bonus)
+        # The style bonus is uncapped by default — the old hard +30
+        # was the one hard cap in the arena XP path. The knob
+        # (NM_GAMES_ARENA_STYLE_BONUS_CAP, 0 = unlimited) opts back
+        # into a cap; a failed import reads as unlimited, the new
+        # default, never the old cut.
+        try:
+            from ..limits import arena_style_bonus_cap
+            style_cap = arena_style_bonus_cap()
+        except Exception:  # noqa: BLE001
+            style_cap = 0
+        total = xp + (bonus if style_cap <= 0 else min(style_cap, bonus))
         # a brutal finish — overkill pays outside the bonus cap
         if s.get("brutal_finish") == "you":
             total += 10

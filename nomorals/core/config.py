@@ -3497,6 +3497,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_CRAFTLIBS_MAX_URI_LEN": "direct:nomorals/craftlibs/limits.py",
     "NM_GAMES_ALT_FLAG_THRESHOLD": "direct:nomorals/games/limits.py",
     "NM_GAMES_ARENA_HOUSE_POWER_CAP": "direct:nomorals/games/limits.py",
+    "NM_GAMES_ARENA_STYLE_BONUS_CAP": "direct:nomorals/games/limits.py",
     "NM_GAMES_IDLE_ROOM_TTL_S": "direct:nomorals/games/limits.py",
     "NM_GAMES_MATH_JOIN_FAIL_LIMIT": "direct:nomorals/games/limits.py",
     "NM_GAMES_MATH_QUEUE_TTL_S": "direct:nomorals/games/limits.py",

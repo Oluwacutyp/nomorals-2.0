@@ -22,6 +22,7 @@ from __future__ import annotations
 __all__ = [
     "alt_flag_threshold",
     "arena_house_power_cap",
+    "arena_style_bonus_cap",
     "bank_cap",
     "idle_room_ttl_s",
     "join_fail_limit",
@@ -55,6 +56,19 @@ def arena_house_power_cap() -> float:
     value = float(_resolve("NM_GAMES_ARENA_HOUSE_POWER_CAP", 0.35,
                            what="arena house power headroom over the player"))
     return max(0.0, value)
+
+
+def arena_style_bonus_cap() -> int:
+    """Most style-bonus XP (flawless / crit / combo) paid per arena
+    win (default 0 = unlimited: the whole bonus lands).
+
+    The old hard cut at +30 was the one hard cap in the arena XP
+    path — a clean fight's bonus stalled no matter how clean it
+    was. The default here is unlimited, so today's +30 only
+    returns when the knob is set; set it to opt back into a cap.
+    """
+    return int(_resolve("NM_GAMES_ARENA_STYLE_BONUS_CAP", 0,
+                        what="most style-bonus XP per arena win"))
 
 
 def max_memories() -> int:

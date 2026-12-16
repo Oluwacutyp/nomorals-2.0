@@ -205,6 +205,54 @@ def wide_layout(keyboard: Keyboard | None) -> Keyboard | None:
     return grid_layout(keyboard)
 
 
+def _levelup_unspent(text: str) -> int:
+    """Unspent attribute points named by a level-up points line in
+    *text* — 0 when the text carries no such line, or none are left.
+
+    Keys on the points line's own markers — ``Unspent: N`` (manual
+    mode), ``(N unspent)`` (prompt mode, or an auto-spend remainder),
+    ``already banked — N unspent`` — never on a bare "unspent"
+    elsewhere, so a profile sheet's "Unspent points" row cannot
+    fake it. The counts ride plain digits in the points line
+    (``engine._points_line`` formats them raw), never styled.
+    """
+    import re as _re
+
+    t = text or ""
+    if ("attribute points!" not in t
+            and "level-up points already banked" not in t):
+        return 0
+    m = _re.search(r"Unspent: (\d+)", t)
+    if m:
+        return int(m.group(1))
+    m = _re.search(r"\((\d+) unspent", t)
+    if m:
+        return int(m.group(1))
+    m = _re.search(r"already banked — (\d+) unspent", t)
+    return int(m.group(1)) if m else 0
+
+
+def _levelup_spend_rows() -> list:
+    """The level-up fanfare's spend strip: one-tap +attr buttons
+    per attribute, then the mode switch + the stats sheet.
+
+    The spend pairs are the ``_stats_rows`` pairs verbatim
+    (``agents.partner.runtime_games._stats_rows``) — same labels,
+    same ``stats <attr> 1`` callbacks — so a fanfare tap reaches
+    the exact ``/stats`` spend handler the sheet's buttons reach,
+    and the Auto tap flips future points to auto-spend through
+    the same ``/stats mode`` handler. A drift between the two
+    strips is caught by the arena level-up tests.
+    """
+    from ...games.stats import STAT_NAMES
+
+    pairs = [(f"+{a}", f"stats {a} 1") for a in STAT_NAMES]
+    rows = [pairs[i:i + 2] for i in range(0, len(pairs), 2)]
+    rows.append([("🤖 Auto-spend", "stats mode auto"),
+                 ("📊 My stats", "stats")])
+    return rows
+
+
 def _buttons_for_text_inner(text: str) -> Keyboard | None:
     """Return contextual inline-keyboard buttons for an outgoing reply.
 
@@ -336,7 +384,24 @@ def _buttons_for_text_inner(text: str) -> Keyboard | None:
         if "The House wins" in t and game.lower() in COMBAT_GAMES:
             rows.append([("📚 Browse skills", "skill school"),
                          ("🛒 Shop gear", "game shop")])
+        # A level-up with points still unspent earns its spend strip
+        # on top of the result strip: the fanfare names the points
+        # but the player had to type ``/stats <attr>`` — the one-tap
+        # +attr buttons (the same callbacks the /stats sheet sends)
+        # plus the auto-spend switch make the fanfare actionable
+        # where the points are named.
+        if _levelup_unspent(t) > 0:
+            rows = _levelup_spend_rows() + rows
         return rows
+
+    # ── level-up points outside a game result ──
+    # A points line can also ride a non-result message (a replay
+    # recovery re-granting points) — the same spend strip, so the
+    # points are spendable wherever they are named. The game-results
+    # branch above returns first, so a finish never earns the strip
+    # twice.
+    if _levelup_unspent(t) > 0:
+        return _levelup_spend_rows()
 
     # ── gift flow ──
     if t.startswith("🎁 gifting") or "\n🎁 gifting" in t:
