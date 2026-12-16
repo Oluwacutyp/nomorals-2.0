@@ -145,7 +145,13 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
         t.join()
     assert errors == []
     entries, _ = fs.Store("core").load()
-    assert len(entries) == 50
+    # Slice 32: 400, not 50 — Store.save() merges (it never drops a
+    # sibling process's entries; see the lost-update guard in
+    # failure_store.save), so 8 workers x 50 distinct sites all land.
+    # The pin is "never raise and never tear": no errors, no lost or
+    # duplicated entries. (The 50 this asserted before the merge guard
+    # existed was last-writer-wins; that semantics is gone.)
+    assert len(entries) == 400
     assert len({e["site"] for e in entries}) == len(entries)
 
 

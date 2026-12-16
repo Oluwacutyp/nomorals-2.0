@@ -49,13 +49,29 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_cap_enforced_on_disk(monkeypatch):
+    # Slice-32 failure-ledger verdict: the 200 is an opt-in knob
+    # value (NM_CORE_FAILURES_MAX_ENTRIES), not a default — the
+    # store is unlimited by default. This test proves the knob, so
+    # it sets the knob; see test_store_unlimited_by_default.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     store = fs.Store("agents.trial")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("agents.trial").load()
     assert len(entries) == 200
     assert entries[0]["site"] == "site50"
     assert entries[-1]["site"] == "site249"
+    assert total == 250
+
+
+def test_store_unlimited_by_default():
+    # Slice-32 verdict companion: with no knob set, all 250 entries
+    # survive on disk (no silent 200-cap).
+    store = fs.Store("agents.trial")
+    assert store.save(_entries(250), 250) is True
+    entries, total = fs.Store("agents.trial").load()
+    assert len(entries) == 250
+    assert entries[0]["site"] == "site0"
     assert total == 250
 
 
@@ -139,9 +155,11 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
         t.join()
     assert errors == []
     entries, _ = fs.Store("agents.trial").load()
-    # Exactly one worker's complete snapshot (unique tmp names per save
-    # make a torn document impossible); a torn file would parse to [].
-    assert len(entries) == 50
+    # Store.save() merges disk entries under its lost-update guard,
+    # so 8 workers x 50 distinct sites land as 400 entries (the old
+    # 50 was last-writer-wins semantics from before the merge
+    # guard); a torn file would parse to [].
+    assert len(entries) == 400
     assert len({e["site"] for e in entries}) == len(entries)
 
 
@@ -185,7 +203,9 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert fs.write_failures() > before
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice-32 verdict: the 200-cap here is the opt-in knob, set it.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -260,7 +280,11 @@ def test_restart_clear_is_gone(tmp_path):
     assert data["sites"] == []
 
 
-def test_restart_total_preserved_and_cap_holds(tmp_path):
+def test_restart_total_preserved_and_cap_holds(tmp_path, monkeypatch):
+    # Slice-32 verdict: the 200-cap here is the opt-in knob, set it
+    # (it propagates to the subprocesses through _run_subprocess,
+    # which copies os.environ).
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     home = tmp_path / "home"
     assert _run_subprocess(home, _record_code(250)).returncode == 0
     proc = _run_subprocess(home, _READ_CODE)

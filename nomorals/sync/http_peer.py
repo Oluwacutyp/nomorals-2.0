@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -50,8 +51,28 @@ DEFAULT_RETRIES = 3
 PUSH_MAX_BYTES = 512 * 1024
 
 #: Default records per pull page. ``pull_limit=0`` pages until the
-#: hub reports nothing pending (unlimited total).
+#: hub reports nothing pending (unlimited total). The registered
+#: spec lives in sync/config.py (``NM_SYNC_PULL_LIMIT``, 500, area
+#: sync — registered there alongside the other sync knobs, so this
+#: module must NOT register it again: the registry rejects a second
+#: registration with a different spec/module). This module reads the
+#: knob at call time instead (slice 32 seam); the constant below is
+#: only the fallback when the knob is unset.
 PULL_LIMIT = 500
+
+
+def _resolve_pull_limit(pull_limit: int | None) -> int:
+    """Pull-page limit: explicit arg wins, else the env knob, else
+    the module default. 0 = unlimited."""
+    if pull_limit is not None:
+        return max(0, int(pull_limit))
+    raw = (os.environ.get("NM_SYNC_PULL_LIMIT", "") or "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return PULL_LIMIT
 
 USER_AGENT = "nomorals-sync/1.0"
 
@@ -80,7 +101,7 @@ class HttpSyncPeer(SyncPeer):
         token: str = "",
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
-        pull_limit: int = PULL_LIMIT,
+        pull_limit: int | None = None,
         push_max_bytes: int = PUSH_MAX_BYTES,
     ) -> None:
         if not base_url or not base_url.strip():
@@ -90,7 +111,9 @@ class HttpSyncPeer(SyncPeer):
         self.timeout = timeout
         self.retries = max(1, int(retries))
         # 0 = unlimited: no client-side page size / batch split.
-        self.pull_limit = max(0, int(pull_limit))
+        # Call-time resolution (slice 32): the old def-time default
+        # froze the cap at import. None = env knob / registered cap.
+        self.pull_limit = _resolve_pull_limit(pull_limit)
         self.push_max_bytes = max(0, int(push_max_bytes))
         self._stats_lock = threading.Lock()
         self._stats: dict[str, Any] = {

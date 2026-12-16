@@ -42,6 +42,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from ..storage.db import Database
@@ -466,11 +467,30 @@ OWN_DOMAIN_TTL_S = 600.0
 #: "+10 minutes" — one extend moves expires_at by this much
 OWN_DOMAIN_EXTEND_S = 600.0
 #: largest single message the listener accepts (raw bytes, headers
-#: included); larger DATA is refused with 552 and never stored
-OWN_DOMAIN_MAX_MESSAGE_BYTES = 1_000_000
+#: included); larger DATA is refused with 552 and never stored.
+#: Registered cap (slice 32); protective — an unbounded SMTP DATA
+#: read is a memory-exhaustion vector. 0 = no size refusal.
+OWN_DOMAIN_MAX_MESSAGE_BYTES = register_cap(
+    "NM_ACCOUNTS_TEMPMAIL_MAX_MESSAGE_BYTES", 1_000_000,
+    area="accounts",
+    what="largest own-domain temp-mail message accepted, bytes "
+         "(0 = unlimited)",
+    protective=True)
 #: longest body text kept per message (the raw cap above still bounds
-#: the whole message; this only trims pathological single parts)
-OWN_DOMAIN_MAX_BODY_CHARS = 200_000
+#: the whole message; this only trims pathological single parts).
+#: Registered cap (slice 32); protective — a stored-body bound.
+#: 0 = keep the whole body.
+OWN_DOMAIN_MAX_BODY_CHARS = register_cap(
+    "NM_ACCOUNTS_TEMPMAIL_MAX_BODY_CHARS", 200_000,
+    area="accounts",
+    what="longest own-domain temp-mail body kept, chars (0 = keep all)",
+    protective=True)
+
+
+def _clip_body(text: str) -> str:
+    """Clip one stored body part to the registered cap (0 = keep all)."""
+    cap = OWN_DOMAIN_MAX_BODY_CHARS
+    return text if not cap else text[:cap]
 
 OWN_DOMAIN_MAIL_JOB = "own-domain mail sweep"
 OWN_DOMAIN_MAIL_TOOL = "__own_domain_mail_tick__"
@@ -646,8 +666,8 @@ class OwnDomainStore:
                 " date, body_text, body_html, received_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (msg_id, address, sender, subject, date,
-                 body_text[:OWN_DOMAIN_MAX_BODY_CHARS],
-                 body_html[:OWN_DOMAIN_MAX_BODY_CHARS], now))
+                 _clip_body(body_text),
+                 _clip_body(body_html), now))
         return msg_id
 
     def list_messages(self, address: str, *,
@@ -802,11 +822,17 @@ class _OwnDomainSMTPHandler(socketserver.StreamRequestHandler):
                 rest = line[len(verb):].strip() if len(line) > len(verb) \
                     else b""
                 if verb in (b"HELO", b"EHLO"):
-                    self._send(
-                        b"250-devon-temp-mail\r\n"
-                        b"250 SIZE %d\r\n" % getattr(
-                            self.server, "max_bytes",
-                            OWN_DOMAIN_MAX_MESSAGE_BYTES))
+                    # SIZE is announced only when the cap is finite:
+                    # SIZE 0 would read as "no bytes allowed".
+                    _size_cap = getattr(
+                        self.server, "max_bytes",
+                        OWN_DOMAIN_MAX_MESSAGE_BYTES)
+                    if _size_cap:
+                        self._send(
+                            b"250-devon-temp-mail\r\n"
+                            b"250 SIZE %d\r\n" % _size_cap)
+                    else:
+                        self._send(b"250-devon-temp-mail\r\n")
                 elif verb == b"MAIL":
                     sender = self._addr_of(rest) or ""
                     recipients = []
@@ -887,7 +913,7 @@ class _OwnDomainSMTPHandler(socketserver.StreamRequestHandler):
             if line.startswith(b".."):
                 line = line[1:]
             out += line
-            if len(out) > cap:
+            if cap and len(out) > cap:
                 # drain to the terminator so the client stays in sync,
                 # then refuse the message
                 while True:
@@ -922,10 +948,14 @@ class OwnDomainListener(socketserver.ThreadingTCPServer):
 
     def __init__(self, *, domain: str, store: OwnDomainStore,
                  host: str, port: int,
-                 max_bytes: int = OWN_DOMAIN_MAX_MESSAGE_BYTES) -> None:
+                 max_bytes: int | None = None) -> None:
         self.domain = domain.lower()
         self.store = store
-        self.max_bytes = max_bytes
+        # Call-time resolution (slice 32): the old def-time default
+        # froze the cap at import, so the env knob could never move
+        # it. None = the registered cap; an explicit 0 = unlimited.
+        self.max_bytes = (OWN_DOMAIN_MAX_MESSAGE_BYTES
+                          if max_bytes is None else max(0, max_bytes))
         super().__init__((host, port), _OwnDomainSMTPHandler)
 
 
@@ -962,7 +992,8 @@ def start_own_domain_listener(*, domain: str | None = None,
     try:
         server = OwnDomainListener(domain=domain, store=store,
                                    host=host, port=port,
-                                   max_bytes=(max_bytes or
+                                   max_bytes=(max_bytes if max_bytes
+                                              is not None else
                                               OWN_DOMAIN_MAX_MESSAGE_BYTES))
     except Exception as exc:  # noqa: BLE001 - bind failure = unavailable
         _log.warning("own-domain listener failed to bind %s:%s: %s",

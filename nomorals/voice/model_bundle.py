@@ -74,6 +74,8 @@ import struct
 import time
 from dataclasses import dataclass, field
 
+from ..core.limits import register_cap
+
 MAGIC = b"DVMODEL\x00"
 FORMAT_VERSION = 1
 FORMAT_VERSION_STR = "1.0.0"
@@ -81,11 +83,23 @@ EXTENSION = ".dvmodel"
 
 # Upstream's field caps, kept: the header is meant to stay readable in
 # under 500 bytes, so the fast fields are small by construction.
-_MAX_FORMAT_VERSION_LEN = 12
-_MAX_TOKEN_LEN = 32
-_MAX_NAME_LEN = 255
-_MAX_AUTHOR_LEN = 20
-_MAX_PASSWORD_LEN = 64
+# Registered caps (slice 32); 0 skips that field's length check
+# (the token regex and every other validation still apply).
+_MAX_FORMAT_VERSION_LEN = register_cap(
+    "NM_VOICE_MODEL_BUNDLE_MAX_FORMAT_VERSION_LEN", 12, area="voice",
+    what="most chars in a bundle format version (0 = no check)")
+_MAX_TOKEN_LEN = register_cap(
+    "NM_VOICE_MODEL_BUNDLE_MAX_TOKEN_LEN", 32, area="voice",
+    what="most chars in a bundle model token (0 = no check)")
+_MAX_NAME_LEN = register_cap(
+    "NM_VOICE_MODEL_BUNDLE_MAX_NAME_LEN", 255, area="voice",
+    what="most chars in a bundle model name (0 = no check)")
+_MAX_AUTHOR_LEN = register_cap(
+    "NM_VOICE_MODEL_BUNDLE_MAX_AUTHOR_LEN", 20, area="voice",
+    what="most chars in a bundle author name (0 = no check)")
+_MAX_PASSWORD_LEN = register_cap(
+    "NM_VOICE_MODEL_BUNDLE_MAX_PASSWORD_LEN", 64, area="voice",
+    what="most chars in a bundle password (0 = no check)")
 
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 _SEMVER_CORE_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -277,11 +291,12 @@ def _validate_fast_fields(format_version: str, token: str, name: str,
                           author: str) -> None:
     """The header caps, enforced on write and on read (a tampered
     header is refused with the field named, not silently accepted)."""
-    if len(format_version) > _MAX_FORMAT_VERSION_LEN:
+    if (_MAX_FORMAT_VERSION_LEN
+            and len(format_version) > _MAX_FORMAT_VERSION_LEN):
         raise ModelBundleError(
             f"fast metadata: format version too long "
             f"({len(format_version)} > {_MAX_FORMAT_VERSION_LEN})")
-    if len(token) > _MAX_TOKEN_LEN:
+    if _MAX_TOKEN_LEN and len(token) > _MAX_TOKEN_LEN:
         raise ModelBundleError(
             f"fast metadata: model token too long "
             f"({len(token)} > {_MAX_TOKEN_LEN})")
@@ -289,11 +304,11 @@ def _validate_fast_fields(format_version: str, token: str, name: str,
         raise ModelBundleError(
             f"fast metadata: bad model token {token!r} — letters, digits, "
             "'-' and '_' only, must start with a letter or digit")
-    if len(name) > _MAX_NAME_LEN:
+    if _MAX_NAME_LEN and len(name) > _MAX_NAME_LEN:
         raise ModelBundleError(
             f"fast metadata: model name too long "
             f"({len(name)} > {_MAX_NAME_LEN})")
-    if len(author) > _MAX_AUTHOR_LEN:
+    if _MAX_AUTHOR_LEN and len(author) > _MAX_AUTHOR_LEN:
         raise ModelBundleError(
             f"fast metadata: author username too long "
             f"({len(author)} > {_MAX_AUTHOR_LEN})")
@@ -500,7 +515,8 @@ def validate_model(model: VoiceModel) -> None:
         raise ModelBundleError(
             "heavy payload: vocoder model missing — a bundle that "
             "cannot convert is not shippable")
-    if model.password is not None and len(model.password) > _MAX_PASSWORD_LEN:
+    if (model.password is not None and _MAX_PASSWORD_LEN
+            and len(model.password) > _MAX_PASSWORD_LEN):
         raise ModelBundleError(
             "encrypted details: password too long "
             f"({len(model.password)} > {_MAX_PASSWORD_LEN})")

@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.http import HttpClient
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .airports import refreshed_table_path
@@ -116,8 +117,22 @@ SNAPSHOT_TTL_S = 60.0
 
 #: A position this old is still presented as live; older is stale.
 #: Configurable: ``NM_TRAVEL_LIVE_MAX_AGE_S`` (0 = never stale),
-#: default 120.
+#: default 120. Registered (slice 32, registration only — the
+#: resolver below already reads the knob at call time).
 LIVE_MAX_AGE_S = 120.0
+register_cap("NM_TRAVEL_LIVE_MAX_AGE_S", 120.0, area="travel",
+             what="oldest live position still presented as live, "
+                  "seconds (0 = never stale)")
+# Registration only (slice 32): the track-journal knobs below were
+# already env-driven at call time (0 = unlimited); registering them
+# so the caps-status view sees them. Defaults are the values the
+# resolvers already used (24 h / 500 points).
+register_cap("NM_TRAVEL_TRACK_MAX_AGE_S", 24 * 3600, area="travel",
+             what="oldest track-journal point kept, seconds "
+                  "(0 = keep everything)")
+register_cap("NM_TRAVEL_TRACK_MAX_POINTS", 500, area="travel",
+             what="most track-journal points kept per flight "
+                  "(0 = unlimited)")
 
 
 def configured_live_max_age_s() -> float:
@@ -162,13 +177,23 @@ def configured_track_max_points() -> int:
 OPENSKY_TIMEOUT_S = 20.0
 
 #: Misses in a row before a vanished flight is "lost" (one miss is a
-#: coverage gap, not an event).
-LOST_AFTER_MISSES = 3
+#: coverage gap, not an event). Registered cap (slice 32); 0 = a
+#: vanished flight is never declared lost.
+LOST_AFTER_MISSES = register_cap(
+    "NM_TRAVEL_LOST_AFTER_MISSES", 3, area="travel",
+    what="misses in a row before a vanished flight is 'lost' "
+         "(0 = never)")
 
 #: "Landed near an airport" radius, and the radius inside which the
-#: nearest airport is named at all.
-LANDED_NEAR_KM = 60.0
-NEAREST_AIRPORT_MAX_KM = 300.0
+#: nearest airport is named at all. Registered caps (slice 32);
+#: 0 = the nearest airport regardless of distance.
+LANDED_NEAR_KM = register_cap(
+    "NM_TRAVEL_LANDED_NEAR_KM", 60.0, area="travel",
+    what="radius for 'landed near an airport', km (0 = any distance)")
+NEAREST_AIRPORT_MAX_KM = register_cap(
+    "NM_TRAVEL_NEAREST_AIRPORT_MAX_KM", 300.0, area="travel",
+    what="radius inside which the nearest airport is named at all, "
+         "km (0 = any distance)")
 
 #: The flight-track tick: every 15 minutes, but only while a watch
 #: is active (a quiet tick makes no network call at all).
@@ -575,11 +600,17 @@ def airport_info(iata: Any) -> dict[str, Any] | None:
 
 
 def nearest_airport(latitude: float, longitude: float, *,
-                    max_km: float = NEAREST_AIRPORT_MAX_KM
+                    max_km: float | None = None
                     ) -> dict[str, Any] | None:
     """Nearest airport to a position, or None when none is within
     ``max_km`` — a landing far from any known airport is reported
-    as a position, never forced onto the nearest field."""
+    as a position, never forced onto the nearest field.
+    Call-time resolution (slice 32): the old def-time default froze
+    the radius at import. ``None`` = the registered cap; 0 = the
+    nearest airport regardless of distance."""
+    if max_km is None:
+        max_km = NEAREST_AIRPORT_MAX_KM
+    limit = max_km if max_km and max_km > 0 else float("inf")
     best: dict[str, Any] | None = None
     best_d = float("inf")
     for code, (lat, lon, name, city, country) in (
@@ -590,7 +621,7 @@ def nearest_airport(latitude: float, longitude: float, *,
             best = {"iata": code, "latitude": lat, "longitude": lon,
                     "name": name, "municipality": city,
                     "country": country, "distance_km": dist}
-    if best is None or best_d > max_km:
+    if best is None or best_d > limit:
         return None
     return best
 
@@ -1138,7 +1169,8 @@ class FlightWatcher:
         alert: dict[str, Any] | None = None
         if state is None:
             watch.miss_count += 1
-            if (watch.miss_count >= LOST_AFTER_MISSES
+            if (LOST_AFTER_MISSES
+                    and watch.miss_count >= LOST_AFTER_MISSES
                     and watch.last_seen is not None
                     and watch.last_seen.get("on_ground") is False):
                 last = watch.last_seen

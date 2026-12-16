@@ -24,7 +24,8 @@ Configuration (all user-configurable, no hard caps):
   ``0`` = remind on every tick (no dedupe). A document that becomes
   overdue, or whose expiry changes (renewed), always re-reminds.
 
-Stdlib + sibling imports only (identity is layer L1).
+Stdlib + sibling imports only (identity is layer L1), plus the leaf
+``core.limits`` cap registry.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .documents import DOC_TYPES, IdentityDocument, IdentityTracker
 
 __all__ = [
@@ -85,6 +87,12 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw is None or not str(raw).strip():
         return default
     return str(raw).strip().lower() not in ("0", "false", "no", "off")
+
+
+# Registration only (slice 33): identity_config() already reads
+# this knob at call time; 0 (the default) = show every result.
+register_cap("NM_IDENTITY_MAX_RESULTS", 0, area="identity",
+             what="most identity results shown (0 = unlimited)")
 
 
 def identity_config() -> dict[str, Any]:

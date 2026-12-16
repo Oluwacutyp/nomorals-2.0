@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .ledger import (
     CommitmentLedger,
     extract_commitments,
@@ -55,6 +56,12 @@ __all__ = [
 COMMITMENT_VERBS = ("list", "add", "kept", "broken", "cancel", "overdue",
                     "due", "reliability", "verify", "household",
                     "extract", "audit", "remind", "help")
+
+
+# Registration only (slice 33): _env_cap() already reads this knob
+# at call time; 0 (the default) = list every commitment.
+register_cap("NM_COMMITMENTS_MAX_LIST", 0, area="commitments",
+             what="most commitments shown by the commitments list action (0 = unlimited)")
 
 
 def _env_cap(name: str) -> int:

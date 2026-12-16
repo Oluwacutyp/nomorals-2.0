@@ -23,6 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from ..dataset import Example
 from .base import BackendResult
@@ -39,8 +40,14 @@ DEFAULT_TARGET_MODULES = [
 
 #: Cap on how much held-out text we score, and per sample — evaluation must
 #: stay a fraction of training cost, not a second training run.
-EVAL_MAX_SAMPLES = 16
-EVAL_MAX_TOKENS = 512
+#: Registered caps (slice 32); 0 = score every held-out row / no
+#: per-sample truncation.
+EVAL_MAX_SAMPLES = register_cap(
+    "NM_TRAINING_EVAL_MAX_SAMPLES", 16, area="training",
+    what="most held-out rows scored per eval (0 = unlimited)")
+EVAL_MAX_TOKENS = register_cap(
+    "NM_TRAINING_EVAL_MAX_TOKENS", 512, area="training",
+    what="most tokens scored per held-out row (0 = unlimited)")
 
 
 def guess_template(base_model: str) -> str:
@@ -213,7 +220,7 @@ class UnslothBackend:
         gguf_info = _save_gguf(model, tokenizer, out)
 
         # ── score the held-out set (same contract as the native backend) ────
-        eval_loss = _eval_nll(model, tokenizer, evaluation, max_tokens=EVAL_MAX_TOKENS)
+        eval_loss = _eval_nll(model, tokenizer, evaluation)
         if eval_loss is None:
             # No held-out set (or evaluation failed): report the last training
             # loss, and say so — a train-loss score must not masquerade as
@@ -416,13 +423,20 @@ def _eval_nll(
     tokenizer: Any,
     evaluation: Sequence[Example],
     *,
-    max_samples: int = EVAL_MAX_SAMPLES,
-    max_tokens: int = EVAL_MAX_TOKENS,
+    max_samples: int | None = None,
+    max_tokens: int | None = None,
 ) -> float | None:
     """Mean negative log-likelihood over held-out rows. None when we cannot
-    score (no eval set, or the model refuses) — the caller reports that."""
+    score (no eval set, or the model refuses) — the caller reports that.
+    Call-time resolution (slice 32): the old def-time defaults froze
+    the caps at import. ``None`` = the registered cap; 0 = score
+    every row / no per-sample truncation."""
     if not evaluation:
         return None
+    if max_samples is None:
+        max_samples = EVAL_MAX_SAMPLES
+    if max_tokens is None:
+        max_tokens = EVAL_MAX_TOKENS
     try:
         import torch
 
@@ -430,12 +444,16 @@ def _eval_nll(
         total = 0.0
         count = 0
         with torch.no_grad():
-            for example in list(evaluation)[:max_samples]:
+            rows = (list(evaluation) if not max_samples
+                    else list(evaluation)[:max_samples])
+            for example in rows:
                 text = example.to_chatml()
-                ids = tokenizer(
-                    text, add_special_tokens=False,
-                    return_tensors="pt", truncation=True, max_length=max_tokens,
-                ).input_ids
+                tok_kwargs: dict[str, Any] = {"add_special_tokens": False,
+                                              "return_tensors": "pt"}
+                if max_tokens:
+                    tok_kwargs["truncation"] = True
+                    tok_kwargs["max_length"] = max_tokens
+                ids = tokenizer(text, **tok_kwargs).input_ids
                 if ids.shape[1] < 8:
                     continue
                 outputs = model(input_ids=ids)

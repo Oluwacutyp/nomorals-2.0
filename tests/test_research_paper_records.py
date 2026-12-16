@@ -418,7 +418,8 @@ class ChatRegistrationTests(unittest.TestCase):
         )
 
         self.assertIn("scholar", PUBLIC_COMMANDS)
-        self.assertEqual(321, len(PUBLIC_COMMANDS))
+        from tests.registry_census import PUBLIC_COMMAND_CENSUS
+        self.assertEqual(PUBLIC_COMMAND_CENSUS, len(PUBLIC_COMMANDS))
         self.assertIn("scholar", CONTROL_COMMANDS)
         self.assertIn("scholar", COMMAND_DETAILS)
         self.assertTrue(COMMAND_DETAILS["scholar"].get("what"))

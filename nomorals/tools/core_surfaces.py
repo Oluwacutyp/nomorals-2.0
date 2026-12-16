@@ -347,6 +347,64 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.goals.providers",
     "nomorals.cognition.calibration_loop",
     "nomorals.missions.render_driver",
+    # Slice 32: accounts (1) + agents/trial (1) +
+    # music_sources (1) + native (1) + research (1) + scheduler (1) +
+    # triage (1) + training (1) + wisdom (1) + cmdline (2) + console
+    # (1) + travel (1) + relay (1) + voice (1) + sync (1) +
+    # impossible (1) + learn (2). (arena_researcher.loop and
+    # media/caps.py were already listed; the T5 spec lives in
+    # media/caps.py because flux.py needs PyTorch and must not be a
+    # caps owner.)
+    "nomorals.accounts.temp_mail",
+    "nomorals.agents.trial.flow",
+    "nomorals.music_sources.radio",
+    "nomorals.native.biometric",
+    "nomorals.research.pipeline",
+    "nomorals.scheduler.unified_scheduler",
+    "nomorals.triage.similarity",
+    "nomorals.training.backends.unsloth",
+    "nomorals.wisdom.practice",
+    "nomorals.cmdline.commands.env",
+    "nomorals.cmdline.commands.analytics",
+    "nomorals.console.termux",
+    "nomorals.travel.tracking",
+    "nomorals.relay.content",
+    "nomorals.voice.model_bundle",
+    "nomorals.sync.http_peer",
+    "nomorals.impossible.library",
+    "nomorals.learn.flashcards",
+    "nomorals.learn.genetics",
+    # Slice 33: tools (1) + mesh (1) + workspace (2) + music (1) +
+    # plugins (2) + ta (2) + travel (1) + webgames (1) + relay (3) +
+    # preferences (3) + games (2) + accounts (1) + characters (2) +
+    # commitments (1) + decisions (1) + focus (1) + planning (4) +
+    # people (2) + identity (1) + life (1) + family (2) +
+    # household (2) = 37 keys. (social/chat/webnav,
+    # agents/cognition and community/parties were already listed;
+    # the 2 scheduler knobs were already registered in
+    # agents/limits, so agents/scheduler registers nothing here.)
+    "nomorals.tools.registry",
+    "nomorals.mesh.tasks",
+    "nomorals.workspace.inbox",
+    "nomorals.music.lyric_video.common",
+    "nomorals.plugins.registry",
+    "nomorals.ta.caps",
+    "nomorals.travel.refresh",
+    "nomorals.webgames.runner",
+    "nomorals.relay.config",
+    "nomorals.preferences.caps",
+    "nomorals.games.onboarding",
+    "nomorals.tools.accounts",
+    "nomorals.characters.character",
+    "nomorals.commitments.service",
+    "nomorals.decisions.service",
+    "nomorals.focus.service",
+    "nomorals.people.service",
+    "nomorals.identity.service",
+    "nomorals.life.service",
+    "nomorals.cmdline.commands.family",
+    "nomorals.household.service",
+    "nomorals.planning.caps",
 )
 
 

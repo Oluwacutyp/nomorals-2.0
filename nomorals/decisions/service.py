@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .journal import DecisionJournal
 from .rfc import RfcError, RfcStore, handle_rfc
 
@@ -42,6 +43,12 @@ __all__ = [
 
 DECISION_VERBS = ("list", "add", "resolve", "show", "review",
                   "calibration", "whatif", "rfc", "help")
+
+
+# Registration only (slice 33): _env_cap() already reads this knob
+# at call time; 0 (the default) = list every decision.
+register_cap("NM_DECISIONS_MAX_LIST", 0, area="decisions",
+             what="most decisions shown by the decisions list action (0 = unlimited)")
 
 
 def _env_cap(name: str) -> int:

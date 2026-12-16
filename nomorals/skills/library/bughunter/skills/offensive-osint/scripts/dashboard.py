@@ -49,7 +49,23 @@ except ImportError as exc:  # pragma: no cover - defensive
 H1_SCRIPT = os.path.join(SCRIPT_DIR, "h1_reference.py")
 
 # Cap returned findings so a huge tree can't produce a multi-MB JSON payload.
+# Configurable (slice 32): NM_SKILLS_DASHBOARD_MAX_FINDINGS, read at
+# call time in run_scan; 0 = unlimited. The spec is registered in
+# nomorals/skills/caps.py (this script runs standalone, so it cannot
+# import the registry itself).
 MAX_FINDINGS = 5000
+
+
+def _max_findings() -> int:
+    """Live findings cap: env knob wins, else the module default."""
+    raw = (os.environ.get("NM_SKILLS_DASHBOARD_MAX_FINDINGS", "")
+           or "").strip()
+    if not raw:
+        return MAX_FINDINGS
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return MAX_FINDINGS
 # Hard wall-clock cap for the HackerOne subprocess.
 H1_TIMEOUT_SEC = 60
 
@@ -83,9 +99,10 @@ def run_scan(target: str) -> dict:
 
     findings: list[dict] = []
     truncated = False
+    cap = _max_findings()
     for hit in scan_path(target):
         findings.append(hit)
-        if len(findings) >= MAX_FINDINGS:
+        if cap and len(findings) >= cap:
             truncated = True
             break
 

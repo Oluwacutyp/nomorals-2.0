@@ -19,12 +19,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from . import lagos
 from .driver import Wall, mint
 
 _log = get_logger(__name__)
 __all__ = ["RunConfig", "Runner", "get_runner"]
+
+
+# Registration only (slice 33): max_slots_setting() already reads
+# this knob at call time; 0 (the default) = no slot ceiling.
+register_cap("NM_WEBGAMES_MAX_SLOTS", 0, area="webgames",
+             what="most concurrent webgame run slots (0 = unlimited)")
 
 
 def max_slots_setting() -> int:

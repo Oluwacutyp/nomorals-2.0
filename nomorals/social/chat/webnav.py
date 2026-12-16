@@ -1677,6 +1677,12 @@ _nav_slot_semaphores: dict[int, threading.BoundedSemaphore] \
 _nav_slot_lock = threading.Lock()
 
 
+# Registration only (slice 33): max_nav_sessions() already reads
+# this knob at call time; 0 (the default) = no session bound.
+register_cap("NM_WEBNAV_MAX_SESSIONS", 0, area="social",
+             what="most concurrent webnav sessions allowed (0 = unlimited)")
+
+
 def max_nav_sessions() -> int:
     """The live-session bound: 0 means unlimited (the default).
 

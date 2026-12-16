@@ -69,13 +69,33 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_cap_enforced_on_disk(monkeypatch):
+    # Slice 32 verdict (failure-ledger 200-cap question): the 200 cap
+    # is NOT the store default. The registered cap
+    # NM_CORE_FAILURES_MAX_ENTRIES defaults to 0 = unlimited (no
+    # silent drop, by design — see core/failure_store.py and the
+    # slice-7 pattern in test_core_error_system_failures.py, which
+    # sets this same knob for its cap tests). The cap applies only
+    # when the knob sets it; this test pins that opt-in enforcement.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     store = fs.Store("memory")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("memory").load()
     assert len(entries) == 200
     assert entries[0]["site"] == "site50"
     assert entries[-1]["site"] == "site249"
+    assert total == 250
+
+
+def test_store_unlimited_by_default():
+    # Slice 32 verdict, other half: with no knob set the store keeps
+    # everything (250 in, 250 on disk) — the 200 in the cap test above
+    # is opt-in, never the default.
+    store = fs.Store("memory")
+    assert store.save(_entries(250), 250) is True
+    entries, total = fs.Store("memory").load()
+    assert len(entries) == 250
+    assert entries[0]["site"] == "site0"
     assert total == 250
 
 
@@ -142,7 +162,13 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
         t.join()
     assert errors == []
     entries, _ = fs.Store("memory").load()
-    assert len(entries) == 50
+    # Slice 32: 400, not 50 — Store.save() merges (it never drops a
+    # sibling process's entries; see the lost-update guard in
+    # failure_store.save), so 8 workers x 50 distinct sites all land.
+    # The pin is "never raise and never tear": no errors, no lost or
+    # duplicated entries. (The 50 this asserted before the merge guard
+    # existed was last-writer-wins; that semantics is gone.)
+    assert len(entries) == 400
     assert len({e["site"] for e in entries}) == len(entries)
 
 
@@ -191,7 +217,11 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert [f.site for f in mf.recent_failures()] == ["memory.mem"]
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice 32 verdict: the 200 cap here is the opt-in knob, as in
+    # test_core_error_system_failures.py (slice 7) — without the knob
+    # the ring is unlimited and nothing drops.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -267,7 +297,11 @@ def test_restart_clear_is_gone(tmp_path):
     assert data["sites"] == []
 
 
-def test_restart_total_preserved_and_cap_holds(tmp_path):
+def test_restart_total_preserved_and_cap_holds(tmp_path, monkeypatch):
+    # Slice 32 verdict: the 200 cap is opt-in via the knob (see the
+    # cap test above); monkeypatch.setenv propagates into the
+    # subprocesses through _run_subprocess's os.environ copy.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     home = tmp_path / "home"
     assert _run_subprocess(home, _record_code(250)).returncode == 0
     proc = _run_subprocess(home, _READ_CODE)

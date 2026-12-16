@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from .failures import record_failure
 
 SuggestFn = Callable[[str], str]  # (prompt) -> model text, may return ""
@@ -34,6 +35,14 @@ SuggestFn = Callable[[str], str]  # (prompt) -> model text, may return ""
 #: below: total recall is the direction, so both default to
 #: unlimited (None) and only an explicit env value re-imposes a cap.
 MAX_MEMORIES = 120
+
+
+# Registration only (slice 33): _env_cap() already reads these knobs
+# at call time; 0 (the default) = keep every memory / reflection.
+register_cap("NM_CHARACTERS_MAX_MEMORIES", 0, area="characters",
+             what="most memories kept per character (0 = unlimited)")
+register_cap("NM_CHARACTERS_MAX_REFLECTIONS", 0, area="characters",
+             what="most reflections kept per character (0 = unlimited)")
 
 
 def _env_cap(name: str, default: int | None) -> int | None:

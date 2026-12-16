@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -70,6 +71,11 @@ __all__ = [
 #: non-positive value) means unlimited. The no-caps rule: a limit that
 #: remains must be user-configurable with unlimited as the default.
 MAX_GAMETES = 4096
+# Registration only (slice 32): max_gametes() below already reads
+# this knob at call time; 0 = unlimited.
+register_cap("NM_LEARN_MAX_GAMETES", 4096, area="learn",
+             what="most gametes enumerated per parent (0 = unlimited)",
+             protective=True)
 
 
 def max_gametes() -> float:

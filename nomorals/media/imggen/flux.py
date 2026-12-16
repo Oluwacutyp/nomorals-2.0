@@ -71,6 +71,7 @@ import os
 from dataclasses import dataclass
 
 from . import TORCH_AVAILABLE, ImgGenError, checkpoint_dir
+from ..caps import max_t5_tokens
 
 if not TORCH_AVAILABLE:  # pragma: no cover - torch missing
     raise ImgGenError(
@@ -111,6 +112,16 @@ T5_D_FF = 10240
 T5_HEADS = 64
 T5_LAYERS = 24
 T5_VOCAB = 32128
+#: Most prompt tokens the T5 encoder keeps (legacy default 512;
+#: the live knob is ``NM_MEDIA_T5_MAX_TOKENS``, protective —
+#: attention is quadratic in sequence length — registered in
+#: ``..caps`` as ``max_t5_tokens`` and resolved at call time in
+#: :meth:`T5TextEncoder.encode`, because this module needs PyTorch
+#: and must not be a caps owner: registering here would make
+#: ``nm core caps`` report flux unavailable on torch-less boxes).
+#: The encoder uses relative position bias, so no absolute table
+#: caps the length: 0 means no truncation (prompts pad to the
+#: longest in the batch instead of to this width).
 T5_MAX_TOKENS = 512
 
 FLUX_VAE_SCALE = 0.3611
@@ -799,18 +810,26 @@ class T5TextEncoder(nn.Module):
         return self.final_layer_norm(x)
 
     def encode(self, prompts):
-        """[prompt] -> (B, 512, d_model) via SentencePiece or the
-        hashing fallback (disclosed in the pipeline warnings)."""
+        """[prompt] -> (B, N, d_model) via SentencePiece or the
+        hashing fallback (disclosed in the pipeline warnings).
+        N is the live ``NM_MEDIA_T5_MAX_TOKENS`` value (512
+        default); 0 = no truncation, prompts pad to the longest in
+        the batch (the encoder uses relative position bias, so no
+        absolute table caps the length)."""
+        cap = max_t5_tokens()
         if self.tokenizer is not None:
             rows = []
             for p in prompts:
-                ids = self.tokenizer.encode(p)[:T5_MAX_TOKENS]
-                ids = ids + [0] * (T5_MAX_TOKENS - len(ids))
+                ids = self.tokenizer.encode(p)
+                if cap:
+                    ids = ids[:cap]
                 rows.append(ids)
         else:
-            rows = [_hash_tokenize_t5(p, self.vocab_size,
-                                      T5_MAX_TOKENS)
+            rows = [_hash_tokenize_t5(p, self.vocab_size, cap)
                     for p in prompts]
+        width = (cap or max(
+            (len(r) for r in rows), default=0))
+        rows = [r + [0] * (width - len(r)) for r in rows]
         ids = torch.tensor(rows, dtype=torch.long,
                            device=self.shared.weight.device)
         return self(ids)
@@ -830,6 +849,10 @@ def _hash_tokenize_t5(text, vocab_size, max_tokens):
         h = hashlib.sha256(word.encode("utf-8")).digest()
         ids.append(1 + int.from_bytes(h[:4], "little")
                    % (vocab_size - 1))
+    if not max_tokens:
+        # 0 = unlimited (NM_MEDIA_T5_MAX_TOKENS): no truncation, no
+        # padding — encode() pads the batch to its longest row.
+        return ids
     ids = ids[:max_tokens]
     return ids + [0] * (max_tokens - len(ids))
 

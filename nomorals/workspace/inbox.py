@@ -56,6 +56,7 @@ from typing import Any, Protocol
 
 from ..agents.notifier import Notifier
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.text import truncate
 from ..storage.db import Database
@@ -73,6 +74,18 @@ STALE_PROCESSING_S = 30 * 60.0
 #: (NM_WORKSPACE_INBOX_MAX_FILE_BYTES / NM_WORKSPACE_INBOX_MAX_BYTES).
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_INBOX_BYTES = 2 * 1024 * 1024 * 1024
+
+
+# Registration only (slice 33): max_file_bytes()/max_inbox_bytes()
+# already read these knobs at call time; 0 = no intake bound.
+# Protective: the finite defaults bound what one file / one inbox
+# can hold on disk; 0 opts into unlimited.
+register_cap("NM_WORKSPACE_INBOX_MAX_FILE_BYTES", 52428800, area="workspace",
+             what="largest single file accepted into the inbox, bytes (0 = unlimited)",
+             protective=True)
+register_cap("NM_WORKSPACE_INBOX_MAX_BYTES", 2147483648, area="workspace",
+             what="largest whole inbox allowed, bytes (0 = unlimited)",
+             protective=True)
 
 
 def max_file_bytes() -> int:

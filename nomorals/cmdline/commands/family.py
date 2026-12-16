@@ -26,6 +26,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
+
 __all__ = ["_cmd_family", "run_family_cli", "resolve_root", "FAMILY_VERBS"]
 
 FAMILY_VERBS = ("status", "list", "add", "revoke", "role", "item",
@@ -49,6 +51,14 @@ def resolve_root(args: Any = None, context: Any = None) -> Path | None:
     if home:
         return Path(home) / "family"
     return None
+
+
+# Registration only (slice 33): _cap() already reads these knobs
+# at call time; 0 (the default) = list / audit everything.
+register_cap("NM_FAMILY_MAX_LIST", 0, area="family",
+             what="most family rows shown by the list action (0 = unlimited)")
+register_cap("NM_FAMILY_MAX_AUDIT", 0, area="family",
+             what="most family audit rows shown (0 = unlimited)")
 
 
 def _cap(name: str) -> int:

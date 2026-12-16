@@ -88,6 +88,16 @@ SKILL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
         "most skills routing offers per task (0 = unlimited)",
         False,
     ),
+    # Slice 32: the bughunter dashboard script's findings cap. The
+    # script runs standalone (it cannot import the registry), so it
+    # reads the knob itself at call time in run_scan; the spec lives
+    # here so the caps-status view sees it.
+    (
+        "NM_SKILLS_DASHBOARD_MAX_FINDINGS",
+        5000,
+        "most findings in one bughunter dashboard scan (0 = unlimited)",
+        False,
+    ),
 )
 
 for _env, _default, _what, _protective in SKILL_CAPS:

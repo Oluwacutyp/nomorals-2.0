@@ -25,6 +25,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "MARKER_PREFIX",
     "build_issue_body",
@@ -35,8 +37,11 @@ __all__ = [
 
 MARKER_PREFIX = "ticket-relay:submission="
 
-#: GitHub titles over this length are cut (upstream's cap).
-GITHUB_TITLE_MAX = 256
+#: Longest GitHub issue title built here (registered cap, slice 32);
+#: 0 = no truncation (GitHub itself accepts long titles).
+GITHUB_TITLE_MAX = register_cap(
+    "NM_RELAY_GITHUB_TITLE_MAX", 256, area="relay",
+    what="most chars in a built GitHub issue title (0 = unlimited)")
 
 #: A zero-width space — breaks an @-mention without changing the
 #: visible text.
@@ -89,7 +94,8 @@ def _heading_text(question: str) -> str:
 def build_issue_title(app_name: str, title: str, *,
                       is_test: bool = False,
                       type_prefix: str | None = None) -> str:
-    """``[app] [type] title`` on one line, capped at 256 characters."""
+    """``[app] [type] title`` on one line, capped at 256 characters
+    by default (``NM_RELAY_GITHUB_TITLE_MAX``; 0 = no truncation)."""
     prefix = ""
     if is_test:
         prefix += "[Test] "
@@ -99,7 +105,7 @@ def build_issue_title(app_name: str, title: str, *,
         if clean:
             prefix += f"[{clean}] "
     full = prefix + re.sub(r"[\r\n]+", " ", title or "").strip()
-    if len(full) > GITHUB_TITLE_MAX:
+    if GITHUB_TITLE_MAX and len(full) > GITHUB_TITLE_MAX:
         return full[:GITHUB_TITLE_MAX - 1] + "…"
     return full
 

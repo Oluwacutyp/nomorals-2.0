@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.http import HttpClient
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .airports import MAPPING_FILENAME, refreshed_table_path
@@ -139,6 +140,12 @@ _MIN_COUNTRIES = 100
 #: The coordinates table carries the same 9,053 codes; its floor is
 #: the same row count (no country floor — coordinates have none).
 _MIN_COORDS = 5000
+
+
+# Registration only (slice 33): configured_max_rows() already reads
+# this knob at call time; 0 (the default) = refresh every row.
+register_cap("NM_TRAVEL_REFRESH_MAX_ROWS", 0, area="travel",
+             what="most airport rows refreshed in one run (0 = unlimited)")
 
 
 def configured_max_rows() -> int:

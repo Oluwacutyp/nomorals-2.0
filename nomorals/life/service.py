@@ -17,7 +17,8 @@ Configuration (all user-configurable, no hard caps):
 * ``NM_LIFE_DEFAULT_KIND`` / ``NM_LIFE_DEFAULT_SOURCE`` — defaults
   for ``add`` when the caller omits them (``"event"`` / ``"chat"``).
 
-Stdlib + sibling imports only (life is layer L2).
+Stdlib + sibling imports only (life is layer L2), plus the leaf
+``core.limits`` cap registry.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .archive import LifeArchive
 
 __all__ = [
@@ -52,6 +54,12 @@ def _env_int(name: str, default: int) -> int:
         return int(float(raw))
     except (TypeError, ValueError):
         return default
+
+
+# Registration only (slice 33): life_config() already reads this
+# knob at call time; 0 (the default) = show every life event.
+register_cap("NM_LIFE_MAX_RESULTS", 0, area="life",
+             what="most life events shown (0 = unlimited)")
 
 
 def life_config() -> dict[str, Any]:

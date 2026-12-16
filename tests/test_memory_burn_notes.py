@@ -353,7 +353,8 @@ class ChatRegistrationTests(unittest.TestCase):
         self.assertIn("/burn seal <text>",
                       COMMAND_DETAILS["burn"]["usage"])
         self.assertNotIn("burn", PUBLIC_COMMANDS)
-        self.assertEqual(321, len(PUBLIC_COMMANDS))
+        from tests.registry_census import PUBLIC_COMMAND_CENSUS
+        self.assertEqual(PUBLIC_COMMAND_CENSUS, len(PUBLIC_COMMANDS))
         self.assertFalse(caller_may_run("burn", False))
         self.assertTrue(caller_may_run("burn", True))
         self.assertIn("/burn", list_catalog())

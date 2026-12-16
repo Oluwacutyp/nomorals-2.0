@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .household import Household
 
 __all__ = [
@@ -47,6 +48,14 @@ __all__ = [
 HOUSEHOLD_VERBS = ("status", "commitments", "calendar", "assets",
                    "add", "done", "reopen", "cancel", "audit",
                    "members", "visible", "help")
+
+
+# Registration only (slice 33): _env_cap() already reads these knobs
+# at call time; 0 (the default) = list / audit everything.
+register_cap("NM_HOUSEHOLD_MAX_LIST", 0, area="household",
+             what="most household rows shown by the list action (0 = unlimited)")
+register_cap("NM_HOUSEHOLD_MAX_AUDIT", 0, area="household",
+             what="most household audit rows shown (0 = unlimited)")
 
 
 def _env_cap(name: str) -> int:

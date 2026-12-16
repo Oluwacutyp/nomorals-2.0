@@ -494,7 +494,8 @@ class ToolAndCliTests(unittest.TestCase):
         )
 
         self.assertIn("papergraph", PUBLIC_COMMANDS)
-        self.assertEqual(321, len(PUBLIC_COMMANDS))
+        from tests.registry_census import PUBLIC_COMMAND_CENSUS
+        self.assertEqual(PUBLIC_COMMAND_CENSUS, len(PUBLIC_COMMANDS))
         self.assertIn("papergraph", CONTROL_COMMANDS)
         self.assertIn("papergraph", COMMAND_DETAILS)
         grouped = [c for _, cs in LIST_GROUPS for c in cs]

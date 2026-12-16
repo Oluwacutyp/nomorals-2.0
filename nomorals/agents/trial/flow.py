@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ...core.errors import ToolError
 from ...core.ids import new_short_id
+from ...core.limits import register_cap
 from ...core.logging_setup import get_logger
 from ...storage.kv import KVStore
 from .failures import record_failure
@@ -37,12 +38,27 @@ __all__ = ["TrialFlow", "active_delivery_platforms", "new_id"]
 _DELIVERY_ORDER = ("whatsapp", "telegram")
 
 #: max concurrent background assist runs — browser signups are heavy.
-#: Profile-gated: use profile_value("assist_max_inflight") at runtime.
-#: Kept as a fallback default for import-time references.
-_ASSIST_MAX_INFLIGHT = 2
+#: Registered cap (slice 32); the env knob wins when set, else the
+#: profile tuning value (``assist_max_inflight``), else this constant
+#: as the fallback default. 0 = unlimited (no semaphore at all).
+_ASSIST_MAX_INFLIGHT = register_cap(
+    "NM_AGENTS_TRIAL_ASSIST_MAX_INFLIGHT", 2, area="agents",
+    what="most concurrent background assist runs (0 = unlimited)",
+    protective=False)
+
 
 def _assist_max_inflight() -> int:
+    import os
+
+    from ...core.limits import cap_value
     from ...core.profiles import profile_value
+    # Env knob wins when set (cap_value re-reads env per call, so a
+    # knob change after import still takes effect); otherwise the
+    # profile tuning value; otherwise the registered default.
+    if os.environ.get("NM_AGENTS_TRIAL_ASSIST_MAX_INFLIGHT",
+                      "").strip():
+        return cap_value("NM_AGENTS_TRIAL_ASSIST_MAX_INFLIGHT",
+                         _ASSIST_MAX_INFLIGHT)
     return int(profile_value("assist_max_inflight", _ASSIST_MAX_INFLIGHT))
 
 #: terminal assist-run states.  Any row in ``trial_assist_runs`` whose
@@ -190,8 +206,11 @@ class TrialFlow:
         #: live chat gateway for background-run reports; resolved from the
         #: context when not passed explicitly.
         self.gateway = gateway
-        # bounded background assist runs (browser signups are heavy)
-        self._assist_sem = threading.Semaphore(_assist_max_inflight())
+        # bounded background assist runs (browser signups are heavy);
+        # 0 = unlimited, so no semaphore exists at all then.
+        _assist_cap = _assist_max_inflight()
+        self._assist_sem = (threading.Semaphore(_assist_cap)
+                            if _assist_cap else None)
         self._assist_lock = threading.Lock()
         #: run_id -> {platform, chat_key, started, state, note}
         self._assist_runs: dict[str, dict[str, Any]] = {}
@@ -552,7 +571,8 @@ class TrialFlow:
                 "  check status: /trial status\n"
                 "  I'll report here when the running one finishes."
             )
-        if not self._assist_sem.acquire(blocking=False):
+        if (self._assist_sem is not None
+                and not self._assist_sem.acquire(blocking=False)):
             return (
                 f"already driving {_assist_max_inflight()} assisted signups — "
                 "wait for one to finish, then try again. "
@@ -815,7 +835,8 @@ class TrialFlow:
             _log.exception("trial assist run %s failed", run_id)
             note = f"❌ assisted signup for {platform} failed: {exc}"
         finally:
-            self._assist_sem.release()
+            if self._assist_sem is not None:
+                self._assist_sem.release()
             try:
                 from ...storage.db import release_thread_connection
 

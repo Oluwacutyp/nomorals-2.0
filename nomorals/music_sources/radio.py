@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "Station",
     "StationStore",
@@ -80,10 +82,20 @@ SEED_CHECKED = "2026-11-18"
 
 # A live stream has no end, so a play is a bounded sample: 45 s of
 # audio by default, never more than 2 MB, never more than 2 minutes
-# of reading, whichever bound is hit first.
+# of reading, whichever bound is hit first. Both bounds are
+# registered caps (slice 32); 0 lifts the bound (the other still
+# applies — a stream that never ends still stops at the remaining
+# one, and with both at 0 the read runs until the caller stops it).
 DEFAULT_SAMPLE_SECONDS = 45
-SAMPLE_MAX_BYTES = 2_000_000
-SAMPLE_MAX_SECONDS = 120
+SAMPLE_MAX_BYTES = register_cap(
+    "NM_MUSIC_RADIO_SAMPLE_MAX_BYTES", 2_000_000,
+    area="music_sources",
+    what="most bytes captured in one radio sample (0 = unlimited)",
+    protective=True)
+SAMPLE_MAX_SECONDS = register_cap(
+    "NM_MUSIC_RADIO_SAMPLE_MAX_SECONDS", 120,
+    area="music_sources",
+    what="most seconds read for one radio sample (0 = unlimited)")
 
 # Health re-check cadence for a station, matching the platform_api
 # volatility class in the music registry (6 h).
@@ -872,8 +884,8 @@ def _default_stream(url: str, timeout_s: float = 10.0):
     return urllib.request.urlopen(req, timeout=timeout_s)
 
 
-def capture_sample(station: Station, *, seconds: float = DEFAULT_SAMPLE_SECONDS,
-                   max_bytes: int = SAMPLE_MAX_BYTES,
+def capture_sample(station: Station, *, seconds: float | None = None,
+                   max_bytes: int | None = None,
                    dest_dir: str | Path | None = None,
                    read_fn: Callable[[str], Any] | None = None) -> Sample:
     """Record a bounded live sample of a stream: at most ``seconds``
@@ -881,10 +893,27 @@ def capture_sample(station: Station, *, seconds: float = DEFAULT_SAMPLE_SECONDS,
     first.  The sample lands as a file under <home>/radio_samples/
     (or ``dest_dir``) and is what the play spine sends; the reply
     always carries the direct stream URL too, so the owner can open
-    the full live stream in their own player.  Never reads
-    unbounded — a stream that never ends still stops at the cap."""
-    seconds = min(max(1.0, float(seconds)), float(SAMPLE_MAX_SECONDS))
-    max_bytes = min(max(1, int(max_bytes)), SAMPLE_MAX_BYTES)
+    the full live stream in their own player. At the defaults a
+    stream that never ends still stops at the cap; setting a bound
+    to 0 lifts that bound (with both at 0 the read runs until the
+    caller stops it).
+    Call-time resolution (slice 32): the old def-time defaults froze
+    the caps at import. ``None`` = the registered cap; an explicit
+    0 on either bound lifts that bound (the other still applies)."""
+    if seconds is None:
+        seconds = DEFAULT_SAMPLE_SECONDS
+    if max_bytes is None:
+        max_bytes = SAMPLE_MAX_BYTES
+    # 0 = no bound (unlimited): the floors below must not resurrect
+    # a limit — the old ``max(1.0, ...)`` / ``max(1, ...)`` floors
+    # turned an explicit 0 into a 1-second / 1-byte cap, so a
+    # 0-capped sample wrote exactly one byte and stopped.
+    seconds = max(0.0, float(seconds))
+    if SAMPLE_MAX_SECONDS:
+        seconds = min(seconds, float(SAMPLE_MAX_SECONDS))
+    max_bytes = max(0, int(max_bytes))
+    if SAMPLE_MAX_BYTES:
+        max_bytes = min(max_bytes, SAMPLE_MAX_BYTES)
     dest = Path(dest_dir) if dest_dir else (
         Path.home() / ".nomorals" / "radio_samples")
     dest.mkdir(parents=True, exist_ok=True)
@@ -914,12 +943,13 @@ def capture_sample(station: Station, *, seconds: float = DEFAULT_SAMPLE_SECONDS,
             path = dest / f"{station.id}-{stamp}{ext}"
             with path.open("wb") as handle:
                 while chunk:
-                    take = min(len(chunk), max_bytes - written)
+                    take = (len(chunk) if not max_bytes else
+                            min(len(chunk), max_bytes - written))
                     handle.write(chunk[:take])
                     written += take
-                    if written >= max_bytes:
+                    if max_bytes and written >= max_bytes:
                         break
-                    if time.monotonic() - started >= seconds:
+                    if seconds and time.monotonic() - started >= seconds:
                         break
                     chunk = stream.read(32768)
     except Exception as exc:  # noqa: BLE001 - stream failure is data

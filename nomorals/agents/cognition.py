@@ -104,6 +104,11 @@ _THINKING_TEXT_CAP = register_cap(
     "NM_AGENTS_COGNITION_THINKING_TEXT_CAP", 500, area="agents",
     what="most chars of a thinking-step result copied into a trajectory row (0 = unlimited)",
 )
+# Registration only (slice 33): the cognition tick already resolves
+# this knob at call time via autonomy.knobs.knob_int(); 0 (the
+# default) = no per-tick project-step bound.
+register_cap("NM_AUTONOMY_MAX_PROJECT_STEPS_PER_TICK", 0, area="autonomy",
+             what="most project steps per cognition tick (0 = unlimited)")
 
 
 def set_autonomy_enabled(context: Any, enabled: bool) -> bool:

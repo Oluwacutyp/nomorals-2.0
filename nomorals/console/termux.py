@@ -18,13 +18,20 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Mapping
 
-MAX_COLS = 80
+from ..core.limits import register_cap
+
+#: Widest status line, columns. Registered cap (slice 32); 0 = no
+#: clipping (lines run their full length).
+MAX_COLS = register_cap(
+    "NM_CONSOLE_TERMUX_MAX_COLS", 80, area="console",
+    what="widest Termux status line, cols (0 = no clip)")
 NORMAL_MIN_INTERVAL_S = 1.0
 LOW_BATTERY_MIN_INTERVAL_S = 5.0
 
 
-def _clip(line: str, width: int = MAX_COLS) -> str:
-    return line[:width]
+def _clip(line: str, width: int | None = MAX_COLS) -> str:
+    """Truncate ``line`` to ``width`` columns (None = no clip)."""
+    return line if width is None else line[:width]
 
 
 def _fmt_ts(ts: Any) -> str:
@@ -37,8 +44,10 @@ def _fmt_ts(ts: Any) -> str:
 
 
 def render(state: Mapping[str, Any] | None, *, battery_low: bool = False,
-           width: int = MAX_COLS) -> str:
-    """Render ``state`` as plain text, no ANSI escapes, max 80 cols.
+           width: int | None = None) -> str:
+    """Render ``state`` as plain text, no ANSI escapes, max 80 cols
+    by default (``NM_CONSOLE_TERMUX_MAX_COLS``; 0 = no clip).
+    ``width`` overrides the cap for this render; None = the cap.
 
     ``state`` keys (all optional): ``title``, ``missions`` (list of
     dicts with name/status), ``organs`` (list of dicts with
@@ -49,7 +58,15 @@ def render(state: Mapping[str, Any] | None, *, battery_low: bool = False,
     """
     state = state or {}
     low = bool(state.get("battery_low", battery_low))
-    w = max(20, min(MAX_COLS, int(width)))
+    # Call-time resolution (slice 32): the old def-time default froze
+    # the width at import. None width = the registered cap; a 0 cap
+    # means no clipping at all (w stays None).
+    if width is None:
+        w = MAX_COLS if MAX_COLS else None
+    else:
+        w = max(20, int(width))
+        if MAX_COLS:
+            w = min(MAX_COLS, w)
     lines: list[str] = []
     title = str(state.get("title") or "DEVON")
     lines.append(_clip(f"== {title} ==", w))

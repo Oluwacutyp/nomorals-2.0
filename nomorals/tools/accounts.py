@@ -22,9 +22,17 @@ import asyncio
 import os
 from typing import Any
 
+from ..core.limits import register_cap
+
 ACCOUNTS_ACTIONS = ("status", "list", "health", "default", "create",
                     "pending", "resume", "cancel", "rotate", "profiles",
                     "profile", "deactivate", "delete", "identity")
+
+
+# Registration only (slice 33): _env_cap() already reads this knob
+# at call time; 0 (the default) = list every account.
+register_cap("NM_ACCOUNTS_MAX_LIST", 0, area="accounts",
+             what="most accounts shown by the accounts list action (0 = unlimited)")
 
 
 def _env_cap(name: str) -> int:

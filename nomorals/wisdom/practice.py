@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from .errors import PracticeError
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -56,8 +57,11 @@ SAFETY_TEXT = (
 )
 
 # Phase instructions must stay short and self-contained so a chat bot
-# can send them one by one as timed messages.
-MAX_INSTRUCTION_CHARS = 200
+# can send them one by one as timed messages. Registered cap
+# (slice 32); 0 = no length check on phase instructions.
+MAX_INSTRUCTION_CHARS = register_cap(
+    "NM_WISDOM_MAX_INSTRUCTION_CHARS", 200, area="wisdom",
+    what="most chars in a practice phase instruction (0 = unlimited)")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -112,7 +116,8 @@ class Phase:
         if not self.instruction or not isinstance(self.instruction, str):
             raise PracticeError(
                 f"phase {self.label!r} in {source} has no instruction")
-        if len(self.instruction) > MAX_INSTRUCTION_CHARS:
+        if (MAX_INSTRUCTION_CHARS
+                and len(self.instruction) > MAX_INSTRUCTION_CHARS):
             raise PracticeError(
                 f"phase {self.label!r} in {source} instruction exceeds "
                 f"{MAX_INSTRUCTION_CHARS} chars "

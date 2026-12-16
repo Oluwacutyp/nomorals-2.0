@@ -71,6 +71,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .failures import record_failure
 
@@ -101,8 +102,11 @@ MISSED_POLICIES = frozenset({"catch_up_once", "skip", "backfill"})
 DEFAULT_JITTER_FRAC = 0.10
 
 #: Hard cap on backfilled firings — a job down for a year must not
-#: replay a million runs.
-MAX_BACKFILL = 100
+#: replay a million runs. Registered cap (slice 32); 0 = unlimited
+#: (missed_firings already treats cap <= 0 as unlimited).
+MAX_BACKFILL = register_cap(
+    "NM_SCHEDULER_MAX_BACKFILL", 100, area="scheduler",
+    what="most missed firings replayed per backfill (0 = unlimited)")
 
 #: Cron search horizon: the recurrence engine's exhaustive leap-cycle
 #: bound (2930 days — a satisfiable cron fires within it, so a miss
@@ -277,8 +281,16 @@ class UnifiedJob:
         return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def _resolve_cap(cap: int | None) -> int:
+    """Call-time resolution (slice 32): the old def-time defaults
+    (``cap=MAX_BACKFILL``) froze the cap at import, so the env knob
+    could never move it. ``None`` = the registered cap; an explicit
+    0 still means unlimited (missed_firings treats cap <= 0 so)."""
+    return MAX_BACKFILL if cap is None else int(cap)
+
+
 def missed_firings(job: UnifiedJob, now: float,
-                   *, cap: int = MAX_BACKFILL) -> list[float]:
+                   *, cap: int | None = None) -> list[float]:
     # cap <= 0 means unlimited (user no-caps rule).
     """Nominal firing times in ``(last_run_or_creation, now]``.
 
@@ -289,6 +301,7 @@ def missed_firings(job: UnifiedJob, now: float,
     """
     start = job.last_run if job.last_run is not None else job.created_at
     # A firing exactly at creation is not "missed" — start strictly after.
+    cap = _resolve_cap(cap)
     out: list[float] = []
     cursor = start
     while cap <= 0 or len(out) < int(cap):
@@ -304,7 +317,7 @@ def missed_firings(job: UnifiedJob, now: float,
 
 
 def apply_missed_policy(job: UnifiedJob, now: float,
-                        *, cap: int = MAX_BACKFILL,
+                        *, cap: int | None = None,
                         mutate: bool = True) -> dict[str, Any]:
     """Apply ``job.missed_policy`` to a stale ``job.next_run``.
 
@@ -378,7 +391,7 @@ class UnifiedScheduler:
     def __init__(self, store_path: str | Path | None = None,
                  *, jobs: list[UnifiedJob] | None = None,
                  persist_due_decisions: bool = True,
-                 backfill_cap: int = MAX_BACKFILL,
+                 backfill_cap: int | None = None,
                  on_duplicate: str = "error") -> None:
         # H-9, both options (new user rule): ``persist_due_decisions``
         # (default True) persists UnifiedScheduler decisions inside
@@ -388,8 +401,9 @@ class UnifiedScheduler:
         # Scheduler (``nomorals/agents/scheduler.py``); this class is
         # the timing store + views that delegate to it via the facade.
         self.persist_due_decisions = bool(persist_due_decisions)
-        #: backfill cap; 0 = unlimited.
-        self.backfill_cap = int(backfill_cap)
+        #: backfill cap; 0 = unlimited. None = the registered cap
+        #: (call-time resolution, slice 32 — see _resolve_cap).
+        self.backfill_cap = _resolve_cap(backfill_cap)
         if on_duplicate not in ("error", "keep_first", "keep_last"):
             raise ValueError(
                 "on_duplicate must be error|keep_first|keep_last")

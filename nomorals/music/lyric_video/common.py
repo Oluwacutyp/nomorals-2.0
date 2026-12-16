@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...core.limits import register_cap
+
 #: Quality tiers: (width, height, fps, crf).  ``standard`` is the
 #: default for chat delivery — a full song renders in minutes, not
 #: half an hour, and stays under the Telegram 50 MB send limit.
@@ -22,6 +24,12 @@ QUALITY_TIERS: dict[str, tuple[int, int, float, int]] = {
 
 #: Telegram Bot API file limit (a value to opt into, not a hard cap).
 TELEGRAM_MAX_BYTES = 50 * 1024 * 1024
+
+
+# Registration only (slice 33): lyric_video_max_bytes() already
+# reads this knob at call time; 0 (the default) = no QA size gate.
+register_cap("NM_LYRIC_VIDEO_MAX_BYTES", 0, area="music",
+             what="largest lyric video allowed past QA, bytes (0 = unlimited)")
 
 
 def lyric_video_max_bytes() -> int:

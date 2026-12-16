@@ -21,8 +21,13 @@ from typing import Any
 
 from ...core import easyenv
 from ...core.config import config_env_status
+from ...core.limits import register_cap, take
 
-_LIST_CAP = 200
+#: Most variables `nm env list` prints (registered cap, slice 32);
+#: 0 = list every variable.
+_LIST_CAP = register_cap(
+    "NM_CMDLINE_ENV_LIST_CAP", 200, area="cmdline",
+    what="most variables shown by `nm env list` (0 = unlimited)")
 
 
 def _out(args: argparse.Namespace, obj: Any) -> int:
@@ -81,10 +86,10 @@ def _cmd_env(args: argparse.Namespace, context: Any) -> int:
             if not names:
                 print(f"no variables with prefix {prefix!r}")
                 return 0
-            if len(names) > _LIST_CAP:
+            if _LIST_CAP and len(names) > _LIST_CAP:
                 print(f"{len(names)} variables with prefix {prefix!r} "
                       f"(showing first {_LIST_CAP})")
-                names = names[:_LIST_CAP]
+                names = take(names, _LIST_CAP)
             for key in names:
                 print(f"{key}={shown[key]}")
             return 0

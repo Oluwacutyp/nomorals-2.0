@@ -37,6 +37,7 @@ from ..core.errors import (
     classify,
 )
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
@@ -171,6 +172,12 @@ _TYPE_WORDS = {
     "bytes": "string", "any": "any",
 }
 
+
+
+# Registration only (slice 33): _default_max_result_chars() already
+# reads this knob at call time; 0 = no truncation (whole result).
+register_cap("NM_TOOL_MAX_RESULT_CHARS", 200000, area="tools",
+             what="most chars of a tool result kept before truncation (0 = unlimited)")
 
 
 def _default_max_result_chars() -> int:

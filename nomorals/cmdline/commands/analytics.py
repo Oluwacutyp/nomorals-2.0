@@ -40,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ...core.limits import register_cap
 from ...storage.analytics import (
     analytics_source_rows,
     default_export_path,
@@ -47,7 +48,14 @@ from ...storage.analytics import (
     referenced_tables,
 )
 
+#: Rows shown by default when no --limit is passed (a display
+#: default, not a cap — --limit 0 already lists everything; the
+#: operator cap is the registered knob below).
 _DEFAULT_LIMIT = 100
+# Registration only (slice 32): _max_limit() already reads this knob
+# at call time; 0 (the default) = no operator cap.
+register_cap("NM_ANALYTICS_MAX_LIMIT", 0, area="cmdline",
+             what="operator cap on analytics rows shown (0 = unlimited)")
 
 
 def _max_limit() -> int:

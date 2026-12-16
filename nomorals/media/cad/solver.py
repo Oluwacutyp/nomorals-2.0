@@ -79,7 +79,11 @@ __all__ = [
     "validate_constraint",
 ]
 
-MAX_ITER = 200  # legacy default; NM_MEDIA_CAD_MAX_ITER
+MAX_ITER = 200  # legacy default; the live knob is NM_MEDIA_CAD_MAX_ITER
+# (see max_cad_iter() in ..caps — solve() resolves through it, so an
+# env change after import takes effect; this constant stays exported
+# for the tests that import it, but nothing in the solver loads it
+# anymore — slice 32).
 TOL = 1e-9
 RANK_TOL = 1e-7
 COL_NOISE = 1e-6
@@ -1525,7 +1529,8 @@ class Comp:
                 continue
             b.eval(self.model, full, out)
 
-    def run(self, skip: int | None = None) -> dict:
+    def run(self, skip: int | None = None, *,
+            max_iter: int | None = None) -> dict:
         free = self.free(skip)
         rows = self.rows(skip)
         _rows_cap = max_cad_rows()
@@ -1552,7 +1557,8 @@ class Comp:
             self.eval(xx, out, skip)
 
         outcome = lm_solve(f, x0, free, weights, self.tol,
-                         max_cad_iter())
+                         max_iter if max_iter is not None
+                         else max_cad_iter())
         return outcome
 
 
@@ -1721,10 +1727,17 @@ def _snap_coincident_points(doc: CadDocument, comp: Comp) -> None:
 
 
 def solve(doc: CadDocument, *, tol: float = TOL,
-          max_iter: int = MAX_ITER,
+          max_iter: int | None = None,
           hold: set[str] | None = None) -> dict:
     """Solve every constraint component; write solved geometry
-    back. Returns a SolveReport dict."""
+    back. Returns a SolveReport dict.
+
+    ``max_iter`` bounds the Gauss–Newton iterations per component
+    (``None`` = the registered ``NM_MEDIA_CAD_MAX_ITER`` knob, 200
+    by default; 0 = unlimited). Slice 32: the parameter used to
+    default to the frozen ``MAX_ITER`` constant and was then ignored
+    entirely — the components always ran at the registered knob.
+    It is now wired through, so an explicit value is honoured."""
     _constraints_cap = max_cad_constraints()
     if _constraints_cap and len(doc.constraints) > _constraints_cap:
         raise CadError(
@@ -1737,7 +1750,7 @@ def solve(doc: CadDocument, *, tol: float = TOL,
     max_residual = 0.0
     converged = True
     for comp in comps:
-        outcome = comp.run()
+        outcome = comp.run(max_iter=max_iter)
         x = outcome["x"]
         # Measure the residual at the outcome.
         probe: list[float] = []

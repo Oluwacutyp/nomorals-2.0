@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.ids import new_short_id
-from ..core.limits import register_cap
+from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from .events import EventStore
 
@@ -92,8 +92,18 @@ PARTY_STATES = ("planned", "invited", "live", "paused", "ended")
 #: Per-member queued-track limit per party. 0 = unlimited (the
 #: default — no hard caps); a group that wants flood protection
 #: sets NM_PARTY_TRACK_REQUEST_LIMIT to a positive number.
-TRACK_REQUEST_LIMIT = int(
-    os.environ.get("NM_PARTY_TRACK_REQUEST_LIMIT", "0") or 0)
+#: Registered cap (slice 33). The constant is only the import-time
+#: default; track_request_limit() re-reads the env at call time, so
+#: the knob stays live (the old frozen int() read at import time
+#: meant a process that changed the env never saw the new value).
+TRACK_REQUEST_LIMIT = register_cap(
+    "NM_PARTY_TRACK_REQUEST_LIMIT", 0, area="community",
+    what="most tracks one member may queue per party (0 = unlimited)")
+
+
+def track_request_limit() -> int:
+    """Live per-member queued-track limit; 0 = unlimited."""
+    return max(0, int(cap_value("NM_PARTY_TRACK_REQUEST_LIMIT", 0) or 0))
 
 #: Grace after a track's duration before auto-advance fires, so a
 #: track that is a few seconds longer than its metadata says does
@@ -774,8 +784,9 @@ class PartyManager:
         if party.state != "live" or not (title or "").strip():
             return None
         mine = [t for t in party.queue if t.get("by") == member]
-        if TRACK_REQUEST_LIMIT > 0 and len(mine) >= TRACK_REQUEST_LIMIT:
-            self._say(party, f"@{member} — request cap reached ({TRACK_REQUEST_LIMIT}). "
+        limit = track_request_limit()
+        if limit > 0 and len(mine) >= limit:
+            self._say(party, f"@{member} — request cap reached ({limit}). "
                              "Vote on what's queued instead! 🗳️")
             return None
         if not priority and self.store.take_dj_token(party.group_id, member):

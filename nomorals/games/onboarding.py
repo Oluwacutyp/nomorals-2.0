@@ -71,6 +71,7 @@ import time
 from datetime import datetime
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 __all__ = [
@@ -475,6 +476,16 @@ def daily_boost_cap_coins(day: int) -> int:
 #: user's rule, never toward a silent ceiling).
 BOOST_CAP_XP_ENV = "NM_GAMES_ONBOARDING_BOOST_CAP_XP"
 BOOST_CAP_COINS_ENV = "NM_GAMES_ONBOARDING_BOOST_CAP_COINS"
+
+# Registration only (slice 33): resolve_boost_cap() already reads
+# these knobs at call time; 0 (the default) = unlimited boost bonus.
+# The non-numeric "decay" opt-in (legacy decaying schedule) is
+# documented on resolve_boost_cap(); the registry default 0 is
+# honest because the default behaviour is unlimited.
+register_cap("NM_GAMES_ONBOARDING_BOOST_CAP_XP", 0, area="games",
+             what="daily cap on boosted bonus XP (0 = unlimited; 'decay' = legacy schedule)")
+register_cap("NM_GAMES_ONBOARDING_BOOST_CAP_COINS", 0, area="games",
+             what="daily cap on boosted bonus coins (0 = unlimited; 'decay' = legacy schedule)")
 
 #: Sentinel: "resolve the cap from the environment". Distinct from
 #: None, which means "unlimited, do not consult the env".

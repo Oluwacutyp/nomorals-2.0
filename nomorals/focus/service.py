@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .sessions import FocusTimer, format_duration
 
 __all__ = [
@@ -44,6 +45,12 @@ __all__ = [
 
 FOCUS_VERBS = ("start", "pause", "resume", "stop", "interrupt",
                "status", "today", "week", "month", "help")
+
+
+# Registration only (slice 33): _env_cap() already reads this knob
+# at call time; 0 (the default) = list every focus session.
+register_cap("NM_FOCUS_MAX_LIST", 0, area="focus",
+             what="most focus sessions shown by the focus list action (0 = unlimited)")
 
 
 def _env_cap(name: str) -> int:

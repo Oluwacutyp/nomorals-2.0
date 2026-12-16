@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -70,6 +71,10 @@ FSRS_DEFAULT_W: tuple[float, ...] = (
 _DECAY = -0.5                     # FSRS-4.5 forgetting-curve exponent
 _FACTOR = 0.9 ** (1.0 / _DECAY) - 1.0   # = 19/81; R == 0.9 exactly when t == S
 _MAX_INTERVAL_DAYS = 36500.0
+# Registration only (slice 32): max_interval_days() below already
+# reads this knob at call time; 0 = unlimited (no ceiling).
+register_cap("NM_LEARN_MAX_INTERVAL_DAYS", 36500.0, area="learn",
+             what="FSRS interval ceiling, days (0 = unlimited)")
 _MIN_INTERVAL_DAYS = 1.0
 
 

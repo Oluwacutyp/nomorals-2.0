@@ -32,24 +32,30 @@ from nomorals.training.caps import CAPS as TRAIN_CAPS
 # ── registry completeness ────────────────────────────────────────────
 
 EXPECTED_AREAS = {
-    "media": 151, "characters": 3, "core": 42, "books": 33,
+    "media": 152, "characters": 5, "core": 42, "books": 33,
     "craftlibs": 32, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 26, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 132,
+    "games": 28, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 10, "health": 9, "marketing": 8, "agents": 133,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
-    "context": 11, "novel": 4, "scheduler": 7, "voice": 11,
-    "retrieval": 2, "arena": 6, "memory": 10, "property": 7,
-    "search": 7, "skill": 8, "social": 59, "tools": 42,
+    "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
+    "retrieval": 2, "arena": 7, "memory": 10, "property": 7,
+    "search": 7, "skill": 9, "social": 60, "tools": 43,
     "storage": 11, "adaptive": 2, "llm": 4, "power": 1,
-    "train": 6, "research": 13, "scam": 3, "resource": 1,
-    "community": 6, "decoder": 2, "failure": 1, "heal": 1,
-    "music": 2, "shows": 5, "prompt": 4, "specialist": 1,
-    "codews": 10, "api": 5, "immune": 5, "workspace": 6,
+    "train": 6, "research": 14, "scam": 3, "resource": 1,
+    "community": 7, "decoder": 2, "failure": 1, "heal": 1,
+    "music": 3, "shows": 5, "prompt": 4, "specialist": 1,
+    "codews": 10, "api": 5, "immune": 5, "workspace": 8,
     "anime": 2, "archives": 2, "partner": 3, "stream": 2,
     "vision": 1, "missions": 3, "museum": 3, "wiki": 1,
     "goals": 2, "cognition": 2, "computer": 1, "execbox": 1,
-    "tui": 2,
+    "tui": 2, "accounts": 3, "music_sources": 2, "native": 1,
+    "triage": 1, "training": 2, "wisdom": 1, "cmdline": 2,
+    "console": 1, "travel": 7, "relay": 4, "impossible": 2,
+    "learn": 2, "mesh": 1, "plugins": 2, "ta": 2,
+    "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
+    "decisions": 1, "focus": 1, "planning": 4, "people": 2,
+    "identity": 1, "life": 1, "family": 2, "household": 2,
 }
 
 SLICE22_KEYS = {
@@ -73,9 +79,9 @@ def test_registry_totals_after_slice22():
     +6 train. CAPTCHA converts 0."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 925
-    assert data["unlimited_count"] == 224
-    assert data["protective_count"] == 269
+    assert data["count"] == 999
+    assert data["unlimited_count"] == 257
+    assert data["protective_count"] == 280
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
@@ -139,7 +145,7 @@ def test_search_caps_registered():
 
 
 def test_skill_caps_registered():
-    assert len(SKILL_CAPS) == 8
+    assert len(SKILL_CAPS) == 9
     _check_table(SKILL_CAPS, "skill", "nomorals.skills.caps")
 
 
@@ -192,7 +198,9 @@ RETRIEVAL_EXCLUDED = (
 )
 
 ARENA_EXCLUDED = (
-    "NM_ARENA_RESEARCHER_HOURS",  # cadence
+    # Slice 32 converted NM_ARENA_RESEARCHER_HOURS (registration
+    # only — arena_hours() already read the knob at call time) —
+    # removed from this list.
     "NM_ARENA_INTERVAL_HOURS",  # cadence
     # Slice 28 converted NM_ARENA_RESEARCHER_MAX (the 0-falls-back
     # and hard-clamp-at-20 traps are both fixed there) — removed
@@ -323,7 +331,7 @@ def test_slice22_exclusions_are_not_registered():
         *LLM_EXCLUDED,
         *POWER_EXCLUDED,
     )
-    assert len(excluded) == 89  # was 92; slice 29 converted
+    assert len(excluded) == 88  # was 92; slice 29 converted
     # NM_ARENA_RESEARCHER_DEDUPE_DAYS, NM_ARENA_TICK_BUDGET_S and
     # NM_ARENA_SURVEY_BUDGET_S (slice 28 converted NM_ARENA_RESEARCHER_MAX)
     assert [key for key in excluded if key in specs] == []

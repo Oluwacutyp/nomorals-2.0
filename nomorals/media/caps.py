@@ -270,6 +270,8 @@ _MEDIA_CAP_SPECS: tuple[tuple[str, str, int | float, str, bool], ...] = (
     ("max_detect_width", "NM_MEDIA_FACEMESH_MAX_DETECT_WIDTH", 640,
      "widest frame face detection runs on, px", False),
     # imggen
+    ("max_t5_tokens", "NM_MEDIA_T5_MAX_TOKENS", 512,
+     "most tokens in one T5 prompt encoding (0 = no truncation)", True),
     ("max_code_lines", "NM_MEDIA_CODECARD_MAX_CODE_LINES", 500,
      "most lines in one code card", True),
     ("max_wrap_columns", "NM_MEDIA_CODECARD_MAX_WRAP_COLUMNS", 120,

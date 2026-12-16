@@ -18,7 +18,18 @@ import os
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from ..core.limits import register_cap
+
 __all__ = ["RelayConfig"]
+
+# Registration only (slice 33): RelayConfig.from_env() already reads
+# these knobs at call time; 0 = the whole list / reason / comment.
+register_cap("NM_RELAY_BOARD_LIMIT", 0, area="relay",
+             what="most tickets shown on the relay board (0 = unlimited)")
+register_cap("NM_RELAY_REASON_CAP", 500, area="relay",
+             what="most chars of a relay failure reason kept (0 = unlimited)")
+register_cap("NM_RELAY_COMMENT_PREVIEW", 500, area="relay",
+             what="most chars of a relay comment preview kept (0 = unlimited)")
 
 
 def _int(env: Mapping[str, str], name: str, default: int) -> int:

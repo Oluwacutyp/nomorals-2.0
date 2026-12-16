@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from .errors import (
     AlreadyInstalled,
@@ -102,6 +103,19 @@ CREATE TABLE IF NOT EXISTS plugin_consent (
 """
 
 CONSENT_MODES = ("manifest", "prompt", "deny_new")
+
+
+# Registration only (slice 33): max_plugin_bytes()/max_download_bytes()
+# already read these knobs at call time via env_limit(); 0 = no size
+# bound. Protective: the 100 MiB defaults bound what one plugin (or
+# one download) can hold on disk. NM_PLUGIN_MAX_BYTES is also read in
+# plugins/shipping.py with the same 100 MiB default — same knob.
+register_cap("NM_PLUGIN_MAX_BYTES", 104857600, area="plugins",
+             what="largest unpacked plugin accepted, bytes (0 = unlimited)",
+             protective=True)
+register_cap("NM_PLUGIN_MAX_DOWNLOAD_BYTES", 104857600, area="plugins",
+             what="largest plugin download accepted, bytes (0 = unlimited)",
+             protective=True)
 
 
 def max_plugin_bytes() -> int:

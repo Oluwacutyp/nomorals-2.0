@@ -36,7 +36,12 @@ ARENA_RESEARCHER_JOB = "arena researcher"
 SOURCE = "arena_researcher"
 
 #: Default cadence (hours) between arena-researcher ticks.
+#: Registered cap (slice 32, registration only — arena_hours()
+#: below already reads the knob at call time, clamped to
+#: [MIN_HOURS, MAX_HOURS]).
 DEFAULT_HOURS = 24.0
+register_cap("NM_ARENA_RESEARCHER_HOURS", 24.0, area="arena",
+             what="hours between arena-researcher ticks")
 MIN_HOURS = 6.0
 MAX_HOURS = 168.0
 

@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -41,8 +42,14 @@ __all__ = [
     "request_biometric_ex",
 ]
 
-#: Consecutive prompt denials inside _DENIAL_WINDOW_S that arm the cooldown.
-_MAX_DENIALS = 5
+#: Consecutive prompt denials inside _DENIAL_WINDOW_S that arm the
+#: cooldown. Registered cap (slice 32); protective — a lockout
+#: threshold, so the default stays finite. 0 = denials never arm the
+#: cooldown (the owner opts out of the lockout entirely).
+_MAX_DENIALS = register_cap(
+    "NM_NATIVE_BIOMETRIC_MAX_DENIALS", 5, area="native",
+    what="consecutive biometric denials before lockout (0 = never)",
+    protective=True)
 #: Denials older than this stop counting toward the lockout.
 _DENIAL_WINDOW_S = 600.0
 #: Cooldown after _MAX_DENIALS consecutive denials (Android CDD: >= 30s).
@@ -103,7 +110,7 @@ def _record_denial() -> None:
         cutoff = now - _DENIAL_WINDOW_S
         _denial_times[:] = [t for t in _denial_times if t >= cutoff]
         _denial_times.append(now)
-        if len(_denial_times) >= _MAX_DENIALS:
+        if _MAX_DENIALS and len(_denial_times) >= _MAX_DENIALS:
             _lockout_until = now + _LOCKOUT_S
             _denial_times.clear()
             _log.info("biometric locked out for %.0fs after %d consecutive "

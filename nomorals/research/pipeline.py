@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -1605,7 +1606,10 @@ def _conflict_dicts(findings: list[ResearchFinding]) -> list[dict]:
 
 
 #: max refinement iterations in research_deep (initial pass + follow-ups).
-_MAX_REFINEMENTS = 3
+#: Registered cap (slice 32); 0 = no clamp on the requested depth.
+_MAX_REFINEMENTS = register_cap(
+    "NM_RESEARCH_MAX_REFINEMENTS", 3, area="research",
+    what="most refinement rounds in a deep-research run (0 = unlimited)")
 
 _REFINE_PROMPT = """You are reviewing research findings for gaps. Read the findings below and decide if more searching is needed.
 
@@ -1796,7 +1800,9 @@ def research_deep(question: str, rctx: ResearchContext, *,
     question = (question or "").strip()
     if not question:
         raise ValueError("research_deep needs a non-empty question")
-    depth = max(1, min(int(depth or 3), _MAX_REFINEMENTS))
+    depth = max(1, int(depth or 3))
+    if _MAX_REFINEMENTS:
+        depth = min(depth, _MAX_REFINEMENTS)
     budget = (ResearchBudget(budget_usd, deadline_s=time_budget_s)
               if budget_usd is not None else None)
 

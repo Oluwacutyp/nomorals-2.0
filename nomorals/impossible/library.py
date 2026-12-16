@@ -25,6 +25,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core.limits import register_cap
+
 _log = logging.getLogger(__name__)
 
 #: provenance marker on every node the reader shelves
@@ -35,10 +37,18 @@ PROVENANCE = "impossible_digest"
 #: a limit that remains must be user-configurable with unlimited as
 #: the default.
 MAX_SHELVE_PER_CALL = 40
+# Registration only (slice 32): max_shelve_per_call() below already
+# reads this knob at call time; 0 = unlimited.
+register_cap("NM_IMPOSSIBLE_MAX_SHELVE_PER_CALL", 40, area="impossible",
+             what="most nodes shelved per digestion pass (0 = unlimited)")
 #: abstract cap — enough to ground an answer, not a full paper dump
 #: (default 500 chars). Configurable: NM_IMPOSSIBLE_ABSTRACT_CAP
 #: overrides; 0 means unlimited (store the full abstract).
 ABSTRACT_CAP = 500
+# Registration only (slice 32): abstract_cap() below already reads
+# this knob at call time; 0 = unlimited.
+register_cap("NM_IMPOSSIBLE_ABSTRACT_CAP", 500, area="impossible",
+             what="most abstract chars stored per node (0 = unlimited)")
 
 
 def max_shelve_per_call() -> float:

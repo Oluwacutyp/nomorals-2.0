@@ -23,7 +23,8 @@ Configuration (all user-configurable, no hard caps):
   reconnect candidates. Default 0.4 (the store's own rule, now
   configurable instead of baked in).
 
-Stdlib + sibling imports only (people is layer L2).
+Stdlib + sibling imports only (people is layer L2), plus the leaf
+``core.limits`` cap registry.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap
 from .store import PersonStore
 
 __all__ = [
@@ -69,6 +71,14 @@ def _env_float(name: str, default: float) -> float:
         return float(raw)
     except (TypeError, ValueError):
         return default
+
+
+# Registration only (slice 33): people_config() already reads these
+# knobs at call time; 0 (the default) = show every result / note.
+register_cap("NM_PEOPLE_MAX_RESULTS", 0, area="people",
+             what="most people shown by people surfaces (0 = unlimited)")
+register_cap("NM_PEOPLE_MAX_NOTES", 0, area="people",
+             what="most notes kept per person (0 = unlimited)")
 
 
 def people_config() -> dict[str, Any]:

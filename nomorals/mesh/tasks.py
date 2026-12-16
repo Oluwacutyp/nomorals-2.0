@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.queue import Job, WorkQueue
@@ -99,6 +100,14 @@ BROADCAST_TOPIC = "mesh:broadcast"
 #: Configurable: ``NM_MESH_MAX_PAYLOAD_BYTES`` (bytes, ``0`` = unlimited).
 #: The default stays 1 MiB; the limit is read at dispatch time so a
 #: process that changes the env var sees the new value.
+# Registration only (slice 33): _payload_limit() already reads this
+# knob at call time; 0 = no payload bound. Protective: the 1 MiB
+# default keeps a runaway producer from bloating the queue DB.
+register_cap("NM_MESH_MAX_PAYLOAD_BYTES", 1048576, area="mesh",
+             what="largest mesh task payload accepted, bytes (0 = unlimited)",
+             protective=True)
+
+
 def _payload_limit() -> int:
     import os as _os
     raw = _os.environ.get("NM_MESH_MAX_PAYLOAD_BYTES")

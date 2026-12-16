@@ -15,12 +15,17 @@ import re
 from datetime import datetime
 from typing import Any
 
+from ..core.limits import register_cap, take
+
 __all__ = ["tokens", "cosine_similarity", "duplicate_candidates"]
 
 #: Autocraft's candidate threshold (docs/pipeline.md, Duplicates).
 SIMILARITY_THRESHOLD = 0.75
-#: Autocraft's per-item candidate cap.
-MAX_CANDIDATES_PER_ITEM = 3
+#: Autocraft's per-item candidate cap. Registered cap (slice 32);
+#: 0 = return every candidate above the threshold.
+MAX_CANDIDATES_PER_ITEM = register_cap(
+    "NM_TRIAGE_MAX_CANDIDATES_PER_ITEM", 3, area="triage",
+    what="most duplicate candidates per item (0 = unlimited)")
 #: A closed item counts as a duplicate candidate only within a year.
 CLOSED_WITHIN_DAYS = 365
 
@@ -76,7 +81,7 @@ def _parse_time(value: Any) -> datetime | None:
 def duplicate_candidates(
     items: list[dict[str, Any]], item: dict[str, Any], *,
     threshold: float = SIMILARITY_THRESHOLD,
-    limit: int = MAX_CANDIDATES_PER_ITEM,
+    limit: int | None = None,
     ruled_out: frozenset[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> list[tuple[dict[str, Any], float]]:
@@ -86,7 +91,8 @@ def duplicate_candidates(
     items closed within the last year; a pair an operator already ruled
     on (``ruled_out`` holds ``(key_a, key_b)`` in either order) is
     never asked again. Best similarity first, at most ``limit``.
-    """
+    Call-time resolution (slice 32): the old def-time default froze
+    the cap at import. ``None`` = the registered cap; 0 = all."""
     from .store import item_key
 
     ruled = ruled_out or frozenset()
@@ -122,4 +128,6 @@ def duplicate_candidates(
         if sim >= threshold:
             scored.append((sim, other))
     scored.sort(key=lambda pair: (-pair[0], pair[1].get("number", 0)))
-    return [(other, sim) for sim, other in scored[:limit]]
+    if limit is None:
+        limit = MAX_CANDIDATES_PER_ITEM
+    return [(other, sim) for sim, other in take(scored, limit)]

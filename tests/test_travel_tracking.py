@@ -712,12 +712,12 @@ class FlightRegistrationTests(unittest.TestCase):
         self.assertIn("/flight <flight>",
                       COMMAND_DETAILS["flight"]["usage"])
         self.assertNotIn("flight", PUBLIC_COMMANDS)
-        self.assertEqual(321, len(PUBLIC_COMMANDS))
-        # Re-based by the i18n/location/travel standalone round:
-        # 319 on base 4f0beb8 (the pin had drifted to 303); this
-        # round adds no public command (i18n/location are
-        # owner-only), so the count is unchanged by it.
-        self.assertEqual(319, len(PUBLIC_COMMANDS))
+        # Slice 32: the 321 / 319 pins were both stale (live is 335,
+        # per tests/registry_census.py) — the count now pins to the
+        # census constant, the single source of truth, so it cannot
+        # drift again without the census moving with it.
+        from tests.registry_census import PUBLIC_COMMAND_CENSUS
+        self.assertEqual(PUBLIC_COMMAND_CENSUS, len(PUBLIC_COMMANDS))
         self.assertFalse(caller_may_run("flight", False))
         self.assertTrue(caller_may_run("flight", True))
         self.assertIn("/flight", list_catalog())
