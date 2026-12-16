@@ -10,15 +10,15 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-15, branch `feat/codevideo-beatsync (rebased onto main a679560)`
-- **Test files:** 2,579 (`tests/test_*.py`)
-- **Test functions:** 53,623 test functions (`def test_` in
+- **Date:** 2026-12-15, branch `feat/games-classes-improve-slice31 (merged onto main 8fbf9f6)`
+- **Test files:** 2,580 (`tests/test_*.py`)
+- **Test functions:** 53,656 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,299,942 non-blank, non-comment lines across
-  5,982 files (1,506,995 lines in `nomorals/` across 3,367 files)
+- **Python in repo:** 2,300,752 non-blank, non-comment lines across
+  5,983 files (1,507,195 lines in `nomorals/` across 3,367 files)
 - **Tool census:** 1086 tools (measured live 2026-12-14 on `feat/games-classes-improve-slice17`
   with numpy/Pillow installed): 1086 names, 1086 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain — pinned in

@@ -64,11 +64,24 @@ _MAX_ERROR_LEN = register_cap(
     "NM_STORAGE_ROUTER_TELEMETRY_MAX_ERROR_LEN", 500, area="storage",
     what="most chars of a plan error persisted (0 = unlimited)")
 
+#: Hard cap on the goal text persisted with a re-evaluation (was an
+#: inline ``[:200]`` literal). Registered cap (slice 31);
+#: 0 = persist the whole goal.
+_MAX_GOAL_CHARS = register_cap(
+    "NM_STORAGE_ROUTER_TELEMETRY_MAX_GOAL_CHARS", 200, area="storage",
+    what="most chars of a re-evaluation goal persisted (0 = unlimited)")
+
 
 def _clip_error(text: str) -> str:
     """Persisted error text, clipped at the cap (0 = whole text)."""
     stripped = (text or "").strip()
     return stripped if not _MAX_ERROR_LEN else stripped[:_MAX_ERROR_LEN]
+
+
+def _clip_goal(text: str) -> str:
+    """Persisted re-evaluation goal, clipped at the cap (0 = whole)."""
+    stripped = (text or "").strip()
+    return stripped if not _MAX_GOAL_CHARS else stripped[:_MAX_GOAL_CHARS]
 
 
 def _now() -> float:
@@ -139,7 +152,7 @@ def record_reevaluation(db: Any, action: str, reason: str, *,
         payload = json.dumps(
             {"action": (action or "continue").strip(),
              "reason": _clip_error(reason),
-             "goal": (goal or "").strip()[:200],
+             "goal": _clip_goal(goal),
              "at": _now()},
             ensure_ascii=False,
         )

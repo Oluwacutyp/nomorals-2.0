@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -41,9 +42,17 @@ __all__ = [
 #: (default 2000).  The old hard-coded 200/2000 were module
 #: constants, not settings; the model now reads them at
 #: construction time (and ``nm tui --max-history/--max-lines``
-#: overrides per launch).
-_DEFAULT_MAX_HISTORY = 200
-_DEFAULT_MAX_LINES = 2000
+#: overrides per launch). Registered caps (slice 31); the resolvers
+#: below already read the env at call time, so registration makes
+#: the knobs visible in the caps view without changing behaviour.
+#: Enforcement is already 0-guarded (``if self.max_lines and ...``,
+#: ``if not self.max_history``).
+_DEFAULT_MAX_HISTORY = register_cap(
+    "NM_TUI_MAX_HISTORY", 200, area="tui",
+    what="most history entries kept in the TUI (0 = unlimited)")
+_DEFAULT_MAX_LINES = register_cap(
+    "NM_TUI_MAX_LINES", 2000, area="tui",
+    what="most scrollback lines kept in the TUI (0 = unlimited)")
 
 
 def default_max_history() -> int:

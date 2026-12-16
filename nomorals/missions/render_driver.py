@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.failures import record_failure
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.profile import detect_profile
 from ..media.edit_engine.pure_render import proxy_spec, render_pure
@@ -67,7 +68,12 @@ RENDER_TOOL = "__render_tick__"
 
 #: A stage that fails this many times in a row fails the mission.
 #: One crash is a retry, not a verdict; three in a row is a verdict.
-MAX_STAGE_FAILURES = 3
+#: Registered cap (slice 31); a failure-count guard, so the default
+#: stays finite — 0 never fails a mission on stage-failure count.
+MAX_STAGE_FAILURES = register_cap(
+    "NM_MISSIONS_MAX_STAGE_FAILURES", 3, area="missions",
+    what="consecutive stage failures before a mission fails (0 = never)",
+    protective=True)
 
 
 def default_render_cache_dir(home: Path | str | None = None) -> Path:
@@ -244,7 +250,7 @@ def _run_once(context: Any, *, store: MissionStore,
             count = _record_stage_failure(store, mission, stage, exc)
             _log.warning("render %s stage %s failed (%d/%d): %s",
                          mission.id, stage, count, MAX_STAGE_FAILURES, exc)
-            if count >= MAX_STAGE_FAILURES:
+            if MAX_STAGE_FAILURES and count >= MAX_STAGE_FAILURES:
                 store.set_status(
                     mission.id, MissionStatus.FAILED,
                     f"render stage {stage} failed {count} times: {exc}")

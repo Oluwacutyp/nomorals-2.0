@@ -37,6 +37,7 @@ from .sources import (
     SourceFailure,
     TraceMoeClient,
 )
+from ..core.limits import register_cap
 
 _log = logging.getLogger(__name__)
 
@@ -49,7 +50,14 @@ WAT = timezone(timedelta(hours=1), "WAT")
 #: trace.moe matches below this similarity are guesses, not answers.
 SIMILARITY_FLOOR = 0.85
 
-_LIST_CAP = 10
+#: Default list cap (explicit arg > ``NM_ANIME_LIST_CAP`` env > this).
+#: Registered cap (slice 31); the resolver already read the env at
+#: call time, so registration makes the knob visible in the caps view
+#: without changing behaviour. 0 = unlimited (one AniList page max
+#: per browse call — the source's page size, not a Devon cap).
+_LIST_CAP = register_cap(
+    "NM_ANIME_LIST_CAP", 10, area="anime",
+    what="most anime entries one list/browse call returns (0 = unlimited)")
 
 #: AniList page maximum — one page never carries more than this,
 #: whatever the configured cap is.

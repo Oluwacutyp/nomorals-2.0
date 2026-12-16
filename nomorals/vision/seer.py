@@ -25,6 +25,7 @@ from typing import Any
 
 from ..llm.brain import brain_for
 from ..core.errors import ToolError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -38,8 +39,14 @@ DEFAULT_IDLE_TIMEOUT = 60.0
 
 #: Longest image side sent to a vision model. 4K screenshots are downscaled
 #: to this budget first — vision tokens scale with pixels, and no current
-#: VLM grounds better on a 3840px image than on a 1568px one.
-DEFAULT_MAX_DIMENSION = 1568
+#: VLM grounds better on a 3840px image than on a 1568px one. Registered
+#: cap (slice 31); a decode-size guard, so the default stays finite —
+#: 0 disables downscaling (``_prepare_bytes`` already treats 0 as "no
+#: downscale"). Profile ``vision_max_dimension`` still overrides per call.
+DEFAULT_MAX_DIMENSION = register_cap(
+    "NM_VISION_MAX_DIMENSION", 1568, area="vision",
+    what="longest image side sent to a vision model, px (0 = no downscale)",
+    protective=True)
 
 #: Router attempts before giving up on the remote path and falling back to
 #: local (transient errors only — permanent ones fail fast).

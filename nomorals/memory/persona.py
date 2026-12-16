@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.ids import new_id
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .base import MemoryKind, MemoryRecord
 from .failures import record_failure
@@ -51,8 +52,11 @@ __all__ = [
 CONFIDENCE_FLOOR = 0.45
 #: routines graduate from proposed → established at this many supporting episodes
 ROUTINE_ESTABLISHED_AT = 5
-#: PersonaGuide hard cap (spec: 5–10 lines)
-GUIDE_MAX_LINES = 10
+#: PersonaGuide hard cap (spec: 5–10 lines). Registered cap
+#: (slice 31); 0 = keep every synthesized guide line.
+GUIDE_MAX_LINES = register_cap(
+    "NM_MEMORY_GUIDE_MAX_LINES", 10, area="memory",
+    what="most lines kept in a persona guide (0 = unlimited)")
 
 
 def _is_private(record: MemoryRecord) -> bool:
@@ -574,7 +578,7 @@ class PersonaGuide:
     """
 
     def __init__(self, lines: list[str]) -> None:
-        self.lines = list(lines)[:GUIDE_MAX_LINES]
+        self.lines = take(lines, GUIDE_MAX_LINES)
         self.built_at = time.time()
 
     @classmethod

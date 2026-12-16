@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..core.limits import register_cap
+from ..core.limits import register_cap, tail
 from ..core.logging_setup import get_logger
 from .failures import record_failure
 from .voice import VoiceFingerprint, consistency, fingerprint
@@ -113,7 +113,23 @@ PREFS_MIN_POSITIVE = 10     # graded-positive lines before prefs become targets
 TRAIT_LEASH = 0.10          # max persona drift from seed, per trait
 TRAIT_STEP = 0.02           # per-grade persona nudge (opt-in only)
 TRAIT_STRONG = 0.7          # only strong traits move (identity anchors)
-PENDING_CAP = 200           # session-pending entry ids kept per handle
+#: Session-pending entry ids kept per handle. Registered cap
+#: (slice 31); 0 = keep every pending id for the session.
+PENDING_CAP = register_cap(
+    "NM_CHARACTERS_PENDING_CAP", 200, area="characters",
+    what="most session-pending entry ids kept per character handle (0 = unlimited)")
+#: Most chars of the journal-entry context kept (``context`` on
+#: journal_line / ``state`` on journal_decide). Registered cap
+#: (slice 31); the two inline ``[:200]`` literals. 0 = keep whole.
+_CONTEXT_MAX_CHARS = register_cap(
+    "NM_CHARACTERS_JOURNAL_CONTEXT_MAX_CHARS", 200, area="characters",
+    what="most chars of a character journal entry's context kept (0 = unlimited)")
+
+
+def _clip_context(text: str) -> str:
+    """Journal-entry context, clipped to the registered cap (0 = whole)."""
+    text = text or ""
+    return text if not _CONTEXT_MAX_CHARS else text[:_CONTEXT_MAX_CHARS]
 
 GRADE_SOURCES = ("owner", "session", "system")
 _SOURCE_WEIGHT = {"owner": 1.0, "session": 0.25, "system": 1.0}
@@ -878,7 +894,7 @@ class LearnHandle:
                 chosen = 0
             entry = {
                 "ts": time.time(), "kind": kind,
-                "context": (context or "")[:200], "line": line,
+                "context": _clip_context(context), "line": line,
                 "candidates": cand_dicts, "chosen": chosen,
                 "grade": None, "grades": [],
                 "prompt_version": str(prompt_version or "base"),
@@ -886,7 +902,7 @@ class LearnHandle:
             entry_id = self.store.journal(self.char_id, entry)
             self._pending.append(entry_id)
             if len(self._pending) > PENDING_CAP:
-                self._pending = self._pending[-PENDING_CAP:]
+                self._pending = tail(self._pending, PENDING_CAP)
             return entry_id
         except Exception as e:
             # Journaling is a side effect: record, never raise into speak().
@@ -915,14 +931,14 @@ class LearnHandle:
                 "game": str(game or ""),
                 "options": opts, "chosen": chosen,
                 "line": "",
-                "context": (state or "")[:200],
+                "context": _clip_context(state),
                 "grade": None, "grades": [],
                 "outcome": None,
             }
             entry_id = self.store.journal(self.char_id, entry)
             self._pending_decide.append(entry_id)
             if len(self._pending_decide) > PENDING_CAP:
-                self._pending_decide = self._pending_decide[-PENDING_CAP:]
+                self._pending_decide = tail(self._pending_decide, PENDING_CAP)
             return entry_id
         except Exception as e:
             # Journaling is a side effect: record, never raise.

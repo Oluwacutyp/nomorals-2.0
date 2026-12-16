@@ -40,11 +40,15 @@ from pathlib import Path
 from typing import Any
 
 from ..core import failure_store as _failure_store
+from ..core.limits import register_cap
 from . import failures, provision
 from .protocol import DriverClient, DriverError
 
 #: Frames kept per session; the watch surface reads the newest.
-MAX_FRAMES_PER_SESSION = 60
+#: Registered cap (slice 31); 0 = keep every frame.
+MAX_FRAMES_PER_SESSION = register_cap(
+    "NM_COMPUTER_MAX_FRAMES_PER_SESSION", 60, area="computer",
+    what="most frames kept per computer session (0 = unlimited)")
 
 #: Virtual desktop size for sessions Devon creates herself.
 VIRTUAL_WIDTH = 1280
@@ -483,7 +487,10 @@ class ComputerSessionManager:
         path = folder / f"{time.time_ns()}.png"
         path.write_bytes(png)
         frames = sorted(folder.glob("*.png"))
-        for stale in frames[:-MAX_FRAMES_PER_SESSION]:
+        # frames[:-0] is [] by accident (keeps everything); say so.
+        stale = (frames[:max(0, len(frames) - MAX_FRAMES_PER_SESSION)]
+                 if MAX_FRAMES_PER_SESSION else [])
+        for stale in stale:
             with suppress(OSError):
                 stale.unlink()
         return path

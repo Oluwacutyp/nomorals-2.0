@@ -36,6 +36,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
+from .core.limits import register_cap, take
 from .museum_failures import record_failure
 
 __all__ = ["Museum", "museum_card", "apkforge_exhibitor",
@@ -61,11 +62,22 @@ _HASH_MAX_BYTES = 1024 * 1024
 
 #: Zip/unzip bomb caps (the Archivist's contract, same numbers in
 #: spirit: a museum archive is refused whole when it trips them).
-_ZIP_MAX_FILES = 10_000
-_ZIP_MAX_BYTES = 2 * 1024 * 1024 * 1024
+#: Registered caps (slice 31); zip-bomb guards, so the defaults stay
+#: finite — 0 removes the guard by owner choice.
+_ZIP_MAX_FILES = register_cap(
+    "NM_MUSEUM_ZIP_MAX_FILES", 10_000, area="museum",
+    what="most files one museum archive may hold (0 = unlimited)",
+    protective=True)
+_ZIP_MAX_BYTES = register_cap(
+    "NM_MUSEUM_ZIP_MAX_BYTES", 2 * 1024 * 1024 * 1024, area="museum",
+    what="most uncompressed bytes one museum archive may hold (0 = unlimited)",
+    protective=True)
 
-#: Unpacked files exhibited per census (sorted, first N).
-_UNPACKED_CAP = 200
+#: Unpacked files exhibited per census (sorted, first N). Registered
+#: cap (slice 31); 0 = exhibit every unpacked file.
+_UNPACKED_CAP = register_cap(
+    "NM_MUSEUM_UNPACKED_CAP", 200, area="museum",
+    what="most unpacked files exhibited per museum census (0 = unlimited)")
 
 
 def museum_card(*, id: str, title: str, kind: str, shelf: str,
@@ -516,8 +528,8 @@ def museum_store_exhibitor(museum_root: Path | str | None,
         unpacked = Path(museum_root) / "unpacked"
         if unpacked.is_dir():
             try:
-                files = sorted(f for f in unpacked.rglob("*")
-                               if f.is_file())[:_UNPACKED_CAP]
+                files = take(sorted(f for f in unpacked.rglob("*")
+                                    if f.is_file()), _UNPACKED_CAP)
             except OSError as exc:
                 record_failure(
                     "museum.museum_store_exhibitor.unpacked", exc)
@@ -812,7 +824,8 @@ class Museum:
                 total += f.stat().st_size
             except OSError:
                 continue
-        if len(members) > _ZIP_MAX_FILES or total > _ZIP_MAX_BYTES:
+        if ((_ZIP_MAX_FILES and len(members) > _ZIP_MAX_FILES)
+                or (_ZIP_MAX_BYTES and total > _ZIP_MAX_BYTES)):
             raise ValueError(
                 f"refusing to zip {card.get('title')} — "
                 f"{len(members)} files / {total} bytes trips the "
@@ -860,7 +873,8 @@ class Museum:
         with zipfile.ZipFile(path) as zf:
             infos = [i for i in zf.infolist() if not i.is_dir()]
             total = sum(i.file_size for i in infos)
-            if len(infos) > _ZIP_MAX_FILES or total > _ZIP_MAX_BYTES:
+            if ((_ZIP_MAX_FILES and len(infos) > _ZIP_MAX_FILES)
+                    or (_ZIP_MAX_BYTES and total > _ZIP_MAX_BYTES)):
                 raise ValueError(
                     f"refusing to unpack {path.name} — "
                     f"{len(infos)} files / {total} bytes trips the "

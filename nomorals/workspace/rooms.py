@@ -92,6 +92,12 @@ ROOM_TEMPLATES: dict[str, dict[str, Any]] = {
 _MAX_SLUG = register_cap(
     "NM_WORKSPACE_ROOM_MAX_SLUG", 60, area="workspace",
     what="most chars in a room slug (0 = unlimited)")
+#: Most chars of a room title stored on create (was an inline
+#: ``[:200]`` literal). Registered cap (slice 31); 0 = store the
+#: whole title.
+_MAX_TITLE_CHARS = register_cap(
+    "NM_WORKSPACE_ROOM_MAX_TITLE_CHARS", 200, area="workspace",
+    what="most chars of a room title stored on create (0 = unlimited)")
 #: Decision-log tail kept per room — configurable via
 #: NM_WORKSPACE_ROOM_MAX_DECISIONS, 0 = unlimited.
 #: Registered cap (slice 30); the resolver below already reads the
@@ -544,7 +550,9 @@ class RoomManager:
             now = _utcnow()
             room = Room(
                 id=new_short_id("room"), slug=slug, kind=kind,
-                linked_id=linked_id or "", title=(title or "").strip()[:200],
+                linked_id=linked_id or "",
+                title=((title or "").strip()[:_MAX_TITLE_CHARS]
+                       if _MAX_TITLE_CHARS else (title or "").strip()),
                 status="active", created_at=now, last_entered_at=0.0,
                 updated_at=now,
                 state={"current_step": "", "blockers": [],

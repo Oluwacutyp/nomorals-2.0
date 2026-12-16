@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 from ..core.ids import new_short_id
+from ..core.limits import register_cap
 from ..storage.db import Database
 
 _log = logging.getLogger(__name__)
@@ -95,7 +96,11 @@ _RE_UUID = re.compile(
 _RE_HEX_BLOB = re.compile(r"\b(?:[0-9a-f]{16,}|[0-9A-F]{16,})\b")
 _RE_WS = re.compile(r"\s+")
 
-_MAX_SIGNATURE_LEN = 220
+#: Most chars kept in an error signature (the rest is replaced by
+#: "…"). Registered cap (slice 31); 0 = keep the whole signature.
+_MAX_SIGNATURE_LEN = register_cap(
+    "NM_COGNITION_MAX_SIGNATURE_LEN", 220, area="cognition",
+    what="most chars kept in an error signature (0 = unlimited)")
 
 #: Matcher vocabulary for operator fingerprint rules (Sentry-style).
 FINGERPRINT_MATCHERS = ("substring", "regex", "class")
@@ -194,7 +199,7 @@ def normalize_error(error: str) -> str:
     sig = _RE_UUID.sub("<id>", sig)
     sig = _RE_HEX_BLOB.sub("<id>", sig)
     sig = _RE_WS.sub(" ", sig).strip()
-    if len(sig) > _MAX_SIGNATURE_LEN:
+    if _MAX_SIGNATURE_LEN and len(sig) > _MAX_SIGNATURE_LEN:
         sig = sig[: _MAX_SIGNATURE_LEN - 1] + "…"
     return sig or "(no error message)"
 

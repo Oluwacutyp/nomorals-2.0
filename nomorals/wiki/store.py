@@ -16,11 +16,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, tail
 from .pages import PAGE_TYPES, Page, parse_frontmatter, slugify
 
 __all__ = ["WikiStore", "wiki_path"]
 
-_MAX_REVISIONS = 50
+#: Most revisions kept per wiki page (oldest drop off). Registered cap
+#: (slice 31); 0 = keep every revision.
+_MAX_REVISIONS = register_cap(
+    "NM_WIKI_MAX_REVISIONS", 50, area="wiki",
+    what="most revisions kept per wiki page (0 = unlimited)")
 
 
 def wiki_path(settings: Any = None) -> Path:
@@ -214,7 +219,7 @@ class WikiStore:
             "body": page.body,
             "note": str(note or ""),
         })
-        page.revisions = page.revisions[-_MAX_REVISIONS:]
+        page.revisions = tail(page.revisions, _MAX_REVISIONS)
         page.body = str(body)
         page.updated_at = _now()
         self._save()

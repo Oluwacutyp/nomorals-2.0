@@ -215,21 +215,35 @@ class ConversationLog:
     def participant_counts(self, conversation_id: str, *,
                            limit: int) -> list[dict[str, Any]]:
         """``(name, n)`` counts of user-role messages per sender name,
-        most prolific first (the chat profiler's aggregate)."""
+        most prolific first (the chat profiler's aggregate).
+
+        ``limit <= 0`` means unlimited (slice 31: the partner
+        profile rebuild passes its ``NM_PARTNER_MAX_PARTICIPANTS``
+        cap straight through, and 0 there means "read every
+        participant" — the old code passed 0 to SQL ``LIMIT 0`` /
+        ``ranked[:0]`` and read nobody)."""
         table = self._messages()
         if table is None:
+            if limit and limit > 0:
+                return self.db.query(
+                    "SELECT name, COUNT(*) AS n FROM messages "
+                    "WHERE conversation_id = ? AND role = 'user' "
+                    "GROUP BY name ORDER BY n DESC LIMIT ?",
+                    (conversation_id, limit))
             return self.db.query(
                 "SELECT name, COUNT(*) AS n FROM messages "
                 "WHERE conversation_id = ? AND role = 'user' "
-                "GROUP BY name ORDER BY n DESC LIMIT ?",
-                (conversation_id, limit))
+                "GROUP BY name ORDER BY n DESC",
+                (conversation_id,))
         counts: dict[str, int] = {}
         for row in table.find({"conversation_id": conversation_id,
                                "role": "user"}):
             name = row.get("name")
             counts[name] = counts.get(name, 0) + 1
         ranked = sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))
-        return [{"name": name, "n": n} for name, n in ranked[:limit]]
+        if limit and limit > 0:
+            ranked = ranked[:limit]
+        return [{"name": name, "n": n} for name, n in ranked]
 
     def recent_user_contents(self, conversation_id: str, *,
                              limit: int) -> list[str]:

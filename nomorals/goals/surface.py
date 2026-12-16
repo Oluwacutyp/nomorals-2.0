@@ -32,6 +32,7 @@ import time
 from typing import Any
 
 from . import Goal, GoalTracker
+from ..core.limits import register_cap
 from .classes import (
     DEFAULT_CLASS_ID,
     ClassProgress,
@@ -685,7 +686,10 @@ def class_briefing_lines(
 #: Hard bound for the context snapshot: the top goals by the
 #: tracker's own focus scoring.  The context engine caps again at
 #: render time; this bound keeps the snapshot itself cheap.
-SNAPSHOT_LIMIT = 8
+#: Registered cap (slice 31); 0 = snapshot every active goal.
+SNAPSHOT_LIMIT = register_cap(
+    "NM_GOALS_SNAPSHOT_LIMIT", 8, area="goals",
+    what="most goals in a brain context snapshot (0 = unlimited)")
 
 
 def goals_context_snapshot(
@@ -704,7 +708,7 @@ def goals_context_snapshot(
     active goals (the context section then omits itself).
     """
     now = time.time() if now is None else now
-    limit = max(1, limit)
+    limit = max(1, limit) if limit else None
     ranked = run_sync(
         tracker.today_focus(user_id, limit=limit, now=now))
     entries: list[dict[str, Any]] = []

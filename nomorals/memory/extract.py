@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..llm.brain import brain_for
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 from .base import ALL_KINDS, MemoryKind
 
@@ -107,7 +108,11 @@ _TAG_LEXICON: dict[str, str] = {
 }
 
 _MIN_LEN, _MAX_LEN = 4, 240
-_MAX_PER_TURN = 4
+#: Most memories extracted from one chat turn. Registered cap
+#: (slice 31); 0 = extract every candidate the turn yields.
+_MAX_PER_TURN = register_cap(
+    "NM_MEMORY_MAX_PER_TURN", 4, area="memory",
+    what="most memories extracted from one chat turn (0 = unlimited)")
 
 
 def extract_sentences(text: str) -> list[str]:
@@ -197,7 +202,7 @@ def _heuristic_pass_python(text: str) -> list[ExtractedMemory]:
             importance=_KIND_IMPORTANCE.get(kind, 0.6),
             tags=_tags_for(content),
         ))
-        if len(found) >= _MAX_PER_TURN:
+        if _MAX_PER_TURN and len(found) >= _MAX_PER_TURN:
             break
     return found
 
@@ -251,7 +256,7 @@ def _llm_pass(context: Any, user_text: str, assistant_text: str, speaker: str) -
         return []
 
     out: list[ExtractedMemory] = []
-    for item in items[:_MAX_PER_TURN]:
+    for item in take(items, _MAX_PER_TURN):
         if not isinstance(item, dict):
             continue
         kind = str(item.get("kind") or "").strip().lower()
@@ -474,7 +479,7 @@ class MemoryExtractor:
         # Attribute non-owner speakers so group facts stay about the right person.
         prefix = "" if is_owner else (f"{speaker}: " if speaker else "")
 
-        for cand in candidates[:_MAX_PER_TURN]:
+        for cand in take(candidates, _MAX_PER_TURN):
             content = prefix + cand.content
             action = self._store(memory, cand, content, chat_key)
             actions.append(action)

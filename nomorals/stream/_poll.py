@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from typing import Any, Callable
 
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 
 __all__ = [
@@ -42,8 +43,12 @@ POLL_INTERVAL = 1.0
 #: the tail the way a single fixed page would. Configurable via
 #: ``NM_STREAM_PAGE_LIMIT`` (0 = unlimited — one unbounded page);
 #: the page size is pagination, never a functional cap, because the
-#: drain loop fetches the whole backlog across pages.
-PAGE_LIMIT = 1000
+#: drain loop fetches the whole backlog across pages. Registered cap
+#: (slice 31); ``page_limit()`` already read the env at call time, so
+#: registration makes the knob visible in the caps view.
+PAGE_LIMIT = register_cap(
+    "NM_STREAM_PAGE_LIMIT", 1000, area="stream",
+    what="events per stream backlog-drain page (0 = one unbounded page)")
 
 #: Backlog-drain recursion cap: each level consumes at least one full
 #: page, so this bounds the drain at ~50k events per poll — beyond that
@@ -51,7 +56,11 @@ PAGE_LIMIT = 1000
 #: RecursionError or a silent drop. Configurable via
 #: ``NM_STREAM_MAX_DRAIN_DEPTH`` (0 = unlimited — the drain still
 #: terminates, because each level strictly narrows the ceiling).
-_MAX_DRAIN_DEPTH = 50
+#: Registered cap (slice 31); ``max_drain_depth()`` already read the
+#: env at call time.
+_MAX_DRAIN_DEPTH = register_cap(
+    "NM_STREAM_MAX_DRAIN_DEPTH", 50, area="stream",
+    what="deepest stream backlog-drain recursion (0 = unlimited)")
 
 #: A page size the Timeline cannot refuse: SQLite ``LIMIT -1`` is
 #: unbounded, but Timeline.query clamps negatives to its default,

@@ -24,6 +24,7 @@ import time
 from contextlib import suppress
 from typing import Any
 
+from ..core.limits import register_cap, take
 from ..core.logging_setup import get_logger
 
 _log = get_logger(__name__)
@@ -47,8 +48,17 @@ _WORD = re.compile(r"[a-zA-Z][a-zA-Z'\-]{2,}")
 
 _PROFILE_UPDATE_EVERY = 10  # recompute topics at most every N new messages
 _TOPIC_WINDOW = 120  # messages back to mine topics from
-_MAX_TOPICS = 8
-_MAX_PARTICIPANTS = 12
+#: Most topics kept per chat profile. Registered cap (slice 31);
+#: 0 = keep every scored topic.
+_MAX_TOPICS = register_cap(
+    "NM_PARTNER_MAX_TOPICS", 8, area="partner",
+    what="most topics kept per partner chat profile (0 = unlimited)")
+#: Most participant rows the profile rebuild reads. Registered cap
+#: (slice 31); 0 = read every participant (the SQL / in-memory paths
+#: in ``ConversationLog.participant_counts`` treat 0 as unlimited).
+_MAX_PARTICIPANTS = register_cap(
+    "NM_PARTNER_MAX_PARTICIPANTS", 12, area="partner",
+    what="most participant rows a partner profile rebuild reads (0 = unlimited)")
 
 
 def _ensure_table(db: Any) -> None:
@@ -134,7 +144,7 @@ def _mine_topics(texts: list[str]) -> list[str]:
         spread = doc_count.get(w, 1) / max(1, n_docs)
         scored.append((count * (0.5 + idf) * (0.5 + spread), w))
     scored.sort(reverse=True)
-    return [w for _, w in scored[:_MAX_TOPICS]]
+    return [w for _, w in take(scored, _MAX_TOPICS)]
 
 
 # ── refresh-failure record (AA-68) ──────────────────────────────

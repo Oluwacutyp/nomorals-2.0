@@ -65,9 +65,12 @@ def test_registry_covers_every_slice6_knob():
                 "NM_HUB_MAX_BODY_BYTES", "NM_HUB_PULL_MAX_LIMIT",
                 "NM_HUB_MAX_WAIT_SECONDS"):
         assert key in keys, key
-    # Deliberately NOT caps (documented): timeouts/cadences/rate budgets.
-    for key in ("NM_SYNC_TIMEOUT_S", "NM_SYNC_AUTOSYNC_INTERVAL_S",
-                "NM_HUB_RATE_LIMIT"):
+    # Deliberately NOT caps (documented): timeouts/cadences.
+    # NM_HUB_RATE_LIMIT used to sit here ("a rate budget, not a
+    # cap") until slice 31 registered it: 0 disables the limiter,
+    # which is the unlimited end of the knob, and the enforcement
+    # site was already 0-guarded.
+    for key in ("NM_SYNC_TIMEOUT_S", "NM_SYNC_AUTOSYNC_INTERVAL_S"):
         assert key not in keys, key
 
 

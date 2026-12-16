@@ -2069,9 +2069,13 @@ class GoalTracker:
         return self.focus_breakdown(goal, now=now)["total"]
 
     async def today_focus(
-        self, user_id: str, *, limit: int = 5, now: float | None = None
+        self, user_id: str, *, limit: int | None = 5, now: float | None = None
     ) -> list[dict[str, Any]]:
-        """Top-N active goals by focus score, each with its term breakdown."""
+        """Top-N active goals by focus score, each with its term breakdown.
+
+        ``limit`` 0 / None means all of them (slice 31: the snapshot
+        cap ``NM_GOALS_SNAPSHOT_LIMIT`` passes 0 straight through —
+        the old ``ranked[:max(1, limit)]`` turned 0 into "top 1")."""
         now = time.time() if now is None else now
         goals = await self.list_goals(user_id, status="active")
         ranked = [
@@ -2080,6 +2084,8 @@ class GoalTracker:
             for g in goals
         ]
         ranked.sort(key=lambda r: r["score"], reverse=True)
+        if not limit:
+            return ranked
         return ranked[:max(1, limit)]
 
     # ── pace / forecast (Beeminder-style) ─────────────────────────────────

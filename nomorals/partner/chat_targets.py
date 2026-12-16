@@ -40,6 +40,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import register_cap
+
 __all__ = [
     "ChatTargetResolution",
     "note_chat_title",
@@ -99,8 +101,11 @@ class ChatTargetResolution:
 
 #: Read-your-writes overlay cap, same reasoning as the card
 #: store's: a noted title stays in the overlay until a read
-#: confirms the durable row caught up.
-_TITLE_OVERLAY_CAP = 2048
+#: confirms the durable row caught up. Registered cap (slice 31);
+#: 0 = never evict overlay entries on size.
+_TITLE_OVERLAY_CAP = register_cap(
+    "NM_PARTNER_TITLE_OVERLAY_CAP", 2048, area="partner",
+    what="most pending title notes kept in the partner overlay (0 = unlimited)")
 
 
 def _title_overlay(db: Any) -> dict[str, tuple[str, float]]:
@@ -207,7 +212,7 @@ def note_chat_title(db: Any, chat: Any) -> None:
                 "(chat_key, title, updated_at) VALUES (?, ?, ?)",
                 (key, title, now))
         overlay[key] = (title, now)
-        if len(overlay) > _TITLE_OVERLAY_CAP:
+        if _TITLE_OVERLAY_CAP and len(overlay) > _TITLE_OVERLAY_CAP:
             oldest = min(overlay, key=lambda k: overlay[k][1])
             del overlay[oldest]
     except Exception:  # noqa: BLE001 - a hint store never breaks intake

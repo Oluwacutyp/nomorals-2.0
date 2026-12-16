@@ -265,6 +265,7 @@ from typing import TYPE_CHECKING, Any
 from ..careers.store import STAGE_PROGRESS, CareerStore, careers_path
 from ..commitments.ledger import CommitmentLedger
 from ..core.config import get_settings
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..finance.budgets import finance_paths
 from ..finance.goals import GoalStore
@@ -594,8 +595,11 @@ GS_DETERMINISTIC_BASENAME = "deterministic.gsj"
 #: How far back (newest first) the artifact scan looks for a state
 #: bundle — a bound on the per-reading cost, not a correctness
 #: knob: state bundles arrive rarely (one per export) while photos
-#: and downloads arrive often.
-GS_BUNDLE_SCAN_LIMIT = 100
+#: and downloads arrive often. Registered cap (slice 31); 0 = scan
+#: every artifact (``ArtifactStore.search`` treats 0 as unlimited).
+GS_BUNDLE_SCAN_LIMIT = register_cap(
+    "NM_GOALS_BUNDLE_SCAN_LIMIT", 100, area="goals",
+    what="most artifacts scanned looking for a state bundle (0 = unlimited)")
 
 _ZIP_MAGIC = b"PK\x03\x04"
 

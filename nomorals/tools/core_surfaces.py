@@ -321,6 +321,32 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.workspace.rooms",
     "nomorals.workspace.vcpu",
     "nomorals.workspace.workspace",
+    # Slice 31: anime (2) + archives (1) + hub (1, already listed
+    # above) + partner (2) + stream (1) + vision (1) + characters
+    # (1, already listed) + memory (3) + missions (1) + museum (1)
+    # + wiki (1) + goals (1) + cognition (1) + computer (1) +
+    # execbox (1) + tui (1).
+    "nomorals.anime.registered_sources",
+    "nomorals.anime.service",
+    "nomorals.archives",
+    "nomorals.partner.chat_profile",
+    "nomorals.partner.chat_targets",
+    "nomorals.stream._poll",
+    "nomorals.vision.seer",
+    "nomorals.memory.extract",
+    "nomorals.memory.persona",
+    "nomorals.memory.tiers",
+    "nomorals.missions.progress",
+    "nomorals.museum",
+    "nomorals.wiki.store",
+    "nomorals.goals.surface",
+    "nomorals.cognition.trajectories",
+    "nomorals.computer.sessions",
+    "nomorals.execbox",
+    "nomorals.tui.model",
+    "nomorals.goals.providers",
+    "nomorals.cognition.calibration_loop",
+    "nomorals.missions.render_driver",
 )
 
 

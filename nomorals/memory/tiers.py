@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from ..core.ids import new_id
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.db import Database
 from ..storage.vectors import VectorStore
@@ -50,7 +51,11 @@ __all__ = [
 ]
 
 # ~256 tokens ≈ ~1000 characters. Chunks never split mid-sentence.
-_CHUNK_MAX_CHARS = 1000
+#: Most chars in one tier chunk. Registered cap (slice 31);
+#: 0 = no chunking (the whole text is one chunk).
+_CHUNK_MAX_CHARS = register_cap(
+    "NM_MEMORY_CHUNK_MAX_CHARS", 1000, area="memory",
+    what="most chars in one memory tier chunk (0 = no chunking)")
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+(?=[A-Z0-9\"'“(\[])")
 _CLAUSE_RE = re.compile(r"(?<=[,;:])\s+")
@@ -115,8 +120,10 @@ def _split_sentences(text: str) -> list[str]:
         if len(clauses) > 1 and all(len(c) <= _CHUNK_MAX_CHARS for c in clauses):
             out.extend(clauses)
         else:
-            for i in range(0, len(part), _CHUNK_MAX_CHARS):
-                piece = part[i:i + _CHUNK_MAX_CHARS].strip()
+            # 0 = no chunking: a zero step would raise in range().
+            step = _CHUNK_MAX_CHARS or len(part)
+            for i in range(0, len(part), step):
+                piece = part[i:i + step].strip()
                 if piece:
                     out.append(piece)
     return out
@@ -124,7 +131,14 @@ def _split_sentences(text: str) -> list[str]:
 
 def chunk_text(text: str, max_chars: int = _CHUNK_MAX_CHARS) -> list[str]:
     """Pack sentences into chunks of at most ``max_chars``. Never splits
-    mid-sentence (mid-clause only when a single sentence overflows)."""
+    mid-sentence (mid-clause only when a single sentence overflows).
+
+    ``max_chars <= 0`` means no chunking: the whole text is one chunk
+    (slice 31 — the old code treated 0 as "a chunk per sentence", and
+    ``_split_sentences`` would have raised on a zero range step)."""
+    if not max_chars:
+        stripped = (text or "").strip()
+        return [stripped] if stripped else []
     sentences = _split_sentences(text)
     chunks: list[str] = []
     current: list[str] = []

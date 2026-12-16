@@ -45,6 +45,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ..core.events import Event, global_bus
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..mesh.errors import MeshError, NodeUnknown, TaskNotFound
 from ..mesh.transport import LocalTransport
@@ -110,8 +111,15 @@ def hub_config() -> dict[str, Any]:
 
 #: Default per-IP request budget: 600 requests per 60s window. Generous
 #: for long-polling workers (one request per wait cycle), tight enough to
-#: blunt a runaway loop. ``0`` disables. ``NM_HUB_RATE_LIMIT`` overrides.
-DEFAULT_RATE_LIMIT = 600
+#: blunt a runaway loop. ``0`` disables the limiter (unlimited requests).
+#: Registered cap (slice 31): an earlier comment claimed a rate budget
+#: is "not a cap" because 0 = disabled — but disabling the limiter *is*
+#: the unlimited end of this knob, and the enforcement site was already
+#: 0-guarded (``if rate_limit and rate_limit > 0 else None``).
+DEFAULT_RATE_LIMIT = register_cap(
+    "NM_HUB_RATE_LIMIT", 600, area="hub",
+    what="requests allowed per IP per rate window (0 = no rate limiting)",
+    protective=True)
 
 # ── caps registry (hard-cap sweep) ─────────────────────────────────────
 # The three hub guards above are already env-driven (hub_config() is
@@ -119,8 +127,7 @@ DEFAULT_RATE_LIMIT = 600
 # caps-status view (/core caps, nm core caps). All three are
 # protective: they guard the hub against a runaway or hostile client,
 # so they keep finite defaults — still settable to 0 = unlimited.
-# NM_HUB_RATE_LIMIT is a rate budget, not a cap (0 = disabled, not
-# unlimited), so it is deliberately not registered.
+# NM_HUB_RATE_LIMIT is registered at its definition site above.
 _HUB_CAP_SPECS: tuple[tuple[str, int | float, str], ...] = (
     ("NM_HUB_MAX_BODY_BYTES", 8 * 1024 * 1024,
      "largest request body the hub will read, bytes"),

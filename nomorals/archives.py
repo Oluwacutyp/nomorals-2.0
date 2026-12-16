@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any
 
 from .core.errors import ToolError
+from .core.limits import register_cap, take
 from .core.logging_setup import get_logger
 from .core.policy import Capability
 
@@ -62,13 +63,22 @@ _log = get_logger(__name__)
 
 __all__ = ["Archivist", "detect_format", "register"]
 
-_MAX_LIST = 500
+#: Most entries one ``list()`` call returns. Registered cap
+#: (slice 31); 0 = list every member.
+_MAX_LIST = register_cap(
+    "NM_ARCHIVE_MAX_LIST", 500, area="archives",
+    what="most entries one archive listing returns (0 = unlimited)")
 _MAX_EXTRACT_FILES = 0  # 0 = unlimited (env NM_ARCHIVE_MAX_EXTRACT_FILES opts in)
 _MAX_EXTRACT_BYTES = 0  # 0 = unlimited (env NM_ARCHIVE_MAX_EXTRACT_MB opts in)
 #: how many levels of archive-inside-archive extraction opens before
 #: it stops and reports the rest unopened (budgets still apply at
-#: every level, cumulatively)
-_MAX_NEST_DEPTH = 3
+#: every level, cumulatively). Registered cap (slice 31); a zip-bomb
+#: guard, so the default stays finite — 0 removes the depth guard
+#: by owner choice.
+_MAX_NEST_DEPTH = register_cap(
+    "NM_ARCHIVE_MAX_NEST_DEPTH", 3, area="archives",
+    what="deepest archive-in-archive nesting extraction opens (0 = unlimited)",
+    protective=True)
 
 #: formats that hold members (and so can nest / be appended to)
 _CONTAINER_FORMATS = ("zip", "tar", "tar.gz", "tar.bz2", "tar.xz",
@@ -263,8 +273,14 @@ class Archivist:
             out["ratio"] = round(out["total_bytes"] / size, 2)
         return out
 
-    def list(self, path: str, *, limit: int = _MAX_LIST,
+    def list(self, path: str, *, limit: int | None = None,
              password: str | None = None) -> dict[str, Any]:
+        # Call-time resolution (slice 31): the old def-time default
+        # ``limit=_MAX_LIST`` froze the cap at import, so the env
+        # knob could never move it. ``None`` = the registered cap;
+        # an explicit 0 still means "list every member".
+        if limit is None:
+            limit = _MAX_LIST
         p = self._path(path)
         fmt = detect_format(p)
         names: list[dict[str, Any]] = []
@@ -279,24 +295,24 @@ class Archivist:
                     f"{exc}") from exc
             extra["filename_encoding"] = _zip_name_encoding(infos)
             extra["encrypted"] = any(i.flag_bits & 0x1 for i in infos)
-            for i in infos[:limit]:
+            for i in take(infos, limit):
                 names.append({"name": i.filename,
                               "size": i.file_size,
                               "is_dir": i.filename.endswith("/")})
         elif fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
             with tarfile.open(p) as tf:
-                for m in tf.getmembers()[:limit]:
+                for m in take(tf.getmembers(), limit):
                     names.append({"name": m.name, "size": m.size,
                                   "is_dir": m.isdir()})
         elif fmt in ("gzip", "bzip2", "xz"):
             names.append({"name": p.stem, "size": p.stat().st_size,
                           "is_dir": False})
         elif fmt == "7z" and self._bin7z:
-            names = self._list7z(p, password=password).get(
-                "entries_list", [])[:limit]
+            names = take(self._list7z(p, password=password).get(
+                "entries_list", []), limit)
         elif fmt == "rar" and self._bin_unrar:
-            names = self._list_rar(p, password=password).get(
-                "entries_list", [])[:limit]
+            names = take(self._list_rar(p, password=password).get(
+                "entries_list", []), limit)
         else:
             raise ToolError(f"can't list a {fmt} archive here")
         return {"path": str(p), "format": fmt, "count": len(names),
@@ -771,7 +787,7 @@ class Archivist:
                 max_files: int = _MAX_EXTRACT_FILES,
                 max_bytes: int = _MAX_EXTRACT_BYTES,
                 password: str | None = None,
-                max_depth: int = _MAX_NEST_DEPTH) -> dict[str, Any]:
+                max_depth: int | None = None) -> dict[str, Any]:
         """Extract with skip-and-report safety semantics.
 
         A member whose name would escape the destination (absolute,
@@ -799,6 +815,12 @@ class Archivist:
         member opened into what (and which were left unopened at the
         depth cap).
         """
+        # Call-time resolution (slice 31): the old def-time default
+        # ``max_depth=_MAX_NEST_DEPTH`` froze the cap at import, so
+        # the env knob could never move it. ``None`` = the registered
+        # cap; an explicit 0 still means "no depth guard".
+        if max_depth is None:
+            max_depth = _MAX_NEST_DEPTH
         p = self._path(path)
         fmt = detect_format(p)
         dest_p = (self._path(dest, must_exist=False) if dest
@@ -898,7 +920,7 @@ class Archivist:
             if nfmt not in _CONTAINER_FORMATS:
                 continue
             rel = str(f.relative_to(top_root))
-            if depth >= max_depth:
+            if max_depth and depth >= max_depth:
                 state["nested"].append(
                     {"member": rel, "format": nfmt, "opened": False,
                      "reason": f"depth cap ({max_depth}) reached"})

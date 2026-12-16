@@ -35,6 +35,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.limits import register_cap, trim_inplace
+
 #: Shapes a registered source may declare — the extractors
 #: that already exist across the two walks: the pool's
 #: ``ImagePoolClient._extract`` shapes, plus the two
@@ -61,7 +63,11 @@ KNOWN_KINDS = (
 STAND_DOWN_AFTER = 3      # consecutive failures → a spell out
 DISABLE_AFTER = 6         # consecutive failures → off until revived
 STAND_DOWN_S = 300.0
-_JOURNAL_CAP = 200
+#: Journal entries kept per registry (oldest drop off). Registered cap
+#: (slice 31); 0 = keep the whole journal.
+_JOURNAL_CAP = register_cap(
+    "NM_ANIME_JOURNAL_CAP", 200, area="anime",
+    what="most journal entries kept per anime source registry (0 = unlimited)")
 
 _NAME_OK = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
@@ -167,7 +173,7 @@ class SourceRegistry:
         entries = self.data.setdefault("journal", [])
         entries.append({"at": time.time(), "event": event,
                         "source": str(name), "detail": str(detail)})
-        del entries[:-_JOURNAL_CAP]
+        trim_inplace(entries, _JOURNAL_CAP)
 
     def journal(self, *, limit: int = 50) -> list[dict[str, Any]]:
         entries = list(self.data.get("journal") or [])

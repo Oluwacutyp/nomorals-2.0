@@ -629,7 +629,9 @@ class ArtifactStore:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(max(1, limit))
+        # 0 = unlimited (slice 31): SQLite LIMIT -1 means no limit;
+        # the old max(1, limit) turned 0 into "one row".
+        params.append(limit if limit and limit > 0 else -1)
         rows = self.db.query(sql, tuple(params))
         out = [Artifact.from_row(r) for r in rows]
         if metadata:

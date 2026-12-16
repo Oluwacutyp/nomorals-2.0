@@ -51,6 +51,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from ..core.limits import register_cap
 from ..llm.abstention import DEFAULT_THRESHOLD, threshold_from_calibration
 from ..scheduler.ensure import ensure_job
 from .calibration import PRIOR_CONFIDENCE, CalibrationStore
@@ -74,7 +75,11 @@ CALIBRATION_LOOP_TOOL = "__calibration_loop__"
 CALIBRATION_LOOP_SPEC = "every 1h"
 
 #: At most this many trajectory rows replayed per pass (newest first).
-REPLAY_LIMIT = 5000
+#: Registered cap (slice 31); 0 = replay every row in the window
+#: (the SQL ``LIMIT ?`` gets -1, SQLite's unlimited, at 0).
+REPLAY_LIMIT = register_cap(
+    "NM_COGNITION_REPLAY_LIMIT", 5000, area="cognition",
+    what="most trajectory rows replayed per calibration pass (0 = unlimited)")
 
 #: Replay query. The inner SELECT names the real table's ``rowid``
 #: as the plain output column ``_rid``; the outer orders by that
@@ -173,7 +178,8 @@ def build_calibration_store(
     TrajectoryStore(db)
     store = CalibrationStore()
     cutoff = time.time() - float(retention_days) * 86400.0
-    rows = db.query(_REPLAY_SQL, (cutoff, int(limit)))
+    rows = db.query(_REPLAY_SQL,
+                    (cutoff, int(limit) if limit else -1))
     # (task, model) -> [successes, n] over strictly earlier rows:
     # each row's prediction is the slice's track record before it.
     prior: dict[tuple[str, str], list[int]] = {}

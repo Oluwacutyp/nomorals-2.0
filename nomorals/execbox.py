@@ -37,6 +37,7 @@ from typing import Any
 
 from .llm.brain import brain_for
 from .core.errors import ToolError
+from .core.limits import register_cap
 from .core.logging_setup import get_logger
 from .core.policy import Capability
 
@@ -45,7 +46,17 @@ _log = get_logger(__name__)
 __all__ = ["CodeRunner", "Language", "register"]
 
 MAX_TIMEOUT = 300.0
-MAX_OUTPUT = 50_000
+#: Most chars of stdout/stderr kept in a run result. Registered cap
+#: (slice 31); 0 = keep the whole output.
+MAX_OUTPUT = register_cap(
+    "NM_EXECBOX_MAX_OUTPUT", 50_000, area="execbox",
+    what="most chars of stdout/stderr kept in a code-run result (0 = unlimited)")
+
+
+def _clip_output(text: str) -> str:
+    """Run output, clipped to the registered cap (0 = whole)."""
+    text = text or ""
+    return text if not MAX_OUTPUT else text[:MAX_OUTPUT]
 
 #: name → (binary candidates, needs compile?, compile command template,
 #: run command template, default extension, shebangs)
@@ -251,8 +262,8 @@ class CodeRunner:
             result = run_sandboxed(
                 command, cwd=work, timeout=timeout, network=False, stdin=stdin,
                 limits=limits)
-        stdout = (result.get("stdout") or "")[:MAX_OUTPUT]
-        stderr = (result.get("stderr") or "")[:MAX_OUTPUT]
+        stdout = _clip_output(result.get("stdout") or "")
+        stderr = _clip_output(result.get("stderr") or "")
         exit_code = int(result.get("exit_code", -1))
         timed_out = bool(result.get("timed_out"))
 
@@ -281,8 +292,9 @@ class CodeRunner:
             "egress": result.get("egress", {"mode": "L1", "network": False}),
             "workdir": str(work),
             "files": files[:50],
-            "truncated": len(result.get("stdout") or "") > MAX_OUTPUT or
-            len(result.get("stderr") or "") > MAX_OUTPUT,
+            "truncated": bool(MAX_OUTPUT) and (
+                len(result.get("stdout") or "") > MAX_OUTPUT or
+                len(result.get("stderr") or "") > MAX_OUTPUT),
         }
 
     # ── CI loop: run → fail → model rewrite → re-run until green ─────────

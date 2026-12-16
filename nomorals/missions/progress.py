@@ -46,6 +46,7 @@ from ..agents.notifier import (
     _in_quiet_hours_now,
 )
 from ..core.errors import ValidationError
+from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..storage.kv import KVStore
 
@@ -668,12 +669,18 @@ def render_result_card(result: dict[str, Any], *, width: int = 62) -> str:
 #: Per-step output cap for the chat results view — the same bound the
 #: partner reach surface puts on an email body in chat
 #: (``runtime_reach._MAX_BODY_CHARS = 2000``): readable, never a raw dump.
-RESULT_STEP_CAP = 2000
+#: Registered cap (slice 31); 0 = show the whole step output.
+RESULT_STEP_CAP = register_cap(
+    "NM_MISSIONS_RESULT_STEP_CAP", 2000, area="missions",
+    what="most chars of one mission step shown in results (0 = unlimited)")
 
 #: Excerpt cap for the terminal milestone push digest. A push is a
 #: notification, not the deliverable — the full text lives behind
-#: ``/mission results <id>``.
-RESULT_DIGEST_CAP = 600
+#: ``/mission results <id>``. Registered cap (slice 31); 0 = the
+#: whole final output in the digest.
+RESULT_DIGEST_CAP = register_cap(
+    "NM_MISSIONS_RESULT_DIGEST_CAP", 600, area="missions",
+    what="most chars of the final step in a milestone digest (0 = unlimited)")
 
 #: Payload keys that carry a step's readable result, in preference order.
 _PAYLOAD_TEXT_KEYS = ("text", "output", "result", "summary", "findings",
@@ -798,7 +805,7 @@ def render_results_text(mission: Any, *,
         lines.append(f"── {step}")
         if not text:
             lines.append("(step stored an empty output)")
-        elif len(text) > per_step_cap:
+        elif per_step_cap and len(text) > per_step_cap:
             lines.append(text[:per_step_cap])
             lines.append(f"…truncated — {len(text)} chars total")
         else:
@@ -820,7 +827,7 @@ def final_result_digest(mission: Any, *,
     text = payload_text(outputs.get(order[-1])).strip()
     if not text:
         return ""
-    if len(text) > cap:
+    if cap and len(text) > cap:
         return text[:cap] + f"\n…truncated — {len(text)} chars total"
     return text
 
