@@ -98,6 +98,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
 from .delegation import DelegationError, DelegationStore, WorkContract
@@ -287,6 +288,28 @@ def _row_run(row: Any) -> DelegationRun:
                         if "identity_label" in keys else ""))
 
 
+#: Worker cap knob (slice 34): ``NM_DELEGATION_MAX_WORKERS`` — 0 =
+#: unlimited (the default: one thread per submitted run, no
+#: queueing cap); a positive value keeps the bounded pool. The
+#: module constant is the import-time value; the live resolver
+#: below re-reads env at call time so the knob takes effect on the
+#: next manager construction without a restart (the parties
+#: track-limit freeze fix, slice 33). An explicit ``max_workers``
+#: argument still wins; a settings-file value applies when the env
+#: knob is unset.
+DELEGATION_MAX_WORKERS = register_cap(
+    "NM_DELEGATION_MAX_WORKERS", 0, area="agents",
+    what="most concurrent delegation workers (0 = unlimited: one thread per submitted run)")
+
+
+def delegation_max_workers(context: Any = None) -> int:
+    """Live worker cap: env wins when set, else settings, else 0."""
+    if "NM_DELEGATION_MAX_WORKERS" in os.environ:
+        return max(0, int(cap_value("NM_DELEGATION_MAX_WORKERS", 0) or 0))
+    cfg = getattr(getattr(context, "settings", None), "delegation", None)
+    return max(0, int(getattr(cfg, "max_workers", 0) or 0))
+
+
 class _UnboundedExecutor:
     """Thread-per-submit executor: the unlimited-workers option.
 
@@ -375,12 +398,12 @@ class DelegationManager:
         self._identity_store = identity_store
         self._identity_store_failed = False
         self.context = context
-        # Worker cap: explicit > settings.delegation.max_workers >
-        # unlimited (0, the default — was a hardcoded pool of 2).
+        # Worker cap: explicit > live env (when set) > settings
+        # delegation.max_workers > unlimited (0, the default — was
+        # a hardcoded pool of 2). delegation_max_workers() is the
+        # slice-34 live resolver for the registered cap.
         if max_workers is None:
-            _delegation_cfg = getattr(
-                getattr(context, "settings", None), "delegation", None)
-            max_workers = getattr(_delegation_cfg, "max_workers", 0)
+            max_workers = delegation_max_workers(context)
         self.max_workers = max(0, int(max_workers or 0))
         self._executor = executor or (
             _UnboundedExecutor(thread_name_prefix="delegate")

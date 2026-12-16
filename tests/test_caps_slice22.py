@@ -34,13 +34,13 @@ from nomorals.training.caps import CAPS as TRAIN_CAPS
 EXPECTED_AREAS = {
     "media": 152, "characters": 5, "core": 42, "books": 33,
     "craftlibs": 32, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 28, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 133,
+    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 10, "health": 9, "marketing": 8, "agents": 135,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
     "retrieval": 2, "arena": 7, "memory": 10, "property": 7,
-    "search": 7, "skill": 9, "social": 60, "tools": 43,
+    "search": 7, "skill": 9, "social": 61, "tools": 43,
     "storage": 11, "adaptive": 2, "llm": 4, "power": 1,
     "train": 6, "research": 14, "scam": 3, "resource": 1,
     "community": 7, "decoder": 2, "failure": 1, "heal": 1,
@@ -79,9 +79,9 @@ def test_registry_totals_after_slice22():
     +6 train. CAPTCHA converts 0."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 999
-    assert data["unlimited_count"] == 257
-    assert data["protective_count"] == 280
+    assert data["count"] == 1003
+    assert data["unlimited_count"] == 259
+    assert data["protective_count"] == 282
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 

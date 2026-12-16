@@ -42,6 +42,7 @@ from typing import Any
 
 from ...core.errors import ValidationError
 from ...core.http import tls_cafile
+from ...core.limits import cap_value, register_cap
 from ...core.logging_setup import get_logger
 from ...core.text import safe_filename
 from .action_schema import BUTTON_STYLES
@@ -271,6 +272,30 @@ def _flood_wait_seconds(exc: BaseException) -> int:
     except (TypeError, ValueError) as exc:
         record_failure('telegram._flood_wait_seconds', exc)
     return 0
+
+
+#: Inbound media size cap (slice 34): ``NM_CHAT_MEDIA_MAX_MB`` —
+#: largest inbound media file downloaded, in MiB. Default 20.0
+#: (ChatSettings.media_max_mb — the env knob's default); 0 = no
+#: cap (media_download_allowed() below is truthiness-guarded). The
+#: module constant is the import-time value; media_max_mb_live()
+#: re-reads env at call time when set, so the knob takes effect
+#: without a restart (the parties freeze-fix pattern, slice 33).
+#: When the env knob is unset, the adapter's configured value
+#: applies — including the 25.0 direct-construction defaults on
+#: TelegramBotAdapter / TwoBotConfig, which predate the settings
+#: path and are not the env knob.
+CHAT_MEDIA_MAX_MB = register_cap(
+    "NM_CHAT_MEDIA_MAX_MB", 20.0, area="social",
+    what="largest inbound media file downloaded, in MiB (0 = no cap)",
+    protective=True)
+
+
+def media_max_mb_live(fallback: float = 20.0) -> float:
+    """Live media cap: env wins when set, else the adapter's value."""
+    if "NM_CHAT_MEDIA_MAX_MB" in os.environ:
+        return float(cap_value("NM_CHAT_MEDIA_MAX_MB", 20.0) or 0.0)
+    return float(fallback)
 
 
 def media_download_allowed(kind: str, doc_size: int, media_in_groups: bool, media_max_mb: float) -> bool:
@@ -2808,7 +2833,7 @@ class TelegramAdapter(ChatAdapter):
             doc = getattr(getattr(message, "media", None), "document", None)
             if doc is not None:
                 doc_size = int(getattr(doc, "size", 0) or 0)
-            if not media_download_allowed(kind, doc_size, self.media_in_groups, self.media_max_mb):
+            if not media_download_allowed(kind, doc_size, self.media_in_groups, media_max_mb_live(self.media_max_mb)):
                 _log.debug("telegram: skipping media download (group/size gate)")
                 _note_media_missed()
             else:
@@ -2893,7 +2918,7 @@ class TelegramAdapter(ChatAdapter):
                             _rdoc, "size", 0) or 0)
                         if not media_download_allowed(
                                 kind, _rsize, self.media_in_groups,
-                                self.media_max_mb):
+                                media_max_mb_live(self.media_max_mb)):
                             _log.debug(
                                 "telegram: skipping replied media "
                                 "download (group/size gate)")
@@ -4483,7 +4508,7 @@ class TelegramAdapter(ChatAdapter):
                 if doc is not None else 0
             if not media_download_allowed(
                     chat.kind, doc_size, self.media_in_groups,
-                    self.media_max_mb):
+                    media_max_mb_live(self.media_max_mb)):
                 # was hardcoded ChatKind.CHANNEL: the gate then
                 # read every DM/group download as a channel one
                 # (groups refused outright, DMs allowed without
@@ -8578,7 +8603,7 @@ class TelegramBotAdapter(ChatAdapter):
             # file" honestly instead of hallucinating about a clip.
             return [MediaRef(path="", kind=fkind, name=fname, mime=fmime,
                              is_voice=(fkind == "voice"), file_id=file_id)]
-        if not media_download_allowed(kind, size, self.media_in_groups, self.media_max_mb):
+        if not media_download_allowed(kind, size, self.media_in_groups, media_max_mb_live(self.media_max_mb)):
             return []
         if not path:
             return [MediaRef(path="", kind=fkind, name=fname, mime=fmime,

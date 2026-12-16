@@ -68,6 +68,7 @@ import email.utils
 import html as _html
 import json
 import logging
+import os
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -76,7 +77,7 @@ from typing import Any
 
 from ..llm.brain import brain_for
 from ..core.ids import new_id
-from ..core.limits import register_cap, take
+from ..core.limits import cap_value, register_cap, take
 from ..core.http import HttpClient
 from .search.engine import SearchEngine
 from .failures import record_failure
@@ -565,6 +566,20 @@ CATCHUP_MAX_DEFAULT = register_cap(
     10,
     area="agents",
     what="most stories one news catch-up delivers (0 = unlimited)",
+)
+#: The user-facing knob (slice 34): ``NM_NEWS_CATCHUP_MAX`` — the
+#: env knob behind settings.news.catchup_max (default 10, 0 =
+#: unlimited). Registered here so the knob shows in the caps view;
+#: catchup_max() below re-reads it at call time when set, so it
+#: takes effect without a restart (the parties freeze-fix pattern,
+#: slice 33). When the env knob is unset, the settings value
+#: (config file or the registered default above) applies.
+NEWS_CATCHUP_MAX = register_cap(
+    "NM_NEWS_CATCHUP_MAX",
+    10,
+    area="agents",
+    what="most stories one news catch-up delivers (0 = unlimited)",
+    protective=True,
 )
 #: Bounds on per-poll work: stories scored / backlog rows tiered.
 _SCORE_BATCH = 20
@@ -1715,8 +1730,17 @@ class NewsAgent:
 
         Slice 27: the old ``max(1, ...)`` forced a 0 cap to 1; 0 is
         now honoured (unlimited) and the call sites go through
-        ``take()``.
+        ``take()``. Slice 34: the env knob is re-read at call time
+        when set, so it takes effect without a restart; when unset
+        the settings value (config file or the registered default)
+        applies.
         """
+        if "NM_NEWS_CATCHUP_MAX" in os.environ:
+            try:
+                return max(0, int(cap_value("NM_NEWS_CATCHUP_MAX", 10)
+                                   or 0))
+            except (TypeError, ValueError):
+                return CATCHUP_MAX_DEFAULT
         try:
             return max(0, int(self._news_setting(
                 "catchup_max", CATCHUP_MAX_DEFAULT)))

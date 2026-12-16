@@ -36,13 +36,13 @@ from nomorals.tools.core_surfaces import (
 EXPECTED_AREAS = {
     "media": 152, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 28, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 133,
+    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 10, "health": 9, "marketing": 8, "agents": 135,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
     "retrieval": 2, "arena": 7, "memory": 10, "property": 7,
-    "search": 7, "skill": 9, "social": 60, "tools": 43,
+    "search": 7, "skill": 9, "social": 61, "tools": 43,
     "storage": 11, "adaptive": 2, "llm": 4, "power": 1,
     "train": 6, "research": 14, "scam": 3, "resource": 1,
     "community": 7, "decoder": 2, "failure": 1, "heal": 1,
@@ -74,9 +74,9 @@ def test_registry_totals_after_slice19():
     """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 999
-    assert data["unlimited_count"] == 257
-    assert data["protective_count"] == 280
+    assert data["count"] == 1003
+    assert data["unlimited_count"] == 259
+    assert data["protective_count"] == 282
     from collections import Counter
 
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
@@ -370,8 +370,8 @@ def test_media_edit_smart_crop_mode_not_a_cap():
 def test_caps_show_default_is_40_with_honest_remainder(monkeypatch):
     monkeypatch.delenv("NM_CORE_CAPS_SHOW", raising=False)
     text = format_core_reply(caps_data(), title="core caps")
-    assert text.splitlines()[1].startswith("│ caps: 999 ·")
-    assert "│  … +959 more " in text
+    assert text.splitlines()[1].startswith("│ caps: 1003 ·")
+    assert "│  … +963 more " in text
     assert "NM_CORE_CAPS_SHOW=0" in text
     assert text.count("│  NM_") == 40
 
@@ -381,11 +381,11 @@ def test_caps_show_zero_shows_all(monkeypatch):
     text = format_core_reply(caps_data(), title="core caps")
     assert "… +" not in text  # no remainder line: everything is shown
     assert "NM_X_MAX_TWEET_CHARS" in text  # a late-registry key
-    assert text.count("│  NM_") == 999
+    assert text.count("│  NM_") == 1003
 
 
 def test_caps_show_small_number(monkeypatch):
     monkeypatch.setenv("NM_CORE_CAPS_SHOW", "2")
     text = format_core_reply(caps_data(), title="core caps")
     assert text.count("│  NM_") == 2
-    assert "… +997 more " in text
+    assert "… +1001 more " in text

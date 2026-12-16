@@ -10,15 +10,15 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-15, branch `feat/arena-levelup (merged onto main c2f8f66)`
-- **Test files:** 2,582 (`tests/test_*.py`)
-- **Test functions:** 53,731 test functions (`def test_` in
+- **Date:** 2026-12-15, branch `feat/games-classes-improve-slice34 (merged onto main 99d662a)`
+- **Test files:** 2,583 (`tests/test_*.py`)
+- **Test functions:** 53,763 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,303,185 non-blank, non-comment lines across
-  5,988 files (1,507,835 lines in `nomorals/` across 3,370 files)
+- **Python in repo:** 2,303,877 non-blank, non-comment lines across
+  5,989 files (1,507,872 lines in `nomorals/` across 3,370 files)
 - **Tool census:** 1086 tools (measured live 2026-12-14 on `feat/games-classes-improve-slice17`
   with numpy/Pillow installed): 1086 names, 1086 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain — pinned in

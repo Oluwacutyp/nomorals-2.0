@@ -180,9 +180,9 @@ SLICE33_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 BOUND_SPECS = tuple(s for s in SLICE33_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 152, "agents": 133, "social": 60, "core": 42,
+    "media": 152, "agents": 135, "social": 61, "core": 42,
     "tools": 43, "books": 33, "craftlibs": 32, "browser": 30,
-    "games": 28, "trigger": 26, "security": 16, "connectors": 16,
+    "games": 29, "trigger": 26, "security": 16, "connectors": 16,
     "voice": 16, "finance": 15, "studio": 15, "research": 14,
     "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
     "maps": 11, "context": 11, "documents": 10, "codews": 10,
@@ -223,9 +223,9 @@ def test_registry_totals_after_slice33():
     plugin unpacked + download)."""
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 999
-    assert data["unlimited_count"] == 257
-    assert data["protective_count"] == 280
+    assert data["count"] == 1003
+    assert data["unlimited_count"] == 259
+    assert data["protective_count"] == 282
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
 
