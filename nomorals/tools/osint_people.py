@@ -7,6 +7,13 @@ identity-level investigation:
                           list (Sherlock-style, concurrent, honest statuses)
 - ``email_investigate``   passive DNS (MX/SPF/DMARC) + HIBP breach awareness
 - ``phone_investigate``   E.164 validation + country-code intelligence
+- ``phone_lookup``        the unified phone dossier: offline carrier,
+                          Numverify, caller id, HLR (Twilio Lookup),
+                          Telegram resolve + database, WhatsApp bridge,
+                          breach rungs, consent-gated Nigeria phone→NIN
+                          and the enterprise-gated Telesign activation
+                          date — every fact with its source and a
+                          provenance label, never a guess
 - ``breach_check``        official HaveIBeenPwned v3 API (key-gated, free
                           non-commercial tier) — breach NAMES only, never
                           credential content
@@ -41,6 +48,7 @@ __all__ = [
     "username_check",
     "email_investigate",
     "phone_investigate",
+    "phone_lookup",
     "breach_check",
     "osint_people",
     "register",
@@ -300,6 +308,46 @@ def phone_investigate(context: Any, phone: str) -> dict[str, Any]:
                          "Lookup) — not configured, not guessed"),
     }
     return out
+
+
+def phone_lookup(context: Any, phone: str, *,
+                 consent: bool = False) -> dict[str, Any]:
+    """The unified phone dossier (``agents.phone_osint``).
+
+    Everything the repo can say about one number in one report:
+    offline carrier, Numverify, caller id, HLR (Twilio Lookup),
+    Telegram resolve + the local Telegram user database, the
+    WhatsApp bridge, the breach rungs, the consent-gated Nigeria
+    phone→NIN rung and the enterprise-gated Telesign activation
+    date — plus the honest block naming what no source can do
+    (stranger WhatsApp message counts, stranger WhatsApp account
+    age, a free registration date).  Every rung carries a status
+    (``found`` / ``not_found`` / ``down`` / ``skipped`` /
+    ``blocked`` / ``error``) and a provenance label; a miss is
+    never a guess.  ``consent`` gates the NIN rung only — without
+    the number owner's consent that rung skips and says so.
+    The agent tool surface runs the keyless + already-keyed rungs
+    with no adapters attached (Telegram resolve and the WhatsApp
+    bridge need live sessions, so they report ``down`` here and
+    run in full from ``/phone`` / ``/lookup``).
+    """
+    from ..agents.phone_osint import phone_dossier
+    from ..agents.phone_osint import render_phone_dossier
+
+    raw = (phone or "").strip()
+    if not raw:
+        raise ToolError("phone_lookup needs a number")
+    consent_flag = consent is True or str(consent or "").strip().lower() in (
+        "true", "yes", "1", "consent")
+    dossier = phone_dossier(raw, consent=consent_flag)
+    return {
+        "phone": raw,
+        "e164": dossier.get("e164") or "",
+        "status": dossier.get("status") or "",
+        "rungs": dossier.get("rungs") or {},
+        "tried": dossier.get("tried") or [],
+        "text": render_phone_dossier(dossier),
+    }
 
 
 # ── breach awareness (official HIBP API, key-gated) ─────────────────────────
@@ -639,6 +687,29 @@ def register(registry: Any) -> None:
     )
     def phone_investigate_tool(phone: str) -> dict[str, Any]:
         return phone_investigate(context, phone)
+
+    @registry.register(
+        "phone_lookup",
+        description=(
+            "The unified phone dossier for one number: offline carrier, "
+            "Numverify, caller id, HLR (Twilio Lookup), Telegram resolve "
+            "+ database, WhatsApp bridge, breach rungs, consent-gated "
+            "Nigeria phone→NIN and the enterprise-gated Telesign "
+            "activation date — every fact with its source and a "
+            "provenance label, never a guess. args: phone, consent "
+            "(true only with the number owner's consent, gates the "
+            "NIN rung)."
+        ),
+        capability=Capability.NET_OUT,
+        parameters={
+            "phone": "str",
+            "consent": "bool (optional, false) — subject consent for "
+                       "the Nigeria phone→NIN rung",
+        },
+    )
+    def phone_lookup_tool(phone: str, *, consent: bool = False
+                          ) -> dict[str, Any]:
+        return phone_lookup(context, phone, consent=consent)
 
     @registry.register(
         "breach_check",

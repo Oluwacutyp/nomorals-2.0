@@ -73,6 +73,36 @@ class TwilioError(ConnectorError):
         self.twilio_code = twilio_code
 
 
+def parse_lookup_response(data: Any) -> dict[str, Any]:
+    """One Twilio Lookup v2 answer → the dossier's HLR detail.
+
+    ``GET lookups.twilio.com/v2/PhoneNumbers/{e164}?fields=
+    line_type_intelligence,caller_name`` returns ``valid``,
+    ``country_code``, ``national_format``, ``caller_name`` and
+    ``line_type_intelligence`` (``type``, ``carrier_name``,
+    ``mobile_country_code``, ``mobile_network_code``).  Unknown
+    shapes yield an empty-ish detail, never a guess.
+    """
+    if not isinstance(data, dict):
+        return {"valid": False}
+    lti = data.get("line_type_intelligence") or {}
+    if not isinstance(lti, dict):
+        lti = {}
+    caller = data.get("caller_name") or {}
+    if not isinstance(caller, dict):
+        caller = {}
+    return {
+        "valid": bool(data.get("valid")),
+        "country_code": str(data.get("country_code") or ""),
+        "national_format": str(data.get("national_format") or ""),
+        "caller_name": str(caller.get("name") or ""),
+        "line_type": str(lti.get("type") or ""),
+        "carrier": str(lti.get("carrier_name") or ""),
+        "mcc": str(lti.get("mobile_country_code") or ""),
+        "mnc": str(lti.get("mobile_network_code") or ""),
+    }
+
+
 @register_connector
 class TwilioConnector(Connector):
     """Devon's Twilio SMS + voice adapter."""
@@ -81,8 +111,10 @@ class TwilioConnector(Connector):
     name = "Twilio"
     description = (
         "Twilio REST API: send SMS, place voice calls via a TwiML URL, "
-        "and list recent messages. Authenticates with HTTP Basic (Account "
-        "SID + auth token)."
+        "list recent messages, and dip a number's live HLR record "
+        "(Lookup v2: validity, current carrier, line type, caller "
+        "name). Authenticates with HTTP Basic (Account SID + auth "
+        "token)."
     )
     auth_methods = (AuthMethod.BASIC,)
 
@@ -124,14 +156,16 @@ class TwilioConnector(Connector):
             sid,
             secret,
             credential_type="basic",
-            scopes=["sms.send", "calls.make", "messages.read"],
+            scopes=["sms.send", "calls.make", "messages.read",
+                    "lookup.read"],
             metadata={"friendly_name": friendly, "status": status},
         )
         _log.info("twilio connected for account %s", sid)
         return ConnectResult(
             ok=True,
             account=friendly,
-            scopes=["sms.send", "calls.make", "messages.read"],
+            scopes=["sms.send", "calls.make", "messages.read",
+                    "lookup.read"],
             message=(
                 f"connected to Twilio account {friendly} (SID {sid}, "
                 f"status {status}). Both parts are in the encrypted vault. "
@@ -344,6 +378,32 @@ class TwilioConnector(Connector):
         messages = data.get("messages") if isinstance(data, dict) else None
         return messages if isinstance(messages, list) else []
 
+    def lookup_number(self, phone: str) -> dict[str, Any]:
+        """HLR dip for one number — Twilio Lookup v2.
+
+        ``GET lookups.twilio.com/v2/PhoneNumbers/{e164}?fields=
+        line_type_intelligence,caller_name``: validity, current
+        carrier, line type, caller name, MCC/MNC.  Read-only and
+        billed per lookup (~$0.008) — no confirmation gate (it
+        spends pennies and changes nothing), but no bulk use:
+        one number per call, exactly like the SMS guard.  This is
+        the natural home of the phone-OSINT HLR rung
+        (``agents.phone_osint.hlr_lookup`` is the same call with
+        env creds + an injectable opener for the dossier).
+        """
+        e164 = (phone or "").strip()
+        if not e164:
+            raise ConnectorError("a phone number is required")
+        if not e164.startswith("+"):
+            e164 = "+" + "".join(c for c in e164 if c.isdigit())
+        data = self._api(
+            "GET",
+            f"/v2/PhoneNumbers/{e164}",
+            params={"fields": "line_type_intelligence,caller_name"},
+            base="https://lookups.twilio.com",
+        )
+        return parse_lookup_response(data)
+
     def list_numbers(self) -> list[dict[str, Any]]:
         """Owned phone numbers (``GET .../IncomingPhoneNumbers.json``)."""
         cred = self._require_credential()
@@ -391,15 +451,18 @@ class TwilioConnector(Connector):
         *,
         params: dict[str, Any] | None = None,
         basic: tuple[str, str] | None = None,
+        base: str = API_BASE,
     ) -> Any:
         """One Twilio REST call; failures become TwilioError.
 
         Twilio errors arrive as ``{"code", "message", "status",
-        "more_info"}`` — unwrapped below.
+        "more_info"}`` — unwrapped below.  ``base`` defaults to
+        the main REST host; Lookup v2 lives on
+        ``lookups.twilio.com``.
         """
         cred = self._require_credential() if basic is None else None
         sid, secret = basic or (cred.username, cred.password)
-        url = f"{API_BASE}{path}"
+        url = f"{base}{path}"
         headers = self._basic_auth_header(sid, secret)
         try:
             if method == "GET":

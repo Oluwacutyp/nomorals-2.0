@@ -67,7 +67,8 @@ from __future__ import annotations
 
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
 #: 1066 at six-branch merge 2026-12-13, recomputed.
-TOOL_CENSUS = 1086
+#: 1087 after feat/phone-osint added phone_lookup (2026-12-16).
+TOOL_CENSUS = 1087
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: voice_status is excluded (its derivation raises ImportError without
@@ -77,7 +78,8 @@ NEEDS_BRAIN_CENSUS = 83
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
-CONTROL_COMMAND_CENSUS = 780
+#: 781 after feat/phone-osint added /phone (2026-12-16).
+CONTROL_COMMAND_CENSUS = 781
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 PUBLIC_COMMAND_CENSUS = 337

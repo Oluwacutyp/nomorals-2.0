@@ -5053,6 +5053,124 @@ class RuntimeGroupMixin:
             pass
         return dossier
 
+    def _control_phone(self, tail, message) -> str:  # type: ignore[no-untyped-def]
+        """The unified phone dossier (/phone): everything the repo
+        can say about one number, in one report.
+
+        ``/phone <number>`` runs ``agents.phone_osint.phone_dossier``
+        with the live adapters attached — the userbot's
+        ``resolve_phone`` / ``import_phone_contact`` (the same route
+        order as ``_lookup_resolve_number``) and the WhatsApp
+        bridge's ``check_number`` / ``contact_info`` — then renders
+        it through ``render_phone_dossier`` inside a Card, with
+        inline buttons for the thing displayed (re-check, WhatsApp
+        presence, track presence).  ``/phone track <number>``
+        starts forward-only WhatsApp presence recording;
+        ``/phone presence <number>`` shows the record so far;
+        ``/phone stop <number>`` stops tracking.  A bare ``/phone``
+        answers with usage, never a guess.  Never raises.
+        """
+        from ...agents.phone_osint import WhatsAppPresenceRecorder
+        from ...agents.phone_osint import phone_dossier
+        from ...agents.phone_osint import render_phone_dossier
+        from ...social.chat.design import name as _design_name
+        from ...social.chat.typography import Card, render_card
+
+        words = str(tail or "").split()
+        verb = (words[0].lower() if words else "")
+        number = words[1] if len(words) > 1 else (
+            words[0] if words and verb not in
+            ("track", "presence", "stop") else "")
+        if verb in ("track", "presence", "stop") and not number:
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(
+                    f"/phone {verb} needs a number — "
+                    f"/phone {verb} +2348035550100"))
+        if not words:
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(
+                    "Give me a number: /phone +2348035550100 — the "
+                    "unified dossier (carrier, Numverify, caller "
+                    "name, HLR, Telegram, WhatsApp, breaches, NIN "
+                    "with consent, Telesign activation date). "
+                    "/phone track <number> records WhatsApp "
+                    "presence forward from now; /phone presence "
+                    "<number> shows the record."))
+        recorder = WhatsAppPresenceRecorder()
+        if verb == "track":
+            started = recorder.start_tracking(number)
+            since = started.get("since") or 0
+            when = time.strftime("%Y-%m-%d %H:%M",
+                                 time.gmtime(since)) if since else ""
+            text = (f"Tracking WhatsApp presence for {number} "
+                    f"from {when} (UTC) — forward-only: sessions "
+                    "are recorded from now, nothing before this "
+                    "moment, never hidden status, never messages."
+                    + (" (already tracking since then)"
+                       if started.get("already") else ""))
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(text))
+        if verb == "presence":
+            summary = recorder.summary(number)
+            detail = summary.get("detail") or {}
+            sessions = detail.get("sessions") or []
+            text = (f"WhatsApp presence for {number} — tracked "
+                    f"since {detail.get('tracked_since_date') or '?'}: "
+                    f"{len(sessions)} session"
+                    f"{'s' if len(sessions) != 1 else ''} seen"
+                    + (f", {round(float(detail.get('total_online_seconds') or 0) / 60, 1)} min online"
+                       if sessions else ", none seen yet")
+                    + ". Forward-only — no history before tracking "
+                      "started.")
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(text))
+        if verb == "stop":
+            stopped = recorder.stop_tracking(number)
+            text = (f"Stopped tracking WhatsApp presence for "
+                    f"{number}."
+                    + ("" if stopped.get("stopped")
+                       else " (it was not being tracked)"))
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(text))
+        target = words[0]
+        tg_adapter = self._group_adapter("telegram")
+        wa_adapter = self._group_adapter("whatsapp")
+        resolve_fn = (getattr(tg_adapter, "resolve_phone", None)
+                      if tg_adapter is not None else None)
+        import_fn = (getattr(tg_adapter, "import_phone_contact", None)
+                     if tg_adapter is not None else None)
+        try:
+            dossier = phone_dossier(
+                target,
+                telegram_resolve=resolve_fn,
+                telegram_import=import_fn,
+                whatsapp_adapter=wa_adapter,
+                recorder=recorder)
+        except Exception as exc:  # noqa: BLE001 - a dossier is a status
+            return render_card(Card(
+                "moderation", title=_design_name("Phone"),
+                icon="📱").line(
+                    f"The phone dossier for {target} failed: {exc}"))
+        text = render_phone_dossier(dossier)
+        e164 = str(dossier.get("e164") or target)
+        card = Card("moderation",
+                    title=_design_name(f"Phone {e164}"), icon="📱")
+        card.line(text)
+        card.note("Every fact names its source — see the Sources "
+                  "row. A miss is never a guess.")
+        buttons = [
+            ("↻ re-check", f"/phone {e164}"),
+            ("📱 presence", f"/phone presence {e164}"),
+            ("▶ track presence", f"/phone track {e164}"),
+            ("🔍 lookup", f"/lookup {e164}"),
+        ]
+        return self._card(message, card, buttons=buttons)
+
     def _lookup_scan_ledger(self, surface, token: str
                             ) -> tuple[str, list[dict]]:
         """The ledger scan behind /lookup: an exact ID, or a

@@ -120,6 +120,47 @@ def _cmd_osint(args, context):
                 "ip": "osint_ip", "url": "osint_url",
                 "email": "osint_email"}[sub]
         outcome = context.tools.call(tool, target=args.target)
+    elif sub == "phone":
+        outcome = context.tools.call(
+            "phone_lookup", phone=args.target,
+            consent=bool(getattr(args, "consent", False)))
+        if not outcome.ok:
+            print(f"error: {getattr(outcome.error, 'message', outcome.error)}")
+            return 1
+        value = outcome.value or {}
+        text = value.get("text") if isinstance(value, dict) else str(value)
+        print(text)
+        return 0
+    elif sub == "presence":
+        from ...agents.phone_osint import WhatsAppPresenceRecorder
+
+        recorder = WhatsAppPresenceRecorder()
+        if getattr(args, "start", False):
+            import time as _time
+
+            started = recorder.start_tracking(args.target)
+            since = started.get("since") or 0
+            when = (_time.strftime("%Y-%m-%d %H:%M",
+                                   _time.gmtime(since))
+                    if since else "?")
+            print(f"tracking WhatsApp presence for {args.target} "
+                  f"from {when} (UTC) — forward-only")
+            return 0
+        if getattr(args, "stop", False):
+            recorder.stop_tracking(args.target)
+            print(f"stopped tracking WhatsApp presence for {args.target}")
+            return 0
+        summary = recorder.summary(args.target)
+        detail = summary.get("detail") or {}
+        sessions = detail.get("sessions") or []
+        print(f"WhatsApp presence for {args.target} — tracked since "
+              f"{detail.get('tracked_since_date') or 'never'} — "
+              f"{len(sessions)} session"
+              f"{'s' if len(sessions) != 1 else ''} seen"
+              + (f", {round(float(detail.get('total_online_seconds') or 0) / 60, 1)} min online"
+                 if sessions else ", none seen yet")
+              + ". Forward-only — no history before tracking started.")
+        return 0
     elif sub == "campaign":
         outcome = context.tools.call("osint_campaign",
                                       seeds=",".join(args.seeds or []))
@@ -142,8 +183,10 @@ def _cmd_osint(args, context):
             extra["node"] = args.ref
         outcome = context.tools.call("osint_graph", action=action, **extra)
     else:
-        print("usage: nm osint report <target> | stats | clusters | node <ref>"
-              " | decoder <report.json> [--source s] | campaign <seeds…>")
+        print("usage: nm osint report <target> | phone <number> [--consent] "
+              "| presence <number> [--start|--stop] | stats | clusters | "
+              "node <ref> | decoder <report.json> [--source s] | campaign "
+              "<seeds…>")
         return 0
     if not outcome.ok:
         print(f"error: {getattr(outcome.error, 'message', outcome.error)}")

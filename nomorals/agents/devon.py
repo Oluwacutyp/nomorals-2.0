@@ -116,6 +116,7 @@ TOOL_CATALOG: tuple[tuple[str, str], ...] = (
     ("username_check", "public handle existence across profile sites: github, gitlab, reddit, npm, pypi, t.me... (args: handle, sites)"),
     ("email_investigate", "passive email investigation: domain MX/SPF/DMARC + breach awareness (args: email)"),
     ("phone_investigate", "E.164 + country-code intelligence for a phone number (args: phone)"),
+    ("phone_lookup", "the unified phone dossier for one number: carrier, Numverify, caller id, HLR, Telegram, WhatsApp, breach rungs, consent-gated NIN + enterprise-gated activation date (args: phone, consent)"),
     ("breach_check", "is an email/domain in known breaches (official HIBP API, key-gated) (args: target)"),
     ("osint_graph", "persistent identity correlation graph: ingest text, clusters with confidence, node neighborhoods, alias merge, timeline (args: action, text, source, node, a, b)"),
     ("osint_campaign", "automated investigation walk from a seed: runs the OSINT toolkit over the whole discovered web, ingests everything into the identity graph, returns the dossier (args: seeds, max_steps, max_entities, time_budget)"),
@@ -341,6 +342,7 @@ class DevonAgent:
         "username_check": ("net.out", False),
         "email_investigate": ("net.out", False),
         "phone_investigate": ("net.out", False),
+        "phone_lookup": ("net.out", False),
         "breach_check": ("net.out", False),
         "media_edit": ("media.gen", False),
         "media_edit_video": ("media.gen", False),
@@ -2094,6 +2096,12 @@ class DevonAgent:
     def _tool_phone_investigate(self, args: dict[str, Any]) -> str:
         return self._registry_tool("phone_investigate",
                                    phone=str(args.get("phone") or ""))
+
+    def _tool_phone_lookup(self, args: dict[str, Any]) -> str:
+        return self._registry_tool(
+            "phone_lookup",
+            phone=str(args.get("phone") or ""),
+            consent=bool(args.get("consent") or False))
 
     def _tool_breach_check(self, args: dict[str, Any]) -> str:
         return self._registry_tool("breach_check",

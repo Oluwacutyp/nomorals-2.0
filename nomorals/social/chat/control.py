@@ -877,6 +877,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "rules": (0, 0),          # /rules — this group's rules, rendered from the settings the enforcer reads (P1)
     "member": (0, 1),         # /member [@name] — group member card: tenure, activity, identity changes (P1)
     "lookup": (0, 2),         # /lookup <id|@username|name> — the account dossier: ID, account-age estimate, bio/presence/flags/photo, phone where visible (live read, userbot contacts, /addcontact record, Telegram user database — a database number is verified live before it is shown), groups, username/name/photo history with dates, economy + moderation record (DM + group); a name returns the matching account, or a pick list when several match; the spine is the bot itself (bot-token session + Bot API + public t.me page), the userbot a bonus source only. WhatsApp by number adds about/verified name/linked identity/business. /lookup provision [telegramdb] — the database's status / stock it (operator-only)
+    "phone": (0, 2),          # /phone <number> — the unified phone dossier: offline carrier, Numverify, caller id, HLR (Twilio Lookup), Telegram resolve + database, WhatsApp bridge, breach rungs, consent-gated Nigeria phone→NIN, enterprise-gated Telesign activation date; every fact names its source and carries a provenance label, never a guess. /phone track <number> starts forward-only WhatsApp presence recording; /phone presence <number> shows the record so far; /phone stop <number> stops tracking. Stranger WhatsApp message counts and account age are labelled not-possible, never faked.
     "glog": (0, 1),           # /glog [n] — the group's held audit log (admins; P1)
     "setlog": (0, 1),         # /setlog [channel id] — designate the log channel (pull-only; admins)
     "unsetlog": (0, 0),       # /unsetlog — remove the log-channel designation (admins)
@@ -4382,7 +4383,11 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "lookup": {"what": "the account dossier, by Telegram ID or @username (or a WhatsApp number): who the account is — bio, presence, profile photo (sent with the dossier), flags (bot, Premium, verified, scam, fake), language, linked channel, all usernames — which of Devon's groups it is in, its username, display-name and photo history with dates (including the last username change), its economy standing and moderation record, an account-age estimate from its ID range (labelled an estimate, never a made-up exact date), and its phone number only when Devon can legitimately reach it — visible to the userbot as a mutual contact, in the userbot's own contacts, in Devon's /addcontact record, or in Devon's own copy of the Telegram user database (the leaked corpus, stocked by /lookup provision telegramdb) — otherwise the line says not visible, never a guess. WhatsApp adds the About, the verified name, the linked identity and the business profile; last seen there is not fetchable, and the line says so. In a group anyone gets the public card; the phone line and the full economy/moderation detail show only to the operator, a group admin, or the account itself. In my DM a lookup is for group admins, the operator, or yourself. /lookup provision shows whether the Telegram user database copy is stocked; /lookup provision telegramdb stocks it (operator-only).",
             "usage": "/lookup <id|@username> | /lookup provision [telegramdb]",
             "example": "/lookup 123456789",
-            "related": "/member /rep /groups"},
+            "related": "/member /rep /groups /phone"},
+    "phone": {"what": "the unified phone dossier for one number: offline carrier (prefix-derived), Numverify carrier / line type, caller name (crowdsourced hint, never a fact), live HLR dip (Twilio Lookup, keyed), the Telegram account behind the number (userbot resolvePhone / importContacts, verified live), the local Telegram user database row (an UNVERIFIED lead until a live contact import confirms it), the WhatsApp bridge check (registered, About, verified name, business profile), the breach rungs, the consent-gated Nigeria phone→NIN rung (licensed KYC only, needs the number owner's consent) and the enterprise-gated Telesign carrier activation date. Every fact names its source and carries a provenance label; a miss is never a guess. WhatsApp message/media counts for a stranger's number and a stranger's WhatsApp account age are labelled not-possible, never faked. /phone track <number> starts forward-only WhatsApp presence recording (from now, never retrospective); /phone presence <number> shows the record so far; /phone stop <number> stops tracking.",
+            "usage": "/phone <number> | /phone track <number> | /phone presence <number> | /phone stop <number>",
+            "example": "/phone +2348035550100",
+            "related": "/lookup /member"},
     "glog": {"what": "the group's audit log — moderation actions, joins, identity changes — held by Devon and shown on demand to group admins. Never posted on its own.",
             "usage": "/glog [n]",
             "example": "/glog 10",
@@ -5841,7 +5846,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
                           "doctor", "registry", "core", "context", "organs",
                           "update", "pull", "deploy", "restart"]),
-    ("groups & communities", ["rules", "member", "lookup", "glog", "gsettings",
+    ("groups & communities", ["rules", "member", "lookup", "phone", "glog", "gsettings",
                             "strikes", "setlog", "unsetlog", "log", "nolog",
                             "lock", "unlock", "locks",
                             "recheck", "joinq", "captcha", "raidtime",
@@ -6186,7 +6191,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
     ("platform control — updates & restarts",
      ["update", "pull", "deploy", "restart"]),
     ("groups & communities",
-     ["rules", "member", "lookup", "glog", "gsettings", "strikes",
+     ["rules", "member", "lookup", "phone", "glog", "gsettings", "strikes",
       "setlog", "unsetlog", "log", "nolog", "lock", "unlock", "locks",
       "recheck", "joinq", "captcha", "raidtime", "raidactiontime",
       "autoantiraid", "console", "groups", "ghealth", "digest", "community", "gbackup",

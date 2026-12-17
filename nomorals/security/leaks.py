@@ -40,6 +40,27 @@ KEYS = {
     "NM_SNUSBASE_KEY": "snusbase",
 }
 
+#: Backwards-compatible aliases for the same services: the lookup
+#: rungs (``agents.lookup_deepdig``) and provisioning register the
+#: ``NM_*_API_KEY`` spelling as canonical, while this module
+#: historically used the ``NM_*_KEY`` spelling.  Either spelling
+#: unlocks the rung; no third spelling is ever added.
+KEY_ALIASES = {
+    "NM_DEHASHED_KEY": ("NM_DEHASHED_API_KEY",),
+    "NM_LEAKCHECK_KEY": ("NM_LEAKCHECK_API_KEY",),
+    "NM_INTELX_KEY": ("NM_INTELX_API_KEY",),
+}
+
+
+def _key_for(env: str) -> str:
+    """The key for one service, canonical spelling first, then
+    its alias — so a config written under either spelling works."""
+    for name in (env, *KEY_ALIASES.get(env, ())):
+        value = os.environ.get(name, "") or ""
+        if value.strip():
+            return value.strip()
+    return ""
+
 
 @dataclass
 class Exposure:
@@ -233,7 +254,7 @@ def harvest_exposure(*, email: str = "", username: str = "", domain: str = "",
     # have adapters in this module; the other KEYS entries are
     # reported as skipped (no adapter yet) when their key is set.
     for env, provider in KEYS.items():
-        key = os.environ.get(env, "").strip()
+        key = _key_for(env)
         if not key:
             skipped_no_key.append(provider)
             continue

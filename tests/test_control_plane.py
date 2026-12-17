@@ -565,7 +565,7 @@ class RegistryCountTests(unittest.TestCase):
         registry = ToolRegistry(SimpleNamespace()).register_builtins()
         tools = registry.schemas()
         self.assertEqual(len(tools), TOOL_CENSUS,  # pinned census — tests/registry_census.py
-                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video; 833 on main 71bdbb6d8 (five merged branches added 13 tools over the stale 820); 837 after this lane (MCP universal) added mcp_resources, mcp_prompts, mcp_manage, mcp_server_info; 910 at 95452d6 (2026-12-12 stale-numbers audit)")
+                         "808 after this lane (F3) added control; 809 after this lane (moneyprinter) added make_short; 810 after this lane (VoiceStudio) added voicestudio; 811 after this lane (Animato) added animato_spark; 812 after this lane (Animato autopost) added animato_autopost; 813 after braindispatch F3 added run_command; 814 after this lane (human-character-video) added character_video; 833 on main 71bdbb6d8 (five merged branches added 13 tools over the stale 820); 837 after this lane (MCP universal) added mcp_resources, mcp_prompts, mcp_manage, mcp_server_info; 910 at 95452d6 (2026-12-12 stale-numbers audit); 1087 after this lane (phone-osint) added phone_lookup")
 
 
 if __name__ == "__main__":

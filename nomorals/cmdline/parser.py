@@ -7782,6 +7782,16 @@ def _parser() -> argparse.ArgumentParser:
                          ("url", "URL intel"), ("email", "email intel")):
         _op = osub.add_parser(_name, help=_help)
         _op.add_argument("target")
+    _op = osub.add_parser("phone", help="unified phone dossier for a number")
+    _op.add_argument("target")
+    _op.add_argument("--consent", action="store_true",
+                     help="subject consent for the Nigeria phone→NIN rung")
+    _op = osub.add_parser("presence", help="WhatsApp presence record for a number")
+    _op.add_argument("target")
+    _op.add_argument("--start", action="store_true",
+                     help="start forward-only presence tracking")
+    _op.add_argument("--stop", action="store_true",
+                     help="stop presence tracking (record kept)")
     _op = osub.add_parser("campaign", help="run an automated investigation walk")
     _op.add_argument("seeds", nargs="*")
     _op = osub.add_parser("decoder", help="ingest a decoder report into the graph")

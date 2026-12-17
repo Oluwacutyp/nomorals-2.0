@@ -358,6 +358,24 @@ register_provision_service(ProvisionService(
     env_keys=("NM_LEAKCHECK_API_KEY",),
     token_url="https://leakcheck.io/",
 ))
+register_provision_service(ProvisionService(
+    id="telesign",
+    display="Telesign PhoneID",
+    env_keys=("NM_TELESIGN_CUSTOMER_ID", "NM_TELESIGN_API_KEY"),
+    token_url="https://www.telesign.com/",
+))
+register_provision_service(ProvisionService(
+    id="veripine",
+    display="Veripine",
+    env_keys=("NM_VERIPINE_API_KEY",),
+    token_url="https://www.veripine.com/",
+))
+register_provision_service(ProvisionService(
+    id="idtra",
+    display="Idtra",
+    env_keys=("NM_IDTRA_API_KEY",),
+    token_url="https://www.idtra.com/",
+))
 
 #: Services whose key may be handed over in chat (``/keys set <id>``):
 #: the lookup rungs' bring-your-own-key services (token_url set, no

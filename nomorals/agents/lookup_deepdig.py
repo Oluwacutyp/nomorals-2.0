@@ -65,6 +65,22 @@ _BROWSER_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) "
                "Chrome/120.0 Safari/537.36"}
 
 
+def _env_key(*names: str) -> str:
+    """First set env var among ``names`` — the alias resolver.
+
+    The repo drifted into two spellings for the same leak-service
+    keys (``NM_DEHASHED_API_KEY`` vs ``NM_DEHASHED_KEY``, same for
+    LeakCheck / IntelX).  The ``_API_KEY`` spelling is canonical
+    (it is what provisioning registers); the ``_KEY`` spelling is
+    kept as a backwards-compatible alias, never a third spelling.
+    """
+    for name in names:
+        value = os.environ.get(name, "") or ""
+        if value.strip():
+            return value.strip()
+    return ""
+
+
 def _fmt_ts(ts: Any) -> str:
     """One date, UTC, no invented precision: ``2026-12-02``."""
     try:
@@ -418,7 +434,8 @@ def breach_check(username: str = "", phone: str = "", *,
                 })
     # — LeakCheck Pro (keyed) — full records, may carry a phone —
     pro_key = (leakcheck_pro_key if leakcheck_pro_key is not None
-               else os.environ.get("NM_LEAKCHECK_API_KEY", "") or "")
+               else _env_key("NM_LEAKCHECK_API_KEY",
+                             "NM_LEAKCHECK_KEY"))
     if not pro_key:
         rungs.append({
             "rung": "leakcheck-pro", "kind": "both",
@@ -476,7 +493,7 @@ def breach_check(username: str = "", phone: str = "", *,
     email = (dehashed_email if dehashed_email is not None
              else os.environ.get("NM_DEHASHED_EMAIL", "") or "")
     dkey = (dehashed_key if dehashed_key is not None
-            else os.environ.get("NM_DEHASHED_API_KEY", "") or "")
+            else _env_key("NM_DEHASHED_API_KEY", "NM_DEHASHED_KEY"))
     if not (email and dkey):
         rungs.append({
             "rung": "dehashed", "kind": "both",
@@ -534,7 +551,7 @@ def breach_check(username: str = "", phone: str = "", *,
                     })
     # — IntelX phonebook (keyed) —
     ikey = (intelx_key if intelx_key is not None
-            else os.environ.get("NM_INTELX_API_KEY", "") or "")
+            else _env_key("NM_INTELX_API_KEY", "NM_INTELX_KEY"))
     if not ikey:
         rungs.append({
             "rung": "intelx", "kind": "both",

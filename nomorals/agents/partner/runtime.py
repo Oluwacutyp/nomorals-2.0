@@ -14100,6 +14100,8 @@ class PartnerRuntime(
             return self._control_gbackup(command.tail, message)
         if kind == "lookup":
             return self._control_lookup(command.tail, message)
+        if kind == "phone":
+            return self._control_phone(command.tail, message)
         if kind == "undonotice":
             return self._control_undonotice(command.tail, message)
         if kind == "flag":
