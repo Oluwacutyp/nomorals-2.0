@@ -665,6 +665,41 @@ MODULE_PINS: dict[str, int] = {
     # the organ is, for a fix the 1-pin composition statement
     # already makes.
     "nomorals.tools.sync": 5,
+    # Slice 121: tools/federated_search is the brain's handle on
+    # federated search + the retrieval spine over the L5 search /
+    # books / wisdom organs (its own docstring: "Brain tools for
+    # federated search + the retrieval spine") — federated_search
+    # composes federated_search() from search.federated (one query
+    # across all sources, fused), search_status composes
+    # search_status() from search.status (honest backend report),
+    # and retrieve composes Library from books.library + CanonCorpus
+    # from wisdom.corpus through the L3 retrieval spine
+    # (adapt_library / adapt_corpus). Same shape as tools.stream
+    # above: a genuine L5 composition, not an L4 foundation tool —
+    # all four legs are composition calls, not mechanical reaches:
+    # each consumed name is defined only in its L5 organ
+    # (federated_search in search/federated.py:308, search_status
+    # in search/status.py:77, Library in books/library.py:777,
+    # CanonCorpus in wisdom/corpus.py:298) and has no lower-layer
+    # home. max_imported 5 (search.federated :44, search.status
+    # :64, books.library :88, wisdom.corpus :94; core.policy L1 +
+    # retrieval.spine L3 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3553 "federated_search"), and the
+    # `nm search` CLI (cmdline/commands/search.py) imports the
+    # search organ directly, never the tool — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this pin
+    # applied removes exactly the 4 federated_search lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s121/simulate_all.py,
+    # scenario A: 33 -> 29). The four organs stay L5: pinning the
+    # targets down was simulated per leg and as a group and fails
+    # mechanically every time (see docs/CAPS_SWEEP_SLICE121.md) —
+    # the 4-module chain adds 18 (33 -> 47), the 3-organ chain
+    # adds 9 (33 -> 38), and each single-leg pin adds 2-8 — every
+    # target composes its own L5 organ, so pinning any of them
+    # down strands its intra-organ imports.
+    "nomorals.tools.federated_search": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2206,6 +2241,109 @@ class TestLayering(unittest.TestCase):
         cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
         self.assertNotIn("nomorals.tools.sync", cli_targets)
         self.assertIn("nomorals.sync", cli_targets)
+
+    def test_tools_federated_search_composition_pin(self) -> None:
+        """The federated-search tool is an L5 composition surface (slice 121).
+
+        ``tools/federated_search.py`` is the brain's handle on
+        federated search + the retrieval spine: federated_search
+        composes federated_search() from search.federated (one query
+        across all sources, fused), search_status composes
+        search_status() from search.status (honest backend report),
+        and retrieve composes Library from books.library +
+        CanonCorpus from wisdom.corpus through the L3 retrieval
+        spine — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; tools.sync, slice 120), and all
+        four organs stay L5. The pin removes exactly the 4
+        federated_search lines from the violation list (33 -> 29)
+        and adds none. The composition still exists: the module
+        still imports all four L5 targets plus the L3 spine, and
+        every leg still runs (federated_search honestly skips the
+        unconfigured web_tavily backend, search_status reports the
+        backends, retrieve runs both corpora through the spine in
+        keyword mode). The tool has no production static importer
+        at all — the registry loads it dynamically by dotted name
+        and the `nm search` CLI imports the search organ directly —
+        so 5 <= 5 <= (no importer) satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.federated_search"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.search.federated",
+                       "nomorals.search.status",
+                       "nomorals.books.library",
+                       "nomorals.wisdom.corpus"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.retrieval.spine"), 3)
+        # The module still composes the organs: it statically imports
+        # all four L5 targets plus the L3 retrieval spine (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/federated_search.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.search.federated",
+                       "nomorals.search.status",
+                       "nomorals.books.library",
+                       "nomorals.wisdom.corpus",
+                       "nomorals.retrieval.spine"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the same FakeRegistry drive
+        # as tests/test_retrieval_search_standalone.py's
+        # test_brain_tools_register (context None: both corpora
+        # construct, so the retrieve legs run against empty stores).
+        from nomorals.tools.federated_search import register
+        from nomorals.wisdom.errors import CorpusError
+
+        tools: dict = {}
+
+        class _FakeRegistry:
+            context = None
+
+            def register(self, name, description="",
+                         capability=None):
+                def deco(fn):
+                    tools[name] = fn
+                    return fn
+                return deco
+
+        register(_FakeRegistry())
+        self.assertEqual(
+            {"federated_search", "search_status", "retrieve"},
+            set(tools))
+        # :44 federated leg — unconfigured backend: honest skip.
+        resp = tools["federated_search"]("cats",
+                                         sources="web_tavily")
+        self.assertIn("web_tavily", resp["sources_skipped"])
+        # :64 status leg — honest backend report, no secret values.
+        status = tools["search_status"]()
+        self.assertIn("web_backends", status)
+        tavily = next(r for r in status["web_backends"]
+                      if r["name"] == "web_tavily")
+        self.assertIs(tavily["configured"], False)
+        # :88/:94 retrieve legs — both corpora through the spine in
+        # keyword mode (empty stores: no hits, no notes — notes ==
+        # [] proves both legs constructed and ran). The hybrid
+        # default honestly raises on the wisdom corpus's empty
+        # semantic index instead of answering silently.
+        out = tools["retrieve"]("test query", mode="keyword")
+        self.assertEqual(out["hits"], [])
+        self.assertEqual(out["notes"], [])
+        with self.assertRaises(CorpusError):
+            tools["retrieve"]("test query")
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm search` CLI imports the search organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/search.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertNotIn("nomorals.tools.federated_search", cli_targets)
+        self.assertIn("nomorals.search", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
