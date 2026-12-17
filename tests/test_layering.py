@@ -700,6 +700,45 @@ MODULE_PINS: dict[str, int] = {
     # target composes its own L5 organ, so pinning any of them
     # down strands its intra-organ imports.
     "nomorals.tools.federated_search": 5,
+    # Slice 122: tools/power is the brain's handle on
+    # battery/thermal-aware scheduling over the L5 power organ (its
+    # own docstring: "Power: battery/thermal-aware scheduling, as a
+    # brain tool" / "A thin surface over nomorals.power") — status
+    # composes PowerMonitor from power.monitor + power_config() from
+    # power.config, scheduler/enqueue/poll/complete/fail/deferred/
+    # ledger compose shared_scheduler() + scheduler_kwargs() from
+    # power.jobs/power.config, and tick composes
+    # run_power_tick_once() from power.jobs. Same shape as
+    # tools.stream above: a genuine L5 composition, not an L4
+    # foundation tool — all three legs are composition calls, not
+    # mechanical reaches: each consumed name is defined only in its
+    # L5 power module (power_config/scheduler_kwargs in
+    # power/config.py:78/:112, run_power_tick_once/shared_scheduler
+    # in power/jobs.py:143/:94, PowerMonitor in
+    # power/monitor.py:429) and has no lower-layer home.
+    # max_imported 5 (power.config :33, power.jobs :34,
+    # power.monitor :35; core.policy L1 otherwise). Unlike the
+    # stream/sync/craft/federated_search pins it DOES have static
+    # importers — but both sit at or above L5, so the pin rule
+    # still holds exactly: agents/partner/runtime_hardware_mesh
+    # (L5, :628, lazy power_sync import inside the /powerplan
+    # handler) and cmdline/commands/power (L7, :79, lazy power_sync
+    # import inside _power_scheduler), plus the tools registry
+    # loads it dynamically by dotted name (registry.py:3549
+    # "power") — so 5 <= 5 <= 5 satisfies the pin rule. The full
+    # scan with this pin applied removes exactly the 3 power lines
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s122/simulate_all.py,
+    # scenario A: 29 -> 26). The power organ itself stays L5:
+    # pinning the targets down was simulated per leg and as a group
+    # and fails mechanically in every variant that fixes more than
+    # one leg (see docs/CAPS_SWEEP_SLICE122.md) — the 3-module
+    # chain adds 4 (29 -> 30), the organ chain adds 1 (29 -> 27),
+    # jobs alone adds 5, monitor alone adds 1; only power.config
+    # alone is mechanically clean (29 -> 28) and it fixes just one
+    # leg, so it is rejected on role (an organ leaf stays with its
+    # organ; the single composer pin already covers that line).
+    "nomorals.tools.power": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2344,6 +2383,146 @@ class TestLayering(unittest.TestCase):
                                                         cli_parts)}
         self.assertNotIn("nomorals.tools.federated_search", cli_targets)
         self.assertIn("nomorals.search", cli_targets)
+
+    def test_tools_power_composition_pin(self) -> None:
+        """The power tool is an L5 composition surface (slice 122).
+
+        ``tools/power.py`` is the brain's handle on
+        battery/thermal-aware scheduling: status composes
+        PowerMonitor from power.monitor + power_config() from
+        power.config, scheduler/enqueue/poll/complete/fail/
+        deferred/ledger compose shared_scheduler() +
+        scheduler_kwargs() from power.jobs/power.config, and tick
+        composes run_power_tick_once() from power.jobs — so it pins
+        at L5, the T1.6 agent-composition shape (tools.stream,
+        slice 116; tools.sync, slice 120; tools/federated_search,
+        slice 121), and the power organ itself stays L5. The pin
+        removes exactly the 3 power lines from the violation list
+        (29 -> 26) and adds none. The composition still exists: the
+        module still imports all three L5 targets, and every leg
+        still runs (status fail-open with no sampler, scheduler
+        stats, an enqueue/poll/complete round-trip, deferred,
+        ledger, the tick, the unknown-action error — the same drive
+        as tests/test_hardware_mesh_standalone.py's
+        test_power_tool_status_scheduler_enqueue_poll, against an
+        isolated NM_HOME). Unlike the earlier composition pins this
+        tool DOES have static importers — but both sit at or above
+        L5 (the L5 partner runtime-hardware-mesh handler and the
+        L7 `nm power` CLI, both lazy power_sync imports) — so
+        5 <= 5 <= 5 satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.power"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.power.config",
+                       "nomorals.power.jobs",
+                       "nomorals.power.monitor"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.power"), 5)
+        # The module still composes the organ: it statically imports
+        # all three L5 targets (the pin re-layers the composer, it
+        # does not remove the composition).
+        path = PACKAGE_ROOT / "tools/power.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.power.config",
+                       "nomorals.power.jobs",
+                       "nomorals.power.monitor"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the same FakeRegistry drive
+        # as tests/test_hardware_mesh_standalone.py's
+        # test_power_tool_status_scheduler_enqueue_poll — against an
+        # isolated NM_HOME so the shared scheduler DB is fresh.
+        import os
+        import tempfile
+
+        from nomorals.tools.power import register
+
+        home = tempfile.mkdtemp(prefix="layering-power-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"power"}, set(tools))
+            fn = tools["power"]
+            # :35 monitor leg + :33 config leg — status, fail-open
+            # with no sampler (the live monitor reads this box).
+            status = fn(action="status")
+            self.assertTrue(status["ok"])
+            self.assertEqual(status["degradation_level"], 0)
+            self.assertIn("config", status)
+            # :33 config leg + :34 jobs leg — scheduler stats.
+            sched = fn(action="scheduler")
+            self.assertTrue(sched["ok"])
+            self.assertEqual(sched["pending"],
+                             {"light": 0, "medium": 0, "heavy": 0})
+            self.assertIn("config", sched)
+            # :34 jobs leg — enqueue / poll / complete round-trip.
+            enq = fn(action="enqueue", params={
+                "task_type": "test-work", "power_class": "light",
+                "tier": "background"})
+            self.assertTrue(enq["ok"])
+            job_id = enq["job_id"]
+            polled = fn(action="poll", params={"worker": "test"})
+            self.assertTrue(polled["ok"])
+            self.assertTrue(any(t["job_id"] == job_id
+                                for t in polled["tasks"]))
+            self.assertTrue(fn(action="complete",
+                               params={"job_id": job_id})["ok"])
+            after = fn(action="scheduler")
+            self.assertEqual(after["pending"],
+                             {"light": 0, "medium": 0, "heavy": 0})
+            # :34 jobs leg — deferred + ledger + tick.
+            self.assertTrue(fn(action="deferred")["ok"])
+            ledger = fn(action="ledger")
+            self.assertTrue(ledger["ok"])
+            self.assertIn("energy", ledger)
+            self.assertIn("budgets", ledger)
+            self.assertTrue(fn(action="tick")["ok"])
+            self.assertFalse(fn(action="frobnicate")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The tool's static importers sit at or above L5: the L5
+        # partner runtime-hardware-mesh handler imports power_sync
+        # lazily, and the L7 `nm power` CLI imports power_sync
+        # lazily too — and imports the organ directly as well.
+        # (The registry also loads the tool dynamically by dotted
+        # name, registry.py:3549 "power".)
+        mesh_path = (PACKAGE_ROOT
+                     / "agents/partner/runtime_hardware_mesh.py")
+        mesh_tree = ast.parse(mesh_path.read_text(encoding="utf-8"),
+                              filename=str(mesh_path))
+        mesh_parts = tuple(mesh_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        mesh_targets = {t for t, _ in imported_nomorals(mesh_tree,
+                                                         mesh_parts)}
+        self.assertIn("nomorals.tools.power", mesh_targets)
+        cli_path = PACKAGE_ROOT / "cmdline/commands/power.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.power", cli_targets)
+        self.assertIn("nomorals.power", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
