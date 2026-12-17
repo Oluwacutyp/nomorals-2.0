@@ -883,6 +883,34 @@ MODULE_PINS: dict[str, int] = {
     # so the line would remain (the scan attributes one violation
     # per import statement).
     "nomorals.community.economy_jobs": 5,
+    # Slice 127: tools/devon_os is the brain tool surface over the
+    # os control plane — "A thin surface over nomorals.os ... the
+    # tool only routes arguments and shapes the reply" (its own
+    # docstring). status/services/health/resources read the live
+    # kernel through the L1 holder (slice 114 moved it to
+    # core.live_kernel, so that leg is not upward); snapshots and
+    # snapshot compose SnapshotManager from os.snapshots, the
+    # organ's snapshot entry point (defined only in
+    # os/snapshots.py:234 — no lower-layer home). Same shape as
+    # tools/craftlauncher above: a genuine L5 composition, not an
+    # L4 foundation tool. max_imported 5 (os.snapshots :52; core
+    # L1 otherwise); its only static importer is
+    # agents/partner/runtime_hardware_mesh.py:523 (L5, the /devonos
+    # chat surface) — so 5 <= 5 <= 5 satisfies the pin rule; the
+    # tools registry loads it dynamically by dotted name
+    # (registry.py:3548 "devon_os"). The full scan with this pin
+    # applied removes exactly the 1 devon_os line and adds zero
+    # new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s127/simulate_all.py,
+    # scenario A: 17 -> 16). The target stays L5: pinning
+    # os.snapshots down was simulated and is mechanically clean
+    # alone (17 -> 16, scenario B) but rejected on role (see
+    # docs/CAPS_SWEEP_SLICE127.md) — it is the Fix-17 application
+    # service (transactional snapshot/restore over storage/backup,
+    # docstore, parity and archives), used by the L5 partner
+    # runtime + L7 CLI; pinning it to L2 strands its archives
+    # legs (17 -> 18, scenario D).
+    "nomorals.tools.devon_os": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3195,6 +3223,88 @@ class TestLayering(unittest.TestCase):
         self.assertEqual(len(gateway.sent), 1)
         self.assertIn("Helpful Hands", gateway.sent[0]["text"])
         self.assertIn("/daily", gateway.sent[0]["text"])
+
+    def test_tools_devon_os_composition_pin(self) -> None:
+        """The Devon-OS tool is an L5 composition surface
+        (slice 127).
+
+        ``tools/devon_os.py`` is the brain tool surface over the
+        os control plane — "A thin surface over nomorals.os ...
+        the tool only routes arguments and shapes the reply" — so
+        it pins at L5, the T1.6 agent-composition shape
+        (tools.craftlauncher over os.launcher, tools.stream), and
+        the target stays L5. The pin removes exactly the 1
+        devon_os line from the violation list (17 -> 16 alone)
+        and adds none. The composition still exists: the module
+        still statically imports os.snapshots, and the :52 leg
+        still runs: with no live kernel, snapshots lists the
+        on-disk state through SnapshotManager and snapshot
+        creates one — an import failure would surface as
+        ok False from devon_os_sync instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.devon_os"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.os.snapshots"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.os"), 6)
+        # The pin rule's upper bound: the only static importer
+        # is L5 (agents/partner/runtime_hardware_mesh, :523).
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        # The module still composes the os organ: it statically
+        # imports os.snapshots (the pin re-layers the composer,
+        # it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/devon_os.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.os.snapshots", targets)
+        self.assertIn("nomorals.core.live_kernel", targets)
+        # The :52 leg still runs, against an isolated HOME — the
+        # same drive as
+        # tests/test_hardware_mesh_standalone.py's
+        # test_devon_os_tool_no_live_kernel_is_honest.
+        import os
+        import tempfile
+
+        from nomorals.os.kernel import live_kernel
+        from nomorals.tools.devon_os import devon_os_sync
+
+        self.assertIsNone(live_kernel())
+        home = tempfile.mkdtemp(prefix="layering-devon-os-")
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = home
+        try:
+            result = devon_os_sync(action="status")
+            self.assertFalse(result["ok"])
+            self.assertIn("no live kernel", result["error"])
+            self.assertIn("run_chat_bot", result["fix"])
+            snaps = devon_os_sync(action="snapshots")
+            self.assertTrue(snaps["ok"])
+            self.assertFalse(snaps["live_kernel"])
+            self.assertEqual(snaps["count"], 0)
+            created = devon_os_sync(
+                action="snapshot", params={"label": "probe"})
+            self.assertTrue(created["ok"])
+            snaps = devon_os_sync(action="snapshots")
+            self.assertEqual(snaps["count"], 1)
+        finally:
+            if old_home is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = old_home
+        # No production static importer below L5: the tools
+        # registry loads the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "devon_os" in the tool-name list at
+        # registry.py:3548).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"devon_os",  # L6 kernel, services, health, '
+                      'snapshots (tool "devon_os")', registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
