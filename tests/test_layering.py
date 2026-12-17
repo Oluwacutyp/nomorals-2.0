@@ -815,6 +815,35 @@ MODULE_PINS: dict[str, int] = {
     # (23 -> 26), trading alone adds 15 (23 -> 37), both together
     # add 18 (23 -> 39), and the full chain adds 512 (23 -> 527).
     "nomorals.tools.ta": 5,
+    # Slice 125: tools/visuals_standalone is the brain tool surface
+    # over the L5 visuals organ — the revived surfaces that had no
+    # brain caller (codegraph.callgraph_scene, bridge start/stop/
+    # status, profile.pick_target) plus measured status and a real
+    # render probe, all dispatching through
+    # nomorals.visuals.standalone.visuals_action (its own docstring:
+    # "all dispatching through
+    # :func:`nomorals.visuals.standalone.visuals_action`"). Same
+    # shape as tools.visuals above: a genuine L5 composition, not
+    # an L4 foundation tool — both legs are the module's whole job,
+    # not mechanical reaches: the two tools exist only to surface
+    # visuals_action / visuals_status, and both names are defined
+    # only in visuals/standalone.py (:239 / :119), with no
+    # lower-layer home. max_imported 5 (visuals.standalone :22/:23;
+    # core.policy L1 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3452 import_module
+    # f"{__package__}.{name}", with "visuals_standalone" in the
+    # tool-name list at registry.py:3537) — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this pin
+    # applied removes exactly the 2 visuals_standalone lines and
+    # adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s125/simulate_all.py, scenario
+    # A: 21 -> 19). The target stays L5: pinning it down was
+    # simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE125.md) — the target alone adds 11
+    # (21 -> 30), and the target plus its own L5 imports adds 9
+    # (21 -> 28).
+    "nomorals.tools.visuals_standalone": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2904,6 +2933,102 @@ class TestLayering(unittest.TestCase):
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn('"ta",  # TA brain tools', registry_src)
+
+    def test_tools_visuals_standalone_composition_pin(self) -> None:
+        """The visuals-standalone tool is an L5 composition surface
+        (slice 125).
+
+        ``tools/visuals_standalone.py`` is the brain tool surface
+        over the L5 visuals organ — the revived surfaces that had no
+        brain caller (codegraph, bridge, profile) plus measured
+        status and a real render probe — so it pins at L5, the T1.6
+        agent-composition shape (tools.visuals, already pinned L5
+        over the same organ), and the target stays L5. The pin
+        removes exactly the 2 visuals_standalone lines from the
+        violation list (21 -> 19 alone) and adds none. The
+        composition still exists: the module still statically
+        imports visuals.standalone, and both legs still run
+        (against an isolated NM_HOME, through the same FakeRegistry
+        drive as tests/test_visuals_standalone.py's
+        test_brain_tools_register_and_round_trip): visuals_status
+        returns the measured status (ok True, codegraph module
+        present, bridge idle) and visuals_action with the profile
+        verb picks the live renderer for a termux profile — an
+        import failure would raise ModuleNotFoundError at register
+        time instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.visuals_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.visuals.standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.visuals"), 5)
+        # The module still composes the organ: it statically
+        # imports visuals.standalone (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/visuals_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.visuals.standalone", targets)
+        # Both legs still run, through the FakeRegistry drive —
+        # against an isolated NM_HOME.
+        import os
+        import tempfile
+
+        from nomorals.tools.visuals_standalone import register
+
+        home = tempfile.mkdtemp(prefix="layering-visuals-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"visuals_status", "visuals_action"},
+                             set(tools))
+            # The :23 leg: visuals_status dispatches to
+            # visuals.standalone.visuals_status — measured, honest.
+            status = tools["visuals_status"]()
+            self.assertTrue(status["ok"], status.get("modules"))
+            self.assertIn("codegraph", status["modules"])
+            self.assertEqual(status["bridge"]["running_ports"], [])
+            self.assertEqual(status["limits"]["capped"], [])
+            # The :22 leg: visuals_action dispatches to
+            # visuals.standalone.visuals_action — the profile verb
+            # picks the live renderer for a termux profile.
+            picked = tools["visuals_action"](
+                action="profile",
+                spec={"kind": "scene", "objects": []},
+                profile_kind="termux")
+            self.assertTrue(picked["ok"], picked)
+            self.assertEqual(picked["target"], "live")
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "visuals_standalone" in the tool-name list at
+        # registry.py:3537).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"visuals_standalone", "voice_standalone",',
+                      registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
