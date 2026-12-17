@@ -633,6 +633,38 @@ MODULE_PINS: dict[str, int] = {
     # agents.role_contracts / missions.mission at L5), because the
     # organ composes the L5 delegation/mission organs, not leaves.
     "nomorals.tools.craft": 5,
+    # Slice 120: tools/sync is the brain's handle on multi-device
+    # replication over the L5 sync organ (its own docstring: "the
+    # brain's handle on multi-device replication") — status/keys/get/
+    # put/delete/push/pull/both/preview/history/gc/digest/peer/ns
+    # compose build_session + the surface ops from the sync package,
+    # publish/apply compose publish_from_context/apply_to_context
+    # from sync.producers, auto composes start/stop_autosync +
+    # autosync_stats from sync.jobs, and the __sync_tick__ scheduler
+    # tick registers under SYNC_TOOL from sync.jobs. Same shape as
+    # tools.stream above: a genuine L5 composition, not an L4
+    # foundation tool. max_imported 5 (the sync package :21/:22/:23,
+    # sync.jobs :24; core.policy L1 otherwise); it has NO production
+    # static importer at all — the tools registry loads it
+    # dynamically by dotted name (registry.py:3610 "sync"), and the
+    # `nm sync` CLI (cmdline/commands/sync.py) imports the sync organ
+    # directly, never the tool — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 4 sync lines and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s120/simulate.py: 37 -> 33). The
+    # sync organ itself stays L5: pinning it down was simulated and
+    # is mechanically clean (37 -> 33, 0 added — the organ imports
+    # nothing above L4 once pinned, unlike craft's +15), but it is
+    # rejected on role (see docs/CAPS_SWEEP_SLICE120.md): sync is a
+    # declared L5 organ (LAYERS: "multi-device state replication
+    # (LWW). L5 organ; owns its store"), peer of stream/power/hub/
+    # mesh at L5, consumed from L5 (the partner runtime imports
+    # sync.jobs/surface) and L7 (the CLI) — re-layering all 12 of
+    # its modules to L4 to fix 4 lines in one tool mis-states what
+    # the organ is, for a fix the 1-pin composition statement
+    # already makes.
+    "nomorals.tools.sync": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2041,6 +2073,139 @@ class TestLayering(unittest.TestCase):
         cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
         self.assertNotIn("nomorals.tools.craft", cli_targets)
         self.assertIn("nomorals.craft", cli_targets)
+
+    def test_tools_sync_composition_pin(self) -> None:
+        """The sync tool is an L5 composition surface (slice 120).
+
+        ``tools/sync.py`` is the brain's handle on multi-device
+        replication: status/keys/get/put/delete/push/pull/both/
+        preview/history/gc/digest/peer/ns compose build_session +
+        the surface ops from the sync package, publish/apply compose
+        publish_from_context/apply_to_context from sync.producers,
+        auto composes start/stop_autosync + autosync_stats from
+        sync.jobs, and the __sync_tick__ scheduler tick registers
+        under SYNC_TOOL from sync.jobs — so it pins at L5, the T1.6
+        agent-composition shape (tools.stream, slice 116;
+        tools/core_surfaces, slice 118; tools/craft, slice 119),
+        and the sync organ itself stays L5. The pin removes exactly
+        the 4 sync lines from the violation list (37 -> 33) and adds
+        none. The composition still exists: the module still imports
+        the sync package + sync.jobs, and every leg still runs (put/
+        get/status/push/ns through the surface, publish through the
+        producers, auto through the jobs, the tick through SYNC_TOOL).
+        The tool has no production static importer at all — the
+        registry loads it dynamically by dotted name and the `nm
+        sync` CLI imports the sync organ directly — so
+        5 <= 5 <= (no importer) satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.sync"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.sync",
+                       "nomorals.sync.jobs",
+                       "nomorals.sync.surface",
+                       "nomorals.sync.producers"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the sync package and sync.jobs (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/sync.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.sync", "nomorals.sync.jobs"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the real ToolRegistry (the
+        # same drive as tests/test_sync_standalone.py's
+        # BrainToolTests). The context shape is that file's _ctx:
+        # an in-memory db, an unconfigured hub, a peer store and a
+        # preference store for the publish leg.
+        from types import SimpleNamespace
+
+        from nomorals.storage.db import Database
+        from nomorals.sync import SyncStore
+        from nomorals.tools import registry as tool_registry
+        from nomorals.tools import sync as sync_tool
+
+        class _FakePrefs:
+            def __init__(self) -> None:
+                self.weights = {("music", "genre", "afrobeats"): 0.8}
+
+            def domains(self) -> list[str]:
+                return ["music", "books"]
+
+            def get_weights(self, domain: str) -> dict:
+                out: dict = {}
+                for (d, axis, value), w in self.weights.items():
+                    if d == domain:
+                        out.setdefault(axis, {})[value] = w
+                return out
+
+            def get_weight(self, domain: str, axis: str,
+                           value: str) -> float:
+                return self.weights.get((domain, axis, value), 0.0)
+
+            def update_weight(self, domain: str, axis: str,
+                              value: str, delta: float) -> float:
+                if domain not in self.domains():
+                    return 0.0
+                key = (domain, axis, value)
+                self.weights[key] = self.weights.get(key, 0.0) + delta
+                return self.weights[key]
+
+        peer = SyncStore(Database(":memory:"), device_id="peer")
+        ctx = SimpleNamespace(
+            db=Database(":memory:"),
+            settings=SimpleNamespace(
+                hub=SimpleNamespace(url="", token="",
+                                    request_timeout=5.0),
+                home_path=None),
+            device_id="dev-a", extras={})
+        ctx._sync_peer_store = peer
+        ctx._preferences_store = _FakePrefs()
+        reg = tool_registry.ToolRegistry(ctx)
+        sync_tool.register(reg)
+        self.assertIsNotNone(reg.get("sync"))
+        self.assertIsNotNone(reg.get("__sync_tick__"))
+        fn = reg._tools["sync"].fn
+        # :23 surface leg — put/get round-trip, status, keys, push.
+        self.assertTrue(fn(action="put", key="theme",
+                           value={"mode": "dark"})["ok"])
+        got = fn(action="get", key="theme")
+        self.assertEqual(got["value"], {"mode": "dark"})
+        self.assertTrue(fn(action="status")["ok"])
+        self.assertIn("theme", fn(action="keys")["keys"])
+        self.assertTrue(fn(action="push")["ok"])
+        self.assertIsNotNone(peer.get("theme"))
+        # :23 surface leg — namespaces.
+        self.assertTrue(fn(action="ns", sub="create",
+                           name="prefs")["ok"])
+        self.assertTrue(fn(action="ns", sub="put", name="prefs",
+                           key="lang", value="en")["ok"])
+        self.assertEqual(fn(action="ns", sub="get",
+                            name="prefs")["value"], {"lang": "en"})
+        # :22 producers leg — publish preference weights.
+        self.assertTrue(fn(action="publish")["ok"])
+        # :21 jobs leg — auto status (no scheduler: honest stats).
+        auto = fn(action="auto")
+        self.assertTrue(auto["ok"])
+        self.assertIs(auto["running"], False)
+        self.assertEqual(auto["stats"]["runs"], 0)
+        # :24 SYNC_TOOL leg — the scheduler tick.
+        self.assertTrue(reg._tools["__sync_tick__"].fn()["ok"])
+        self.assertFalse(fn(action="frobnicate")["ok"])
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm sync` CLI imports the sync organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/sync.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
+        self.assertNotIn("nomorals.tools.sync", cli_targets)
+        self.assertIn("nomorals.sync", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
