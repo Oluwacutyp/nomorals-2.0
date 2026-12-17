@@ -583,6 +583,29 @@ MODULE_PINS: dict[str, int] = {
     # was considered and rejected (see docs/CAPS_SWEEP_SLICE116.md)
     # — they are the organ's grant-enforcing clients, not leaves.
     "nomorals.tools.stream": 5,
+    # Slice 118: tools/core_surfaces is the self-inspection surface
+    # over the L5 context organ — its context_engine tool composes
+    # ContextEngine/ContextBudget/BUDGET_PROFILES (budget/preview/
+    # build/compact), Section + BuiltContext + WasteDetector (waste)
+    # and Section + audit_prefix_stability (cache) across its
+    # actions. Same shape as tools.stream above: a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5 (the
+    # context organ :508/:538/:539/:551; core L1 + media.caps L4 +
+    # meta L2 otherwise); its only static importers are
+    # agents/partner/runtime_meta (L5 — it imports core_data,
+    # context_data and organs_data for the partner runtime's meta
+    # surface) and cmdline.commands.core_surfaces (L7, the `nm core`
+    # / `nm context` CLI), so 5 <= 5 <= 5 satisfies the pin rule.
+    # The full scan with this pin applied removes exactly the 4
+    # core_surfaces lines and adds zero new violations (simulated
+    # before editing, ~/workspace/cap-sweep-scratch/s118/simulate.py:
+    # 45 -> 41). The context organ itself stays L5: pinning its
+    # modules down was tested and rejected (see
+    # docs/CAPS_SWEEP_SLICE118.md) — the straight chain adds 2 new
+    # violations (snapshots/waste -> engine), and the extended chain
+    # (7 pins + the LAYERS entry) re-layers the whole organ across
+    # L1/L4 for a 4-line fix, mis-stating what the organ is.
+    "nomorals.tools.core_surfaces": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -1829,6 +1852,77 @@ class TestLayering(unittest.TestCase):
             code, out = run_ledger_cli(["bogus"], settings=settings)
             self.assertEqual(code, 2)
             self.assertIn("nm ledger", out)
+
+    def test_tools_core_surfaces_composition_pin(self) -> None:
+        """The core/context/meta surfaces tool is an L5 composition surface (slice 118).
+
+        ``tools/core_surfaces.py`` is Devon's self-inspection surface:
+        the ``context_engine`` tool composes the L5 context organ across
+        its actions — budget profiles + ContextBudget/ContextEngine for
+        budget/preview/build/compact, Section + BuiltContext +
+        WasteDetector for waste, Section + audit_prefix_stability for
+        cache — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; finance/standalone, slice 117), and
+        the context organ itself stays L5. The pin removes exactly the
+        4 core_surfaces lines from the violation list (45 -> 41) and
+        adds none. The composition still exists: the module still
+        imports the context package + sections + engine, and all four
+        context legs still run. The other two tools (core_config over
+        core L1, organs over meta L2) are read-only inspection surfaces
+        consumed by the same L5 partner runtime that imports this
+        module, so pinning the file — not splitting it — is the honest
+        side: the L5 runtime (agents/partner/runtime_meta) and the L7
+        CLI are its only static importers, so 5 <= 5 <= 5 satisfies
+        the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.core_surfaces"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.context",
+                       "nomorals.context.sections",
+                       "nomorals.context.engine"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the context package and both submodules (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/core_surfaces.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.context",
+                       "nomorals.context.sections",
+                       "nomorals.context.engine"):
+            self.assertIn(dotted, targets, dotted)
+        # All four context legs still run.
+        from nomorals.tools.core_surfaces import context_data
+
+        budget = context_data("budget")
+        self.assertTrue(budget["ok"])
+        self.assertAlmostEqual(sum(budget["allocations"].values()), 1.0,
+                               places=3)
+        preview = context_data("preview", "hello world " * 50, budget=200)
+        self.assertTrue(preview["ok"], preview)
+        self.assertIn("total_tokens", preview)
+        waste = context_data("waste", "hello world " * 50)
+        self.assertTrue(waste["ok"], waste)
+        self.assertIn("reclaimable_tokens", waste)
+        cache = context_data("cache", "hello world")
+        self.assertTrue(cache["ok"], cache)
+        self.assertIn("stable", cache)
+        # The static importers are still the L5 partner runtime and
+        # the L7 CLI surface (the registry loads the module
+        # dynamically by dotted name, never by static import).
+        for rel in ("agents/partner/runtime_meta.py",
+                    "cmdline/commands/core_surfaces.py"):
+            mod_path = PACKAGE_ROOT / rel
+            mod_tree = ast.parse(mod_path.read_text(encoding="utf-8"),
+                                 filename=str(mod_path))
+            mod_parts = tuple(mod_path.relative_to(PACKAGE_ROOT)
+                              .with_suffix("").parts)
+            mod_targets = {t for t, _ in imported_nomorals(mod_tree,
+                                                            mod_parts)}
+            self.assertIn("nomorals.tools.core_surfaces", mod_targets, rel)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
