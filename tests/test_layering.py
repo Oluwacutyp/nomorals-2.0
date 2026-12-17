@@ -941,6 +941,33 @@ MODULE_PINS: dict[str, int] = {
     # re-layering it as foundation would let any L4 module import
     # the leased task queue and presence table.
     "nomorals.tools.mesh": 5,
+    # Slice 129: tools/hub_server is the brain tool surface over
+    # the L5 hub organ — "A thin surface over nomorals.hub.server
+    # ... the tool only routes arguments and shapes the reply" (its
+    # own docstring). status/config/serve/stop compose HubServer +
+    # hub_config + serve — the organ owns the HTTP listener, bearer
+    # <redacted>, long-poll and the mesh/sync routes (hub/server.py:98/298/
+    # 1087, defined nowhere else). Same shape as tools.mesh above:
+    # a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (hub.server :26; core.policy L1 + storage.db L2
+    # otherwise); its static importers are
+    # agents/partner/runtime_hardware_mesh.py:305 (L5, the /hubserver
+    # chat surface — a lazy import inside _control_hubserver) and
+    # cmdline/commands/hubserver.py:23 (L7, the `nm hubserver` CLI)
+    # — so 5 <= 5 <= 5 satisfies the pin rule; the tools registry
+    # loads it dynamically by dotted name (registry.py:3545
+    # "hub_server"). The full scan with this pin applied removes
+    # exactly the 1 hub_server line and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s129/simulate_all.py,
+    # scenario A: 15 -> 14). The hub organ itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (15 -> 24 at L4, +10, scenario B; 15 -> 30 at L2, +16,
+    # scenario D — hub/server.py strands its mesh/sync legs and
+    # hub/control.py strands its agents/tools legs; see
+    # docs/CAPS_SWEEP_SLICE129.md), not merely on role — this
+    # slice's chain is bounded by mechanics, not role.
+    "nomorals.tools.hub_server": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3444,6 +3471,112 @@ class TestLayering(unittest.TestCase):
                                                         cli_parts)}
         self.assertNotIn("nomorals.tools.mesh", cli_targets)
         self.assertIn("nomorals.mesh", cli_targets)
+
+    def test_tools_hub_server_composition_pin(self) -> None:
+        """The hub-server tool is an L5 composition surface (slice 129).
+
+        ``tools/hub_server.py`` is the brain tool surface over the
+        hub organ — "A thin surface over nomorals.hub.server ...
+        the tool only routes arguments and shapes the reply" — so it
+        pins at L5, the T1.6 agent-composition shape (tools.mesh,
+        slice 128; tools.devon_os, slice 127), and the hub organ
+        itself stays L5. The pin removes exactly the 1 hub_server
+        line from the violation list (15 -> 14) and adds none. The
+        composition still exists: the module still statically
+        imports hub.server, and the :26 leg still runs: status /
+        config / serve / stop all run through HubServer +
+        hub_config + serve against an isolated NM_HOME.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.hub_server"),
+                         5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.hub.server"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.hub"), 5)
+        # The pin rule's upper bound: the static importers are L5
+        # (agents/partner/runtime_hardware_mesh, :305) and L7
+        # (cmdline/commands/hubserver, :23) — so min_importer is 5.
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.cmdline.commands.hubserver"), 7)
+        # The module still composes the organ: it statically imports
+        # hub.server (the pin re-layers the composer, it does not
+        # remove the composition).
+        path = PACKAGE_ROOT / "tools/hub_server.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.hub.server", targets)
+        # The :26 leg still runs, against an isolated NM_HOME — the
+        # same drive as tests/test_hardware_mesh_standalone.py's
+        # test_hub_server_tool_status_and_config, plus a serve/stop
+        # round-trip on a scratch port.
+        import os
+        import tempfile
+
+        from nomorals.tools.hub_server import hub_server_sync
+
+        home = tempfile.mkdtemp(prefix="layering-hubserver-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = home
+        try:
+            status = hub_server_sync(action="status")
+            self.assertTrue(status["ok"])
+            self.assertFalse(status["running"])
+            config = hub_server_sync(action="config")
+            self.assertTrue(config["ok"])
+            self.assertEqual(config["config"]["max_body_bytes"],
+                             8 * 1024 * 1024)
+            served = hub_server_sync(
+                action="serve",
+                params={"host": "127.0.0.1", "port": 18962,
+                        "token": "probe-token"})
+            self.assertTrue(served["ok"])
+            self.assertTrue(served["started"])
+            running = hub_server_sync(action="status")
+            self.assertTrue(running["ok"])
+            self.assertTrue(running["running"])
+            stopped = hub_server_sync(action="stop")
+            self.assertTrue(stopped["ok"])
+            self.assertTrue(stopped["stopped"])
+            self.assertFalse(hub_server_sync(
+                action="frobnicate")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The tool's static importers are the L5 partner
+        # runtime-hardware-mesh handler (a lazy import inside
+        # _control_hubserver, the /hubserver chat surface) and the
+        # L7 `nm hubserver` CLI (a lazy import inside
+        # _cmd_hubserver); the tools registry loads the module
+        # dynamically by dotted name (registry.py:3545 "hub_server"),
+        # and the CLI imports the tool, never the hub organ directly.
+        mesh_path = (PACKAGE_ROOT
+                     / "agents/partner/runtime_hardware_mesh.py")
+        mesh_tree = ast.parse(mesh_path.read_text(encoding="utf-8"),
+                              filename=str(mesh_path))
+        mesh_parts = tuple(mesh_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        mesh_targets = {t for t, _ in imported_nomorals(mesh_tree,
+                                                         mesh_parts)}
+        self.assertIn("nomorals.tools.hub_server", mesh_targets)
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"hub_server",  # device hub server '
+                      '(not the MediaHub)', registry_src)
+        cli_path = PACKAGE_ROOT / "cmdline/commands/hubserver.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.hub_server", cli_targets)
+        self.assertNotIn("nomorals.hub.server", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
