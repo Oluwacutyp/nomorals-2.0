@@ -186,7 +186,9 @@ LAYERS: dict[str, int] = {
     # finance/ is the money service organ (budgets, ledger, trading desk):
     # its agent-facing modules (alerts, commands, digest, overview, tools)
     # import agents/connectors (L5) and are pinned there, plus
-    # tools/finance pinned L5; the ledger-facing remainder is L4,
+    # tools/finance pinned L5; the standalone surface composes the L5
+    # finance modules (alerts/digest/commands) and the FX engine, so it
+    # pins L5 too (slice 117); the ledger-facing remainder is L4,
     # imported by voice/media/tools (L4).
     "finance": 4,
     # learn/ is the learning service organ (courses, tutoring): imports
@@ -714,6 +716,25 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.finance.digest": 5,
     "nomorals.finance.overview": 5,
     "nomorals.finance.tools": 5,
+    # Slice 117: finance/standalone is the finance organ's composition
+    # surface, not a ledger primitive — the status read composes the
+    # stores, the tick handlers delegate to the L5 evaluation/digest
+    # engines, the `nm ledger` CLI dispatches to the L5 chat-command
+    # module, and the backends section probes the L5 FX engine
+    # (integrations.naija_shopping) — so it pins at L5, the T1.6
+    # agent-composition shape (tools/stream, slice 116). Pin rule:
+    # max_imported 5 (alerts/digest/commands, integrations) <= 5 <=
+    # min_importer 5 (finance.tools, cmdline.commands.finance_commerce
+    # L7). The re-draw alternatives fail: the three targets cannot pin
+    # down (max_imported 5 each, via agents.notifier / naija_shopping /
+    # connectors.exness / agents.financial_expert / finance.overview),
+    # and the one shared piece that could move down already did —
+    # AlertStore (+ Alert, KIND_*) moved to finance/alert_store.py (L4)
+    # in this slice, which removes the status-count line; the pin
+    # removes the other four. Full-scan simulation before editing:
+    # 49 -> 45, exactly the 4 lines removed, 0 added
+    # (~/workspace/cap-sweep-scratch/s117/simulate.py).
+    "nomorals.finance.standalone": 5,
     # tools/autonomy and tools/finance are agent-composed capabilities
     # (they orchestrate autonomy.* / finance.* at L5), not foundation
     # tools — pinned with the modules they compose. The rest of tools/
@@ -1704,6 +1725,110 @@ class TestLayering(unittest.TestCase):
         cli_targets = {t for t, _ in imported_nomorals(cli_tree,
                                                         cli_parts)}
         self.assertIn("nomorals.tools.stream", cli_targets)
+
+    def test_finance_standalone_composition_pin(self) -> None:
+        """The finance standalone surface is an L5 composition surface (slice 117).
+
+        ``finance/standalone.py`` is the finance organ's composition
+        surface: the status read composes the stores, the tick handlers
+        delegate to the L5 alert-evaluation and digest engines, the
+        ``nm ledger`` CLI dispatches to the L5 chat-command module, and
+        the backends section probes the L5 FX engine — so it pins at L5,
+        the T1.6 agent-composition shape (tools.stream, slice 116), and
+        the finance organ itself stays split (package L4, agent-facing
+        modules L5). The pin removes exactly the 4 remaining
+        finance/standalone lines from the violation list (49 -> 45) and
+        adds none; the fifth line went away by moving the shared piece
+        down (AlertStore lives in finance/alert_store.py at L4, and the
+        status count reaches it there). The composition still exists:
+        standalone still imports alerts/digest/commands and the
+        integrations package, and all four legs still run.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.finance.standalone"), 5)
+        for dotted in ("nomorals.finance.alerts",
+                       "nomorals.finance.commands",
+                       "nomorals.finance.digest",
+                       "nomorals.finance.overview",
+                       "nomorals.finance.tools"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.finance.alert_store"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.finance"), 4)
+        # The moved store is one object on both sides of the re-export,
+        # and standalone reaches it at its L4 home, not via the L5 engine.
+        from nomorals.finance import alert_store as store_mod
+        from nomorals.finance import alerts as alerts_mod
+
+        self.assertIs(alerts_mod.AlertStore, store_mod.AlertStore)
+        self.assertIs(alerts_mod.Alert, store_mod.Alert)
+        self.assertIs(alerts_mod.KIND_PRICE_ABOVE,
+                      store_mod.KIND_PRICE_ABOVE)
+        path = PACKAGE_ROOT / "finance/standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.finance.alerts",
+                       "nomorals.finance.digest",
+                       "nomorals.finance.commands",
+                       "nomorals.integrations",
+                       "nomorals.finance.alert_store"):
+            self.assertIn(dotted, targets, dotted)
+        # The AlertStore import itself comes from .alert_store: walk the
+        # ImportFrom nodes (imported_nomorals only yields targets).
+        alert_store_imports = [
+            sorted(a.name for a in node.names)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "alert_store"]
+        self.assertEqual(alert_store_imports, [["AlertStore"]])
+        alerts_imports = [
+            sorted(a.name for a in node.names)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "alerts"]
+        self.assertNotIn(["AlertStore"], alerts_imports)
+        # All four composed legs still run, offline on a tmp home.
+        import tempfile
+        from types import SimpleNamespace
+
+        from nomorals.finance.alerts import AlertStore, add_alert
+        from nomorals.finance.standalone import (
+            finance_status,
+            run_alert_tick,
+            run_digest_tick,
+            run_ledger_cli,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = SimpleNamespace(home_path=tmp)
+            # Backends leg (:261, FX engine probe) + counts leg (:174,
+            # AlertStore at its L4 home) via the status read.
+            status = finance_status(settings=settings)
+            self.assertTrue(status["ok"])
+            self.assertTrue(status["backends"]["fx"][
+                "approximate_fallback_when_offline"])
+            self.assertEqual(status["counts"]["alerts"], 0)
+            # Alerts leg (:441): a seeded alert fires on injected prices.
+            add_alert("price_above", "BTC", 100.0,
+                      store=AlertStore(settings=settings))
+            fired: list[str] = []
+            result = run_alert_tick(
+                settings=settings,
+                notify=lambda title, body: fired.append(body),
+                price_fn=lambda symbol, market: {
+                    "price": 150.0, "change_pct_24h": 1.0},
+                fx_fn=lambda base: None)
+            self.assertEqual(result["fired"], 1)
+            self.assertTrue(fired and "BTC" in fired[0])
+            # Digest leg (:447): the weekly digest composes and reports.
+            digest = run_digest_tick(SimpleNamespace(settings=settings))
+            self.assertTrue(digest["ok"])
+            self.assertIn("weekly money digest", digest["text"])
+            # Commands leg (:486): the CLI dispatches to the chat module.
+            code, out = run_ledger_cli(["bogus"], settings=settings)
+            self.assertEqual(code, 2)
+            self.assertIn("nm ledger", out)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
