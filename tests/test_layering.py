@@ -782,6 +782,39 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
     # scenario A: 26 -> 23).
     "nomorals.tools.identity_standalone": 5,
+    # Slice 124: tools/ta is the TA brain tool surface over the L3 ta
+    # organ (indicators/strategies/signals/risk/regime/pipeline/meta)
+    # plus the L5 financial-expert organ and the L5 trading tool — it
+    # IS Devon's direct front door to nomorals.ta (its own docstring:
+    # "TA brain tools: Devon's direct front door to nomorals.ta").
+    # Same shape as tools.stream above: a genuine L5 composition, not
+    # an L4 foundation tool — both legs are composition calls, not
+    # mechanical reaches. The :135 leg (ta_backtest) delegates the run
+    # to FinancialExpert — "this tool adds the evidence write and the
+    # decay-weighted history, nothing else" — and FinancialExpert is
+    # defined only in agents/financial_expert.py:426, with no
+    # lower-layer home. The :903 leg (ta_status) reads the live gates
+    # through the trading tool's own private helpers
+    # (_trading_settings/_valid_unlock/_daily_live_loss_pct/
+    # _error_count, defined only in tools/trading.py:86/:155/:172/
+    # :263) by explicit design — the module docstring: "Live trading
+    # stays gated exactly where it was (tools/trading.py's gates...) —
+    # these tools never bypass, weaken, or re-implement those gates"
+    # — so the status can never drift from the gates that guard live
+    # orders. max_imported 5 (agents.financial_expert :135,
+    # tools.trading :903; core L1 + ta L3 + integrations/accounts L2
+    # otherwise); it has NO production static importer at all — the
+    # tools registry loads it dynamically by dotted name
+    # (registry.py:3636 "ta") — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 2 ta lines and adds zero new violations (simulated
+    # before editing, ~/workspace/cap-sweep-scratch/s124/
+    # simulate_all.py, scenario A: 23 -> 21). The two targets stay
+    # L5: pinning them down was simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE124.md) — financial_expert alone adds 4
+    # (23 -> 26), trading alone adds 15 (23 -> 37), both together
+    # add 18 (23 -> 39), and the full chain adds 512 (23 -> 527).
+    "nomorals.tools.ta": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2753,6 +2786,124 @@ class TestLayering(unittest.TestCase):
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn('"identity_standalone"', registry_src)
+
+    def test_tools_ta_composition_pin(self) -> None:
+        """The TA tool is an L5 composition surface (slice 124).
+
+        ``tools/ta.py`` is Devon's direct front door to the L3 ta
+        organ plus the L5 financial-expert organ and the L5 trading
+        tool, so it pins at L5, the T1.6 agent-composition shape
+        (tools.identity_standalone, slice 123), and both targets stay
+        L5. The pin removes exactly the 2 ta lines from the violation
+        list (23 -> 21 alone) and adds none. The composition still
+        exists: the module still statically imports both targets, and
+        both legs still run (against an isolated NM_HOME, through the
+        same FakeRegistry drive as the probes): ta_status with
+        probe=False reads the trading gates (no db in the context, so
+        the honest SentinelError "no database in this context" with
+        live inert — an import failure would surface as
+        ModuleNotFoundError in the gates error instead), and
+        ta_backtest reaches the FinancialExpert (the bar fetch is
+        patched at the get_ohlcv network boundary to raise
+        MarketDataError, so the drive is deterministic in a cell
+        without exchange egress; the expert's own mapping turns it
+        into SentinelError "market data unreachable" — the import,
+        the construction and _load_bars all executed).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.ta"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.financial_expert"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools.trading"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.ta"), 3)
+        # The module still composes both organs: it statically
+        # imports agents.financial_expert and tools.trading (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/ta.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.financial_expert", targets)
+        self.assertIn("nomorals.tools.trading", targets)
+        # Both legs still run, through the FakeRegistry drive —
+        # against an isolated NM_HOME (the evidence store honours
+        # NM_HOME, so a fresh home has no records).
+        import os
+        import tempfile
+        from unittest import mock
+
+        from nomorals.integrations import market_data
+        from nomorals.tools.ta import register
+
+        home = tempfile.mkdtemp(prefix="layering-ta-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual(
+                {"ta_backtest", "ta_indicators", "ta_risk",
+                 "ta_lessons", "ta_meta", "ta_evidence", "ta_status"},
+                set(tools))
+            # The :903 leg: ta_status reads the live gates through
+            # the trading module's own helpers. No db in the
+            # context, so the gates report the honest SentinelError
+            # and live stays inert.
+            status = tools["ta_status"](probe=False)
+            self.assertTrue(status["ok"])
+            gates = status["live_gates"]
+            self.assertTrue(gates["live_inert"])
+            self.assertIn("no database in this context",
+                          gates.get("error", ""))
+            self.assertNotIn("ModuleNotFoundError",
+                             gates.get("error", ""))
+            self.assertNotIn("ImportError", gates.get("error", ""))
+            self.assertEqual(status["evidence"]["records"], 0)
+            # The :135 leg: ta_backtest delegates to
+            # FinancialExpert. The bar fetch is patched at the
+            # get_ohlcv network boundary (this cell has no exchange
+            # egress), so the expert raises its own honest
+            # SentinelError — proving the import, the construction
+            # and _load_bars all executed.
+            with (
+                mock.patch.object(
+                    market_data, "get_ohlcv",
+                    side_effect=market_data.MarketDataError(
+                        "no network in test")),
+                self.assertRaises(Exception) as caught,
+            ):
+                tools["ta_backtest"](symbol="BTC/USDT",
+                                     record_evidence=False)
+            self.assertEqual(type(caught.exception).__name__,
+                             "SentinelError")
+            self.assertIn("market data unreachable",
+                          str(caught.exception))
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "ta" in the tool-name list at registry.py:3636).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"ta",  # TA brain tools', registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
