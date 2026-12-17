@@ -561,6 +561,26 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.map": 5,         # tool surface over agents.map (Atlas)
     "nomorals.tools.weather": 5,       # tool surface over agents.weather
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
+    # Slice 116: tools.stream is a tool surface over the L5 stream
+    # organ — it IS the production caller for both stream clients
+    # (its own docstring: "This tool is the production caller for
+    # both clients"), orchestrating DashboardClient + the SSE phone
+    # client + the _poll knobs across its four actions
+    # (status/dashboard/events/watch). Same shape as tools.deals
+    # above: a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (stream._poll :106, dashboard_client :130/:185,
+    # phone_client :69/:177; core L1 + os.timeline L2 otherwise);
+    # its only static importer is cmdline.commands.stream (L7, :116
+    # — the `nm stream` CLI; the tools registry loads it dynamically
+    # by dotted name, never by static import), so 5 <= 5 <= 7
+    # satisfies the pin rule. The full scan with this pin applied
+    # removes exactly the 5 stream lines and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s116/simulate.py: 55 -> 50).
+    # The stream organ itself stays L5: pinning its clients down
+    # was considered and rejected (see docs/CAPS_SWEEP_SLICE116.md)
+    # — they are the organ's grant-enforcing clients, not leaves.
+    "nomorals.tools.stream": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -1022,11 +1042,12 @@ MODULE_PINS: dict[str, int] = {
     # nomorals import is storage.sidecars (L2, lazy in
     # Timeline.__init__), so L2 is its true dependency level, the
     # scheduler.ensure shape (max_imported 2, pinned 2). Its static
-    # importers are the stream tool (L4), the timeline/stream/search/
-    # mission CLIs and the API server (all L7), so 2 <= 2 <= 4
-    # satisfies the pin rule. The search timeline adapter keeps
-    # taking its Timeline injected; the pin only states the store's
-    # level. Resolves tools/stream.py:98.
+    # importers are the stream tool (L5 since slice 116, pinned as
+    # the L5 composition surface over the stream organ), the
+    # timeline/stream/search/mission CLIs and the API server (all
+    # L7), so 2 <= 2 <= 5 satisfies the pin rule. The search
+    # timeline adapter keeps taking its Timeline injected; the pin
+    # only states the store's level. Resolves tools/stream.py:98.
     "nomorals.os.timeline": 2,
     # os.resources_failures is a failure ledger importing only core
     # (core.failure_store + core.limits) — the same shape as
@@ -1630,6 +1651,59 @@ class TestLayering(unittest.TestCase):
                           .with_suffix("").parts)
             targets = {t for t, _ in imported_nomorals(tree, parts)}
             self.assertNotIn("nomorals.builders", targets, rel)
+
+    def test_tools_stream_composition_pin(self) -> None:
+        """The stream tool is an L5 composition surface (slice 116).
+
+        ``tools/stream.py`` is the production caller for both stream
+        clients (its own docstring), orchestrating the L5 stream
+        organ across its four actions — so it pins at L5, the T1.6
+        agent-composition shape (tools.deals / tools.games /
+        tools.services), and the stream organ itself stays L5. The
+        pin removes exactly the 5 stream lines from the violation
+        list (55 -> 50) and adds none. The composition still exists:
+        the tool still imports the three stream submodules, and its
+        status action still runs through the ``_poll`` leg.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.stream"), 5)
+        for dotted in ("nomorals.stream",
+                       "nomorals.stream._poll",
+                       "nomorals.stream.dashboard_client",
+                       "nomorals.stream.phone_client"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The tool still composes the organ: it statically imports
+        # all three stream submodules (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/stream.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.stream._poll",
+                       "nomorals.stream.dashboard_client",
+                       "nomorals.stream.phone_client"):
+            self.assertIn(dotted, targets, dotted)
+        # The _poll leg still runs: status with no server up answers
+        # honestly and reports the knobs (max_drain_depth/page_limit
+        # are called in the status branch — the values themselves are
+        # the registered cap defaults, so assert the shape, not the
+        # numbers).
+        from nomorals.tools.stream import run_stream
+
+        reply = run_stream(None, action="status")
+        self.assertIn("down", reply)
+        self.assertIn("page limit:", reply)
+        self.assertIn("drain depth:", reply)
+        # The only static importer is still the L7 CLI surface.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/stream.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.stream", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
