@@ -38,7 +38,13 @@ def _dest(context: Any, name: str, dest: str) -> Path:
 
 def register(registry: Any) -> None:
     """Attach the ``build_project`` tool to a registry."""
-    from ..builders import KINDS, build_and_verify, describe, scaffold
+    # Library import (slice 115): the template pipeline lives in the
+    # pinned library half of builders/ (scaffold/verify at L4), not
+    # the L7 package — import the submodules directly. Do not "fix"
+    # this back to `from ..builders import ...`: the package is L7
+    # and this tool surface is L4.
+    from ..builders.scaffold import KINDS, describe, scaffold
+    from ..builders.verify import build_and_verify
 
     context = registry.context
 

@@ -298,7 +298,14 @@ LAYERS: dict[str, int] = {
     "system_profile": 6,
     "api": 7,
     # builders/ is a package (templates, run/serve/smoke, install, export):
-    # the whole subtree sits at L7 like the other entry-point organs.
+    # the entry-point half (the ``__init__`` re-export surface,
+    # ``deliver`` and the run/serve lifecycle) sits at L7 like the
+    # other entry-point organs — but the library half is pinned below
+    # in MODULE_PINS (slice 115: the entry-point-vs-library split):
+    # the five primitives (export/install/run/smoke/style) are L1
+    # core-only leaves and the template pipeline (scaffold/verify)
+    # is L4, so the L4 tools surface and the L5 partner runtime can
+    # import the pipeline directly instead of reaching the L7 package.
     "builders": 7,
     # cmdline/ is the ``nm`` CLI implementation package (Wave H3 split of
     # cli.py): an entry point like cli itself, so L7 — it may import
@@ -632,6 +639,41 @@ MODULE_PINS: dict[str, int] = {
     # and the builders package itself (L7). The rest of builders/
     # (run/serve/smoke lifecycle) stays L7. T1.6 re-pin (pass #96).
     "nomorals.builders.app_builder": 5,
+    # Slice 115: the builders/ entry-point-vs-library split. The five
+    # primitives are core-only leaves (see docs/CAPS_SWEEP_SLICE115.md
+    # for the full chain table, verified with the test's own scan):
+    # export/install/run import core (L1) only; smoke imports core +
+    # the run leaf above; style imports no nomorals module at all.
+    # Each is pinned at its true dependency level (L1), the
+    # autonomy.knobs / browser.failures shape. Their static importers
+    # are the builders library itself and the L7 benchmark CLI, so
+    # 1 <= 1 <= min_importer holds for every one (run's lowest
+    # importer is smoke, L1 once pinned: 1 <= 1 <= 1).
+    "nomorals.builders.export": 1,
+    "nomorals.builders.install": 1,
+    "nomorals.builders.run": 1,
+    "nomorals.builders.smoke": 1,
+    "nomorals.builders.style": 1,
+    # Slice 115: the template pipeline half of the split. scaffold
+    # imports core (L1) only and verify composes the five L1 leaves
+    # above plus core (its max_imported is 4, via scaffold) — but
+    # they are the library API the L4 tools surface and the L5
+    # partner runtime consume, not kernel leaves: pinning them L1
+    # would let any layer import the whole build lifecycle, so they
+    # are pinned at the layer of their lowest importer (L4,
+    # tools/builders), the browser.provision / os.resources shape
+    # (slice 112/114). Pin rule: scaffold 1 <= 4 <= 4 (importers
+    # verify L4, tools/builders L4, benchmark L7); verify 4 <= 4 <=
+    # 4 (importers deliver L7, runtime_system L5, tools/builders
+    # L4 — the re-points make tools/builders its lowest importer).
+    # The full scan with these pins applied removes exactly the
+    # tools/builders.py:41 and runtime_system.py:6369 lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s115/simulate.py: 57 -> 55).
+    # deliver stays L7 (unpinned): it imports backup.protect (L5),
+    # so it cannot pin below L5, and the package __init__ stays L7.
+    "nomorals.builders.scaffold": 4,
+    "nomorals.builders.verify": 4,
     # Thin tool-registry bridge for the builders organ: its only job is to
     # expose builders/app_builder's register() hook under the name the
     # tool registry's register_builtins() imports.  An entry-point-layer
@@ -1537,6 +1579,57 @@ class TestLayering(unittest.TestCase):
                 f"{a} -> {b}" for a, b in sorted(stale)),
         )
         self.assertEqual(violations, [], "layer violations:\n  " + "\n  ".join(violations))
+
+    def test_builders_library_split(self) -> None:
+        """The builders/ entry-point-vs-library split (slice 115).
+
+        The library half is pinned below the L7 package so the L4
+        tools surface and the L5 partner runtime import the pipeline
+        directly: the five primitives are L1 core-only leaves and the
+        template pipeline (scaffold/verify) is L4. The package itself
+        stays L7 (its entry-point half: ``__init__`` re-export surface
+        + ``deliver``). The two former package importers must reach
+        the submodules, and the four names they need must be the same
+        objects via either path (no behaviour change).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.builders"), 7)
+        self.assertEqual(layer_of_dotted("nomorals.builders.deliver"), 7)
+        self.assertEqual(layer_of_dotted("nomorals.builders.app_builder"), 5)
+        for dotted in ("nomorals.builders.export",
+                       "nomorals.builders.install",
+                       "nomorals.builders.run",
+                       "nomorals.builders.smoke",
+                       "nomorals.builders.style"):
+            self.assertEqual(layer_of_dotted(dotted), 1, dotted)
+        for dotted in ("nomorals.builders.scaffold",
+                       "nomorals.builders.verify"):
+            self.assertEqual(layer_of_dotted(dotted), 4, dotted)
+        # The four names are the same objects via the package and via
+        # the library submodules (the re-point changes the import path,
+        # not the object). Use import_module, not `import ... as ...`:
+        # the package re-exports `scaffold` the function, which
+        # shadows the `scaffold` submodule attribute on the package.
+        import importlib
+
+        import nomorals.builders as pkg
+
+        scaffold_mod = importlib.import_module("nomorals.builders.scaffold")
+        verify_mod = importlib.import_module("nomorals.builders.verify")
+
+        self.assertIs(pkg.KINDS, scaffold_mod.KINDS)
+        self.assertIs(pkg.describe, scaffold_mod.describe)
+        self.assertIs(pkg.scaffold, scaffold_mod.scaffold)
+        self.assertIs(pkg.build_and_verify, verify_mod.build_and_verify)
+        # Neither former package importer may import the bare package.
+        for rel in ("tools/builders.py",
+                    "agents/partner/runtime_system.py"):
+            path = PACKAGE_ROOT / rel
+            tree = ast.parse(path.read_text(encoding="utf-8"),
+                             filename=str(path))
+            parts = tuple(path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+            targets = {t for t, _ in imported_nomorals(tree, parts)}
+            self.assertNotIn("nomorals.builders", targets, rel)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""

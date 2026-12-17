@@ -16,6 +16,15 @@ Top-level API::
 The ten-stack :class:`AppBuilder` generator lives in
 :mod:`nomorals.builders.app_builder` and is re-exported here for
 backward compatibility.
+
+Entry point vs library (slice 115): this package is the L7
+entry-point half (this re-export surface, ``deliver`` and the
+run/serve lifecycle), but the library half is pinned below it in
+``tests/test_layering.py`` — the five primitives
+(export/install/run/smoke/style) at L1 and the template pipeline
+(scaffold/verify) at L4 — so lower layers import the submodules
+directly (``from nomorals.builders.scaffold import ...``) instead
+of reaching this L7 package.
 """
 
 from __future__ import annotations
