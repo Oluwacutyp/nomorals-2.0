@@ -739,6 +739,49 @@ MODULE_PINS: dict[str, int] = {
     # leg, so it is rejected on role (an organ leaf stays with its
     # organ; the single composer pin already covers that line).
     "nomorals.tools.power": 5,
+    # Slice 123: legal/tools is the brain tool over the L5 agents
+    # notifier organ — its two scheduler tick tools exist only to
+    # publish Notifier notes (portfolio obligations due, regulatory
+    # changes), composing Notifier(context) with
+    # run_portfolio_tick_once / run_regulatory_tick_once from
+    # legal.jobs. Same shape as tools.stream above: a genuine L5
+    # composition, not an L4 foundation tool — both legs are
+    # composition calls, not mechanical reaches: Notifier is defined
+    # only in agents/notifier.py:534 and has no lower-layer home.
+    # max_imported 5 (agents.notifier :93/:115; core.policy L1 +
+    # legal.jobs/legal.chat L4 otherwise); it has NO production
+    # static importer at all — the tools registry loads it
+    # dynamically by dotted name (registry.py:3835, import_module
+    # "nomorals.legal.tools") — so 5 <= 5 <= (no importer)
+    # satisfies the pin rule. The full scan with this pin applied
+    # removes exactly the 2 legal lines and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
+    # scenario A1: 26 -> 24). The notifier organ itself stays L5:
+    # pinning it down was simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE123.md) — the single-module chain adds
+    # 21 (26 -> 44), the organ chain adds 510 (26 -> 526).
+    "nomorals.legal.tools": 5,
+    # Slice 123: tools/identity_standalone is the brain front door
+    # over the L1 identity organ plus the expiry-reminder tick whose
+    # job is pinging the owner through the L5 agents notifier organ
+    # (Notifier(context) with run_identity_expiry_tick_once from
+    # identity.service). Same shape as legal/tools above: a genuine
+    # L5 composition, not an L4 foundation tool — the leg is a
+    # composition call, not a mechanical reach: Notifier is defined
+    # only in agents/notifier.py:534 and has no lower-layer home.
+    # max_imported 5 (agents.notifier :187; core.policy L1 +
+    # identity.service L1 otherwise); its only static importer is
+    # cmdline/commands/iddocs.py (L7, :41, the `nm iddocs` CLI,
+    # which imports handle_iddocs), plus the tools registry loads
+    # it dynamically by dotted name (registry.py:3658
+    # "identity_standalone") — so 5 <= 5 <= 7 satisfies the pin
+    # rule. The full scan with both slice-123 pins applied removes
+    # exactly the 3 notifier lines and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
+    # scenario A: 26 -> 23).
+    "nomorals.tools.identity_standalone": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -2523,6 +2566,193 @@ class TestLayering(unittest.TestCase):
                                                         cli_parts)}
         self.assertIn("nomorals.tools.power", cli_targets)
         self.assertIn("nomorals.power", cli_targets)
+
+    def test_legal_tools_composition_pin(self) -> None:
+        """The legal tool is an L5 composition surface (slice 123).
+
+        ``legal/tools.py`` is the brain's front door over the legal
+        organ plus the two scheduler tick tools, and both ticks exist
+        only to publish Notifier notes — the portfolio tick composes
+        Notifier(context) with run_portfolio_tick_once, the
+        regulatory tick composes Notifier(context) with
+        run_regulatory_tick_once — so it pins at L5, the T1.6
+        agent-composition shape (tools.power, slice 122), and the
+        notifier organ itself stays L5. The pin removes exactly the
+        2 legal lines from the violation list (26 -> 24 alone,
+        26 -> 23 with the identity_standalone pin) and adds none.
+        The composition still exists: the module still imports
+        agents.notifier, and both tick legs still run (against an
+        isolated NM_HOME, with the portfolio's default DB pointed
+        at a tmp path so the drive never touches ~/.nomorals).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.legal.tools"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.legal"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.agents.notifier"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        # The module still composes the organ: it statically imports
+        # agents.notifier (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "legal/tools.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.notifier", targets)
+        # Both tick legs still run, through the same FakeRegistry
+        # drive as tests/test_legal_standalone.py's
+        # test_brain_tool_actions_and_tick_tools — against an
+        # isolated NM_HOME, with the portfolio default DB pointed
+        # at a tmp path (legal/portfolio.py:_DEFAULT_DB is
+        # ~/.nomorals/legal/portfolio.db regardless of NM_HOME, so
+        # the drive patches it rather than touching the real home).
+        # The alert count is date-dependent (seeded sample
+        # obligations go due over time), so assert the shape, not
+        # the number; ok True proves the Notifier leg constructed
+        # and ran (a failed import/construction returns ok False).
+        import os
+        import tempfile
+        from unittest import mock
+
+        from nomorals.legal.tools import (
+            PORTFOLIO_TICK_TOOL,
+            REGWATCH_TICK_TOOL,
+            register,
+        )
+
+        home = tempfile.mkdtemp(prefix="layering-legal-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            db_path = os.path.join(home, "portfolio.db")
+            with mock.patch(
+                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
+                register(_FakeRegistry())
+            self.assertEqual(
+                {"legal", PORTFOLIO_TICK_TOOL, REGWATCH_TICK_TOOL},
+                set(tools))
+            with mock.patch(
+                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
+                port = tools[PORTFOLIO_TICK_TOOL]()
+                regw = tools[REGWATCH_TICK_TOOL]()
+            self.assertTrue(port["ok"])
+            self.assertIn("alerts", port)
+            self.assertTrue(regw["ok"])
+            self.assertEqual(regw["alerts"], 0)
+            self.assertFalse(regw["fetcher_wired"])
+            # The main action still runs (no Notifier leg there).
+            self.assertTrue(tools["legal"]("caps")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3835 import_module "nomorals.legal.tools").
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('import_module("nomorals.legal.tools")',
+                      registry_src)
+
+    def test_tools_identity_standalone_composition_pin(self) -> None:
+        """The iddocs tool is an L5 composition surface (slice 123).
+
+        ``tools/identity_standalone.py`` is the brain front door over
+        the L1 identity organ plus the expiry-reminder tick, and the
+        tick exists only to ping the owner through the L5 agents
+        notifier organ — it composes Notifier(context) with
+        run_identity_expiry_tick_once — so it pins at L5, the T1.6
+        agent-composition shape (legal/tools, this slice), and the
+        notifier organ itself stays L5. The pin removes exactly the
+        1 identity line from the violation list (26 -> 25 alone,
+        26 -> 23 with the legal/tools pin) and adds none. The
+        composition still exists: the module still imports
+        agents.notifier, and the tick leg still runs (against an
+        isolated NM_HOME, which the identity organ honours).
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.identity_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.agents.notifier"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.identity"), 1)
+        # The module still composes the organ: it statically imports
+        # agents.notifier (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "tools/identity_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.notifier", targets)
+        # The tick leg still runs, through the same FakeRegistry
+        # drive as tests/test_identity_life_people_standalone.py's
+        # tick tests — against an isolated NM_HOME (the identity
+        # organ honours NM_HOME, so a fresh home has no documents
+        # and nothing is due). ok True proves the Notifier leg
+        # constructed and ran (a failed import/construction returns
+        # ok False with an error).
+        import os
+        import tempfile
+
+        from nomorals.tools.identity_standalone import register
+
+        home = tempfile.mkdtemp(prefix="layering-identity-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"iddocs", "__identity_expiry_tick__"},
+                             set(tools))
+            tick = tools["__identity_expiry_tick__"]()
+            self.assertTrue(tick["ok"])
+            self.assertEqual(tick["due_count"], 0)
+            self.assertFalse(tick["notified"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The only static importer sits at L7: the `nm iddocs` CLI
+        # imports handle_iddocs (iddocs.py:41) — and the tools
+        # registry loads the module dynamically by dotted name
+        # (registry.py:3658 "identity_standalone").
+        cli_path = PACKAGE_ROOT / "cmdline/commands/iddocs.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.identity_standalone", cli_targets)
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"identity_standalone"', registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
