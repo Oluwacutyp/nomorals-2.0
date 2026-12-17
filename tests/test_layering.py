@@ -844,6 +844,45 @@ MODULE_PINS: dict[str, int] = {
     # (21 -> 30), and the target plus its own L5 imports adds 9
     # (21 -> 28).
     "nomorals.tools.visuals_standalone": 5,
+    # Slice 126: community/economy_jobs is the economy registrar +
+    # tick over the L5 agents organs — "the registrar + tick, shaped
+    # like the group-rhythm clock" (its own docstring). Same shape
+    # as tools.ta above: a genuine L5 composition, not an L4
+    # foundation module — both legs are the module's whole job, not
+    # mechanical reaches. The :39 leg (ensure_economy_claim_jobs)
+    # registers the durable tick through the routine-jobs organ's
+    # registrar API (cadence_from_env / parse_cadence /
+    # ensure_routine_job / remove_job_by_name, all defined only in
+    # agents/routine_jobs.py:127/:156/:181/:200); the :123 leg
+    # (run_economy_claim_tick_once) sends its nudge cards through
+    # the group-rhythm tick's sender contract (_default_sender,
+    # defined only in agents/group_rhythm.py:421) when no sender is
+    # passed — the only production caller (tools/autonomy's
+    # _economy_claim_tick_tool) calls without one, so the fallback
+    # fires on the real path. max_imported 5 (routine_jobs :39,
+    # group_rhythm :123; social.chat.* + community.group_economy L4
+    # otherwise); its only static importers are L5
+    # (agents/partner/runtime.py:5699, tools/autonomy.py:1155) — so
+    # 5 <= 5 <= 5 satisfies the pin rule. The full scan with this
+    # pin applied removes exactly the 2 economy_jobs lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s126/simulate_all.py, scenario
+    # A: 19 -> 17). The targets stay L5: pinning them down was
+    # simulated and fails mechanically or on role (see
+    # docs/CAPS_SWEEP_SLICE126.md) — routine_jobs alone removes 1
+    # (19 -> 18) but is an agents registrar re-layered as
+    # foundation, group_rhythm alone adds 2 (19 -> 20), the
+    # group_rhythm chain adds 22 (19 -> 40), and both targets
+    # together net zero (19 -> 19). Slice 109's unify-first
+    # prescription for remove_job_by_name was tested and does not
+    # hold: the two copies differ in error handling (scheduler.
+    # ensure propagates a raising scheduler.remove; routine_jobs
+    # suppresses it), so unifying changes behaviour for one side's
+    # callers either way — and even unified, the :39 statement
+    # still imports three other names defined only in routine_jobs,
+    # so the line would remain (the scan attributes one violation
+    # per import statement).
+    "nomorals.community.economy_jobs": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3029,6 +3068,133 @@ class TestLayering(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('"visuals_standalone", "voice_standalone",',
                       registry_src)
+
+    def test_community_economy_jobs_composition_pin(self) -> None:
+        """The economy registrar + tick is an L5 composition surface
+        (slice 126).
+
+        ``community/economy_jobs.py`` is the registrar + tick over
+        the L5 agents organs — "shaped like the group-rhythm
+        clock" — so it pins at L5, the T1.6 agent-composition shape
+        (tools.ta, tools.stream), and both targets stay L5. The pin
+        removes exactly the 2 economy_jobs lines from the violation
+        list (19 -> 17 alone) and adds none. The composition still
+        exists: the module still statically imports both
+        routine_jobs and group_rhythm, and both legs still run:
+        ensure_economy_claim_jobs registers the durable tick
+        through the routine-jobs registrar (and retires it honestly
+        on spec "0" through remove_job_by_name), and
+        run_economy_claim_tick_once with a context gateway and no
+        send builds its sender through group_rhythm._default_sender
+        and delivers the batched nudge card — an import failure
+        would leave send None and the card undelivered instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.community.economy_jobs"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.community"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.routine_jobs"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.group_rhythm"), 5)
+        # The pin rule's upper bound: both static importers are L5.
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.autonomy"), 5)
+        # The module still composes both organs: it statically
+        # imports routine_jobs and group_rhythm (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "community/economy_jobs.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.routine_jobs", targets)
+        self.assertIn("nomorals.agents.group_rhythm", targets)
+        # Both legs still run, against an isolated surface — the
+        # same drive as tests/test_economy_claim_tick.py.
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from nomorals.community.economy_jobs import (
+            ensure_economy_claim_jobs,
+            run_economy_claim_tick_once,
+        )
+        from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+
+        class _FakeScheduler:
+            def __init__(self):
+                self.jobs = []
+                self.added = 0
+
+            def list_jobs(self):
+                return [dict(j) for j in self.jobs]
+
+            def add(self, name, spec, payload_kind, payload,
+                    **kwargs):
+                self.added += 1
+                job = {"id": "j1", "name": name, "spec": spec,
+                       "kind": "every", "enabled": True}
+                self.jobs.append(job)
+                return dict(job)
+
+            def remove(self, job_id):
+                self.jobs = [j for j in self.jobs
+                             if j["id"] != job_id]
+                return True
+
+        # The :39 leg: register through the routine-jobs registrar
+        # API, then retire honestly on spec "0".
+        sched = _FakeScheduler()
+        self.assertEqual(
+            ensure_economy_claim_jobs(sched)["status"], "created")
+        self.assertEqual(sched.added, 1)
+        out = ensure_economy_claim_jobs(sched, spec="0")
+        self.assertEqual(out["status"], "disabled")
+        self.assertEqual(out["removed"], 1)
+        self.assertEqual(sched.jobs, [])
+        self.assertIsNone(ensure_economy_claim_jobs(None))
+        # The :123 leg: tick with a context gateway and no send —
+        # the sender must come from group_rhythm._default_sender.
+        now = time.time() - (time.time() % 86400) + 12 * 3600
+        group = "telegram-bot:-100111"
+        home = tempfile.mkdtemp(prefix="layering-economy-")
+        surface = GroupSurface(GroupStore(
+            Path(home) / "g.json").load())
+        surface.update_settings(group, economy_enabled=True)
+        entry = surface.store.group(group)
+        entry["members"]["7"] = {"user_id": "7", "name": "Ada",
+                                 "username": "ada"}
+        surface.store.save()
+        self.assertTrue(surface.claim_state(group)["claimed"])
+        econ = surface.economy
+        econ.verify_member(group, "7")
+        for _ in range(3):
+            econ.record_activity(group, "7", "helpful_answer",
+                                 now=now)
+
+        class _Gateway:
+            def __init__(self):
+                self.sent = []
+
+            def send(self, platform, chat, text, *,
+                     buttons=None, parse_mode=""):
+                self.sent.append({"platform": platform,
+                                  "text": text,
+                                  "buttons": buttons})
+                return True
+
+        gateway = _Gateway()
+        ctx = SimpleNamespace(gateway=gateway)
+        summary = run_economy_claim_tick_once(
+            context=ctx, surface=surface, now=now)
+        self.assertEqual(summary["auto_claimed"], 1)
+        self.assertEqual(len(gateway.sent), 1)
+        self.assertIn("Helpful Hands", gateway.sent[0]["text"])
+        self.assertIn("/daily", gateway.sent[0]["text"])
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
