@@ -606,6 +606,33 @@ MODULE_PINS: dict[str, int] = {
     # (7 pins + the LAYERS entry) re-layers the whole organ across
     # L1/L4 for a 4-line fix, mis-stating what the organ is.
     "nomorals.tools.core_surfaces": 5,
+    # Slice 119: tools/craft is the craft cooperative board tool over
+    # the L5 craft organ — it IS the board surface (its own docstring:
+    # "the craft cooperative board for Devon herself"): board/coverage
+    # compose coverage_report + render_board/render_coverage from the
+    # craft package, status composes capability_status +
+    # render_capability_status, intake composes compose_for_goal from
+    # craft.run + coverage_report from craft.coverage, and run composes
+    # run_goal from craft.run. Same shape as tools.stream above: a
+    # genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (craft.temporary :19, the craft package :33,
+    # craft.run :41, craft.coverage :101; core.policy L1 +
+    # skills.filebook L4 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3628 "craft"), and the `nm craft` CLI
+    # (cmdline/commands/craft.py) imports the craft organ directly,
+    # never the tool — so 5 <= 5 <= (no importer) satisfies the pin
+    # rule. The full scan with this pin applied removes exactly the 4
+    # craft lines and adds zero new violations (simulated before
+    # editing, ~/workspace/cap-sweep-scratch/s119/simulate.py:
+    # 41 -> 37). The craft organ itself stays L5: pinning it down was
+    # tested and rejected (see docs/CAPS_SWEEP_SLICE119.md) — the
+    # straight chain (package + coverage/temporary/run -> L4) ADDS 15
+    # new violations (craft/composer, coverage, graph, pilots, run and
+    # temporary all import agents.delegation / agents.manifests /
+    # agents.role_contracts / missions.mission at L5), because the
+    # organ composes the L5 delegation/mission organs, not leaves.
+    "nomorals.tools.craft": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -1923,6 +1950,97 @@ class TestLayering(unittest.TestCase):
             mod_targets = {t for t, _ in imported_nomorals(mod_tree,
                                                             mod_parts)}
             self.assertIn("nomorals.tools.core_surfaces", mod_targets, rel)
+
+    def test_tools_craft_composition_pin(self) -> None:
+        """The craft board tool is an L5 composition surface (slice 119).
+
+        ``tools/craft.py`` is the craft cooperative board for Devon
+        herself: board/coverage compose coverage_report +
+        render_board/render_coverage from the craft package, status
+        composes capability_status + render_capability_status, intake
+        composes compose_for_goal from craft.run + coverage_report
+        from craft.coverage, and run composes run_goal from craft.run
+        — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; tools/core_surfaces, slice 118),
+        and the craft organ itself stays L5. The pin removes exactly
+        the 4 craft lines from the violation list (41 -> 37) and adds
+        none. The composition still exists: the module still imports
+        the craft package + temporary + run + coverage, and all four
+        read-only legs still run (the run leg is not exercised here —
+        it creates a real mission and opens contracts). The tool has
+        no production static importer at all — the registry loads it
+        dynamically by dotted name and the `nm craft` CLI imports the
+        craft organ directly — so 5 <= 5 <= (no importer) satisfies
+        the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.craft"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.craft",
+                       "nomorals.craft.coverage",
+                       "nomorals.craft.temporary",
+                       "nomorals.craft.run"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the craft package and the temporary/run/coverage submodules
+        # (the pin re-layers the composer, it does not remove the
+        # composition).
+        path = PACKAGE_ROOT / "tools/craft.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.craft",
+                       "nomorals.craft.coverage",
+                       "nomorals.craft.temporary",
+                       "nomorals.craft.run"):
+            self.assertIn(dotted, targets, dotted)
+        # All four read-only legs still run. The craft tool function
+        # is a closure inside register(registry), so drive it through
+        # a minimal fake registry that captures the registered tool.
+        from types import SimpleNamespace
+
+        from nomorals.tools.craft import register
+
+        class _FakeRegistry:
+            def __init__(self) -> None:
+                self.context = SimpleNamespace(db=None)
+                self.tools: dict[str, object] = {}
+
+            def register(self, name: str, description: str = "",
+                         capability: object = None,
+                         parameters: object = None) -> object:
+                def deco(fn: object) -> object:
+                    self.tools[name] = fn
+                    return fn
+                return deco
+
+        fake = _FakeRegistry()
+        register(fake)
+        self.assertIn("craft", fake.tools)
+        craft = fake.tools["craft"]
+        board = craft(action="board")
+        self.assertIn("board", board)
+        self.assertIn("domains", board)
+        coverage = craft(action="coverage")
+        self.assertIn("coverage", coverage)
+        status = craft(action="status", field="python")
+        self.assertIn("status", status)
+        intake = craft(action="intake", goal="ship the build pipeline")
+        self.assertIn("intake", intake)
+        self.assertIn("plan", intake)
+        self.assertIn("domains", intake)
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm craft` CLI imports the craft organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/craft.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
+        self.assertNotIn("nomorals.tools.craft", cli_targets)
+        self.assertIn("nomorals.craft", cli_targets)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
