@@ -62,12 +62,43 @@ def _isolated_download_failure_home(tmp_path, monkeypatch):
     yield
     _df.clear_failures()
 
-# The delivered line since the version-buttons pass: the song line plus
-# the typed-fallback hint (tap below, or type).
-_SONG_LINE = ("🎵 Song — A\n🎛 Versions: Reverb · Nightcore · Slowed "
-              "· Sped up — tap below, or type /play Song reverb")
-_SONG_ONLY_LINE = ("🎵 Song\n🎛 Versions: Reverb · Nightcore · Slowed "
-                   "· Sped up — tap below, or type /play Song reverb")
+# The delivered line since the version-buttons pass: the designed
+# music card (owner correction 2026-11-30 — the card is design art
+# in the message text, never an image) + the version hint + the
+# house footer. The header is the settled double-struck header and
+# the title/artist are names in script (nomorals/media/music_card.py;
+# pinned across the suite in tests/test_music_card_fix.py) — the old
+# plain "🎵 Song — A" line this file used to pin has not been what
+# _play_send_with_fallthrough / _play_send_in_chat return since the
+# card landed (slice 157: sent is True, the queue swaps correctly,
+# only this pin was stale — the same shape as slice 155's T3).
+_SONG_LINE = ("✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+              "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+              "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+              "♪ 𝒮ℴ𝓃ℊ ♫\n"
+              "🎤 𝒜\n"
+              "(^～^;ゞ ♪\n"
+              "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+              "\n"
+              "🎛 Versions: Reverb · Nightcore · Slowed "
+              "· Sped up — tap below, or type /play Song reverb\n"
+              "📜 Lyrics: tap below, or type /play lyrics Song\n"
+              "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply "
+              "/save to this song\n"
+              "Powered by peacethefirst")
+_SONG_ONLY_LINE = ("✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+                   "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+                   "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+                   "♪ 𝒮ℴ𝓃ℊ ♫\n"
+                   "(^～^;ゞ ♪\n"
+                   "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+                   "\n"
+                   "🎛 Versions: Reverb · Nightcore · Slowed "
+                   "· Sped up — tap below, or type /play Song reverb\n"
+                   "📜 Lyrics: tap below, or type /play lyrics Song\n"
+                   "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply "
+                   "/save to this song\n"
+                   "Powered by peacethefirst")
 
 
 def _ctx():
@@ -88,12 +119,18 @@ def _chain_ctx(monkeypatch):
 
     The mocked list must cover EVERY source in the resolve chain
     (MUSIC_SEARCH_SOURCES): an unmocked source runs live, and Mdundo
-    did (returning real hits that won the chain before Boomplay).
+    did (returning real hits that won the chain before Boomplay) —
+    and Audiomack did too (slice 157: its live API answered "boom
+    song" with real hits that won the chain before Openverse).
+    LoadedHitz is mocked as well: its site answers nothing in this
+    cell today, but it is the same unmocked hole — the day it
+    answers, it would win the chain the same way.
     """
     from nomorals.media import sources as _src
     from nomorals.media import playback as _pb
     for name in ("NetNaijaSource", "NotJustOkSource", "TooXclusiveSource",
-                 "MP3PMSource", "MP3JuiceSource", "MdundoSource",
+                 "LoadedHitzSource", "MP3PMSource", "MP3JuiceSource",
+                 "MdundoSource", "AudiomackSource",
                  "BandcampSource", "ArchiveOrgSource",
                  "JamendoSource", "FMASource", "JioSaavnSource",
                  "MusicBrainzSource",
@@ -416,29 +453,34 @@ def test_search_candidates_excludes_nondownloadable():
                        source_name="YouTube search (yt-dlp)")
     # The mock list must cover EVERY source in search_candidates_detailed's
     # sweep, in sweep order: an unmocked source runs live, and Mdundo did
-    # (returning real hits that filled the candidates before YouTube).
-    with mock.patch.object(r, "_musicbrainz_search_many",
-                           return_value=[mb]), \
-            mock.patch.object(r, "_youtube_search_many",
-                               return_value=[yt]), \
-            mock.patch.object(r, "_netnaija_search_many", return_value=[]), \
-            mock.patch.object(r, "_notjustok_search_many", return_value=[]), \
-            mock.patch.object(r, "_tooxclusive_search_many", return_value=[]), \
-            mock.patch.object(r, "_mp3pm_search_many", return_value=[]), \
-            mock.patch.object(r, "_mp3juice_search_many", return_value=[]), \
-            mock.patch.object(r, "_mdundo_search_many", return_value=[]), \
-            mock.patch.object(r, "_soundcloud_search_many", return_value=[]), \
-            mock.patch.object(r, "_bandcamp_search_many", return_value=[]), \
-            mock.patch.object(r, "_youtube_music_search_many",
-                               return_value=[]), \
-            mock.patch.object(r, "_archiveorg_search_many", return_value=[]), \
-            mock.patch.object(r, "_jamendo_search_many", return_value=[]), \
-            mock.patch.object(r, "_fma_search_many", return_value=[]), \
-            mock.patch.object(r, "_jiosaavn_search_many", return_value=[]), \
-            mock.patch.object(r, "_openverse_search_many", return_value=[]), \
-            mock.patch.object(r, "_wikimedia_search_many", return_value=[]), \
-            mock.patch.object(r, "_itunes_search_many", return_value=[]), \
-            mock.patch.object(r, "_deezer_search_many", return_value=[]):
+    # (returning real hits that filled the candidates before YouTube) —
+    # and Audiomack did too (slice 157: 8 live hits for "song" that
+    # filled the candidates before YouTube). LoadedHitz is mocked as
+    # well: its site answers nothing in this cell today, but it is the
+    # same unmocked hole in the sweep.
+    # (ExitStack, not one long `with ... , ...` chain: 21 patch
+    # managers already sit at CPython's static nesting limit — two
+    # more tips the file over "too many statically nested blocks".)
+    from contextlib import ExitStack
+
+    _empty_legs = ("_netnaija_search_many", "_notjustok_search_many",
+                   "_tooxclusive_search_many", "_mp3pm_search_many",
+                   "_mp3juice_search_many", "_mdundo_search_many",
+                   "_soundcloud_search_many", "_bandcamp_search_many",
+                   "_youtube_music_search_many", "_archiveorg_search_many",
+                   "_jamendo_search_many", "_fma_search_many",
+                   "_jiosaavn_search_many", "_openverse_search_many",
+                   "_wikimedia_search_many", "_itunes_search_many",
+                   "_deezer_search_many", "_audiomack_search_many",
+                   "_loadedhitz_search_many")
+    with ExitStack() as _stack:
+        for _name in _empty_legs:
+            _stack.enter_context(
+                mock.patch.object(r, _name, return_value=[]))
+        _stack.enter_context(mock.patch.object(
+            r, "_musicbrainz_search_many", return_value=[mb]))
+        _stack.enter_context(mock.patch.object(
+            r, "_youtube_search_many", return_value=[yt]))
         cands, attempts = r.search_candidates_detailed("song", limit=8)
     assert [c.title for c in cands] == ["YT Song"]
     # ...but the audit trail still records that MusicBrainz was tried.
