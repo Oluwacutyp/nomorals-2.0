@@ -1161,6 +1161,43 @@ MODULE_PINS: dict[str, int] = {
     # this pin removes; once pinned, runtime_meta has no static
     # importer below L5.
     "nomorals.tools.models_provision": 5,
+    # Slice 136: tools/offline is the offline-fallback brain tool —
+    # "A thin surface over nomorals.offline and
+    # nomorals.agents.offline_host" (its own docstring) — over the
+    # L5 offline host: status/queue compose summarize_offline_state
+    # from agents.offline_host (queue rows, the 5-minute sync job,
+    # the BrainGate episodes, the matrix), matrix composes
+    # matrix_table from the offline organ, and sync composes
+    # OfflineHost.drain — the same drain the 5-minute tick runs.
+    # Same shape as tools/health_standalone (slice 133) and
+    # tools/models_provision (slice 135): a genuine L5 composition,
+    # not an L4 foundation tool. max_imported 5 (the :24
+    # offline_host leg; core.policy L1 + the offline organ L4
+    # otherwise); its only production static importer is
+    # agents/partner/runtime_hardware_mesh (L5, :436 — the /offline
+    # chat surface, a lazy import inside _control_offline) — so
+    # 5 <= 5 <= 5 satisfies the pin rule; the tools registry loads
+    # it dynamically by dotted name (registry.py:3547 "offline"),
+    # and the `nm offline` CLI (cmdline/commands/offline.py:96)
+    # imports the host directly, never the tool. The slice-130
+    # warning was checked first: there is NO L4 static importer.
+    # The full scan with this pin applied removes exactly the 1
+    # offline line and adds zero new violations (simulated before
+    # editing, ~/workspace/cap-sweep-scratch/s136/simulate_all.py,
+    # scenario A: 8 -> 7). The offline host itself stays L5:
+    # pinning it down was simulated and is mechanically neutral at
+    # best (8 -> 8, scenario B — it strands its :308
+    # agents.email_triage leg; the extended chain adds 2, 8 -> 9,
+    # scenario C; the pair is 8 -> 8, scenario D; the whole agents
+    # package at L4 gives 8 -> 520, +515, scenario E — see
+    # docs/CAPS_SWEEP_SLICE136.md) and role-wrong (the 537-line
+    # host wiring the gateway/notifier/email applier plus the
+    # 5-minute tick registrar, living in agents/ by design). The
+    # pin also repairs offline_host's own pin rule: its minimum
+    # static importer was this module at L4, so 5 <= 5 <= 4 failed
+    # on exactly the line this pin removes; once pinned, the host
+    # has no static importer below L5.
+    "nomorals.tools.offline": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -4433,6 +4470,127 @@ class TestLayering(unittest.TestCase):
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn('"models_provision",  # Devon provisions herself',
+                      registry_src)
+
+    def test_tools_offline_composition_pin(self) -> None:
+        """The offline tool is an L5 composition surface (slice 136).
+
+        ``tools/offline.py`` is the offline-fallback brain tool over
+        the L5 offline host (agents/offline_host) — status/queue
+        compose summarize_offline_state, matrix composes matrix_table
+        from the offline organ, and sync composes OfflineHost.drain,
+        the same drain the 5-minute tick runs — so it pins at L5,
+        the T1.6 agent-composition shape (tools/health_standalone,
+        slice 133; tools/models_provision, slice 135), and the
+        offline host itself stays L5. The pin removes exactly the 1
+        offline line from the violation list (8 -> 7) and adds none.
+        The composition still exists: the module still statically
+        imports nomorals.agents.offline_host, and the :24 leg still
+        runs: on a tmp home the tool answers status (empty queue,
+        live connectivity honestly unknown), matrix (rows with
+        feature/level), queue (empty) and sync (an empty drain
+        applies nothing and reports ok), and an unknown action fails
+        honestly; the registry seam still attaches the tool. The
+        tool's only production static importer is the L5 partner
+        runtime's hardware-mesh surface — so 5 <= 5 <= 5 satisfies
+        the pin rule — and the registry loads it dynamically by
+        dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.offline"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.offline_host"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        self.assertEqual(
+            layer_of_dotted(
+                "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        # The module still composes the organ: it statically imports
+        # nomorals.agents.offline_host (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/offline.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.offline_host", targets)
+        # The :24 leg still runs: drive every action on a tmp home
+        # (Path.home patched so the default queue root lands there,
+        # never the real ~/.devon/offline).
+        import tempfile
+        from pathlib import Path as _Path
+        from unittest import mock
+
+        from nomorals.tools import offline as offline_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            with mock.patch.object(
+                    _Path, "home",
+                    classmethod(lambda cls: tmp_path)):
+                status = offline_tool.offline_sync(action="status")
+                self.assertTrue(status["ok"])
+                self.assertEqual(status["queue"]["total"], 0)
+                self.assertIn("live_connectivity", status)
+                matrix = offline_tool.offline_sync(action="matrix")
+                self.assertTrue(matrix["ok"])
+                self.assertTrue(len(matrix["matrix"]) > 0)
+                self.assertTrue(all(
+                    "feature" in row and "level" in row
+                    for row in matrix["matrix"]))
+                queue = offline_tool.offline_sync(action="queue")
+                self.assertTrue(queue["ok"])
+                self.assertEqual(queue["total"], 0)
+                drained = offline_tool.offline_sync(action="sync")
+                self.assertTrue(drained["ok"])
+                self.assertEqual(drained["applied"], [])
+                # An unknown action fails honestly, never silently.
+                bad = offline_tool.offline_sync(action="bogus")
+                self.assertFalse(bad["ok"])
+                self.assertIn("unknown offline action", bad["error"])
+                # The registry seam still attaches the tool, and the
+                # attached tool answers through it.
+                class _FakeRegistry:
+                    """Minimal register decorator, like the real one."""
+
+                    def __init__(self) -> None:
+                        self.tools: dict[str, object] = {}
+
+                    def register(self, name, description="",
+                                 **kwargs):
+                        def deco(fn):
+                            self.tools[name] = fn
+                            return fn
+                        return deco
+
+                registry = _FakeRegistry()
+                offline_tool.register(registry)
+                self.assertIn("offline", registry.tools)
+                via_registry = registry.tools["offline"](
+                    action="matrix")
+                self.assertTrue(via_registry["ok"])
+        # The tool's only production static importer is the L5
+        # partner runtime's hardware-mesh surface (/offline chat) —
+        # so 5 <= 5 <= 5 satisfies the pin rule. The `nm offline`
+        # CLI imports the host directly, never the tool.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.offline":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.offline" in otargets:
+                importers.append(odotted)
+        self.assertEqual(sorted(importers), [
+            "nomorals.agents.partner.runtime_hardware_mesh"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"offline",  # offline queue / sync / capability matrix',
                       registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
