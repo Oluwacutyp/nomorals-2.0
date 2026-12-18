@@ -1355,14 +1355,57 @@ def test_15_fallback_is_deterministic_not_lcp():
 
 # ── 16. layering ───────────────────────────────────────────────────
 
+#: Default subprocess timeout (s) for the layering-suite run below.
+#: The layering file takes ~340 s at slice 140 (worst observed 384 s,
+#: slice 139), so the old 300 s timeout expired before the suite could
+#: report a verdict. 600 s leaves ~216 s of headroom over the worst
+#: observed run. Override per box with NM_LAYERING_SUBPROCESS_TIMEOUT_S
+#: (the NM_*_TIMEOUT_S convention, cf. nomorals/scheduler/scheduler.py
+#: ``_env_float``); a bad value falls back to the default.
+LAYERING_SUBPROCESS_TIMEOUT_S = 600.0
+
+
+def _layering_subprocess_timeout() -> float:
+    import os
+
+    try:
+        return float(os.environ.get("NM_LAYERING_SUBPROCESS_TIMEOUT_S", "")
+                     or LAYERING_SUBPROCESS_TIMEOUT_S)
+    except ValueError:
+        return LAYERING_SUBPROCESS_TIMEOUT_S
+
+
 def test_16_layering_green():
     import subprocess
     import sys
 
     out = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_layering.py", "-q"],
-        capture_output=True, text=True, timeout=300)
+        capture_output=True, text=True,
+        timeout=_layering_subprocess_timeout())
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-1000:]
+
+
+def test_16_layering_timeout_knob(monkeypatch):
+    """The timeout knob: default, env override, bad value, honoured.
+
+    Default is 600 s (see LAYERING_SUBPROCESS_TIMEOUT_S); the env var
+    overrides it; a non-numeric value falls back to the default. And
+    the knob is actually read by test_16: with it set to 2 s the
+    layering suite (which needs ~340 s) dies with TimeoutExpired in
+    ~2 s instead of running to completion.
+    """
+    import subprocess
+
+    monkeypatch.delenv("NM_LAYERING_SUBPROCESS_TIMEOUT_S", raising=False)
+    assert _layering_subprocess_timeout() == 600.0
+    monkeypatch.setenv("NM_LAYERING_SUBPROCESS_TIMEOUT_S", "120")
+    assert _layering_subprocess_timeout() == 120.0
+    monkeypatch.setenv("NM_LAYERING_SUBPROCESS_TIMEOUT_S", "not-a-number")
+    assert _layering_subprocess_timeout() == 600.0
+    monkeypatch.setenv("NM_LAYERING_SUBPROCESS_TIMEOUT_S", "2")
+    with pytest.raises(subprocess.TimeoutExpired):
+        test_16_layering_green()
 
 
 # ── 17. play search fix collection ─────────────────────────────────
