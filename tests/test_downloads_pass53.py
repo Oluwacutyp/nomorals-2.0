@@ -61,6 +61,37 @@ from unittest import mock
 import pytest
 
 from nomorals.core.errors import MediaError
+from nomorals.media import download_failures as _df
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path_factory, monkeypatch):
+    # The orchestrator (F4) reads the DURABLE per-URL failure memory
+    # (nomorals/media/download_failures.py, NM_HOME-resolved store):
+    # MediaDownloader.download() refuses a URL the memory condemns
+    # with a "guard" stage and never runs the direct stage. The
+    # phantom test's own clean run WRITES the record that refuses
+    # its next run — its direct stage rejects the ghost path as
+    # "no_media_found" and download() records "no_media" for
+    # https://x.test/a.mp3 — and the disk-truth test reuses the same
+    # URL, so in one process the phantom test poisons it too. Same
+    # isolation pattern as tests/test_downloader.py and
+    # tests/test_play_audit_fixes.py: each test gets its own home
+    # and a cleared memory, so no run's record can refuse the next
+    # test's download at the door.
+    # The home lives OUTSIDE the test's tmp_path on purpose: the
+    # F1/F2 tests pass tmp_path itself as the download target dir,
+    # and _download_python_api's freshness scan is recursive — a
+    # home under tmp_path would put the NM_HOME database files the
+    # download call opens for cookie resolution
+    # (home/data/nomorals.db*) inside the scan, and the largest
+    # (the multi-MB wal) would be returned as the "downloaded"
+    # file. A sibling home from tmp_path_factory cannot be scanned.
+    home = tmp_path_factory.mktemp("nm_home")
+    monkeypatch.setenv("NM_HOME", str(home))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 
 # ── shared helpers ────────────────────────────────────────────────────
