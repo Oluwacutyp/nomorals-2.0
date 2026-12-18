@@ -648,12 +648,25 @@ def test_download_cancel_refuses_another_chats_job():
 
 
 class _SqliteDb:
-    """The storage Database surface (execute/query/query_one) over
-    in-memory sqlite — one instance shared by two 'processes'."""
+    """The storage Database surface (execute/query/query_one/
+    table_info) over in-memory sqlite — one instance shared by two
+    'processes'.
+
+    ``table_info`` mirrors ``nomorals.storage.db.Database.table_info``
+    (``PRAGMA table_info`` as a list of ``{"name": ...}`` dicts):
+    production's ``_play_dl_db()`` reads the live columns to guard
+    the requester-column ALTER, and without it the whole durable
+    record path returns None — the restart row is never written and
+    the harvester never sees the loss.  The fake used to omit it,
+    which is exactly why this test failed with no row at all.
+    """
 
     def __init__(self):
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._lock = threading.Lock()
+
+    def table_info(self, name):
+        return self.query(f'PRAGMA table_info("{name}")')
 
     def execute(self, sql, params=()):
         with self._lock:
