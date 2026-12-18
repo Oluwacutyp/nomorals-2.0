@@ -1355,6 +1355,28 @@ MODULE_PINS: dict[str, int] = {
     # tools — pinned with the modules they compose. The rest of tools/
     # stays L4; the full foundation-vs-composition split is T1.6.
     "nomorals.tools.autonomy": 5,
+    # tools/shows is the same shape: the ``shows`` brain tool is a
+    # surface over the L2 shows organ (store + composer + scheduler)
+    # AND, for its tick action only, over the L5 autonomy tool's
+    # show readers (tools/shows.py:313 imports
+    # _show_pulse_sections / _show_research_sections — the stored
+    # morning-briefing sections and the fresh explore claims the
+    # 15-minute tick composes into draft episodes, the same readers
+    # the autonomy tool's own tick runs). Pin rule: max_imported 5
+    # (the :313 leg; everything else is L1/L2) <= 5 <=
+    # min_importer 7 (the ``nm shows`` CLI, cmdline/commands/shows
+    # — its only static importer; the registry loads it dynamically
+    # by dotted name). The pin also repairs tools/autonomy's own
+    # pin rule: this module was its only static importer below L5.
+    # The chain-down alternatives fail mechanically (slice 137):
+    # tools/autonomy -> L4 gives 7 -> 104 (+98), the extended
+    # chain with agents/morning_briefing -> L4 gives 7 -> 129
+    # (+123), the pair gives 7 -> 104 (+98), and the whole tools
+    # package -> L5 gives 7 -> 92 (+87) — see
+    # docs/CAPS_SWEEP_SLICE137.md. Moving the readers down is
+    # mechanically impossible too: they read agents.morning_briefing
+    # (L5) themselves, so a low leaf would strand the same leg.
+    "nomorals.tools.shows": 5,
     # tools/scheduling is Devon's scheduling body-tool surface over
     # the L5 canonical agent scheduler (plus its tick tools) — same
     # shape as tools/autonomy; registry loads it dynamically.
@@ -4592,6 +4614,137 @@ class TestLayering(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('"offline",  # offline queue / sync / capability matrix',
                       registry_src)
+
+    def test_tools_shows_composition_pin(self) -> None:
+        """The shows tool is an L5 composition surface (slice 137).
+
+        ``tools/shows.py`` is the shows brain tool over the L2 shows
+        organ (store + composer + scheduler) and, for its tick action
+        only, over the L5 autonomy tool's show readers — the :313 leg
+        imports _show_pulse_sections / _show_research_sections, the
+        stored morning-briefing sections and fresh explore claims the
+        15-minute tick composes into draft episodes (the same readers
+        the autonomy tool's own tick runs) — so it pins at L5, the
+        T1.6 agent-composition shape (tools/autonomy, tools/offline,
+        slice 136), and tools/autonomy itself stays L5. The pin
+        removes exactly the 1 shows line from the violation list
+        (7 -> 6) and adds none. The composition still exists: the
+        module still statically imports nomorals.tools.autonomy, and
+        the :313 leg still runs: on a tmp home the tool lists
+        (empty), creates a show, shows it, composes an episode,
+        checks a schedule, and ticks (no material yet — the readers
+        return [] with no briefing stored — so the due show is
+        skipped, never crashed), and an unknown action fails
+        honestly; the registry seam still attaches the tool. The
+        tool's only production static importer is the L7 ``nm
+        shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule — and
+        the registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.shows"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.autonomy"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.cmdline.commands.shows"), 7)
+        # The module still composes the autonomy tool: it statically
+        # imports nomorals.tools.autonomy (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/shows.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.tools.autonomy", targets)
+        # The :313 leg still runs: drive the actions on a tmp home.
+        import tempfile
+        from pathlib import Path as _Path
+        from types import SimpleNamespace
+
+        from nomorals.tools import shows as shows_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            context = SimpleNamespace(
+                settings=SimpleNamespace(home_path=tmp_path))
+            self.assertIn("no shows yet", shows_tool.run_shows(
+                context, action="list"))
+            created = shows_tool.run_shows(
+                context, action="create", target="Morning Pulse",
+                text="every 6h")
+            self.assertIn("show created", created)
+            show_id = shows_tool.show_store(context).list_shows()[0]["id"]
+            shown = shows_tool.run_shows(
+                context, action="show", target=show_id)
+            self.assertIn("Morning Pulse", shown)
+            episode = shows_tool.run_shows(
+                context, action="episode", target=show_id,
+                title="Ep 1", text="Hello world")
+            self.assertIn("episode composed", episode)
+            sched = shows_tool.run_shows(
+                context, action="schedule", target="daily 06:00")
+            self.assertIn("schedule understood", sched)
+            # The tick drives the :313 leg: the autonomy readers run
+            # (empty — no briefing stored, no explore claims) and the
+            # due show is skipped for no material, never crashed.
+            tick = shows_tool.run_shows(context, action="tick")
+            self.assertIn(
+                "show schedule tick: 1 show(s), 0 episode(s) composed.",
+                tick)
+            self.assertIn("skipped", tick)
+            # The consumed readers themselves run and return [] here.
+            from nomorals.tools.autonomy import (
+                _show_pulse_sections,
+                _show_research_sections,
+            )
+
+            self.assertEqual(_show_pulse_sections(context), [])
+            self.assertEqual(_show_research_sections(context), [])
+            # An unknown action fails honestly, never silently.
+            bad = shows_tool.run_shows(context, action="bogus")
+            self.assertIn("unknown shows action 'bogus'", bad)
+            # The registry seam still attaches the tool, and the
+            # attached tool answers through it.
+            class _FakeRegistry:
+                """Minimal register decorator, like the real one."""
+
+                def __init__(self) -> None:
+                    self.context = context
+                    self.tools: dict[str, object] = {}
+
+                def register(self, name, description="",
+                             **kwargs):
+                    def deco(fn):
+                        self.tools[name] = fn
+                        return fn
+                    return deco
+
+            registry = _FakeRegistry()
+            shows_tool.register(registry)
+            self.assertIn("shows", registry.tools)
+            via_registry = registry.tools["shows"](action="list")
+            self.assertIn("Morning Pulse", via_registry)
+        # The tool's only production static importer is the L7
+        # ``nm shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.shows":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.shows" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, ["nomorals.cmdline.commands.shows"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            '"shows",  # podcast/radio shows — composer + store + '
+            "scheduler (shows organ, not the media show)",
+            registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""

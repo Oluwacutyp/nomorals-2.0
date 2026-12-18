@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 107 packages, 152 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 107 packages, 153 `MODULE_PINS`,
 23 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 
@@ -71,7 +71,7 @@ this diagram is a rendering of it, not a second source of truth).
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 152 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 153 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 21 pairs) each carry
