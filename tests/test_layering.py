@@ -1125,6 +1125,42 @@ MODULE_PINS: dict[str, int] = {
     # line this pin removes; once pinned, the package has no
     # static importer below L5.
     "nomorals.tools.integrations": 5,
+    # Slice 135: tools/models_provision is the /models brain tool —
+    # "the ONE command that covers all of Devon's models" (its own
+    # docstring) — a genuine L5 composition surface: it orchestrates
+    # provisioning across the organs (characters, DJ, voice, image,
+    # security, accounts) and the literary house, which it reaches
+    # through the L5 partner runtime's house provisioner
+    # (DevonHouseProvisioner / _literary_house / _provision_house,
+    # tools/models_provision.py:2080, inside _provision_house_entry).
+    # Same shape as tools/health_standalone (slice 133) and
+    # tools/integrations (slice 134): a genuine L5 composition, not
+    # an L4 foundation tool. max_imported 5 (the :2080 runtime_meta
+    # leg; everything else <= L4); its only production static
+    # importers are agents/partner/runtime (L5, :4875) and
+    # cmdline/commands/av (L7, :183) — so 5 <= 5 <= 5 satisfies the
+    # pin rule. The slice-130 warning was checked first: there is
+    # NO L4 static importer (audio/models.py:28 and
+    # cmdline/commands/models.py:420 import `nomorals.tools`, the
+    # package, not the module — imported_nomorals attributes
+    # `from ...tools import models_provision` to the package — and
+    # the tools registry loads the module dynamically by dotted
+    # name, registry.py:3655 "models_provision"). The full scan with
+    # this pin applied removes exactly the 1 models_provision line
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s135/simulate_all.py,
+    # scenario A: 9 -> 8). The partner runtime itself stays L5:
+    # pinning runtime_meta down was simulated and FAILS MECHANICALLY
+    # (9 -> 50 at L4, +42, scenario B — it strands its 42 L5 legs;
+    # the extended chain still adds 105, 9 -> 113, scenario E; and
+    # re-layering the whole agents.partner package at L4 gives
+    # 9 -> 682, +674, scenario C — see
+    # docs/CAPS_SWEEP_SLICE135.md). The pin also repairs
+    # runtime_meta's own pin rule: its minimum static importer was
+    # this module at L4, so 5 <= 5 <= 4 failed on exactly the line
+    # this pin removes; once pinned, runtime_meta has no static
+    # importer below L5.
+    "nomorals.tools.models_provision": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -4288,6 +4324,116 @@ class TestLayering(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('"integrations",  # integrations index + honest '
                       'backend state', registry_src)
+
+    def test_tools_models_provision_composition_pin(self) -> None:
+        """The /models tool is an L5 composition surface (slice 135).
+
+        ``tools/models_provision.py`` is the /models brain tool over
+        every model-provisioning organ — characters, DJ, voice,
+        image, security, accounts — plus the literary house, which
+        it reaches through the L5 partner runtime's house
+        provisioner (DevonHouseProvisioner / _literary_house /
+        _provision_house, :2080 inside _provision_house_entry) — so
+        it pins at L5, the T1.6 agent-composition shape
+        (tools/health_standalone, slice 133; tools/integrations,
+        slice 134), and the partner runtime itself stays L5. The
+        pin removes exactly the 1 models_provision line from the
+        violation list (9 -> 8) and adds none. The composition
+        still exists: the module still statically imports
+        nomorals.agents.partner.runtime_meta, and the :2080 leg
+        still runs: _provision_house_entry provisions a fake house
+        through the runtime's provisioner seam (patchable in tests
+        as runtime_meta._literary_house, per that module's own
+        docstring), and a failing house fails honestly. The tool's
+        only production static importers are the L5 partner
+        runtime and the L7 av command — so 5 <= 5 <= 5 satisfies
+        the pin rule — and the registry loads it dynamically by
+        dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.models_provision"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner.runtime_meta"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner.runtime"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.cmdline.commands.av"), 7)
+        # The module still composes the organ: it statically imports
+        # nomorals.agents.partner.runtime_meta (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/models_provision.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.partner.runtime_meta", targets)
+        # The :2080 leg still runs: _provision_house_entry provisions
+        # through the runtime's house-provisioner seam. The import
+        # is function-level, so patching the three names on the
+        # runtime_meta module drives the real leg.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import nomorals.agents.partner.runtime_meta as runtime_meta
+        from nomorals.tools import models_provision as mp
+
+        class _FakeAdapter:
+            """DevonHouseProvisioner stand-in: notes only."""
+
+            def __init__(self, context=None):
+                self.notes = []
+
+        def _fake_provision(house, adapter):
+            return {"summary": {"ok": 2, "personas": 2}, "roles": []}
+
+        with mock.patch.object(
+                runtime_meta, "_literary_house",
+                lambda context: SimpleNamespace()), mock.patch.object(
+                runtime_meta, "DevonHouseProvisioner",
+                _FakeAdapter), mock.patch.object(
+                runtime_meta, "_provision_house", _fake_provision):
+            result = mp._provision_house_entry()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "installed")
+        self.assertIn("house provisioned: 2/2 roles verified",
+                      result["detail"])
+        # A failing house fails honestly, never with a fake roster.
+        with mock.patch.object(
+                runtime_meta, "_literary_house",
+                side_effect=RuntimeError("no house here")):
+            failed = mp._provision_house_entry()
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("house provision failed: no house here",
+                      failed["detail"])
+        # The tool's only production static importers are the L5
+        # partner runtime and the L7 av command — so 5 <= 5 <= 5
+        # satisfies the pin rule. audio/models.py:28 and
+        # cmdline/commands/models.py:420 import `nomorals.tools`,
+        # the package, not this module.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.models_provision":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.models_provision" in otargets:
+                importers.append(odotted)
+        self.assertEqual(sorted(importers), [
+            "nomorals.agents.partner.runtime",
+            "nomorals.cmdline.commands.av"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"models_provision",  # Devon provisions herself',
+                      registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
