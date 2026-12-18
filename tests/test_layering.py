@@ -968,6 +968,28 @@ MODULE_PINS: dict[str, int] = {
     # docs/CAPS_SWEEP_SLICE129.md), not merely on role — this
     # slice's chain is bounded by mechanics, not role.
     "nomorals.tools.hub_server": 5,
+    # Slice 130: games/tutorial_steps is the tutorial-chain data
+    # leaf (the 7-step chain: order + steps + action map) split out
+    # of games/onboarding.py — stdlib only (typing.Any), zero
+    # nomorals imports, so max_imported 0; its importers are
+    # social/chat/packs (L4, the getting-started pack's games
+    # track) and games/onboarding itself (L5, re-export + the
+    # engine helpers), so 0 <= 1 <= 4 satisfies the pin rule —
+    # the same shape as autonomy.knobs (slice 110), a stdlib-only
+    # leaf living in an L5 package. The split (not a pin of the
+    # whole onboarding engine) is what fixes the line: pinning
+    # packs L5 was simulated and FAILS (14 -> 14: the packs line
+    # leaves but tgbot_buttons.py:1319, L4, arrives — and pinning
+    # tgbot_buttons up too cascades to +26, 14 -> 39), and pinning
+    # the whole onboarding engine L4 is mechanically clean
+    # (14 -> 13, 0 added) but role-wrong — the 1,110-line boost /
+    # ledger / anti-farming engine is games application logic,
+    # not L4 foundation; only its tutorial data is a leaf. The
+    # full scan with this pin + the re-point applied removes
+    # exactly the 1 packs line and adds zero new violations
+    # (simulated before editing, in a scratch worktree at base:
+    # ~/workspace/cap-sweep-scratch/s130/sim-wt, 14 -> 13).
+    "nomorals.games.tutorial_steps": 1,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3577,6 +3599,96 @@ class TestLayering(unittest.TestCase):
                                                         cli_parts)}
         self.assertIn("nomorals.tools.hub_server", cli_targets)
         self.assertNotIn("nomorals.hub.server", cli_targets)
+
+    def test_games_tutorial_steps_leaf_pin(self) -> None:
+        """The tutorial-chain data is an L1 leaf (slice 130).
+
+        ``games/tutorial_steps.py`` holds the 7-step chain
+        (order + steps + action map) split out of
+        ``games/onboarding.py`` — stdlib only, zero nomorals
+        imports — so the L4 chat packs can render the
+        getting-started pack's games track without importing
+        the L5 boost/ledger engine. It pins at L1, the
+        autonomy.knobs shape (slice 110): a stdlib-only leaf
+        living in an L5 package. ``games/onboarding`` stays L5
+        and re-exports the same objects, so ``games/__init__``
+        and every existing ``onboarding.TUTORIAL_STEPS`` reader
+        keep working unchanged. The pin + the re-point remove
+        exactly the 1 packs line from the violation list
+        (14 -> 13) and add none.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.games.tutorial_steps"), 1)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.social.chat.packs"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.games.onboarding"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.games"), 5)
+        # The pin rule's upper bound: the only importers are L4
+        # (social/chat/packs, the re-pointed leg) and L5
+        # (games/onboarding itself, the re-export) — so
+        # min_importer is 4. Both import the leaf, not the engine.
+        ob_path = PACKAGE_ROOT / "games/onboarding.py"
+        ob_tree = ast.parse(ob_path.read_text(encoding="utf-8"),
+                            filename=str(ob_path))
+        ob_parts = tuple(ob_path.relative_to(PACKAGE_ROOT)
+                         .with_suffix("").parts)
+        ob_targets = {t for t, _ in imported_nomorals(ob_tree,
+                                                       ob_parts)}
+        self.assertIn("nomorals.games.tutorial_steps", ob_targets)
+        # The leaf imports no nomorals module at all.
+        leaf_path = PACKAGE_ROOT / "games/tutorial_steps.py"
+        leaf_tree = ast.parse(leaf_path.read_text(encoding="utf-8"),
+                              filename=str(leaf_path))
+        leaf_parts = tuple(leaf_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        self.assertEqual(imported_nomorals(leaf_tree, leaf_parts),
+                         [])
+        # Packs no longer imports the onboarding engine: it
+        # reads the chain from the leaf (the :1649 leg, re-pointed).
+        packs_path = PACKAGE_ROOT / "social/chat/packs.py"
+        packs_tree = ast.parse(packs_path.read_text(encoding="utf-8"),
+                               filename=str(packs_path))
+        packs_parts = tuple(packs_path.relative_to(PACKAGE_ROOT)
+                            .with_suffix("").parts)
+        packs_targets = {t for t, _ in imported_nomorals(packs_tree,
+                                                          packs_parts)}
+        self.assertIn("nomorals.games.tutorial_steps", packs_targets)
+        self.assertNotIn("nomorals.games.onboarding", packs_targets)
+        # The engine re-exports the same objects: one definition,
+        # two readers, no duplication.
+        from nomorals import games as _games
+        from nomorals.games import onboarding as _onboarding
+        from nomorals.games import tutorial_steps as _steps
+
+        self.assertIs(_onboarding.TUTORIAL_STEPS,
+                      _steps.TUTORIAL_STEPS)
+        self.assertIs(_onboarding.TUTORIAL_STEPS_ORDER,
+                      _steps.TUTORIAL_STEPS_ORDER)
+        self.assertIs(_onboarding.ACTION_TO_STEP,
+                      _steps.ACTION_TO_STEP)
+        self.assertIs(_games.TUTORIAL_STEPS, _steps.TUTORIAL_STEPS)
+        self.assertEqual(len(_steps.TUTORIAL_STEPS), 7)
+        self.assertEqual(_onboarding.normalize_step_id("/math"),
+                         "tutorial_math")
+        self.assertEqual(len(_onboarding.tutorial_steps()), 7)
+        # The :1649 leg still runs: the getting-started pack's
+        # games verb renders the chain, in order, copyable per
+        # step — the same drive as the slice-130 probe (no
+        # earlier test drove this verb).
+        from nomorals.social.chat import packs as _packs
+
+        pack = _packs.pack_by_id("getting-started")
+        outcome = _packs.apply_verb(pack, "games", "",
+                                    session={}, facts={})
+        self.assertIn("games track", outcome.reply)
+        for step in _steps.TUTORIAL_STEPS:
+            self.assertIn(step["title"], outcome.reply)
+        self.assertIn("<code>/math</code>", outcome.reply)
+        # The chain predates the catalog: its "quest" step is
+        # today's /quests — never a dead command.
+        self.assertIn("<code>/quests</code>", outcome.reply)
+        self.assertNotIn("<code>/quest</code>", outcome.reply)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""

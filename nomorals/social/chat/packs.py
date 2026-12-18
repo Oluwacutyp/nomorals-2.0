@@ -1642,11 +1642,13 @@ def _v_getting_started(pack, verb, args, session, facts):
             f"{mark} {step['title']}\n" + home.body, session)
     if verb == "games":
         # The games track: the tutorial chain from
-        # games/onboarding.py, finally wired to a caller. Its
+        # games/tutorial_steps.py (the stdlib-only data leaf —
+        # slice 130 moved it out of games/onboarding.py so this
+        # L4 pack need not import the L5 boost engine). Its
         # boost/ledger machinery stays with the game engine;
         # here the chain is the guided path, copyable per step.
         try:
-            from ...games.onboarding import TUTORIAL_STEPS
+            from ...games.tutorial_steps import TUTORIAL_STEPS
             steps = TUTORIAL_STEPS
         except Exception:  # noqa: BLE001 — chain data unavailable
             steps = ()
