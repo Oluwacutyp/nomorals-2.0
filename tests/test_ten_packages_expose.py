@@ -44,21 +44,49 @@ class TestIntegrationsExpose:
     def test_email_backends_honest(self):
         from nomorals.integrations.expose import describe_email_backends
 
+        # M-20 (audit fix 2026-12-09, commit 73e1daf): unimplemented
+        # backends are NOT advertised by default. The advertised set
+        # is exactly the two backends _detect_backend can return
+        # (email_integration.py:353 — "gmail_api" or "imap"); the
+        # "browser" backend was named in an older docstring but no
+        # code path ever returned it, and nothing replaced it — there
+        # is no browser webmail implementation anywhere in the repo
+        # (no _browser/_webmail code in email_integration.py, no
+        # caller of describe_email_backends depends on the row).
+        # The old version of this test indexed by_name["browser"] on
+        # the default call, which KeyError'd after M-20; the row still
+        # exists behind the explicit opt-in, marked unavailable, and
+        # that honesty is what this test pins now.
         by_name = {b["name"]: b for b in describe_email_backends()}
+        assert list(by_name) == ["gmail_api", "imap"]
         assert by_name["gmail_api"]["available"] is True
         assert by_name["imap"]["available"] is True
-        # Browser is named in _detect_backend's docstring but no code
-        # path returns it — the expose layer must say so, not fake it.
-        assert by_name["browser"]["available"] is False
-        assert "no code path returns it" in by_name["browser"]["note"]
+        opt_in = {b["name"]: b
+                  for b in describe_email_backends(include_unimplemented=True)}
+        assert opt_in["browser"]["available"] is False
+        assert "no code path returns it" in opt_in["browser"]["note"]
 
     def test_calendar_backends_honest(self):
         from nomorals.integrations.expose import describe_calendar_backends
 
+        # M-20 (audit fix 2026-12-09, commit 73e1daf): same as email
+        # above. The advertised set is exactly "google_api" — the
+        # only backend _detect_backend returns (calendar_integration.py
+        # :514, "google_api" or "none"); every public method raises
+        # unless the backend is "google_api". CalDAV and the browser
+        # fallback were advertised in the module docstring only and
+        # never implemented — no caldav import or implementation
+        # exists anywhere in the repo, and nothing replaced them.
+        # The old version of this test indexed by_name["caldav"] on
+        # the default call, which KeyError'd after M-20; the rows
+        # still exist behind the explicit opt-in, marked unavailable.
         by_name = {b["name"]: b for b in describe_calendar_backends()}
+        assert list(by_name) == ["google_api"]
         assert by_name["google_api"]["available"] is True
-        assert by_name["caldav"]["available"] is False
-        assert by_name["browser"]["available"] is False
+        opt_in = {b["name"]: b for b in
+                  describe_calendar_backends(include_unimplemented=True)}
+        assert opt_in["caldav"]["available"] is False
+        assert opt_in["browser"]["available"] is False
 
     def test_diff_snapshots_pure(self):
         from nomorals.integrations.expose import diff_snapshots

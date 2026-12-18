@@ -276,6 +276,19 @@ class ReadTextStrategyTests(unittest.TestCase):
         class Stub(LLMProvider):
             name = "stub"
 
+            # Slice 83: zero-cost by construction — scripted reply, no
+            # network, spends nothing, exactly like MockProvider
+            # (nomorals/llm/providers/mock.py, ``zero_cost = True``).
+            # The router's H-15 budget gate (budget_mode="required", the
+            # default) blocks dispatches to spendable providers until a
+            # daily budget is set, exempting only zero-cost chains
+            # (nomorals/llm/router.py, _budget_block/_budget_filter).
+            # Without this the stub was treated as spendable and the
+            # routed call came back as a typed budget error with empty
+            # text — the same Group A fixture defect slice 82 fixed in
+            # tests/test_vision.py (StubVisionProvider).
+            zero_cost = True
+
             @property
             def capabilities(self) -> set[str]:
                 return {"vision"}
@@ -321,6 +334,19 @@ class CompareToolTests(unittest.TestCase):
 
         class Stub(LLMProvider):
             name = "stub"
+
+            # Slice 83: zero-cost by construction — scripted reply, no
+            # network, spends nothing, exactly like MockProvider
+            # (nomorals/llm/providers/mock.py, ``zero_cost = True``).
+            # The router's H-15 budget gate (budget_mode="required", the
+            # default) blocks dispatches to spendable providers until a
+            # daily budget is set, exempting only zero-cost chains
+            # (nomorals/llm/router.py, _budget_block/_budget_filter).
+            # Without this the stub was treated as spendable and the
+            # routed call came back as a typed budget error with empty
+            # text — the same Group A fixture defect slice 82 fixed in
+            # tests/test_vision.py (StubVisionProvider).
+            zero_cost = True
 
             @property
             def capabilities(self) -> set[str]:

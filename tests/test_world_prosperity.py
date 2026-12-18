@@ -64,8 +64,26 @@ def thriving_town() -> dict:
 
 
 def coin_payout_from(msgs: list[str]) -> tuple[int, str]:
+    """Pull (coins, why) off the engine's finish-settle line.
+
+    Production renders the settle as ``{name}: +{coins} 🪙 ({why})``
+    (``GameEngine._finish_inner`` in ``nomorals/games/engine.py``,
+    live path and replay path alike) — the 🪙 is the deliberate
+    designed coin rendering used across the whole engine, and the
+    machine-readable record is the structured settle receipt, not
+    this line.  The regex therefore pins the 🪙 form: a production
+    revert to plain "+25 coins" must fail loudly here instead of
+    silently matching a different line.
+
+    Anchored per line so the novelty line ("🌱 Ada: novelty +50 🪙
+    (...)") — which also carries "+N 🪙 (" — can never shadow the
+    settle line: the settle line is "{name}: +N 🪙 (...)" with
+    nothing between the colon and the amount.
+    """
+    settle_re = re.compile(r"^[^:\n]+: \+(\d+) 🪙 \((.*)\)$",
+                           re.MULTILINE)
     for m in msgs:
-        mm = re.search(r"\+(\d+) coins \((.*)\)", m)
+        mm = settle_re.search(m)
         if mm:
             return int(mm.group(1)), mm.group(2)
     raise AssertionError(f"no coin payout in: {msgs!r}")

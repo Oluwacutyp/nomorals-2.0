@@ -161,7 +161,16 @@ class TestSelfUpdate(unittest.TestCase):
     def test_failed_pull_leaves_tree_untouched(self):
         home, db_path, blob_dir = make_state(self)
         mgr = make_manager(home, db_path, blob_dir)
-        updater = UpdateManager(home, mgr)  # not a git repo
+        # Slice 43: the production construction runs the pre-update
+        # gates (audit R2-38), which fail closed on a non-git home
+        # — the run now refuses at the gates before any pull is
+        # attempted, so the pull-failure path is unreachable that
+        # way. The injected construction (like the sibling tests)
+        # skips the gates and reaches the pull step this test pins:
+        # snapshot taken, pull fails, nothing rolled back because
+        # nothing changed.
+        updater = UpdateManager(
+            home, mgr, health_checks=[lambda: (True, "ok")])  # not a git repo
         report = updater.run(pull=True)
         self.assertFalse(report.ok)
         self.assertIn("git_pull", [s["step"] for s in report.steps])

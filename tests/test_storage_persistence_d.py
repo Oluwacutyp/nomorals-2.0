@@ -307,7 +307,7 @@ class TestDatabaseUpgrades(unittest.TestCase):
         db.optimize()  # must not raise
         db.close()
 
-    def test_migrate_reaches_88(self):
+    def test_migrate_reaches_latest(self):
         # Pass-5 test-truth repair (2026-11-06): stale pin — migration
         # 88 (notifications_doc_and_digest_fold) has shipped, so the
         # chain now reaches 88. Test-only; migrations.py is FROZEN
@@ -315,13 +315,27 @@ class TestDatabaseUpgrades(unittest.TestCase):
         # Audit-fix repair (2026-12-09): migrations 89-91 have since
         # shipped (HEAD already carries them), so the pin moves to 91.
         # The chain itself is untouched by this change.
-        from nomorals.storage.migrations import MIGRATIONS, latest_version
+        # Slice 54: the 91 pin went stale again — migrations 92-96
+        # have since shipped (v92 scheduler_detached_progress, v93
+        # memory_governance_tombstones_weight_audit, v94
+        # total_recall_message_index, v95 media_queue_chat_id, v96
+        # scheduler_engine_root; live latest is 96, verified by the
+        # slice-54 probe). The pin now asserts against
+        # LATEST_MIGRATION_VERSION, derived from the migration list
+        # itself, so the next migration cannot stale this file — and
+        # the test is renamed (was test_migrate_reaches_88, a name
+        # that had already gone stale twice over).
+        from nomorals.storage.migrations import (
+            LATEST_MIGRATION_VERSION,
+            MIGRATIONS,
+            latest_version,
+        )
 
-        self.assertEqual(latest_version(), 91)
+        self.assertEqual(latest_version(), LATEST_MIGRATION_VERSION)
         tmp = tempfile.mkdtemp()
         db = Database(os.path.join(tmp, "mig.db"))
         summary = db.migrate()
-        self.assertEqual(summary.version, 91)
+        self.assertEqual(summary.version, LATEST_MIGRATION_VERSION)
         cols = {c["name"] for c in db.table_info("kv_store")}
         self.assertIn("expires_at", cols)
         db.close()

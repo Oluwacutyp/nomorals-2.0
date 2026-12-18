@@ -19,8 +19,6 @@ import random
 import unittest
 from pathlib import Path
 
-import pytest
-
 from nomorals.games.engine import GameEngine, render_game_over_card
 from nomorals.games.games.base import Room
 from nomorals.games.games.casino import (
@@ -111,8 +109,9 @@ class SlotsDmTests(unittest.TestCase):
         engine, db, _sent = make_engine()
         engine.store.add_coins(ADA, 500, reason="seed funding")
         room, panel = engine.start("test:sl", "slots", ADA, kind="dm")
-        # the panel shows the purse balance the bet will move
-        self.assertTrue(any("your balance: 500 coins" in m
+        # the panel shows the purse balance the bet will move —
+        # amounts render 🪙 (slice 106), not plain "coins"
+        self.assertTrue(any("your balance: 🪙 500 (game wallet)" in m
                             for m in panel))
         # insufficient: refused plainly, nothing set, nothing moved
         out = engine.move("test:sl", "bet 20000", ADA, kind="dm")
@@ -121,7 +120,7 @@ class SlotsDmTests(unittest.TestCase):
         self.assertEqual(engine.store.get_for(ADA).coins, 500)
         # a real bet: escrowed immediately, journaled with the tag
         out = engine.move("test:sl", "bet 200", ADA, kind="dm")
-        self.assertIn("bet set to 200 coins — taken from your "
+        self.assertIn("bet set to 🪙 200 — taken from your "
                       "balance", out[0])
         self.assertEqual(engine.store.get_for(ADA).coins, 300)
         self.assertIn((-200, "game:slots slots bet"),
@@ -131,15 +130,17 @@ class SlotsDmTests(unittest.TestCase):
         points_before = engine.store.get_for(ADA).points
         out = engine.move("test:sl", "spin", ADA, kind="dm")
         settle = settle_text(out)
-        self.assertIn("no match — you lose 200 coins.", settle)
-        self.assertIn("🪙 Ada: -200 coins (slots wager lost)", settle)
+        self.assertIn("no match — you lose 🪙 200.", settle)
+        self.assertIn("Ada: -200 🪙 (slots wager lost)", settle)
         self.assertEqual(engine.store.get_for(ADA).coins, 300)
         # progression is NOT money: points still paid on the loss
         self.assertGreater(engine.store.get_for(ADA).points,
                            points_before)
         # the card: score rendered as score, balance post-settlement
-        self.assertIn("-200 score", settle)
-        self.assertIn("300c", settle)
+        # — both in the card's styled digits (mathematical bold),
+        # the designed final-card format
+        self.assertIn("-𝟚𝟘𝟘 score", settle)
+        self.assertIn("🪙 𝟛𝟘𝟘", settle)
         card = settle.split("🏁", 1)[1]
         self.assertNotIn(" pts", card)
 
@@ -153,7 +154,7 @@ class SlotsDmTests(unittest.TestCase):
         out = engine.move("test:sl", "spin", ADA, kind="dm")
         settle = settle_text(out)
         self.assertIn("two matching — bet returned.", settle)
-        self.assertIn("🪙 Ada: +0 coins (slots — bet returned)",
+        self.assertIn("Ada: +0 🪙 (slots — bet returned)",
                       settle)
         self.assertEqual(engine.store.get_for(ADA).coins, 100)
 
@@ -165,12 +166,18 @@ class SlotsDmTests(unittest.TestCase):
         out = engine.move("test:sl", "spin", ADA, kind="dm")
         settle = settle_text(out)
         # default bet 10 staked at spin, cherries pay 2x: credit 20
+        # — plus the First Blood quest (+80, journaled
+        # "quest:slots-generic-wins-1"): a cherries win is Ada's
+        # first slots win of the season, so the purse ends at
+        # 100 - 10 + 20 + 80 = 190, not the bare 110
         self.assertIn((-10, "game:slots slots bet"),
                       wallet_rows(db, ADA.key))
         self.assertIn((20, "game:slots slots payout"),
                       wallet_rows(db, ADA.key))
-        self.assertEqual(engine.store.get_for(ADA).coins, 110)
-        self.assertIn("🪙 Ada: +10 coins (slots paid 2x on 10)",
+        self.assertIn((80, "quest:slots-generic-wins-1"),
+                      wallet_rows(db, ADA.key))
+        self.assertEqual(engine.store.get_for(ADA).coins, 190)
+        self.assertIn("Ada: +10 🪙 (slots paid 2x on 10)",
                       settle)
 
     def test_broke_spin_is_refused_and_moves_nothing(self):
@@ -189,19 +196,30 @@ class SlotsDmTests(unittest.TestCase):
         engine.move("test:sl", "bet 70", ADA, kind="dm")
         self.assertEqual(engine.store.get_for(ADA).coins, 30)
         out = engine.leave("test:sl", ADA)
-        self.assertTrue(any("70-coin slots bet was refunded" in m
+        # the refund line renders 🪙 (slice 106), not "70-coin"
+        self.assertTrue(any("Ada's 🪙 70 slots bet was refunded." in m
                             for m in out))
         self.assertEqual(engine.store.get_for(ADA).coins, 100)
 
 
 class CasinoDmTests(unittest.TestCase):
     def test_blackjack_start_requires_the_stake(self):
+        # A broke first-timer is NOT turned away any more: the
+        # once-ever starter coins (GameEconomy.STARTER_COINS, 200 —
+        # engine._grant_starter_once, Games slice 1) fund the house
+        # stake instead of the old ValueError refusal. The stake is
+        # still required — it is taken from the grant, not waived:
+        # 200 in, 10 staked, hand dealt, room live.
         engine, db, _sent = make_engine()
-        with self.assertRaises(ValueError) as cm:
-            engine.start("test:bj", "blackjack", BOB, kind="dm")
-        self.assertIn("blackjack stakes 10 coins", str(cm.exception))
-        self.assertNotIn("test:bj", engine._rooms)
-        self.assertEqual(engine.store.get_for(BOB).coins, 0)
+        room, panel = engine.start("test:bj", "blackjack", BOB,
+                                   kind="dm")
+        self.assertTrue(any("first-timer starter coins: +200 🪙" in m
+                            for m in panel))
+        self.assertEqual(room.state["bet"], 10)
+        self.assertEqual(room.state["escrow"], 10)
+        self.assertTrue(room.state["dealt"])
+        self.assertEqual(engine.store.get_for(BOB).coins, 190)
+        self.assertIsNotNone(engine.live("test:bj"))
 
     def test_blackjack_quit_refunds_the_stake(self):
         engine, db, _sent = make_engine()
@@ -218,7 +236,7 @@ class CasinoDmTests(unittest.TestCase):
         engine.store.add_coins(ADA, 100, reason="seed funding")
         room, panel = engine.start("test:ro", "roulette", ADA,
                                    kind="dm")
-        self.assertTrue(any("your balance: 100 coins" in m
+        self.assertTrue(any("your balance: 🪙 100 (game wallet)" in m
                             for m in panel))
         out = engine.move("test:ro", "bet red", ADA, kind="dm")
         self.assertIn("taken from your balance", out[0])
@@ -254,8 +272,10 @@ class CasinoDmTests(unittest.TestCase):
         engine.start("test:ng", "numberguess", ADA, kind="dm")
         out = lose_numberguess(engine, "test:ng", ADA, "dm")
         settle = settle_text(out)
-        # the participation crumb, exactly as before this build
-        self.assertIn("🪙 Ada: +15 coins (participation)", settle)
+        # the participation crumb, exactly as before this build —
+        # only the rendering is the current 🪙 contract (slice 106),
+        # not the stale "🪙 Ada: +15 coins (...)" plain-text form
+        self.assertIn("Ada: +15 🪙 (participation)", settle)
         self.assertIn("📈 points and coins credited — /game "
                       "leaderboard", settle)
         self.assertEqual(engine.store.get_for(ADA).coins, 15)
@@ -479,8 +499,11 @@ class CardTests(unittest.TestCase):
         card = render_game_over_card(
             "slots", [ADA], {ADA.key: -20000}, store=store, db=db,
             balances={ADA.key: 300})
-        self.assertIn("-20000 score", card)
-        self.assertIn("300c", card)
+        # the card renders score and balance in its styled digits
+        # (mathematical bold) — the designed final-card format,
+        # not plain ASCII "-20000 score" / "300c"
+        self.assertIn("-𝟚𝟘𝟘𝟘𝟘 score", card)
+        self.assertIn("🪙 𝟛𝟘𝟘", card)
         self.assertNotIn("pts", card)
 
 
@@ -532,8 +555,9 @@ def test_group_slots_lifecycle_against_the_estate(tmp_path):
     econ = surface.economy
     surface.game_wager_credit(KEY, "111", 1000, "seed funding")
     room, panel = engine.start(KEY, "slots", ADA, kind="group")
-    # the panel's balance is the estate balance
-    assert any("your balance: 1000 coins" in m for m in panel)
+    # the panel's balance is the estate balance — 🪙 rendering
+    # (slice 106) against the group purse, not plain "coins"
+    assert any("your balance: 🪙 1000 (group purse)" in m for m in panel)
     assert any("group purse" in m for m in panel)
     out = engine.move(KEY, "bet 200", ADA, kind="group")
     assert "taken from your balance" in out[0]
@@ -545,8 +569,8 @@ def test_group_slots_lifecycle_against_the_estate(tmp_path):
     settle = card_of(out)
     # cherries 2x on 200: credit 400 -> estate 1200, net +200
     assert econ.balance(KEY, "111") == 1200
-    assert "🪙 Ada: +200 coins (slots paid 2x on 200)" in settle
-    assert "1200c" in settle  # card balance is post-settlement estate
+    assert "Ada: +200 🪙 (slots paid 2x on 200)" in settle
+    assert "🪙 𝟙𝟚𝟘𝟘" in settle  # card balance is post-settlement estate
     # the estate journal holds exactly the two wager legs
     entries = [e for e in econ.statement(KEY, "111")["entries"]
                if e["kind"] == "wager"]
@@ -554,15 +578,29 @@ def test_group_slots_lifecycle_against_the_estate(tmp_path):
     assert all("game:slots" in e["reason"] for e in entries[1:])
     # the sink never double-moves wager money
     assert sink_calls == []
-    assert engine.store.get_for(ADA).coins == 0
+    # the personal wallet holds only the First Blood quest credit
+    # (+80 — the forced win is Ada's first slots win of the season,
+    # journaled "quest:slots-generic-wins-1"): quest coins are not
+    # wager money, and the estate journal above still holds exactly
+    # the two wager legs
+    assert engine.store.get_for(ADA).coins == 80
 
 
 def test_group_blackjack_start_checks_the_estate(tmp_path):
+    # A broke first-timer is NOT turned away any more: the once-ever
+    # starter coins (GameEconomy.STARTER_COINS, 200 — the same grant
+    # as the DM case above) fund the house stake through the estate
+    # itself. The stake is still required — it is taken from the
+    # grant, not waived: 5 + 200 in, 10 staked, hand dealt, room live.
     engine, db, surface, sink_calls = make_group_engine(tmp_path)
     surface.game_wager_credit(KEY, "111", 5, "seed funding")
-    with pytest.raises(ValueError):
-        engine.start(KEY, "blackjack", ADA, kind="group")
-    assert surface.economy.balance(KEY, "111") == 5
+    room, panel = engine.start(KEY, "blackjack", ADA, kind="group")
+    assert any("first-timer starter coins: +200 🪙" in m for m in panel)
+    assert room.state["bet"] == 10
+    assert room.state["escrow"] == 10
+    assert room.state["dealt"]
+    assert surface.economy.balance(KEY, "111") == 195
+    assert engine.live(KEY) is not None
     assert sink_calls == []
 
 

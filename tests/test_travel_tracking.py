@@ -989,14 +989,21 @@ class FlightTickToolTests(unittest.TestCase):
         class _Sched:
             def __init__(self) -> None:
                 self.jobs: list[dict[str, Any]] = []
+                self._seq = 0
 
             def list_jobs(self) -> list[dict[str, Any]]:
                 return list(self.jobs)
 
             def add(self, name: str, spec: str, kind: str,
                     payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-                job = {"name": name, "spec": spec, "kind": kind,
-                       "payload": payload}
+                # A real scheduler's add() returns the job with a fresh
+                # unique id; ensure_job's remove+add path needs it (a
+                # job with no id can never be removed, and an id
+                # derived from len() would be reused after a removal).
+                # Slice 59: this fake used to assign none.
+                self._seq += 1
+                job = {"id": f"j{self._seq}", "name": name,
+                       "spec": spec, "kind": kind, "payload": payload}
                 self.jobs.append(job)
                 return job
 
@@ -1012,10 +1019,17 @@ class FlightTickToolTests(unittest.TestCase):
         self.assertEqual({"tool": FLIGHT_TRACK_TOOL, "args": {}},
                          first["payload"])
         second = ensure_flight_track_job(sched)
-        self.assertIs(second, first)
+        # ensure_job promises a status dict, not the stored object
+        # (canonical scheduler builds a fresh dict per call; the duck
+        # path returns a copy on create) — idempotence is same id +
+        # 'unchanged' status, not identity. See slice 59.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["status"], "unchanged")
         self.assertEqual(1, len(sched.jobs))
         third = ensure_flight_track_job(sched, spec="*/5 * * * *")
-        self.assertIsNot(third, first)
+        # A real spec change replaces the job: new id, 'updated'.
+        self.assertNotEqual(third["id"], first["id"])
+        self.assertEqual(third["status"], "updated")
         self.assertEqual(1, len(sched.jobs))
         self.assertEqual("*/5 * * * *", third["spec"])
 

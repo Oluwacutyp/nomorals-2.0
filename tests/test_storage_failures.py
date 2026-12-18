@@ -46,7 +46,13 @@ def test_ledger_basics():
     assert isinstance(items[0], Failure)
 
 
-def test_ledger_bounded():
+def test_ledger_bounded(monkeypatch):
+    # The caps round made the ledger unlimited by default (user rule:
+    # no hard caps); NM_CORE_FAILURES_MAX_ENTRIES is the knob. The 200
+    # asserted here is the knob's value, not a hardcoded default — pin
+    # it, as slice 49 did for the agents failure-ledger files, whose
+    # cap-200 tests went stale the same way.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("storage.test", _Boom("x"))
     assert failure_count() == 250

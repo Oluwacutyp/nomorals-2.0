@@ -384,7 +384,9 @@ class FilebookTests(unittest.TestCase):
         for i in range(4):
             self._flat(self.user, f"skill{i}", summary="common topic")
         lib = FileSkillLibrary(seed_dir=self.seed, user_dir=self.user)
-        self.assertEqual(len(lib.route("common topic")), 3)  # default
+        # default: documented route_limit 5 (slice 44 aligned the
+        # enforcement default with SkillsSettings/docs; was 3).
+        self.assertEqual(len(lib.route("common topic")), 4)
         os.environ["NM_SKILL_ROUTE_LIMIT"] = "0"
         self.assertEqual(len(lib.route("common topic")), 4)
         os.environ["NM_SKILL_PROMOTE_AFTER"] = "5"

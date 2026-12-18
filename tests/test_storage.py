@@ -137,6 +137,12 @@ class _FlakyConnection:
         self._error = error
         self.calls = 0
 
+    def arm(self, failures: int, error: Exception) -> None:
+        """Re-arm after setup: fail the next ``failures`` calls."""
+        self._failures = failures
+        self._error = error
+        self.calls = 0
+
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         self.calls += 1
         if self.calls <= self._failures:
@@ -157,7 +163,23 @@ class TestLockRetry(unittest.TestCase):
     """``database is locked`` must be retried with backoff, not surfaced."""
 
     def setUp(self) -> None:
-        self.db = make_db()
+        # Slice 43: writes route through the long-lived write
+        # agents, whose connections are fetched once at agent
+        # start — a _connection replacement installed AFTER
+        # migrate is never consulted (the agents already hold the
+        # real connection), so the flaky seam must be installed
+        # BEFORE the agents start and armed only after migrate.
+        # The flaky wraps the main thread's connection; the agents
+        # share it (check_same_thread is off; applies are
+        # serialized by the agents' write lock). It starts disarmed
+        # so migrate itself never trips it.
+        self.db = Database(":memory:")
+        self._flaky_conn = _FlakyConnection(
+            self.db._connection(), 0,
+            sqlite3.OperationalError("database is locked"))
+        self.db._connection = lambda: self._flaky_conn  # type: ignore[method-assign]
+        self.db.migrate()
+        self._flaky_conn.calls = 0
         # No real sleeping in tests.
         self._delay_patch = unittest.mock.patch(
             "nomorals.storage.db._lock_retry_delay", return_value=0.0
@@ -169,9 +191,8 @@ class TestLockRetry(unittest.TestCase):
         self.db.close()
 
     def _flaky(self, failures: int, error: Exception) -> _FlakyConnection:
-        flaky = _FlakyConnection(self.db._connection(), failures, error)
-        self.db._connection = lambda: flaky  # type: ignore[method-assign]
-        return flaky
+        self._flaky_conn.arm(failures, error)
+        return self._flaky_conn
 
     def test_execute_retries_on_locked_then_succeeds(self) -> None:
         flaky = self._flaky(2, sqlite3.OperationalError("database is locked"))

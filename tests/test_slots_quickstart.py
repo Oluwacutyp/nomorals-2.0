@@ -119,8 +119,9 @@ class SlotsQuickstartDmTests(unittest.TestCase):
         # the wager landed through the bet path, journaled as a bet
         self.assertIn((-200, "game:slots slots bet"),
                       wallet_rows(self.db, ADA.key))
-        # the bet confirmation is the game's own line
-        self.assertIn("bet set to 200 coins — taken from your balance "
+        # the bet confirmation is the game's own line — amounts
+        # render 🪙 (slice 106), not plain "coins"
+        self.assertIn("bet set to 🪙 200 — taken from your balance "
                       "(300 left)", reply)
         # the spin happened and settled: reels + the game-over card
         self.assertIn("[ ", reply)
@@ -132,7 +133,11 @@ class SlotsQuickstartDmTests(unittest.TestCase):
         # money conserved: final coins = seed - stake + payout leg
         total = sum(a for a, _ in wallet_rows(self.db, ADA.key))
         self.assertEqual(self.engine.store.get_for(ADA).coins, total)
-        self.assertIn(total, (300, 500, 700, 1300, 2300, 20300))
+        # win totals carry the First Blood quest (+80, journaled
+        # "quest:slots-generic-wins-1" — a win is Ada's first of the
+        # season here, so every winning line is 80 above the bare
+        # payout; losses (300) and draws (500) complete no quest.
+        self.assertIn(total, (300, 500, 780, 1380, 2380, 20380))
 
     def test_open_table_rebets_and_spins(self):
         room, _ = self.engine.start("test:qs2", "slots", ADA, kind="dm")
@@ -142,21 +147,22 @@ class SlotsQuickstartDmTests(unittest.TestCase):
         reply = call_game(self.engine, "/slots 500", "test:qs2", ADA, "dm")
         # old escrow refunded, new one taken, cherries pay 2x on 500:
         # 500 seed - 100 bet + 100 refund - 500 bet + 1000 payout
-        self.assertIn("bet set to 500 coins", reply)
-        self.assertIn("🪙 Ada: +500 coins (slots paid 2x on 500)", reply)
-        self.assertEqual(self.engine.store.get_for(ADA).coins, 1000)
+        # + 80 First Blood quest (first slots win of the season)
+        self.assertIn("bet set to 🪙 500", reply)
+        self.assertIn("Ada: +500 🪙 (slots paid 2x on 500)", reply)
+        self.assertEqual(self.engine.store.get_for(ADA).coins, 1080)
 
     def test_open_table_losing_spin_consumes_the_escrow(self):
         room, _ = self.engine.start("test:qs3", "slots", ADA, kind="dm")
         force_reels(room, lambda r: len(set(r)) == 3)
         reply = call_game(self.engine, "/slots 200", "test:qs3", ADA, "dm")
-        self.assertIn("no match — you lose 200 coins.", reply)
-        self.assertIn("🪙 Ada: -200 coins (slots wager lost)", reply)
+        self.assertIn("no match — you lose 🪙 200.", reply)
+        self.assertIn("Ada: -200 🪙 (slots wager lost)", reply)
         self.assertEqual(self.engine.store.get_for(ADA).coins, 300)
 
     def test_insufficient_balance_refuses_and_leaves_no_room(self):
         reply = call_game(self.engine, "/slots 2000", "test:qs4", ADA, "dm")
-        self.assertIn("bet is 2000 coins — your balance is 500", reply)
+        self.assertIn("bet is 🪙 2000 — your balance is 🪙 500", reply)
         self.assertIn("not enough", reply)
         # no half-open table, no debit, no phantom game-over card sent
         self.assertIsNone(self.engine.live("test:qs4"))
@@ -172,7 +178,10 @@ class SlotsQuickstartDmTests(unittest.TestCase):
             with self.subTest(text=text):
                 key = f"test:junk{i}"
                 reply = call_game(self.engine, text, key, ADA, "dm")
-                self.assertIn("slots — bet and spin:", reply)
+                # the plain start panel: "slots — the fruit machine:"
+                # (casino.py:1024, themed header), never the old
+                # "slots — bet and spin:" wording
+                self.assertIn("slots — the fruit machine:", reply)
                 room = self.engine.live(key)
                 self.assertIsNotNone(room)
                 self.assertEqual(room.state["bet"], 10)
@@ -183,7 +192,7 @@ class SlotsQuickstartDmTests(unittest.TestCase):
     def test_no_amount_start_is_unchanged(self):
         reply = call_game(self.engine, "/slots", "test:qs5", ADA, "dm")
         self.assertIn("🎮", reply)
-        self.assertIn("slots — bet and spin:", reply)
+        self.assertIn("slots — the fruit machine:", reply)
         self.assertIn("bet <amount> — set your wager", reply)
         room = self.engine.live("test:qs5")
         self.assertIsNotNone(room)
@@ -225,7 +234,7 @@ class SlotsQuickstartGroupTests(unittest.TestCase):
 
     def test_group_quickstart_moves_estate_money_exactly(self):
         reply = call_game(self.engine, "/slots 200", KEY, ADA, "group")
-        self.assertIn("bet set to 200 coins — taken from your balance "
+        self.assertIn("bet set to 🪙 200 — taken from your balance "
                       "(800 left)", reply)
         self.assertIn("🏁", reply)
         entries = [e for e in self.econ().statement(KEY, "111")["entries"]
@@ -237,15 +246,19 @@ class SlotsQuickstartGroupTests(unittest.TestCase):
         credit = sum(e["amount"] for e in entries[2:])
         self.assertEqual(self.econ().balance(KEY, "111"), 800 + credit)
         self.assertIn(credit, (0, 200, 400, 1000, 2000, 20000))
-        # the games wallet never moves for a group wager
-        self.assertEqual(self.engine.store.get_for(ADA).coins, 0)
+        # the games wallet never moves for a group wager — but a win
+        # is Ada's first slots win of the season, so First Blood
+        # (+80 quest coins, journaled "quest:slots-generic-wins-1")
+        # lands in the personal wallet: quest coins, not wager money.
+        # The estate journal above still holds exactly the wager legs.
+        self.assertIn(self.engine.store.get_for(ADA).coins, (0, 80))
         self.assertIsNone(self.engine.live(KEY))
 
     def test_group_open_table_forced_win_pays_the_estate(self):
         room, _ = self.engine.start(KEY, "slots", ADA, kind="group")
         force_reels(room, lambda r: r[0] == r[1] == r[2] == "🍒")
         reply = call_game(self.engine, "/slots 200", KEY, ADA, "group")
-        self.assertIn("🪙 Ada: +200 coins (slots paid 2x on 200)", reply)
+        self.assertIn("Ada: +200 🪙 (slots paid 2x on 200)", reply)
         self.assertEqual(self.econ().balance(KEY, "111"), 1200)
 
     def test_second_caller_gets_the_table_full_truth(self):
@@ -297,13 +310,13 @@ class BlackjackQuickstartTests(unittest.TestCase):
         self.assertTrue(room.state["dealt"])
         self.assertEqual(len(room.state["player"]), 2)
         self.assertEqual(self.engine.store.get_for(ADA).coins, 50)
-        self.assertIn("bet: 50 coins", reply)
+        self.assertIn("bet: 🪙 50", reply)
         self.assertIn("staked from your balance", reply)
 
     def test_amount_the_purse_cant_cover_refuses_cleanly(self):
         reply = call_game(self.engine, "/blackjack 500", "test:bj2",
                           ADA, "dm")
-        self.assertIn("blackjack stakes 500 coins", reply)
+        self.assertIn("blackjack stakes 🪙 500", reply)
         self.assertIsNone(self.engine.live("test:bj2"))
         self.assertEqual(self.engine.store.get_for(ADA).coins, 100)
 

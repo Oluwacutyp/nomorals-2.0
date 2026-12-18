@@ -319,9 +319,9 @@ upstream_path = 'utils.py'
 path = 'nomorals/voice/vits/train_utils.py'
 license = "MIT"
 author = "Jaehyeon Kim"
-sha256 = '28b3c9a98b97afa045ceea1f8131f9805984d39fea2b7b3aa00981df2c75c6eb'
+sha256 = '7693b0e29c04cd8d26bcb6d612a178f92e3c88f6f3fa979a126e54b35300d1b4'
 upstream_sha256 = '5aa6d5db2334f7ae1e9f48696be4355942ba917e6c759da4598940169ab820ef'
-note = 'HParams moved to configs.py; np.fromstring -> frombuffer'
+note = 'HParams moved to configs.py; np.fromstring -> frombuffer; slice 50: load_filepaths_and_text merged into data.py (was a byte-identical copy)'
 
 [[assets]]
 repo = "storytold/vits-finetuning"

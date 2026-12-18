@@ -330,6 +330,32 @@ class ProvisionStatusTests(unittest.TestCase):
         assert "previous build" in text.lower(), text
         assert "cannot list the corpus files" in text, text
 
+    def test_not_stocked_line_keeps_whole_provision_command(self):
+        # Slice 75: the not-stocked line used to backtick only
+        # "/lookup" and leave "provision telegramdb" outside
+        # the span.
+        rt = _runtime(self.home)
+        text = rt._control_lookup_provision(
+            "provision", SimpleNamespace())
+        assert "`/lookup provision telegramdb`" in text
+        assert "`/lookup` provision" not in text
+
+    def test_low_disk_refusal_keeps_whole_provision_command(self):
+        # Slice 75: the low-disk refusal used to backtick only
+        # "/lookup provision" and leave "telegramdb" outside
+        # the span.
+        import shutil
+
+        rt = _runtime(self.home)
+        fake_usage = SimpleNamespace(total=10 ** 11, used=10 ** 11,
+                                     free=10 ** 8)
+        with mock.patch.object(shutil, "disk_usage",
+                               return_value=fake_usage):
+            text = rt._control_lookup_provision(
+                "provision telegramdb", SimpleNamespace())
+        assert "`/lookup provision telegramdb`" in text
+        assert "`/lookup provision` telegramdb" not in text
+
 
 if __name__ == "__main__":
     unittest.main()

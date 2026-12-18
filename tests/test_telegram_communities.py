@@ -596,6 +596,41 @@ class CommandHandleControlTests(unittest.TestCase):
         text = self._community(OWNER_ID, "/community")
         self.assertIn("no community carries", text)
 
+    def test_member_add_hint_keeps_whole_command_in_one_span(self):
+        # Slice 75: the empty-member-list line used to backtick
+        # only "/community member add" and leave the group key and
+        # "<name>" outside the span.
+        text = self._community(OWNER_ID, "/community member list g1")
+        self.assertIn(
+            "`/community member add telegram-bot:-100111 <name>`",
+            text)
+        self.assertNotIn("`/community member add` telegram-bot",
+                         text)
+
+    def test_community_usage_keeps_whole_commands(self):
+        # Slice 75: the usage card used to backtick only the
+        # command head of the member-link, member-unlink and
+        # arm/disarm lines and leave the rest outside the span.
+        text = self._community(OWNER_ID, "/community post")
+        self.assertIn(
+            "`/community member link <g1|key> <member-id> <platform> "
+            "<platform-user-id>`", text)
+        self.assertNotIn(
+            "`/community member link <g1|key> <member-id>` "
+            "<platform>", text)
+        self.assertIn(
+            "`/community member unlink <g1|key> <member-id> "
+            "<platform>`", text)
+        self.assertNotIn(
+            "`/community member unlink <g1|key> <member-id>` "
+            "<platform>", text)
+        self.assertIn(
+            "`/community arm [post|mirror] | disarm [post|mirror] | "
+            "status`", text)
+        self.assertNotIn(
+            "`/community arm [post|mirror] | disarm [post|mirror]` "
+            "| status", text)
+
     def test_owner_dm_list_shows_tagged_groups(self):
         note_community_added(self.surface, GROUP_A, COMMUNITY)
         text = self._community(OWNER_ID, "/community")

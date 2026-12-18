@@ -461,6 +461,16 @@ def test_group_gets_a_pointer_never_findings(tmp_path):
     assert rig._secaudit_book().data["jobs"] == []
 
 
+def test_audit_own_usage_keeps_whole_command_in_one_span(tmp_path):
+    # Slice 75: the usage line used to backtick only "/audit own"
+    # and leave "add <host|url|path>" outside the span, so copying
+    # it pasted an incomplete command.
+    rig = _rig(tmp_path)
+    out = rig._control_audit("own add", _msg())
+    assert "`/audit own add <host|url|path>`" in out
+    assert "`/audit own` add" not in out
+
+
 def test_scan_queues_and_drive_delivers_report(
         fixture_server, tmp_path):
     base = fixture_server("vuln")

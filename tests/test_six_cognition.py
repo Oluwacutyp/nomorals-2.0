@@ -264,8 +264,12 @@ def test_ledger_ext_wraps_base_ledger_without_duplicating():
 def _clustered_loop() -> FailureLoop:
     loop = FailureLoop()
     for _ in range(3):
+        # sync=True: record() defaults async and cluster_failures()
+        # reads the rows back immediately — without it the test races
+        # the DB agent and flips with run order (slice 49).
         loop.store.record(task_kind="fetch", capability="web", model_id="m1",
-                          success=False, error="TimeoutError: gateway timed out")
+                          success=False, error="TimeoutError: gateway timed out",
+                          sync=True)
     return loop
 
 

@@ -589,6 +589,34 @@ def test_owner_handler_edits_are_dm_only(tmp_path):
     assert "uptime: unknown" in status  # bare rig: no snapshot
 
 
+def test_webshot_watch_empty_keeps_whole_command(tmp_path):
+    # Slice 75: the no-watches line used to backtick only
+    # "/webshot watch" and leave "<url> [every 2h]" outside.
+    rig = _rig(tmp_path)
+    out = rig._control_webshot("watch", _msg())
+    assert "`/webshot watch <url> [every 2h]`" in out
+    assert "`/webshot watch` <url>" not in out
+
+
+def test_owner_deputy_grammar_keeps_whole_command(tmp_path):
+    # Slice 75: the deputy grammar used to backtick only
+    # "/owner deputy" and leave the rest outside the span.
+    rig = _rig(tmp_path)
+    out = rig._control_owner("deputy bogus g1 123", _msg())
+    assert "`/owner deputy add|remove <group key> <id>`" in out
+    assert "`/owner deputy` add|remove" not in out
+
+
+def test_owner_rebind_grammar_keeps_whole_command(tmp_path):
+    # Slice 75: the rebind grammar used to backtick only
+    # "/owner rebind" and leave the rest outside the span.
+    rig = _rig(tmp_path)
+    out = rig._control_owner("rebind telegram 12345", _msg())
+    assert ("`/owner rebind <platform> <new id> <seal passphrase>`"
+            in out)
+    assert "`/owner rebind` <platform>" not in out
+
+
 def test_webshot_handler_group_gate_and_dm_shot(
         tmp_path, monkeypatch):
     rig = _rig(tmp_path)

@@ -268,15 +268,18 @@ class ManifestDefaultsCoercionTests(unittest.TestCase):
 
 class ManifestPolicyTests(unittest.TestCase):
     def test_retry_policy_valid(self):
+        # max_attempts 2 is the documented cap (SkillsSettings/docs;
+        # slice 44 aligned enforcement with it; the old call-site
+        # default was 10, which let 3 through).
         manifest = SkillManifest.from_dict(_chain_manifest(retries={
-            "max_attempts": 3, "initial_backoff_s": 0.5,
+            "max_attempts": 2, "initial_backoff_s": 0.5,
             "backoff_multiplier": 2.0, "max_backoff_s": 10.0,
             "retryable_errors": ["timeout"],
             "non_retryable_errors": ["auth"]} ))
         policy = manifest.retry_policy()
         self.assertIsNotNone(policy)
         assert policy is not None
-        self.assertEqual(policy["max_attempts"], 3)
+        self.assertEqual(policy["max_attempts"], 2)
         self.assertEqual(policy["retryable_errors"], ["timeout"])
 
     def test_retry_policy_bounds(self):

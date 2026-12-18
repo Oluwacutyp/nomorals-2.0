@@ -35,12 +35,13 @@ from unittest import mock
 
 from nomorals.core.errors import StorageError
 from nomorals.storage.db import Database
+from tests import write_agents_death
 
 _TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
 
 
-def _mem_db() -> Database:
-    return Database(":memory:")
+def _mem_db(**kwargs) -> Database:
+    return Database(":memory:", **kwargs)
 
 
 class _FileDbTest(unittest.TestCase):
@@ -194,7 +195,15 @@ class ManualTransactionTests(unittest.TestCase):
 
 class BoundedAcquireTests(unittest.TestCase):
     def test_second_transaction_fails_fast_naming_holder(self):
-        db = _mem_db()
+        # The write-lock bound is a constructor kwarg, not a live
+        # global: _WRITE_LOCK_TIMEOUT_S is read once, as the
+        # Database() default, and transaction() then waits on the
+        # instance attribute. Patching the module constant after the
+        # db exists is a no-op — the begin would wait the default
+        # 30s, and the idle-with-waiter reaper (1s bound, 5s poll)
+        # rolls the holder back first, so the begin succeeds instead
+        # of failing fast. The small bound goes in here.
+        db = Database(":memory:", write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         entered = threading.Event()
         release = threading.Event()
@@ -209,12 +218,10 @@ class BoundedAcquireTests(unittest.TestCase):
         t.start()
         self.assertTrue(entered.wait(10))
         try:
-            with mock.patch(
-                    "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
-                t0 = time.perf_counter()
-                with self.assertRaises(StorageError) as cm, db.transaction():
-                    pass
-                waited = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            with self.assertRaises(StorageError) as cm, db.transaction():
+                pass
+            waited = time.perf_counter() - t0
             self.assertLess(waited, 10)
             self.assertIn("writer-holder", str(cm.exception))
             self.assertIn("held by thread", str(cm.exception))
@@ -306,161 +313,23 @@ class InterruptAgentsTests(unittest.TestCase):
 
 
 class AgentsDeathTests(_FileDbTest):
-    def _kill_agents(self, db: Database) -> None:
-        # Kill the pool for real: patch the space's claim so the FIRST
-        # claim after the patch still returns the trigger job (so the
-        # trigger is applied, proving the pool was alive and working),
-        # and the next idle claim raises inside _agent_run, which marks
-        # the pool dead and fails waiters. The trigger is a SELECT
-        # submitted straight to the agents (no visible side effect).
-        # While a transaction is open only its owner's jobs are
-        # claimable, so the trigger carries the transaction owner's
-        # ident and the owning agent claims it.
-        from nomorals.storage.db import _WriteJob
-
-        agents = db._ensure_write_agents()
-        orig_claim = agents._space.claim
-        claimed = [0]
-
-        def _claim_once(ident, txn_owner, txn_agent):
-            job = orig_claim(ident, txn_owner, txn_agent)
-            if job is not None:
-                claimed[0] += 1
-                return job
-            if claimed[0] > 0:
-                raise RuntimeError("simulated agents death")
-            return None
-
-        agents._space.claim = _claim_once  # type: ignore[method-assign]
-        owner = agents.txn_owner
-        if owner is None:
-            owner = threading.get_ident()
-        job = _WriteJob("stmt", "SELECT 1", (), owner,
-                        "test", agents.generation)
-        agents.enqueue(job)
-        self.assertTrue(job.event.wait(5))
-        for _ in range(100):
-            if not agents.is_alive():
-                break
-            time.sleep(0.05)
-        self.assertFalse(agents.is_alive())
-
+    # Slice 67: the four tests were byte-identical to
+    # test_writer_actor.py's AgentsDeathTests, so the shared
+    # mechanics (pool-kill seam, db fixture setup, thread scaffolding,
+    # waits, every assertion) now live in tests/write_agents_death.py
+    # and these methods are thin wrappers over it. The test names
+    # and the behaviour each proves are unchanged.
     def test_dead_agents_restart_inline_on_the_write_path(self):
-        # Reliability sweep: dead agents no longer fail every write
-        # until the db-agent's next poll — the write path restarts them
-        # inline (the same explicit restart, triggered by demand).
-        # The loud failure survives only past the restart-rate guard.
-        db = self.make_db()
-        db.execute("CREATE TABLE t (a INTEGER)")
-        db.insert("t", {"a": 1})
-        self.assertFalse(db.restart_write_agents())  # alive: nothing to do
-        self._kill_agents(db)
-        db.insert("t", {"a": 2})
-        self.assertEqual(
-            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 2)
-        self.assertEqual(db.stats.get("writer_inline_restarts", 0), 1)
+        write_agents_death.check_dead_agents_restart_inline(self)
 
     def test_inline_restart_guard_goes_loud_on_rapid_deaths(self):
-        # Reliability sweep: past the guard (3 inline restarts in
-        # 60s) the write path goes loud again — rapidly-dying agents
-        # mean a poisoned database, and a hot restart loop is worse
-        # than a loud failure. The operator restart still recovers.
-        db = self.make_db()
-        db.execute("CREATE TABLE t (a INTEGER)")
-        for i in range(3):
-            self._kill_agents(db)
-            db.insert("t", {"a": i})
-        self._kill_agents(db)
-        with self.assertRaises(StorageError) as cm:
-            db.insert("t", {"a": 99})
-        self.assertIn("write agents are dead", str(cm.exception))
-        self.assertIn("inline restart refused", str(cm.exception))
-        self.assertTrue(db.restart_write_agents())
-        db.insert("t", {"a": 99})
-        self.assertEqual(
-            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 4)
+        write_agents_death.check_inline_restart_guard(self)
 
     def test_space_waiter_gets_the_death_error(self):
-        db = self.make_db()
-        db.execute("CREATE TABLE t (a INTEGER)")
-        entered = threading.Event()
-        release = threading.Event()
-
-        def holder() -> None:
-            with db.transaction():
-                entered.set()
-                release.wait(30)
-
-        t = threading.Thread(target=holder, name="writer-death-holder",
-                             daemon=True)
-        t.start()
-        self.assertTrue(entered.wait(10))
-        outcome: list[str] = []
-
-        def waiter() -> None:
-            try:
-                with db.transaction():
-                    pass
-            except BaseException as exc:  # noqa: BLE001 - outcome asserted
-                outcome.append(str(exc))
-
-        w = threading.Thread(target=waiter, daemon=True)
-        w.start()
-        time.sleep(0.5)  # let the waiter's begin reach the space
-        try:
-            self._kill_agents(db)
-        finally:
-            release.set()
-            t.join(timeout=10)
-        w.join(timeout=10)
-        self.assertFalse(w.is_alive())
-        self.assertTrue(
-            any("write agents died" in o for o in outcome),
-            f"expected death error in {outcome}")
+        write_agents_death.check_space_waiter_death(self)
 
     def test_restart_mid_transaction_is_loud_not_silent(self):
-        db = self.make_db()
-        db.execute("CREATE TABLE t (a INTEGER)")
-        entered = threading.Event()
-        outcome: list[str] = []
-
-        def holder() -> None:
-            try:
-                with db.transaction():
-                    db.execute("INSERT INTO t VALUES (1)")
-                    entered.set()  # the first row has LANDED on the writer
-                    time.sleep(2.0)  # the restart lands mid-transaction
-                    # The next routed call must fail LOUDLY: the transaction
-                    # is gone, and continuing outside one would be silent
-                    # de-transactionalization.
-                    try:
-                        db.execute("INSERT INTO t VALUES (2)")
-                    except StorageError as exc:
-                        outcome.append(str(exc))
-                    else:
-                        outcome.append("NO ERROR — silently de-transactionalized")
-            except BaseException as exc:  # noqa: BLE001 - outcome asserted
-                outcome.append(f"UNEXPECTED {exc!r}")
-
-        t = threading.Thread(target=holder, daemon=True)
-        t.start()
-        self.assertTrue(entered.wait(10))
-        time.sleep(0.3)
-        self._kill_agents(db)
-        self.assertTrue(db.restart_write_agents())
-        t.join(timeout=10)
-        self.assertFalse(t.is_alive())
-        self.assertTrue(
-            any("transaction was lost" in o for o in outcome),
-            f"expected 'transaction was lost' in {outcome}")
-        # The lost transaction's row never landed; a fresh transaction
-        # works normally afterwards.
-        self.assertEqual(
-            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 0)
-        with db.transaction():
-            db.execute("INSERT INTO t VALUES (3)")
-        self.assertEqual(
-            db.query("SELECT COUNT(*) c FROM t")[0]["c"], 1)
+        write_agents_death.check_restart_mid_transaction(self)
 
 
 class SlowWorkOutsideTransactionTests(unittest.TestCase):
@@ -523,11 +392,20 @@ class IdleHolderReapTests(unittest.TestCase):
     bound — the live sched-job-O1M87M2F shape, where the scheduler's
     abandon interrupt could not free the holder (it only aborts a
     step in flight, and an idle holder has none). The bounds are
-    patched small here so the tests run in seconds; the prove script
-    exercises the real 10s bound."""
+    constructor kwargs here so the tests run in seconds; the prove
+    script exercises the real 10s bound. (They were module-constant
+    patches before slice 52 — a no-op, since the constants are read
+    once as Database() defaults and the reaper reads the instance
+    attributes; the tests passed anyway on the default 1s
+    waiter-bound / 5s poll, only slower.)"""
 
     def test_idle_transaction_reclaimed_space_write_lands(self):
-        db = _mem_db()
+        # idle_txn_reap_waiting_s is the bound that actually fires
+        # here: a waiter is queued behind the holder, so the reaper
+        # uses the waiting bound (default 1.0s), not idle_txn_reap_s.
+        # Both are pinned at 1.0s so the reclaim lands in ~1s.
+        db = _mem_db(idle_txn_reap_s=1.0, idle_txn_reap_waiting_s=1.0,
+                     watchdog_poll_s=0.2)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE t (a INTEGER)")
         entered = threading.Event()
@@ -557,17 +435,15 @@ class IdleHolderReapTests(unittest.TestCase):
         t.start()
         self.assertTrue(entered.wait(10))
         try:
-            with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 1.0, create=True), \
-                    mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.2):
-                w = threading.Thread(target=waiter, daemon=True)
-                w.start()
-                # The holder sits idle; the reclaim must land the
-                # waiting write in seconds — not at the 30s waiter
-                # bound and never at the 300s total bound.
-                w.join(timeout=10)
-                self.assertFalse(w.is_alive())
-                self.assertEqual(len(landed), 1)
-                self.assertLess(landed[0], 10)
+            w = threading.Thread(target=waiter, daemon=True)
+            w.start()
+            # The holder sits idle; the reclaim must land the
+            # waiting write in seconds — not at the 30s waiter
+            # bound and never at the 300s total bound.
+            w.join(timeout=10)
+            self.assertFalse(w.is_alive())
+            self.assertEqual(len(landed), 1)
+            self.assertLess(landed[0], 10)
         finally:
             release.set()
             t.join(timeout=10)
@@ -592,7 +468,7 @@ class IdleHolderReapTests(unittest.TestCase):
             db.query("SELECT COUNT(*) c FROM t")[0]["c"], 2)
 
     def test_active_transaction_not_reaped_by_idle_watch(self):
-        db = _mem_db()
+        db = _mem_db(idle_txn_reap_s=1.0, watchdog_poll_s=0.2)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE t (a INTEGER)")
         entered = threading.Event()
@@ -608,13 +484,11 @@ class IdleHolderReapTests(unittest.TestCase):
             except BaseException as exc:  # noqa: BLE001 - outcome asserted
                 outcome.append(str(exc))
 
-        with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 1.0, create=True), \
-                mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.2):
-            t = threading.Thread(target=holder, name="active-holder",
-                                 daemon=True)
-            t.start()
-            self.assertTrue(entered.wait(10))
-            t.join(timeout=15)
+        t = threading.Thread(target=holder, name="active-holder",
+                             daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(10))
+        t.join(timeout=15)
         self.assertFalse(t.is_alive())
         # Ten statements 0.3s apart span 3s — past the 1s idle bound
         # in total, but every statement refreshes the idle clock, so
@@ -624,7 +498,7 @@ class IdleHolderReapTests(unittest.TestCase):
             db.query("SELECT COUNT(*) c FROM t")[0]["c"], 10)
 
     def test_inflight_statement_not_reaped_by_idle_watch(self):
-        db = _mem_db()
+        db = _mem_db(idle_txn_reap_s=0.5, watchdog_poll_s=0.1)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE t (a INTEGER)")
         entered = threading.Event()
@@ -647,13 +521,11 @@ class IdleHolderReapTests(unittest.TestCase):
             except BaseException as exc:  # noqa: BLE001 - outcome asserted
                 outcome.append(str(exc))
 
-        with mock.patch("nomorals.storage.db._IDLE_TXN_REAP_S", 0.5, create=True), \
-                mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.1):
-            t = threading.Thread(target=holder, name="inflight-holder",
-                                 daemon=True)
-            t.start()
-            self.assertTrue(entered.wait(10))
-            t.join(timeout=15)
+        t = threading.Thread(target=holder, name="inflight-holder",
+                             daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(10))
+        t.join(timeout=15)
         self.assertFalse(t.is_alive())
         self.assertEqual(outcome, [])
         self.assertEqual(seen, [[{"n": 3000000}]])

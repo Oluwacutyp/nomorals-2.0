@@ -67,11 +67,20 @@ class RegistryTests(unittest.TestCase):
     def setUp(self):
         self.registry = ToolRegistry()
 
-        @self.registry.register("add", description="Add two numbers.", capability=None)
+        # Slice 43: strict mode (CR-7) refuses capability-less
+        # registration. These fixtures are pure-compute stand-ins,
+        # so they take the public-tool spelling (capability="none"
+        # with read_only=True) — the tests below pin registration,
+        # schema inference and calls, not the capability.
+        @self.registry.register("add", description="Add two numbers.",
+                                capability="none",
+                                annotations={"read_only": True})
         def add(a: int, b: int = 0) -> dict:
             return {"sum": a + b}
 
-        @self.registry.register("boom", description="Always fails.", capability=None)
+        @self.registry.register("boom", description="Always fails.",
+                                capability="none",
+                                annotations={"read_only": True})
         def boom() -> dict:
             raise ToolError("intentional failure")
 
@@ -101,15 +110,46 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNotNone(outcome.error)
 
     def test_reregistering_a_name_replaces_the_implementation(self):
-        @self.registry.register("add", description="replacement")
+        # Slice 43: H-11 made the default duplicate_mode="warn"
+        # (first registration stands, never a silent overwrite),
+        # so replacement is pinned on the documented "allow" mode
+        # — legacy last-wins — not on the default registry.
+        registry = ToolRegistry(duplicate_mode="allow")
+
+        @registry.register("add", description="Add two numbers.",
+                           capability="none",
+                           annotations={"read_only": True})
+        def add(a: int, b: int = 0) -> dict:
+            return {"sum": a + b}
+
+        @registry.register("add", description="replacement",
+                           capability="none",
+                           annotations={"read_only": True})
+        def again(a: int = 5) -> dict:
+            return {"sum": a * 10}
+
+        outcome = registry.call("add", a=5)
+        self.assertTrue(outcome.ok)
+        self.assertEqual(outcome.value["sum"], 50)
+        descriptions = {s["name"]: s["description"] for s in registry.schemas()}
+        self.assertEqual(descriptions["add"], "replacement")
+
+    def test_reregistering_keeps_first_under_default_warn_mode(self):
+        # Slice 43: the other half of H-11 — on the default
+        # registry a second registration of the same name does
+        # NOT silently overwrite; the first implementation stands.
+        @self.registry.register("add", description="replacement",
+                                capability="none",
+                                annotations={"read_only": True})
         def again(a: int = 5) -> dict:
             return {"sum": a * 10}
 
         outcome = self.registry.call("add", a=5)
         self.assertTrue(outcome.ok)
-        self.assertEqual(outcome.value["sum"], 50)
-        descriptions = {s["name"]: s["description"] for s in self.registry.schemas()}
-        self.assertEqual(descriptions["add"], "replacement")
+        self.assertEqual(outcome.value["sum"], 5)
+        descriptions = {s["name"]: s["description"]
+                        for s in self.registry.schemas()}
+        self.assertEqual(descriptions["add"], "Add two numbers.")
 
     def test_capability_is_enforced_against_the_grant(self):
         registry = ToolRegistry(enforce=True)

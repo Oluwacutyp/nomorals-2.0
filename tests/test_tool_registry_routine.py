@@ -33,7 +33,17 @@ def _ctx(mode="scoped", **reg_kw):
 
 
 def _seed_store(home):
+    from nomorals.browser.snapshot import set_retention
+
     store = SnapshotStore(home)
+    # Slice 43: retention is opt-in — a store with no setting
+    # keeps everything forever (retention_days 0, pinned by
+    # test_gapfix_snapshot), so a prune tick over an unset store
+    # correctly removes nothing. These tests pin the routine
+    # exemption, not the default: give the seeded store an
+    # explicit 30-day window, so the 200-day-old snapshot is
+    # genuinely due and the tick must remove it.
+    set_retention(store, 30)
     old_dir = store.snapshot_dir("old1")
     old_dir.mkdir(parents=True, exist_ok=True)
     (old_dir / "dom.html").write_text("<html>old</html>")

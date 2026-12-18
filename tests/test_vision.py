@@ -2,7 +2,8 @@
 
 Acceptance criteria covered:
 - describe via a vision-capable routed model (mocked, no network)
-- router with a text-only model raises the ModelError path cleanly
+- router with a text-only model returns the typed vision error cleanly
+  (no raise since the H-15 typed-error redesign; see slice 82 note)
 - read_text transcribes; uncertainty flagged, not invented
 - locate returns 0-1000 coords + confidence + approximate disclaimer
 - screenshot refused without allow_screenshot; still needs per-call confirm
@@ -22,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any, Sequence
 
 from nomorals.core.errors import ModelError, ToolError
+from nomorals.core.policy import CapabilitySet
 from nomorals.llm.base import LLMProvider, LLMResponse, Message, SamplingParams, Usage
 from nomorals.llm.providers.mock import MockProvider
 from nomorals.llm.router import LLMRouter
@@ -35,6 +37,20 @@ class StubVisionProvider(LLMProvider):
     """Vision-capable provider with a scripted reply. No network."""
 
     name = "stub-vision"
+
+    # Slice 82: zero-cost by construction — scripted reply, no network,
+    # spends nothing, exactly like MockProvider (nomorals/llm/providers/
+    # mock.py, ``zero_cost = True``) and the local OCR/Ollama providers.
+    # The router's H-15 budget gate (budget_mode="required", the default)
+    # blocks dispatches to spendable providers until a daily budget is
+    # set, exempting only zero-cost chains (nomorals/llm/router.py,
+    # _budget_block/_budget_filter). Without this the stub was treated
+    # as spendable and every routed call came back as a typed budget
+    # error with empty text and ``stub.seen`` empty — the 11 failures
+    # fixed here. A genuinely spendable provider is still blocked
+    # (probe in cap-sweep-scratch/s82/probe.py: zero_cost=False stub
+    # → ok=False, failure_class="budget", seen=0).
+    zero_cost = True
 
     def __init__(self, text: str = "[stub] a red square", **kw: Any) -> None:
         super().__init__(**kw)
@@ -70,8 +86,23 @@ def _context(router: Any = None, workspace: str = "",
              attachments: list[dict[str, Any]] | None = None) -> SimpleNamespace:
     settings = SimpleNamespace(
         partner=_vision_settings(), workspace_dir=workspace or tempfile.mkdtemp())
+    # Slice 81: mirror production's owner context (AgentContext,
+    # nomorals/agents/context.py, defaults to CapabilitySet.all()).
+    # Without this the registry's "context" default-grant mode resolves
+    # a bare context to CapabilitySet.none() and every
+    # capability-bearing reg.call is denied ("actor 'cli'/'t' lacks
+    # 'model.call'") — the same defect slice 80 fixed in
+    # test_image_pass36.py / test_gapfix_visiondoc.py. The full owner
+    # grant (not a minimal subset) is used for the same reason slice 80
+    # gave: nested builder calls can only inherit the context grant.
+    # Every context in this file flows through this one factory, so
+    # the single grant covers both registry helpers
+    # (ScreenshotGateTests, RegisteredToolTests); direct V.* calls
+    # elsewhere never pass through the registry gate, so the grant is
+    # inert for them.
     return SimpleNamespace(settings=settings, router=router,
-                           extras={"attachments": attachments or []})
+                           extras={"attachments": attachments or []},
+                           capabilities=CapabilitySet.all())
 
 
 def _png(width: int = 64, height: int = 48,
@@ -99,15 +130,33 @@ class RouterVisionTests(unittest.TestCase):
         self.assertEqual(resp.text, "[stub] a red square")
         self.assertEqual(len(stub.seen), 1)
 
-    def test_text_only_model_raises_model_error_cleanly(self) -> None:
-        """Acceptance: no vision-capable provider → ModelError, no traceback leak."""
+    def test_text_only_model_returns_typed_vision_error_cleanly(self) -> None:
+        """Acceptance: no vision-capable provider → clean typed error, no raise.
+
+        Slice 82: this test was written (e6a9545) against a router that
+        raised ModelError from _dispatch when no provider could do the
+        job. The H-15 redesign (merge 957615f) deliberately replaced
+        that raise with a typed error response — "routing failures are
+        typed errors, never raises" (nomorals/llm/router.py, _dispatch)
+        — so the raise expectation is stale, not the acceptance. The
+        substance is unchanged and still asserted here: a clean domain
+        error naming vision, typed "config", no traceback leak. The
+        raise contract is gone router-wide, not just for vision: the
+        sibling raise-expectations for chat/complete in
+        tests/test_chat_capability_routing.py fail the same way
+        (pre-existing neighbour failures, out of scope for this slice).
+        Restoring the raise would contradict the deliberate H-15 design
+        and the no-raise empty-router guarantee, so the test tracks the
+        current contract instead.
+        """
         router = LLMRouter()
         router.add(MockProvider(model="text-only"), primary=True, name="text")
-        with self.assertRaises(ModelError) as cm:
-            router.describe_image(b"\x89PNG\r\n\x1a\n", "what?")
-        self.assertIn("vision", str(cm.exception).lower())
+        resp = router.describe_image(b"\x89PNG\r\n\x1a\n", "what?")
+        self.assertFalse(resp.ok)
+        self.assertIn("vision", (resp.error or "").lower())
+        self.assertEqual(resp.failure_class, "config")
         # clean domain error, not a traceback dump
-        self.assertNotIn("Traceback", str(cm.exception))
+        self.assertNotIn("Traceback", resp.error or "")
 
 
 # ── describe ─────────────────────────────────────────────────────────────────

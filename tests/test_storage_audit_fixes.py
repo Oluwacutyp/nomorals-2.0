@@ -167,37 +167,52 @@ class PushToGitFreshRepoTest(unittest.TestCase):
         self.assertIn(info.name, ls.stdout)
 
 
+class _LockedProxy:
+    """Delegates everything except executemany, which reports 'locked'.
+
+    Slice 43: armed only after migrate — see the setUp note.
+    """
+
+    def __init__(self, inner: sqlite3.Connection) -> None:
+        self._inner = inner
+        self.armed = False
+
+    def executemany(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        if self.armed:
+            raise sqlite3.OperationalError("database is locked")
+        return self._inner.executemany(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
 class ExecutemanyRetryableTest(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Database(":memory:")
+        # Slice 43: same dead seam as TestLockRetry in
+        # test_storage.py — writes route through the long-lived
+        # write agents, whose connections are fetched once at
+        # agent start. Install the proxy BEFORE migrate (disarmed,
+        # so migrate itself never trips it) and arm it in the
+        # test body; a replacement installed after migrate is
+        # never consulted.
+        self._proxy = _LockedProxy(self.db._connection())
+        self.db._connection = lambda: self._proxy  # type: ignore[method-assign]
         self.db.migrate()
 
     def tearDown(self) -> None:
         self.db.close()
 
     def test_operational_error_marks_retryable(self) -> None:
-        real_conn = self.db._connection()
-
-        class _LockedProxy:
-            """Delegates everything except executemany, which reports 'locked'."""
-
-            def __init__(self, inner: sqlite3.Connection) -> None:
-                self._inner = inner
-
-            def executemany(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
-                raise sqlite3.OperationalError("database is locked")
-
-            def __getattr__(self, name: str):
-                return getattr(self._inner, name)
-
         original = Database._connection
-        self.db._connection = lambda: _LockedProxy(real_conn)  # type: ignore[method-assign]
+        self._proxy.armed = True
         try:
             with self.assertRaises(StorageError) as ctx:
                 self.db.executemany("INSERT INTO kv_store (key, value, kind, updated_at)"
                                     " VALUES (?, ?, 'json', 0)",
                                     [("k", "v")])
         finally:
+            self._proxy.armed = False
             del self.db._connection  # restore the class-level method
         self.assertTrue(ctx.exception.retryable)
         self.assertIs(Database._connection, original)
