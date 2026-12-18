@@ -1022,6 +1022,44 @@ MODULE_PINS: dict[str, int] = {
     # organ (tools/compute, tools/explain_command,
     # tools/datatools) are already pinned L5 above.
     "nomorals.tools.codews": 5,
+    # Slice 132: tools/commitments_standalone is the commitments
+    # brain tool — "the obligation layer for Devon herself" (its own
+    # docstring) — over the L3 commitments service (status/list/add/
+    # kept/broken/cancel/overdue/due/reliability/verify/household/
+    # extract/audit), plus the remind action, whose arm leg composes
+    # the L5 scheduling surface: it arms one-shot message jobs on
+    # the canonical agent scheduler through the scheduling tool's
+    # own resolver (_scheduler, tools/scheduling.py:24 — extras ->
+    # facade -> registry cache -> construct). The reuse is by
+    # explicit design ("Same resolution as the scheduling tool",
+    # commitments_standalone.py:37) so arming behaves identically
+    # to the scheduling tool itself. Same shape as tools/ta
+    # (slice 124, a tool surface over an L3 organ plus L5 legs,
+    # pinned L5) and tools/identity_standalone (slice 123, a
+    # single L5 tick leg pins the surface): a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5
+    # (tools.scheduling :46; commitments.service L3 +
+    # commitments.ledger L2 + core.policy L1 otherwise); its only
+    # static importer is cmdline/commands/commitments (L7, :52,
+    # the `nm commitments` CLI, lazy inside _cmd_commitments) —
+    # so 5 <= 5 <= 7 satisfies the pin rule — and the tools
+    # registry loads it dynamically by dotted name
+    # (registry.py:3592 "commitments_standalone"). The full scan
+    # with this pin applied removes exactly the 1
+    # commitments_standalone line and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s132/simulate_all.py,
+    # scenario A: 12 -> 11). The scheduling tool itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (12 -> 13 at L4, +2, scenario B — it strands its
+    # agents.scheduler :36 and triggers.engine :347 legs; the
+    # extended chain adds 18, 12 -> 29, scenario C — see
+    # docs/CAPS_SWEEP_SLICE132.md). The pin also repairs
+    # tools/scheduling's own pin rule: its minimum static
+    # importer was this module at L4, so 5 <= 5 <= 4 failed on
+    # exactly the line this pin removes; once pinned, scheduling
+    # has no static importer below L5.
+    "nomorals.tools.commitments_standalone": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3837,6 +3875,154 @@ class TestLayering(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('"codews",  # the CodeWorkspace object: '
                       'status/branches/commit/patch/test/build',
+                      registry_src)
+
+    def test_tools_commitments_standalone_composition_pin(self) -> None:
+        """The commitments tool is an L5 composition surface (slice 132).
+
+        ``tools/commitments_standalone.py`` is the commitments brain
+        tool over the L3 commitments service, plus the remind action,
+        whose arm leg composes the L5 scheduling surface: it arms
+        one-shot message jobs on the canonical agent scheduler
+        through the scheduling tool's own resolver — so it pins at
+        L5, the T1.6 agent-composition shape (tools/ta, slice 124;
+        tools/identity_standalone, slice 123), and the scheduling
+        tool itself stays L5. The pin removes exactly the 1
+        commitments_standalone line from the violation list
+        (12 -> 11) and adds none. The composition still exists:
+        the module still statically imports tools.scheduling and
+        the commitments service, and the :46 leg still runs: remind
+        with arm arms through the registry-cache leg (the same
+        drive as tests/test_games_slice5.py's
+        test_tool_remind_lists_and_arms_with_dedupe, with the
+        scheduler on the registry context instead of in params),
+        and arming with no scheduler anywhere still fails
+        honestly. The tool's only static importer is the L7
+        `nm commitments` CLI — so 5 <= 5 <= 7 satisfies the pin
+        rule — and the registry loads it dynamically by dotted
+        name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.commitments_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.tools.scheduling"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.commitments.service"), 3)
+        self.assertEqual(layer_of_dotted("nomorals.commitments"), 2)
+        # The module still composes both sides: it statically imports
+        # the scheduling tool and the commitments service (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/commitments_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.tools.scheduling", targets)
+        self.assertIn("nomorals.commitments.service", targets)
+        # The :46 leg still runs, through the same FakeScheduler
+        # drive as tests/test_games_slice5.py's
+        # test_tool_remind_lists_and_arms_with_dedupe — but with
+        # the scheduler on the registry context (extras), so the
+        # arm path resolves through the scheduling tool's
+        # _scheduler import instead of params["scheduler"].
+        import tempfile
+        import time
+        from types import SimpleNamespace
+
+        from nomorals.commitments.service import CommitmentService
+        from nomorals.core.policy import CapabilitySet
+        from nomorals.tools import commitments_standalone
+        from nomorals.tools.registry import ToolRegistry
+
+        class _FakeScheduler:
+            """Scheduler shape: add + list_page (dedupe by name)."""
+
+            def __init__(self) -> None:
+                self.jobs: list[dict] = []
+
+            def add(self, name, spec, payload_kind, payload):
+                job = {"id": f"job-{len(self.jobs) + 1}",
+                       "name": name, "spec": spec,
+                       "payload_kind": payload_kind,
+                       "payload": payload}
+                self.jobs.append(job)
+                return job
+
+            def list_page(self, page=1, per_page=0, state="all",
+                          filter_text=""):
+                return {"jobs": [j for j in self.jobs
+                                 if filter_text in j.get("name", "")]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            svc = CommitmentService(home=home)
+            now = time.time()
+            overdue = svc.add(what="call mum back",
+                              deadline=now - 3600, promisee="mum")
+            future = svc.add(what="send the report",
+                             deadline=now + 7200, promisee="boss")
+            svc.add(what="learn the piano", deadline=None,
+                    promisee=None)
+            sched = _FakeScheduler()
+            ctx = SimpleNamespace(
+                settings=SimpleNamespace(home_path=home),
+                extras={"scheduler": sched})
+            reg = ToolRegistry(ctx)
+            commitments_standalone.register(reg)
+            self.assertIsNotNone(reg.get("commitments"))
+            out = reg.call("commitments", actor="test",
+                           capabilities=CapabilitySet.all(),
+                           action="remind",
+                           params={"hours": 0, "arm": True})
+            self.assertTrue(out.ok, out)
+            result = out.unwrap()
+            self.assertEqual(result["count"], 3)
+            self.assertEqual(len(result["armed"]), 2)
+            armed_names = {a["job"] for a in result["armed"]}
+            self.assertIn(f"reminder: commitment {overdue.id}",
+                          armed_names)
+            self.assertIn(f"reminder: commitment {future.id}",
+                          armed_names)
+            # Arming twice never double-nags (dedupe via list_page).
+            out2 = reg.call("commitments", actor="test",
+                            capabilities=CapabilitySet.all(),
+                            action="remind",
+                            params={"hours": 0, "arm": True})
+            result2 = out2.unwrap()
+            self.assertEqual(result2["armed"], [])
+            self.assertEqual(len(result2["already_armed"]), 2)
+            self.assertEqual(len(sched.jobs), 2)
+            # No scheduler anywhere: arming fails honestly, not
+            # silently — the direct-call drive of
+            # test_tool_remind_arm_without_scheduler_fails_honestly.
+            ctx2 = SimpleNamespace(
+                settings=SimpleNamespace(home_path=home))
+            out3 = commitments_standalone.commitments_tool(
+                "remind", {"hours": 0, "arm": True}, ctx2)
+            self.assertFalse(out3["ok"])
+            self.assertIn("no scheduler", out3["error"])
+        # The tool's only production static importer is the L7 CLI
+        # (lazy inside _cmd_commitments); the registry loads it
+        # dynamically by dotted name, never by static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.commitments_standalone":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.commitments_standalone" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers,
+                         ["nomorals.cmdline.commands.commitments"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"commitments_standalone",  # obligation layer '
+                      '— ledger + household composition (census #20)',
                       registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
