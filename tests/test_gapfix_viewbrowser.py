@@ -506,8 +506,8 @@ def test_takeover_session_issues_grant_and_parks_job(tmp_path):
     # Owner taps Done -> watcher resumes the parked run.
     grant = next(iter(mgr._grants.values()))
     mgr.mark_done(grant, note="done driving")
-    deadline = time.time() + 5
-    while "resume" not in calls and time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while "resume" not in calls and time.monotonic() < deadline:
         time.sleep(0.05)
     assert "resume" in calls
 

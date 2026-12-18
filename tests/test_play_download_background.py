@@ -200,12 +200,12 @@ def test_handler_returns_immediately_while_download_blocks():
     engine.download.side_effect = _blocking_download
     engine.queue.return_value = []
 
-    t0 = time.time()
+    t0 = time.monotonic()
     out = rt._play_download_bg(
         chat, chat.key, "⏳ Song",
         lambda: rt._play_send_in_chat_result(engine, _item(), chat),
         title="Song")
-    elapsed = time.time() - t0
+    elapsed = time.monotonic() - t0
     assert elapsed < 2.0, \
         f"handler blocked for {elapsed:.1f}s on a parked download"
     # The ack already posted — the handler's own return is empty.

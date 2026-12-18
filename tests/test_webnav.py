@@ -762,9 +762,9 @@ def test_ladder_races_and_the_clearer_wins():
     # The takeover hook rides ONLY the last rung — and
     # the race's gate kept it from firing at all: a
     # clearer had already won.
-    deadline = time.time() + 5
+    deadline = time.monotonic() + 5
     while len(record) < len(ladder) \
-            and time.time() < deadline:
+            and time.monotonic() < deadline:
         time.sleep(0.02)
     assert {name for name, _h in record} == {
         p["name"] for p in ladder}

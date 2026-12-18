@@ -678,8 +678,8 @@ class DiscordTypingRefreshTest(unittest.TestCase):
                 self.assertTrue(adapter.typing(chat, seconds=0.4))
             # Fire-and-forget: the events land on the adapter loop
             # asynchronously — wait for the scheduled coroutines.
-            deadline = time.time() + 5
-            while channel.calls < 3 and time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while channel.calls < 3 and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertEqual(channel.calls, 3)
         finally:

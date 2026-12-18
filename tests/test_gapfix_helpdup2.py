@@ -522,8 +522,8 @@ def test_start_run_suppresses_orchestrator_done_in_group(split_homes):
         # _job_done marks the row done BEFORE the notify sends,
         # so poll for the row first, then give the notify a
         # moment to settle before asserting nothing was sent.
-        deadline = time.time() + 10.0
-        while time.time() < deadline:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
             row = mind._job_row(job_id)
             if row is not None and row.get("status") in ("done", "failed"):
                 break
@@ -536,8 +536,8 @@ def test_start_run_suppresses_orchestrator_done_in_group(split_homes):
             "multi", 0.8, target=MULTI_TEXT, route="orchestrator"))
         mind._send_async("telegram:4242", lambda: DONE_NOTE,
                          job_id2, "started", "multi")
-        deadline = time.time() + 10.0
-        while time.time() < deadline and len(fake.sent) < 1:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and len(fake.sent) < 1:
             time.sleep(0.05)
         assert len(fake.sent) == 1, (
             "the suppression is group-only — the DM still hears it")

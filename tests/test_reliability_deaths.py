@@ -139,8 +139,8 @@ def test_eventbus_stop_timeout_never_twins_dispatcher():
     bus.start()
     assert bus._dispatcher is first
     gate.set()
-    deadline = time.time() + 3
-    while first.is_alive() and time.time() < deadline:
+    deadline = time.monotonic() + 3
+    while first.is_alive() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not first.is_alive()
     bus.start()
@@ -185,8 +185,8 @@ def test_kernel_signal_stop_request_is_consumed():
     kernel.supervise(interval_s=0.05)
     assert kernel.supervising
     kernel._stop_requested = True
-    deadline = time.time() + 3
-    while kernel.started and time.time() < deadline:
+    deadline = time.monotonic() + 3
+    while kernel.started and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not kernel.started
     kernel.stop()
@@ -251,8 +251,8 @@ def test_whatsapp_reader_poison_frame_does_not_kill_reader():
         target=adapter._reader_loop, args=(lambda m: None,), daemon=True)
     reader.start()
     server.sendall(b'{"type": "poison"}\n{"type": "ok"}\n5\n{"type": "ok2"}\n')
-    deadline = time.time() + 3
-    while len(seen) < 2 and time.time() < deadline:
+    deadline = time.monotonic() + 3
+    while len(seen) < 2 and time.monotonic() < deadline:
         time.sleep(0.05)
     assert [o["type"] for o in seen] == ["ok", "ok2"]
     assert reader.is_alive()
@@ -271,8 +271,8 @@ def test_job_worker_base_exception_settles_job():
         raise SystemExit(3)
 
     job = registry.submit(die, tool="die")
-    deadline = time.time() + 3
-    while job.status == "running" and time.time() < deadline:
+    deadline = time.monotonic() + 3
+    while job.status == "running" and time.monotonic() < deadline:
         time.sleep(0.05)
     assert job.status == "failed"
     assert job.ended_at is not None

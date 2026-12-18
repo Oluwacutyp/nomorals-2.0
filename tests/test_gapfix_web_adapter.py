@@ -27,8 +27,8 @@ def _settings(**chat_overrides):
 
 
 def _wait_for_server(adapter, timeout=5.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if getattr(adapter, "_server", None) is not None and adapter.port:
             return True
         time.sleep(0.05)
@@ -148,9 +148,9 @@ class WebConsoleServerTests(unittest.TestCase):
         status, _payload = _http("GET", self._base(adapter) + "/health")
         self.assertEqual(status, 200)
         adapter.stop()
-        deadline = time.time() + 5.0
+        deadline = time.monotonic() + 5.0
         refused = False
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 _http("GET", self._base(adapter) + "/health")
             except (urllib.error.URLError, ConnectionError):

@@ -402,8 +402,8 @@ def _read_mjpeg_frames(url, want, timeout_s=10.0):
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         assert resp.status == 200
         buf = b""
-        deadline = time.time() + timeout_s
-        while len(got) < want and time.time() < deadline:
+        deadline = time.monotonic() + timeout_s
+        while len(got) < want and time.monotonic() < deadline:
             chunk = resp.read(65536)
             if not chunk:
                 break

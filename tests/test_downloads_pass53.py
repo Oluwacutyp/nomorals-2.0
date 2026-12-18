@@ -457,8 +457,8 @@ def test_cancel_stops_a_running_python_api_download(tmp_path):
             time.perf_counter())
 
     job = registry.submit(body, tool="play-download")
-    deadline = time.time() + 5
-    while _CancellingYDL.ticks < 5 and time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while _CancellingYDL.ticks < 5 and time.monotonic() < deadline:
         time.sleep(0.02)
     assert registry.cancel(job.id) is True
     done = _wait_job(registry, job.id)

@@ -524,8 +524,8 @@ class FunnelProgressTests(unittest.TestCase):
         state = rt._begin_command_progress(
             msg, DM_KEY, parse_control("/workspace scale 4"))
         self.assertIsNotNone(state)
-        deadline = time.time() + 2.0
-        while state.get("message_id") is None and time.time() < deadline:
+        deadline = time.monotonic() + 2.0
+        while state.get("message_id") is None and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNotNone(state.get("message_id"))
         rt._note_command_progress(DM_KEY, "draining the farm")

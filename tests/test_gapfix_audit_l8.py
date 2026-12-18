@@ -233,13 +233,13 @@ class RunCommandTests(unittest.TestCase):
                 "time.sleep(30)\n",
                 encoding="utf-8")
             swarm = self._swarm(tmp)
-            started = time.time()
+            started = time.monotonic()
             rc, out = swarm._run_command(
                 [sys.executable, "spawner.py"],
                 cwd=tmp, timeout=1.5)
             self.assertEqual(rc, 124, out)
             self.assertIn("timed out", out)
-            self.assertLess(time.time() - started, 10.0,
+            self.assertLess(time.monotonic() - started, 10.0,
                             "timeout kill must not hang on the reap")
             time.sleep(4.0)  # past the grandchild's 3s write
             self.assertFalse(marker.exists(),

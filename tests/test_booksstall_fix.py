@@ -311,18 +311,18 @@ def mongod(tmp_path_factory):
     try:
         direct = pymongo.MongoClient(
             base + "/?directConnection=true", serverSelectionTimeoutMS=500)
-        deadline = time.time() + 60
+        deadline = time.monotonic() + 60
         while True:
             try:
                 direct.admin.command("ping")
                 break
             except Exception:
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise
                 time.sleep(0.5)
         with contextlib.suppress(Exception):
             direct.admin.command("replSetInitiate")
-        deadline = time.time() + 60
+        deadline = time.monotonic() + 60
         while True:
             try:
                 status = direct.admin.command("replSetGetStatus")
@@ -331,7 +331,7 @@ def mongod(tmp_path_factory):
                     break
             except Exception:
                 pass
-            if time.time() > deadline:
+            if time.monotonic() > deadline:
                 raise RuntimeError("no PRIMARY within 60s")
             time.sleep(0.5)
         yield base

@@ -30,18 +30,18 @@ from pathlib import Path
 
 import pytest
 
-#: file -> direct-clock-read count. Re-pinned 2026-12-18 (slice 147)
-#: from the live scan: the 2026-10-14 pin had drifted across 349
-#: post-pin test files (981 reads) + 5 grown files. 34 wait/duration-
-#: only files were fixed at cause (time.monotonic, 86 reads -> 0),
-#: and the 5 grown files were fixed or re-pinned per file (see
-#: docs/CAPS_SWEEP_SLICE147.md), and the rest are pinned at their
-#: live counts with the per-file category breakdown recorded in
-#: ~/workspace/cap-sweep-scratch/s147/logs/per_file_categories.txt.
-#: The ratchet now guards against FURTHER growth; converting the
-#: pinned reads to tests.frozen_clock file by file is follow-up work
-#: (conversion backlog enumerated in the slice-147 doc). Shrink it
-#: by converting files to tests.frozen_clock; never grow it.
+#: file -> direct-clock-read count. Re-pinned 2026-12-18 (slice 148)
+#: from the live scan: slice 147's conversion backlog (89 regex-
+#: mechanical wait/duration sites across 33 files) re-derived at
+#: the slice-148 base. AST verification + hand review converted
+#: 113 sites in 29 files to time.monotonic() (the regex count was
+#: 89 because 23 wait-condition companions and 6 anchor lines
+#: were filed under INLINE-TIME/REL-OFFSET, and 5 of the 89 failed
+#: verification as real-clock-coupled anchors); 12 files read 0
+#: now and leave the baseline. Pinned total 1,683/490 -> 1,570/478.
+#: The ratchet guards against FURTHER growth; the remaining pinned
+#: reads need per-site proof (see docs/CAPS_SWEEP_SLICE148.md).
+#: Shrink it by converting files to tests.frozen_clock; never grow it.
 #: Re-based 2026-12-19: 10 files below exist only on the rebased
 #: tree (main-side, absent from the original chain) — grandfathered
 #: at their live counts (clicky_screen_join 2, devon_browser_patterns 2,
@@ -72,7 +72,7 @@ BASELINE: dict[str, int] = {
     "tests/test_anime_stream_standalone.py": 1,
     "tests/test_arbitration_rule3_unknown_presence.py": 2,
     "tests/test_arena_levelup_fix.py": 2,
-    "tests/test_arena_profile_clobber.py": 5,
+    "tests/test_arena_profile_clobber.py": 3,
     "tests/test_arena_ship.py": 1,
     "tests/test_arena_topics.py": 1,
     "tests/test_audit_fix_agents.py": 2,
@@ -98,7 +98,6 @@ BASELINE: dict[str, int] = {
     "tests/test_bench_staging.py": 1,
     "tests/test_board_button_taps.py": 1,
     "tests/test_books_sweep.py": 4,
-    "tests/test_booksstall_fix.py": 4,
     # Grandfathered (batch H18): 3 reads stay on the real clock.
     # (1) The pulse markers — check_pulse_catchup (morning_pulse.py)
     # suppresses only when last_ts >= due on the real clock, and the
@@ -119,7 +118,7 @@ BASELINE: dict[str, int] = {
     "tests/test_browser_solved_sessions.py": 2,
     "tests/test_browser_standalone.py": 2,
     "tests/test_browser_takeover.py": 1,
-    "tests/test_browser_user_sessions.py": 27,
+    "tests/test_browser_user_sessions.py": 1,
     "tests/test_builders_sweep.py": 5,
     "tests/test_caps_slice13.py": 4,
     "tests/test_caps_slice26.py": 1,
@@ -130,7 +129,7 @@ BASELINE: dict[str, int] = {
     "tests/test_caps_slice33.py": 1,
     "tests/test_caps_slice34.py": 11,
     "tests/test_careers_pipeline.py": 3,
-    "tests/test_carry.py": 5,
+    "tests/test_carry.py": 1,
     "tests/test_challenges.py": 4,
     "tests/test_channel_analytics_data.py": 1,
     "tests/test_channel_heartbeat.py": 2,
@@ -146,8 +145,7 @@ BASELINE: dict[str, int] = {
     "tests/test_cognition_trajectories.py": 2,
     "tests/test_comfy_backend.py": 2,
     "tests/test_command_claims_durable.py": 3,
-    "tests/test_command_progress_funnel.py": 6,
-    "tests/test_commandbuttons.py": 4,
+    "tests/test_commandbuttons.py": 2,
     "tests/test_community_groups.py": 9,
     "tests/test_community_miniapps_failures.py": 4,
     "tests/test_community_organs_wiring.py": 1,
@@ -210,12 +208,10 @@ BASELINE: dict[str, int] = {
     "tests/test_dm_brain_bot_card.py": 2,
     "tests/test_doc20p5_sensor_feeds.py": 1,
     "tests/test_doc20p8_acceptance.py": 2,
-    "tests/test_docstore.py": 4,
     "tests/test_domains_pass24.py": 2,
     "tests/test_double_send_apps.py": 2,
-    "tests/test_download_swarm_boot.py": 3,
+    "tests/test_download_swarm_boot.py": 1,
     "tests/test_downloader_failures.py": 1,
-    "tests/test_downloads_pass53.py": 2,
     "tests/test_drift.py": 25,
     "tests/test_dupfix2_peer_answer.py": 6,
     # Grandfathered (batch H14): the two failover sweeps must fire
@@ -263,7 +259,6 @@ BASELINE: dict[str, int] = {
     "tests/test_games_sweep.py": 1,
     "tests/test_gapfix192_double_reply.py": 13,
     "tests/test_gapfix_arbitration_stress.py": 6,
-    "tests/test_gapfix_audit_l8.py": 2,
     "tests/test_gapfix_baileys_cap.py": 3,
     "tests/test_gapfix_baileys_guard.py": 3,
     "tests/test_gapfix_braindispatch4.py": 1,
@@ -304,7 +299,7 @@ BASELINE: dict[str, int] = {
     "tests/test_gapfix_helpdouble.py": 2,
     "tests/test_gapfix_helpdouble_repair.py": 2,
     "tests/test_gapfix_helpdup.py": 13,
-    "tests/test_gapfix_helpdup2.py": 8,
+    "tests/test_gapfix_helpdup2.py": 4,
     "tests/test_gapfix_macrofeed.py": 2,
     "tests/test_gapfix_mdundo_demoted.py": 1,
     "tests/test_gapfix_mirror_complete.py": 1,
@@ -374,10 +369,9 @@ BASELINE: dict[str, int] = {
     "tests/test_gapfix_triage_patterns.py": 1,
     "tests/test_gapfix_unified_scheduler.py": 2,
     "tests/test_gapfix_video_defects.py": 8,
-    "tests/test_gapfix_viewbrowser.py": 2,
-    "tests/test_gapfix_web_adapter.py": 5,
+    "tests/test_gapfix_web_adapter.py": 1,
     "tests/test_gapfix_wedgereal.py": 3,
-    "tests/test_gapfix_wemo_c1.py": 7,
+    "tests/test_gapfix_wemo_c1.py": 1,
     "tests/test_gapfix_whatsapp_digest.py": 1,
     "tests/test_gateway_inbound.py": 1,
     "tests/test_gateway_owner_sender.py": 1,
@@ -399,15 +393,6 @@ BASELINE: dict[str, int] = {
     # the open must stay on the real clock.
     "tests/test_group_conflict.py": 1,
     "tests/test_group_defense_system.py": 1,
-    # Grandfathered (batch H8): the daily-streak test's first
-    # claim goes through the runtime control (real clock) and
-    # the second must be the consecutive real day; the rob test's
-    # jail is read back through jail_state() and _control_work
-    # with no now (real clock), so a frozen robbery time would
-    # read as already expired.
-# (slice 147: +1 read — the quest-window test's
-# record_activity now=time.time() (line 361); the quest window
-# is live-clocked, per the test's own comment — same family.)
     "tests/test_group_economy_system.py": 3,
     "tests/test_group_escalation_console.py": 1,
     "tests/test_group_exchange.py": 1,
@@ -422,19 +407,6 @@ BASELINE: dict[str, int] = {
     "tests/test_group_surface.py": 1,
     "tests/test_group_system_output_gate.py": 3,
     "tests/test_group_travel.py": 2,
-    # Grandfathered (batch H14): the coincident-window sweeps,
-    # the role-stagger expire() calls and the both-unknown
-    # sweeps are proofs about real-clock-relative windows —
-    # the deferrals register at the real clock (register()
-    # stamps created_at/deadline from time.time(),
-    # peer_deferral.py) and expire() fires only when deadline
-    # <= now, so a frozen now (~32 days before the deadlines)
-    # expires nothing and the failover claim never runs. The
-    # file's other reads (seeds, the empty-pending sweep) are
-    # frozen.
-# (slice 147: +2 reads — the both-unknown sweeps added by the
-# arbitration-rule-3 work call _sweep_peer_deferrals with
-# now=time.time() + 9.0; same H14 real-clock-window family.)
     "tests/test_groupdup2_followups.py": 9,
     # Grandfathered (batch H28): the live failover sweep is a
     # proof about a real-clock-relative window — the deferral
@@ -543,7 +515,6 @@ BASELINE: dict[str, int] = {
     "tests/test_monitor_validation.py": 2,
     "tests/test_mood_patterns.py": 3,
     "tests/test_morning_briefing_failures.py": 2,
-    "tests/test_motion_rungs.py": 2,
     # Grandfathered (batch H29): _future_ts's datetime.now(LAGOS)
     # stays on the real clock — the one-shots it arms go through
     # Scheduler.add, which refuses any "at" instant <= time.time()
@@ -566,7 +537,7 @@ BASELINE: dict[str, int] = {
     "tests/test_mqtt.py": 2,
     "tests/test_news_briefings_full.py": 3,
     "tests/test_news_pass8.py": 1,
-    "tests/test_novel_reading_pass.py": 3,
+    "tests/test_novel_reading_pass.py": 1,
     "tests/test_opportunity_hunt.py": 1,
     "tests/test_orchestration_p9.py": 2,
     "tests/test_os_sweep.py": 9,
@@ -576,7 +547,7 @@ BASELINE: dict[str, int] = {
     "tests/test_own_echo_reply.py": 2,
     "tests/test_owner_delivery_private_dm.py": 3,
     "tests/test_owner_dumps_private_dm.py": 2,
-    "tests/test_pairing_bridgefix.py": 3,
+    "tests/test_pairing_bridgefix.py": 1,
     "tests/test_pairing_walive.py": 3,
     "tests/test_pairing_walive2.py": 3,
     # Grandfathered (batch H12): the composed "+2h" test asserts
@@ -592,7 +563,7 @@ BASELINE: dict[str, int] = {
     # ts freezes, and the absolute-stamp test uses a literal
     # 2030 date.
     "tests/test_parity14_tg_lifecycle.py": 2,
-    "tests/test_partner_brain_gate.py": 6,
+    "tests/test_partner_brain_gate.py": 2,
     "tests/test_partner_chat_profile_failures.py": 3,
     # Grandfathered (batch H10): the pulse-marker ts must be stamped
     # on the real clock — check_pulse_catchup suppresses the catch-up
@@ -628,7 +599,7 @@ BASELINE: dict[str, int] = {
     # generated_at (presence by date), _group_msg ts (no driven
     # handler reads message.ts).
     "tests/test_partner_photo_receipt.py": 1,
-    "tests/test_partner_reply_guard.py": 6,
+    "tests/test_partner_reply_guard.py": 2,
     "tests/test_partner_runtime.py": 2,
     "tests/test_partner_social_f2.py": 3,
     "tests/test_partner_sweep.py": 3,
@@ -670,9 +641,8 @@ BASELINE: dict[str, int] = {
     "tests/test_ping_command.py": 2,
     "tests/test_planning_p9.py": 7,
     "tests/test_planning_sweep.py": 8,
-    "tests/test_play_download_background.py": 3,
+    "tests/test_play_download_background.py": 1,
     "tests/test_play_pick_expiry.py": 1,
-    "tests/test_play_preview_never_deliverable.py": 3,
     "tests/test_portfolio.py": 9,
     "tests/test_power_sweep.py": 7,
     # Grandfathered (batch H10): the pulse-marker ts must be stamped
@@ -683,7 +653,7 @@ BASELINE: dict[str, int] = {
     # converted: monotonic deadlines, frozen generated_at.
     "tests/test_presence.py": 1,
     "tests/test_presence_status_posting.py": 4,
-    "tests/test_presencefix_live_gate.py": 5,
+    "tests/test_presencefix_live_gate.py": 3,
     # Grandfathered (batch H30): the pulse-marker ts must be stamped
     # on the real clock — check_slot_catchup suppresses a slot only
     # when its marker's ts >= today's slot time on the real clock
@@ -717,7 +687,6 @@ BASELINE: dict[str, int] = {
     "tests/test_pumpdesk_p2.py": 1,
     "tests/test_queue_cron_parity.py": 1,
     "tests/test_r10_startup_shutdown.py": 8,
-    "tests/test_reliability_deaths.py": 8,
     "tests/test_remaining_tier2.py": 3,
     "tests/test_repetition.py": 2,
     "tests/test_replied_media_surfaces.py": 5,
@@ -751,7 +720,7 @@ BASELINE: dict[str, int] = {
     "tests/test_scheduler_user_abandoned.py": 9,
     "tests/test_security_pass47.py": 2,
     "tests/test_self_improvement_v2.py": 7,
-    "tests/test_shelfware_wiring.py": 5,
+    "tests/test_shelfware_wiring.py": 1,
     "tests/test_shutdown_drain.py": 5,
     "tests/test_skills_sweep.py": 3,
     "tests/test_slice16_social.py": 4,
@@ -781,7 +750,7 @@ BASELINE: dict[str, int] = {
     "tests/test_sync_sweep.py": 11,
     "tests/test_ta_standalone.py": 1,
     "tests/test_tagging_gaps.py": 1,
-    "tests/test_takeover_node.py": 4,
+    "tests/test_takeover_node.py": 2,
     # Grandfathered (batch H9): the stale-session-token test seats
     # a console session whose "at" must be fresh — the console
     # re-checks time.time() - at > _CONSOLE_TTL_S (1800s) on the
@@ -791,7 +760,7 @@ BASELINE: dict[str, int] = {
     # frozen; only this one stays real.
     "tests/test_telegram_communities.py": 1,
     "tests/test_telegram_dm_loop.py": 4,
-    "tests/test_telegramdb_provision.py": 6,
+    "tests/test_telegramdb_provision.py": 4,
     "tests/test_ten_packages_product.py": 1,
 # Grandfathered (slice 147): snapshot retention is judged on
 # the real clock — a frozen 'new' snapshot reads ~65d stale
@@ -840,14 +809,11 @@ BASELINE: dict[str, int] = {
     "tests/test_viewonce_museum_finish.py": 5,
     "tests/test_vision_seer.py": 2,
     "tests/test_visuals_clicky_mech.py": 2,
-    "tests/test_voice_livekit.py": 2,
-    "tests/test_w85c.py": 2,
     "tests/test_wa_inbound_location.py": 1,
     "tests/test_wave85_games.py": 1,
     "tests/test_wave_d_stream_e.py": 3,
     "tests/test_wave_e_gaps.py": 7,
     "tests/test_wave_f1_honesty.py": 1,
-    "tests/test_webnav.py": 2,
     # Grandfathered (batch H10): the FlapBridge's delivered ts must
     # be stamped on the real clock — the adapter's history reconcile
     # (_history_find_own) compares it against the real dispatch time

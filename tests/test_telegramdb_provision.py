@@ -222,8 +222,8 @@ class ProvisionStatusTests(unittest.TestCase):
             worker.start()
             try:
                 seen = None
-                deadline = time.time() + 30
-                while time.time() < deadline:
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
                     path = _status_file(self.home)
                     if path.is_file():
                         seen = json.loads(path.read_text(
