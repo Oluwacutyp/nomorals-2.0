@@ -927,6 +927,18 @@ class Policy:
             "propose": 0,
         }
 
+    @property
+    def clock(self) -> Any:
+        """The injected clock this policy reads time from.
+
+        Read-only seam so dry-run paths (e.g. the registry's
+        ``explain_call`` simulator) can mint grants on the policy's
+        clock instead of the wall clock, without going through
+        :meth:`mint_routine_grant` (which audit-records the mint —
+        wrong for a dry run).
+        """
+        return self._clock
+
     # -- rule management -----------------------------------------------------
     def allow(self, capability: str, *, note: str = "", priority: int = 10,
               when: Callable[[dict[str, Any]], bool] | None = None) -> Policy:

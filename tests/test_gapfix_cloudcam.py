@@ -492,8 +492,8 @@ def test_session_tick_placeholder_then_frame():
     with pytest.raises(CloudCamError) as exc:
         session.start()
     assert exc.value.kind == "already_running"
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         receipt = session.tick()
         if receipt["point_count"] > 0:
             break
@@ -645,9 +645,9 @@ def test_tool_export_and_render_with_file_source(tmp_path):
         encoding="utf-8")
     _tool(registry, action="start", node="filedemo",
           params={"source": "file", "path": str(cloud)})
-    deadline = time.time() + 5
+    deadline = time.monotonic() + 5
     receipt = {}
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         receipt = _tool(registry, action="tick", node="filedemo")
         if receipt["point_count"] > 0:
             break
@@ -692,9 +692,9 @@ def test_cli_list_status_start_tick_export_stop(tmp_path):
     assert main(["cloudcam", "status"]) == 0
     assert main(["cloudcam", "start", "--session", "cli",
                  "--source", "file", "--path", str(cloud)]) == 0
-    deadline = time.time() + 5
+    deadline = time.monotonic() + 5
     staged = 0
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         assert main(["cloudcam", "tick", "--session", "cli"]) == 0
         if get_session("cli").latest_points():
             staged = len(get_session("cli").latest_points())

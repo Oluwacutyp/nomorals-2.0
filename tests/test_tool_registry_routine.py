@@ -265,6 +265,44 @@ def test_explain_simulate_dry_run_consumes_nothing(tmp_path):
         "minimal_grant"] == ["fs.delete"]
 
 
+def test_explain_call_dry_run_grant_shares_policy_clock(tmp_path):
+    """Slice 147 (slice-69 leftover): the dry-run simulator minted its
+    RoutineGrant with no clock, so the grant ran on the SystemClock
+    default while the policy ran on its injected clock. The grant must
+    be constructed with the policy's clock — proven by spying on the
+    RoutineGrant construction inside explain_call."""
+    from unittest.mock import patch
+
+    from nomorals.core import policy as policy_mod
+    from nomorals.core.clock import FakeClock
+    from nomorals.core.policy import RoutineGrant as RealGrant
+
+    fake = FakeClock(start=1_234_500.0)
+    ctx = types.SimpleNamespace(
+        policy=Policy(enforce=True, audit_mode="memory",
+                      routine_confirm_mode="scoped", clock=fake),
+        db=None, settings=None)
+    reg = ToolRegistry(ctx, routine_confirm_mode="scoped")
+    ctx.tools = reg
+    _register_ticks(reg, str(tmp_path))
+
+    seen = []
+
+    class SpyGrant(RealGrant):
+        def __init__(self, *a, **kw):
+            seen.append(kw)
+            super().__init__(*a, **kw)
+
+    caps = CapabilitySet.of(Capability.FS_DELETE)
+    with patch.object(policy_mod, "RoutineGrant", SpyGrant):
+        out = reg.explain_call("__snapshot_prune_tick__",
+                               capabilities=caps,
+                               routine_job="snapshot prune tick")
+    assert out["would_allow"] is True
+    assert seen, "explain_call did not mint a RoutineGrant"
+    assert seen[0].get("clock") is fake
+
+
 def test_audit_dashboard_and_registry_tool(tmp_path):
     ctx, reg = _ctx()
     _register_ticks(reg, str(tmp_path))

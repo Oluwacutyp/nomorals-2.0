@@ -585,8 +585,8 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual(out["started"], 1)
         # The run executes on its thread; give it a moment, then tick.
-        deadline = time.time() + 10
-        while time.time() < deadline:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             got = store.get_workflow(wf["id"])
             if got["state"] in ("done", "failed"):
                 break

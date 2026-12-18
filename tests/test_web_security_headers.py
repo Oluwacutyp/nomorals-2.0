@@ -69,8 +69,8 @@ def _get(port: int, path: str, timeout: float = 10.0):
 
 
 def _wait_up(port: int, path: str = "/health", timeout: float = 15.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         try:
             status, _, _ = _get(port, path, timeout=2.0)
             if status in (200, 401, 404):

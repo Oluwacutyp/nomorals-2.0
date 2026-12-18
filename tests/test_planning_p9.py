@@ -13,6 +13,7 @@ import os
 import tempfile
 import time
 import unittest
+from tests.frozen_clock import MIDDAY_TS
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -112,7 +113,7 @@ class GraphSchedulingTests(unittest.TestCase):
 
     def test_schedule_order_due_date_breaks_ties(self):
         g = self._graph()
-        now = time.time()
+        now = MIDDAY_TS
         late = g.add_node("commitment", "later job",
                           {"due_ts": now + 7200})
         soon = g.add_node("commitment", "urgent job",
@@ -181,7 +182,7 @@ class RouteWindowTests(unittest.TestCase):
     def test_missed_window_is_reported(self):
         from nomorals.planning.route import RouteSolver, CostModel, Stop
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 7200, now - 3600))  # already closed
@@ -192,7 +193,7 @@ class RouteWindowTests(unittest.TestCase):
     def test_open_window_has_no_violation(self):
         from nomorals.planning.route import RouteSolver, CostModel, Stop
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 3600, now + 7200))
@@ -204,7 +205,7 @@ class RouteWindowTests(unittest.TestCase):
         from nomorals.planning.route import (
             RouteSolver, CostModel, Stop, format_route)
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 7200, now - 3600))
@@ -305,7 +306,7 @@ class GoalDeadlineTests(unittest.TestCase):
         soon = gs.create("Soon", plan=["a"])
         late = gs.create("Late", plan=["a"])
         gs.set_deadline(soon.id, "in 1h")
-        gs.set_deadline(late.id, time.time() - 60)
+        gs.set_deadline(late.id, MIDDAY_TS - 60)
         self.assertTrue(any(g.id == soon.id
                             for g in gs.due_soon(within_hours=24)))
         self.assertTrue(any(g.id == late.id for g in gs.overdue()))

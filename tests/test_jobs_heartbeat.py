@@ -26,8 +26,8 @@ def _fresh() -> JobRegistry:
 
 
 def _wait_done(reg: JobRegistry, job_id: str, timeout: float = 10.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         job = reg.poll(job_id)
         if job is not None and job.done():
             return job
@@ -46,9 +46,9 @@ def test_submit_returns_immediately_and_job_completes():
         time.sleep(0.5)
         return "result-value"
 
-    t0 = time.time()
+    t0 = time.monotonic()
     job = reg.submit(slow, tool="slow_tool", args={"x": 1})
-    dt = time.time() - t0
+    dt = time.monotonic() - t0
     assert dt < 0.5, f"submit blocked {dt:.2f}s on a slow tool"
     assert job.status == "running"
     assert started.wait(2), "worker never started"

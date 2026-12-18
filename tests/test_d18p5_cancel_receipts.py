@@ -322,9 +322,9 @@ class MediaFacadeTests(unittest.TestCase):
         first = mgr.submit("video", "blocker", blocker)
         second = mgr.submit("video", "queued one",
                             lambda progress: {"output": "/m/t.mp4"})
-        deadline = time.time() + 5
+        deadline = time.monotonic() + 5
         while mgr.status(first)["status"] != "running":
-            self.assertLess(time.time(), deadline)
+            self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
         out = cancel_with_receipt(db, f"render:{second}",
                                   media_manager=mgr)

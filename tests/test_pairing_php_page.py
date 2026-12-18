@@ -152,8 +152,8 @@ class PageServer:
              "-S", f"127.0.0.1:{self.port}", str(PAGE_FILE)],
             env=env, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL)
-        deadline = time.time() + 15
-        while time.time() < deadline:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             try:
                 with socket.create_connection(("127.0.0.1", self.port),
                                               timeout=1.0):

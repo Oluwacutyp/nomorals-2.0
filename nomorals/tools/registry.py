@@ -5733,10 +5733,16 @@ class ToolRegistry:
         kwargs = dict(args or {})
         grant = capabilities if capabilities is not None else CapabilitySet.none()
         mode = str(routine_mode or self.routine_confirm_mode).lower()
+        # The policy first: the dry-run grant must share the policy's
+        # injected clock (slice 69 gave RoutineGrant a clock field and
+        # mint_routine_grant passes it; this simulator minted directly
+        # and got the SystemClock default instead).
+        policy = self._policy_or_ephemeral()
         routine_grant = None
         if routine_job:
             routine_grant = RoutineGrant(
-                job=routine_job, tool=name, capability=spec.capability)
+                job=routine_job, tool=name, capability=spec.capability,
+                clock=policy.clock)
         gates: list[dict[str, Any]] = []
         health = self._health.get(name)
         health_down = bool(health is not None
@@ -5752,7 +5758,6 @@ class ToolRegistry:
                                  if granted else
                                  f"actor lacks {spec.capability!r}; "
                                  f"grant={grant.as_list()}")})
-        policy = self._policy_or_ephemeral()
         decision = None
         if spec.capability and spec.capability != "none":
             decision = policy.check(

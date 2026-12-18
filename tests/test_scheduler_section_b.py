@@ -173,9 +173,9 @@ class AgentConcurrencyTests(unittest.TestCase):
                 sched.add(name, "every 3600s", "message", {"text": "hi"})
             db.execute("UPDATE schedule_jobs SET next_run = ?",
                        (time.time() - 1,))
-            t0 = time.time()
+            t0 = time.monotonic()
             outcomes = sched.tick()
-            total = time.time() - t0
+            total = time.monotonic() - t0
         finally:
             AgentScheduler._execute = orig
         threads = {e[2] for e in events if e[0] == "start"}
@@ -200,9 +200,9 @@ class AgentConcurrencyTests(unittest.TestCase):
                 sched.add(name, "every 3600s", "message", {"text": "hi"})
             db.execute("UPDATE schedule_jobs SET next_run = ?",
                        (time.time() - 1,))
-            t0 = time.time()
+            t0 = time.monotonic()
             sched.tick()
-            total = time.time() - t0
+            total = time.monotonic() - t0
         finally:
             AgentScheduler._execute = orig
         self.assertGreaterEqual(total, 1.1, "max_concurrent=1 not enforced")
@@ -412,9 +412,9 @@ class UserTimeoutTests(unittest.TestCase):
         s.register_action("slow", slow)
         asyncio.run(s.schedule_once("t1", time.time() - 1, "slow", {},
                                     timeout_s=0.1, max_attempts=1))
-        t0 = time.time()
+        t0 = time.monotonic()
         s._tick()
-        self.assertLess(time.time() - t0, 4.0)
+        self.assertLess(time.monotonic() - t0, 4.0)
         runs = s.recent_runs("t1")
         # Doctrine: explicit-bound expiry is ABANDONED, never FAILED.
         self.assertTrue(any(r["status"] == "abandoned"

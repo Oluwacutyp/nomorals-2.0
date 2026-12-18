@@ -43,8 +43,8 @@ from nomorals.social.pairing import (
 
 
 def wait_for(cond, timeout=10.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if cond():
             return True
         time.sleep(0.01)

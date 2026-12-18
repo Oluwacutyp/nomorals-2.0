@@ -467,8 +467,8 @@ class TestVideoAck:
         mind._start_run("telegram:12345", job, "job-9",
                         "opening https://example.com/v/x.", "browse")
         assert done.wait(timeout=10)
-        deadline = time.time() + 5
-        while time.time() < deadline and \
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and \
                 mind._jobs[0].get("status") != "done":
             time.sleep(0.05)
         assert mind._jobs[0].get("status") == "done"
@@ -493,8 +493,8 @@ class TestVideoAck:
         mind._start_run("telegram:12345", job, "job-8",
                         "opening https://example.com/v/x.", "browse")
         assert done.wait(timeout=10)
-        deadline = time.time() + 5
-        while time.time() < deadline and \
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and \
                 runtime._send_long.call_count == 0:
             time.sleep(0.05)
         assert runtime._send_long.call_count == 1

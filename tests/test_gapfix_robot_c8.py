@@ -454,8 +454,8 @@ class ToolTests(unittest.TestCase):
             session = load_session("robot-frames", source="file", path=path)
             session.start()
             try:
-                deadline = time.time() + 5
-                while time.time() < deadline:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
                     receipt = session.tick()
                     if receipt["point_count"] > 0:
                         break

@@ -122,9 +122,9 @@ def test_devon_step_parks_slow_tool_as_background_job():
         return "slow-result"
 
     agent._tools["slow_tool"] = slow
-    t0 = time.time()
+    t0 = time.monotonic()
     outcome = agent._execute("slow_tool", {})
-    dt = time.time() - t0
+    dt = time.monotonic() - t0
     assert dt < 5, f"_execute blocked {dt:.1f}s instead of parking"
     assert outcome.parked is True
     assert outcome.job_id, "parked outcome must carry the job handle"

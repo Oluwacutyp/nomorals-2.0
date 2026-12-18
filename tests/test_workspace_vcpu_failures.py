@@ -97,8 +97,8 @@ def test_387_worker_crash_recorded_and_core_recovers():
 
         VirtualCPU._execute = broken
         c.submit(lambda: None)  # future never resolves; not awaited
-        deadline = time.time() + 5
-        while time.time() < deadline and c.stats["restarts"] < 1:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and c.stats["restarts"] < 1:
             time.sleep(0.05)
         assert c.stats["restarts"] >= 1
         assert c._last_error.startswith("RuntimeError")

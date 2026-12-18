@@ -251,8 +251,8 @@ class JobAndAutoSyncTests(unittest.TestCase):
         out = sync_jobs.start_autosync(ctx, cfg)
         self.assertTrue(out["ok"], out)
         self.assertTrue(out["stats"]["running"])
-        deadline = time.time() + 5
-        while time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             if sync_jobs.autosync_stats(ctx)["stats"]["runs"] >= 1:
                 break
             time.sleep(0.05)

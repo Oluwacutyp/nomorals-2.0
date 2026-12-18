@@ -364,8 +364,8 @@ def test_hung_step_cancelled_leaves_job_parked():
     box["cancel"] = threading.Event()
     t = threading.Thread(target=_run, daemon=True)
     t.start()
-    deadline = time.time() + 10
-    while time.time() < deadline:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
         if runner._jobs.list(status="running",
                              labels={"owner": "planning"}):
             break
@@ -418,9 +418,9 @@ def test_presumed_dead_step_halts_without_replan():
         # 10s; the collect loop polls every 0.1s, so the switch fires).
         # An earlier test may have left a parked job in the shared
         # registry — backdating it too is harmless.
-        deadline = time.time() + 20
+        deadline = time.monotonic() + 20
         backdated = False
-        while time.time() < deadline and t.is_alive():
+        while time.monotonic() < deadline and t.is_alive():
             running = runner._jobs.list(
                 status="running", labels={"owner": "planning"})
             for snap in running:

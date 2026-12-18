@@ -298,9 +298,9 @@ def _wait_play_job(chat_key: str = "telegram:12345",
     # Poll: the ack-first play job is registered under the raw query
     # and relabelled to the resolved title once the worker resolves
     # (2026-11-21 wedge), so the label may not match yet at call time.
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     snaps = []
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         snaps = shared_registry().list(
             labels={"owner": "play", "chat": chat_key, "title": title})
         if snaps:

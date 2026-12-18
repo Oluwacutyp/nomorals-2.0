@@ -289,8 +289,8 @@ class NsAutoSyncTests(unittest.TestCase):
             ns = Namespace("prefs", "map", device_id="phone")
             ns.put("theme", "dark")
             save_namespace(store_a, ns)
-            deadline = time.time() + 10.0
-            while time.time() < deadline:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
                 if store_b.get(ns_key("prefs")) is not None:
                     break
                 time.sleep(0.1)

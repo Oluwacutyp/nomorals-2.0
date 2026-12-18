@@ -124,8 +124,8 @@ def test_watchdog_broken_probe_counts_as_death_and_gives_up():
     supervisor.watch("w1", bad_alive, lambda: restarts.append(1),
                      check_interval_s=0.02)
     try:
-        deadline = time.time() + 5
-        while time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             state = supervisor.status().get("w1", {})
             if state.get("running") is False and len(restarts) >= 2:
                 break
