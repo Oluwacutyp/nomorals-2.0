@@ -299,7 +299,7 @@ class WorldGame(MultiGame):
         Engineering raises the cap to 5; otherwise the live
         ``NM_GAMES_UPGRADE_MAX`` knob (default 3, 0 = uncapped).
         """
-        from ...limits import upgrade_max as _upgrade_max
+        from ..limits import upgrade_max as _upgrade_max
 
         s = room.state
         if "engineering" in s.get("tech", []):
@@ -990,7 +990,7 @@ class WorldGame(MultiGame):
             else:
                 level = s["upgrades"].get(name, 0)
                 cap = self._upgrade_cap(room)
-                if level >= cap:
+                if cap is not None and level >= cap:
                     out.append(f"{name} is at max level ({cap}).")
                 else:
                     cost_g = spec["cost_g"] * (level + 1)

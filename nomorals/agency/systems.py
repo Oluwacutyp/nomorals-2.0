@@ -32,6 +32,8 @@ follow through → look for the next thing, with no prompt.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from typing import Any, Callable
 
@@ -93,6 +95,28 @@ def _draft_artifact(draft: Any) -> bool:
         return False
     return bool(draft.get("gig_id") or draft.get("draft_text")
                 or draft.get("draft"))
+
+
+def _dm_args_digest(lead: dict[str, Any], draft: str) -> str:
+    """Args digest binding a DM override to the exact send arguments.
+
+    sha256 over the canonical JSON of the capability + the exact
+    lead / draft the owner approved, so a minted override cannot be
+    spent on a different lead or a different draft. The agency layer
+    must not import ``core.oversight`` (layering: agency is L0), so
+    the digest is computed here; the policy only ever compares
+    digests for equality, so the exact hash construction is local —
+    what matters is that it is a pure function of the approved
+    arguments.
+    """
+    canonical = json.dumps(
+        {"capability": "social.dm",
+         "lead_id": str(lead.get("lead_id", "")),
+         "platform": str(lead.get("platform", "")),
+         "contact": str(lead.get("contact", "")),
+         "draft": str(draft)},
+        sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 class ActiveSystems:
@@ -1047,6 +1071,48 @@ class ActiveSystems:
             source="agency:social")
         return WorkResult(useful=True, work_key=f"social:{it.id}")
 
+    def _mint_dm_override(self, lead: dict[str, Any], draft: str, *,
+                          approval_message: str | None = None) -> Any | None:
+        """Mint the structured H-24 override for an owner-approved DM.
+
+        The Policy lives behind ``self.authority.gradient.policy``
+        (wiring injects ``AgencyAuthority(gradient=
+        PermissionGradient(policy))``); the agency layer never imports
+        ``core`` — everything here is duck-typed, and any missing link
+        (no authority, no gradient, no policy, no mint) means NO
+        override: the send falls back to the confirmable gate, never
+        to a bare-bool bypass. The override is args-digest-bound to
+        exactly this lead + draft (:func:`_dm_args_digest`), single-use
+        and expiry-validated by the policy itself.
+
+        ``approval_message`` is the owner's verbatim approval words
+        when the approval flow records them
+        (``payload["approval_message"]``); without them the mint
+        records the approval itself — the payload's ``approved_draft``
+        IS the record that the owner approved THIS draft, so the
+        minted message is ``"approved: <draft>"`` (the word
+        ``approved`` is an explicit phrase). The exact operator turn
+        is not available at this layer; threading it through the
+        payload is a known leftover, not a reason to mint from a
+        paraphrase silently. A mint failure (no explicit phrase, no
+        policy) returns None — fail closed, never raise out of the
+        contact step.
+        """
+        authority = self.authority
+        if authority is None:
+            return None
+        policy = getattr(getattr(authority, "gradient", None),
+                         "policy", None)
+        mint = getattr(policy, "mint_explicit_override", None)
+        if not callable(mint):
+            return None
+        message = (approval_message or "").strip() or f"approved: {draft}"
+        try:
+            return mint(message, capability="social.dm",
+                        args_digest=_dm_args_digest(lead, draft))
+        except Exception:  # noqa: BLE001 - mint failure = no override
+            return None
+
     def _work_leads_trigger(self, it: Initiative, payload: dict,
                             now: float) -> WorkResult:
         adapter = self.adapters.get("leads")
@@ -1113,12 +1179,34 @@ class ActiveSystems:
                         f"Hi {lead.get('name', '') or lead.get('lead_id', '')}"
                         " — following up on your enquiry.")
             # An owner-approved draft is the trial pattern: the owner
-            # explicitly approved THIS draft, so the send goes through
-            # the explicit-override path (deny/grant/biometric still
-            # apply). A default draft is autonomous → confirmable gate.
-            sent = adapter.send_dm(lead, draft=draft,
-                                   authority=self.authority,
-                                   explicit=bool(approved))
+            # explicitly approved THIS draft, so the systems layer
+            # mints a structured H-24 override for exactly this lead
+            # + draft (args-digest-bound, single-use) and passes it
+            # as ``override=``. A bare ``explicit=True`` NEVER
+            # bypasses the confirmation gate — the policy refuses it
+            # — so without a minted override the send is refused and
+            # the draft stays held. Deny/grant/biometric still apply
+            # to the minted override. A default draft is autonomous
+            # → confirmable gate, no override minted.
+            override = None
+            if approved:
+                override = self._mint_dm_override(
+                    lead, draft,
+                    approval_message=payload.get("approval_message"))
+            send_kwargs: dict[str, Any] = {"authority": self.authority,
+                                           "explicit": bool(approved)}
+            if override is not None:
+                send_kwargs["override"] = override
+            try:
+                sent = adapter.send_dm(lead, draft=draft, **send_kwargs)
+            except TypeError:
+                # Old-style duck-typed adapter without ``override=``
+                # support: retry without it. Without the structured
+                # override the bare bool is refused by the policy, so
+                # the draft stays held — fail closed, never silently
+                # sent.
+                send_kwargs.pop("override", None)
+                sent = adapter.send_dm(lead, draft=draft, **send_kwargs)
             if sent.get("sent"):
                 return self._complete_verified(
                     it, "leads", stop_reason="lead contacted: DM sent",

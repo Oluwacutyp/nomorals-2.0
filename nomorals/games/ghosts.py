@@ -105,10 +105,31 @@ def seed_brackets(runs: list[GhostRun]) -> list[GhostBracket]:
 # population to rank against. The engine records every finished
 # human score here (see GameEngine._finish_inner) and reads the
 # population back for the ghost line on the game-over card — the
-# profile/board consumer. One JSON file per game under
-# ``games/data/ghosts/``; a run is a fact, never synthesized.
+# profile/board consumer. One JSON file per game; a run is a fact,
+# never synthesized.
+#
+# Where the store lives (slice 55 — the old default was
+# ``games/data/ghosts/`` under the repo tree, so every games test
+# run left ghost-run JSON in ``git status``):
+#
+# 1. ``$NM_GHOSTS_DIR`` when set — the explicit override, same shape
+#    as ``NM_NARRATION_LEARN_DIR`` / ``NM_NPC_LEARN_DIR``.
+# 2. A per-process temp dir while running under pytest, so a test
+#    run never writes into the repo tree (or anywhere durable).
+# 3. ``$NM_HOME/games/ghosts`` in production — the data-home
+#    convention (``nomorals.core.paths.nm_path``) the rest of the
+#    runtime uses; never the repo tree.
+#
+# The old repo-tree location is read-only legacy: loads still read
+# it when the live store has no file for a game, so recorded runs
+# from before the move keep ranking, and the first new record for
+# a game migrates them into the live store. Nothing is ever written
+# there again.
 
 import json as _json
+import os as _os
+import sys as _sys
+import tempfile as _tempfile
 from pathlib import Path as _Path
 
 #: Cap on stored runs per game. None = unlimited (the default —
@@ -123,8 +144,42 @@ def set_ghost_max_runs(n: int | None) -> None:
     GHOST_MAX_RUNS = None if n is None else max(0, int(n))
 
 
+def _under_pytest() -> bool:
+    """True inside a pytest process (per-test env var, or pytest
+    imported at all — the store must not guess wrong either way)."""
+    return bool(_os.environ.get("PYTEST_CURRENT_TEST")) or "pytest" in _sys.modules
+
+
+#: Per-process temp store while running under pytest, created once
+#: so a record and a later load in the same run see the same dir.
+_PYTEST_GHOST_DIR: _Path | None = None
+
+
+def _legacy_ghost_dir() -> _Path:
+    """The pre-slice-55 location under the repo tree. Read-only
+    legacy — see the persistence note above."""
+    return _Path(__file__).resolve().parent / "data" / "ghosts"
+
+
 def ghost_dir() -> _Path:
-    p = _Path(__file__).resolve().parent / "data" / "ghosts"
+    """Where recorded ghost runs live.
+
+    ``$NM_GHOSTS_DIR`` wins, then a per-process temp dir under
+    pytest, then ``$NM_HOME/games/ghosts`` in production. Never
+    the repo tree.
+    """
+    override = (_os.environ.get("NM_GHOSTS_DIR") or "").strip()
+    if override:
+        p = _Path(_os.path.expanduser(override))
+    elif _under_pytest():
+        global _PYTEST_GHOST_DIR
+        if _PYTEST_GHOST_DIR is None:
+            _PYTEST_GHOST_DIR = _Path(
+                _tempfile.mkdtemp(prefix="nm-ghosts-test-"))
+        p = _PYTEST_GHOST_DIR
+    else:
+        from ..core.paths import nm_path
+        p = nm_path("games", "ghosts")
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -134,28 +189,46 @@ def _ghost_path(game: str) -> _Path:
     return ghost_dir() / f"{safe_filename(game, fallback='game')}.json"
 
 
-def load_ghost_runs(game: str) -> list[GhostRun]:
-    """Every recorded run for ``game`` (oldest first). Never raises."""
+def _legacy_ghost_path(game: str) -> _Path:
+    from ..core.text import safe_filename
+    return _legacy_ghost_dir() / f"{safe_filename(game, fallback='game')}.json"
+
+
+def _load_from(path: _Path, game: str) -> list[GhostRun] | None:
+    """Parsed runs from ``path``; None when the file does not exist,
+    [] when it exists but is unreadable (the old never-raise
+    behaviour — a corrupt live file still wins over the legacy)."""
     try:
-        p = _ghost_path(game)
-        if not p.exists():
-            return []
-        rows = _json.loads(p.read_text(encoding="utf-8"))
-        out = []
-        for row in (rows or []):
-            try:
-                out.append(GhostRun(
-                    player=str(row.get("player", "?")),
-                    build=str(row.get("build", game)),
-                    score=int(row.get("score", 0)),
-                    duration_s=float(row.get("duration_s", 0)),
-                    moves=tuple(row.get("moves") or ()),
-                    recorded_at=float(row.get("recorded_at", 0))))
-            except Exception:  # noqa: BLE001 - one bad row can't kill
-                continue        # the board
-        return out
+        if not path.exists():
+            return None
+        rows = _json.loads(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return []
+    out = []
+    for row in (rows or []):
+        try:
+            out.append(GhostRun(
+                player=str(row.get("player", "?")),
+                build=str(row.get("build", game)),
+                score=int(row.get("score", 0)),
+                duration_s=float(row.get("duration_s", 0)),
+                moves=tuple(row.get("moves") or ()),
+                recorded_at=float(row.get("recorded_at", 0))))
+        except Exception:  # noqa: BLE001 - one bad row can't kill
+            continue        # the board
+    return out
+
+
+def load_ghost_runs(game: str) -> list[GhostRun]:
+    """Every recorded run for ``game`` (oldest first). Never raises.
+
+    Live store first; the legacy repo-tree file only when the live
+    store has no file for this game yet.
+    """
+    runs = _load_from(_ghost_path(game), game)
+    if runs is not None:
+        return runs
+    return _load_from(_legacy_ghost_path(game), game) or []
 
 
 def record_ghost_run(game: str, run: GhostRun) -> bool:

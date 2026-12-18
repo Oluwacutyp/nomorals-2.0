@@ -42,6 +42,11 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .invent import InventedGame, save_design, validate_design
+from .store_home import (
+    env_override as _env_override,
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 
 _log = get_logger(__name__)
 
@@ -59,13 +64,27 @@ JAM_PHASES = ("submissions", "voting", "playtest", "closed")
 
 
 def _jams_default_root() -> Path:
-    return Path(__file__).resolve().parent / "data" / "game_jams"
+    """The module default: ``$NM_GAME_JAMS_DIR``, else a per-process
+    temp dir under pytest, else ``$NM_HOME/games/game_jams`` — see
+    ``nomorals/games/store_home.py``. Never the repo tree
+    (slice 56)."""
+    return _resolve_store_dir("NM_GAME_JAMS_DIR", "game_jams")
+
+
+def _legacy_jams_root() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("game_jams")
 
 
 def jams_root(context: Any = None) -> Path:
-    """The jam store root: the community dir's ``game_jams`` folder
-    when the runtime context carries one, else the module default —
-    the same resolution the season store uses."""
+    """The jam store root: ``$NM_GAME_JAMS_DIR`` first, then the
+    community dir's ``game_jams`` folder when the runtime context
+    carries one, else the module default — the same resolution
+    the season store uses."""
+    override = _env_override("NM_GAME_JAMS_DIR")
+    if override is not None:
+        return override
     settings = getattr(context, "settings", None)
     root = getattr(settings, "community_dir", None)
     if root:
@@ -85,8 +104,18 @@ class JamStore:
         safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
         return self.root / f"{safe}.json"
 
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
+        return _legacy_jams_root() / f"{safe}.json"
+
     def load_all(self, group_id: str) -> list[dict[str, Any]]:
+        """Load a group's jams: the live store first, the legacy
+        repo-tree file when the live store has no file for it yet."""
         path = self._path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id)
+            if legacy.exists():
+                path = legacy
         if not path.exists():
             return []
         try:
@@ -102,6 +131,11 @@ class JamStore:
         tmp.write_text(json.dumps(jams, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         tmp.replace(path)
+        # First save of a legacy jam file migrates it: the live file
+        # now holds the whole history, so the repo-tree copy can go.
+        legacy = self._legacy_path(group_id)
+        if legacy != path:
+            legacy.unlink(missing_ok=True)
 
 
 def jam_store(context: Any = None,

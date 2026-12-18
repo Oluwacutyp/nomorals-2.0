@@ -20,6 +20,45 @@ from .reply_claims import reply_content_key
 _log = get_logger(__name__)
 
 
+def _attached_photo(message: Any) -> tuple[str, str | None]:
+    """The first photo/image attachment on an inbound ChatMessage.
+
+    Returns (file_id, photo_hash). The hash is the bytes hash when
+    the attachment is already on local disk (Telegram's getFile
+    download, the WhatsApp bridge's local copy), else the file-id
+    hash when only the platform handle survived. ("", None) when
+    the message carries no photo. Fail-soft: a message the caller
+    faked, or a file that vanished, never sinks the command — the
+    caller falls back to the typed `photo:<id>` token.
+    """
+    media = getattr(message, "media", None) or []
+    for ref in media:
+        kind = str(getattr(ref, "kind", "") or "").lower()
+        if kind not in ("photo", "image", "picture"):
+            continue
+        file_id = str(getattr(ref, "file_id", "") or "").strip()
+        path = str(getattr(ref, "path", "") or "").strip()
+        photo_hash: str | None = None
+        if path:
+            try:
+                from pathlib import Path as _Path
+                from ...games.tournaments_seasons import (
+                    ScavengerHuntGame as _Hunt)
+                data = _Path(path).read_bytes()
+                photo_hash = _Hunt.photo_hash_for_bytes(data)
+            except Exception:  # noqa: BLE001 - fall back to file id
+                photo_hash = None
+        if photo_hash is None and file_id:
+            try:
+                from ...games.tournaments_seasons import (
+                    ScavengerHuntGame as _Hunt)
+                photo_hash = _Hunt.photo_hash_for(file_id)
+            except Exception:  # noqa: BLE001
+                photo_hash = None
+        return file_id, photo_hash
+    return "", None
+
+
 def _pop_opt(toks: list, *names: str) -> tuple:
     """Pop ``--name value`` / ``--name=value`` from a token list.
 
@@ -1623,8 +1662,15 @@ class RuntimeGamesMixin:
 
     def _control_async_game(self, game: str, parts: list, chat_key: str,
                             *, player: Any = None,
-                            kind: str = "dm") -> Any:
-        """The multi-day async games: mystery | hunt | election."""
+                            kind: str = "dm",
+                            message: Any = None) -> Any:
+        """The multi-day async games: mystery | hunt | election.
+
+        ``message`` is the live inbound ChatMessage when the
+        command arrived with one (Telegram/WhatsApp); its media
+        attachments ride along for commands that take evidence —
+        a scavenger photo proof is the attachment, not a typed id.
+        """
         from ...games.tournaments_seasons import (
             ElectionGame, MurderMysteryGame,
             ScavengerHuntGame, active_async_game, async_settle_results,
@@ -1865,6 +1911,8 @@ class RuntimeGamesMixin:
                     return ("usage: /game hunt found <item> <proof> — "
                             "proof is a photo/voice note, or words "
                             "naming the thing you found. Photo proof: "
+                            "attach the photo to the command "
+                            "(/game hunt found <item>), or type "
                             "/game hunt found <item> photo:<photo-id>.")
                 tail = " ".join(parts[2:]).strip()
                 # longest item first: the item is a prefix of the
@@ -1885,17 +1933,31 @@ class RuntimeGamesMixin:
                             f"items: {', '.join(obj.state.state['items'])}")
                 # photo proof: `photo:<id>` carries the photo's id
                 # as the dedup hash — the game layer rejects a
-                # re-used photo outright.
+                # re-used photo outright. An ATTACHED photo beats a
+                # typed token: the caption names the item, the
+                # attachment is the evidence — its bytes hash when
+                # the file is already on disk (Telegram download /
+                # WhatsApp bridge), else the file-id hash.
                 proof_kind = "text"
                 photo_hash = None
+                photo_file_id = None
                 if proof.lower().startswith("photo:"):
                     proof_kind = "photo"
                     photo_hash = proof[6:].strip() or None
                     proof = photo_hash or ""
+                attached_fid, attached_hash = _attached_photo(message)
+                if attached_fid or attached_hash:
+                    proof_kind = "photo"
+                    photo_file_id = attached_fid or None
+                    if attached_hash:
+                        photo_hash = attached_hash
+                    if not proof:
+                        proof = attached_fid or ""
                 ok, msg = obj.submit(name, item, proof=proof,
                                      member_id=getattr(player, "key", ""),
                                      proof_kind=proof_kind,
-                                     photo_hash=photo_hash)
+                                     photo_hash=photo_hash,
+                                     photo_file_id=photo_file_id)
                 save_async_game(store, obj)
                 if obj.state.phase == "finished":
                     msg += _settle(obj)
@@ -1909,8 +1971,15 @@ class RuntimeGamesMixin:
                 else:
                     lines = ["📸 photo finds awaiting an admin:"]
                     for rec in pend:
+                        tag = str(rec.get("photo_hash") or "")[:12]
+                        fid = str(rec.get("photo_file_id") or "")
+                        extra = f" · photo {tag}" if tag else ""
+                        if fid:
+                            extra += (f" · file_id {fid[:24]}…"
+                                      if len(fid) > 24
+                                      else f" · file_id {fid}")
                         lines.append(
-                            f"  • {rec['player']} — {rec['item']!r} "
+                            f"  • {rec['player']} — {rec['item']!r}{extra} "
                             f"(/game hunt confirm {rec['player']} "
                             f"{rec['item']})")
                     text = "\n".join(lines)
@@ -2102,7 +2171,8 @@ class RuntimeGamesMixin:
     def _control_game(self, tail: str, chat_key: str, *,
                        player: Any = None, kind: str = "dm",
                        is_owner: bool = True,
-                       is_group_admin: bool | None = None) -> str:
+                       is_group_admin: bool | None = None,
+                       message: Any = None) -> str:
         from ..features import feature_enabled
 
         _log.debug("_control_game: tail=%r, chat_key=%s, player=%s, kind=%s",
@@ -2921,7 +2991,8 @@ class RuntimeGamesMixin:
                                         kind=kind, is_owner=is_owner)
         if verb in ("mystery", "hunt", "election"):
             return self._control_async_game(verb, parts, chat_key,
-                                            player=player, kind=kind)
+                                            player=player, kind=kind,
+                                            message=message)
 
         if verb == "queue":
             if player is None:

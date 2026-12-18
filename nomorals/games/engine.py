@@ -1703,6 +1703,17 @@ class GameEngine:
         except Exception as e:  # noqa: BLE001
             record_failure("_mirror_player:inventory", e)
             room.state.setdefault("inventory", {}).setdefault(key, {})
+        # the wallet mirror: games that spend wallet coins mid-match
+        # (clicker) price against this snapshot and record spends
+        # for the engine drain — the game itself never touches the
+        # real wallet. Refreshed on in-game shop buys and after
+        # every wallet drain.
+        try:
+            room.state.setdefault("wallet", {})[key] = int(
+                self.store.get_for(player).coins)
+        except Exception as e:  # noqa: BLE001
+            record_failure("_mirror_player:wallet", e)
+            room.state.setdefault("wallet", {}).setdefault(key, 0)
         try:
             from .gear import GEAR_CATALOG, effective_stats
             worn: dict[str, dict[str, Any]] = {}
@@ -2145,6 +2156,66 @@ class GameEngine:
         out = self.move(chat_key, text, sender, kind=kind)
         return FencedMove("ok", out, room)
 
+    def _drain_wallet_spends(self, room: Room, out: list[str]) -> None:
+        """Deduct mid-game wallet spends from the real wallet.
+
+        Games record spends in ``state["wallet_spent"]`` (see
+        ``request_wallet_spend``); this drain — run right after
+        ``on_move`` and again at the finish — pops them and deducts
+        each through the store's atomic ``spend_coins``. A spend the
+        wallet can no longer cover (the balance moved since the
+        mirror was taken) rolls its game effect back through the
+        game's ``rollback_wallet_spend`` hook and restores the
+        mirror, instead of keeping a purchase nobody paid for.
+        The mirror is refreshed to the real balance on success, so
+        the next purchase prices against the truth.
+        """
+        game = self.games.get(room.game)
+        pending = (room.state or {}).pop("wallet_spent", None)
+        if not pending or not isinstance(pending, list):
+            return
+        for rec in pending:
+            if not isinstance(rec, dict):
+                continue
+            key = str(rec.get("player_key") or "")
+            amount = int(rec.get("amount") or 0)
+            player = room.player(key)
+            if player is None or amount <= 0:
+                continue
+            reason = str(rec.get("reason") or "wallet spend")
+            try:
+                new_balance = self.store.spend_coins(
+                    player, amount, f"wallet:{reason}")
+            except Exception as e:  # noqa: BLE001
+                record_failure("_drain_wallet_spends:spend", e)
+                new_balance = None
+            if new_balance is None:
+                try:
+                    if game is not None:
+                        game.rollback_wallet_spend(room, player, rec)
+                except Exception as e:  # noqa: BLE001
+                    record_failure("_drain_wallet_spends:rollback", e)
+                try:
+                    wallet = (room.state or {}).setdefault("wallet", {})
+                    wallet[key] = int(wallet.get(key, 0)) + amount
+                except Exception:  # noqa: BLE001
+                    pass
+                out.append(f"⚠️ {player.name}'s wallet moved — the "
+                           f"{amount:,} 🪙 purchase was refunded.")
+                continue
+            try:
+                room.state.setdefault("wallet", {})[key] = \
+                    int(new_balance)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from .economy import record_ledger
+                record_ledger(self.db, key, "sink", amount,
+                              f"wallet:{reason}")
+            except Exception:  # noqa: BLE001 - the ledger never sinks
+                _log.debug("wallet spend ledger record failed",
+                           exc_info=True)
+
     def _drain_pending_media(self, room: Room, chat_key: str,
                              out: list[str]) -> None:
         """Send media a move rendered (laser ``png``) and confirm it.
@@ -2216,6 +2287,11 @@ class GameEngine:
                         inv = room.state.setdefault("inventory", {})
                         inv[sender.key] = dict(
                             self.store.get_for(sender).items)
+                        # the wallet mirror moves with it: a shop buy
+                        # is the most common mid-game wallet change,
+                        # and a clicker wallet buy prices off it.
+                        room.state.setdefault("wallet", {})[sender.key] \
+                            = int(self.store.get_for(sender).coins)
                         # same for the gear closet (arena equips mid-fight)
                         from .gear import GEAR_CATALOG, effective_stats
                         owned: list[dict[str, Any]] = []
@@ -2287,6 +2363,9 @@ class GameEngine:
         # through the gateway media path — never a bare temp path the
         # chat user cannot open (see _drain_pending_media).
         self._drain_pending_media(room, chat_key, out)
+        # a move that spent wallet coins settles them now, while
+        # the game is still live (see _drain_wallet_spends).
+        self._drain_wallet_spends(room, out)
         # the DM narrates what just happened (cooldown-guarded).
         # Safe wrapper: narration must never break the move itself.
         self._drain_dm_feed_safe(room, game, out)
@@ -2801,12 +2880,16 @@ class GameEngine:
         settle_aborted = False
         if extra:
             msgs.append(extra)
+        # a wallet spend recorded by the last move is drained
+        # before the settle (the move drain usually got it; this
+        # is the backstop for a room that closed around a spend).
+        self._drain_wallet_spends(room, msgs)
         # election policies: a live double_xp / coin_rush / bounty /
         # quest_boost in this chat bends the settle below. Read once
         # per finish, fail-soft to no-ops (no store, no policy).
         policy_dials: dict[str, Any] = {
             "xp": 1.0, "coins": 1.0, "quest": 1.0,
-            "shop_sale": 0.0, "bounty": False}
+            "shop_sale": 0.0, "bounty": False, "bounty_bonus": 0}
         try:
             from .tournaments_seasons import policy_multipliers_for_chat
             policy_dials = policy_multipliers_for_chat(
@@ -3021,17 +3104,22 @@ class GameEngine:
                                        exc_info=True)
                         # election policy: a live coin_rush multiplies
                         # the payout, and a live bounty pays arena /
-                        # duel winners a bonus on top.
+                        # duel winners its configured bonus on top —
+                        # the amount comes from the live policy dial,
+                        # never a hardcoded number here.
                         _coin_mult = float(policy_dials.get("coins")
                                           or 1.0)
                         if _coin_mult > 1.0 and coins > 0:
                             coins = int(round(coins * _coin_mult))
                             coin_why += (f" + election coin rush "
                                          f"×{_coin_mult:g}")
+                        _bounty = int(policy_dials.get("bounty_bonus")
+                                      or 0)
                         if policy_dials.get("bounty") and won is True \
-                                and room.game in ("arena", "duel"):
-                            coins += 25
-                            coin_why += " + bounty +25"
+                                and room.game in ("arena", "duel") \
+                                and _bounty > 0:
+                            coins += _bounty
+                            coin_why += f" + bounty +{_bounty}"
                         # boosters: coin charm is consumed on use
                         try:
                             prof_items = self.store.get_for(p).items

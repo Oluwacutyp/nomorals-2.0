@@ -14,6 +14,13 @@
     nm imggen dashboard <run>
     nm imggen merge base.pt other.pt --alpha 0.5
     nm imggen character "anchor prompt" "pose 1" "pose 2" --seed 42
+    nm imggen defer "a danfo bus at sunset" [--steps 50] [--seed 42]
+    nm imggen deferred [list|run [JOB]|cancel JOB]
+
+Deferred jobs are the honest no-torch path: ``defer`` records a
+generate request as a durable job (nothing renders yet), and
+``deferred run`` renders it when the box can — a job that still
+cannot render stays pending with its last error, never dropped.
 
 Every subcommand degrades honestly when torch is missing or no
 checkpoint exists — the error says what to do, never a traceback.
@@ -354,6 +361,81 @@ def _cmd_imggen_character(args: argparse.Namespace, context) -> int:
     return 0
 
 
+def _cmd_imggen_defer(args: argparse.Namespace, context) -> int:
+    try:
+        studio = _studio(args)
+        kwargs: dict = {}
+        for key in ("steps", "guidance", "seed", "batch", "ar",
+                    "negative", "sampler"):
+            value = getattr(args, key, None)
+            if value is None or value == "":
+                continue
+            kwargs[{"guidance": "guidance_scale",
+                    "ar": "aspect_ratio",
+                    "negative": "negative_prompt"}.get(key, key)] = value
+        for key in ("checkpoint", "device", "dtype", "quant"):
+            value = getattr(args, key, "") or ""
+            if value:
+                kwargs[key] = value
+        job = studio.defer_generate(
+            args.prompt, save_to=getattr(args, "save_to", "") or None,
+            **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+    print(f"deferred {job['id']}: {job['prompt']!r} — run it with "
+          f"`nm imggen deferred run {job['id']}` "
+          "(or `nm imggen deferred run` for all pending jobs)")
+    return 0
+
+
+def _cmd_imggen_deferred(args: argparse.Namespace, context) -> int:
+    action = (getattr(args, "deferred_action", "") or "list").lower()
+    if action not in ("list", "run", "cancel"):
+        return _err(f"unknown deferred action {action!r} "
+                    "(list|run|cancel)")
+    try:
+        studio = _studio(args)
+        if action == "list":
+            jobs = studio.deferred_jobs()
+            if getattr(args, "json", False):
+                print(json.dumps(jobs, indent=2, default=str))
+                return 0
+            if not jobs:
+                print("no deferred image jobs.")
+                return 0
+            for job in jobs:
+                line = (f"  {job['id']} [{job['status']}] "
+                        f"{job['prompt']!r}")
+                if job.get("attempts"):
+                    line += f" (attempts {job['attempts']}"
+                    if job.get("last_error"):
+                        line += f"; last error: {job['last_error']}"
+                    line += ")"
+                if job.get("paths"):
+                    line += f" -> {', '.join(job['paths'])}"
+                print(line)
+            return 0
+        if action == "run":
+            outcomes = studio.run_deferred(
+                getattr(args, "job", "") or None)
+            for job in outcomes:
+                if job["status"] == "done":
+                    print(f"{job['id']}: rendered -> "
+                          f"{', '.join(job['paths'])}")
+                else:
+                    print(f"{job['id']}: still pending — "
+                          f"{job.get('last_error') or 'not rendered'}")
+            return 0
+        job = getattr(args, "job", "") or ""
+        if not job:
+            return _err("deferred cancel needs a job id")
+        studio.cancel_deferred(job)
+        print(f"cancelled deferred job {job}")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
 # Map action → handler for dispatch.py.
 HANDLERS = {
     "generate": _cmd_imggen_generate,
@@ -368,6 +450,8 @@ HANDLERS = {
     "dashboard": _cmd_imggen_dashboard,
     "merge": _cmd_imggen_merge,
     "character": _cmd_imggen_character,
+    "defer": _cmd_imggen_defer,
+    "deferred": _cmd_imggen_deferred,
 }
 
 

@@ -47,6 +47,11 @@ class RuntimeCognitionMixin:
         cognition.surfaces.cognition_action."""
         from ...cognition.surfaces import (
             cognition_action, render_cognition_reply)
+        # Slice 112: the framer is injected, not imported by the L3
+        # cognition engine — this L5 runtime owns the style layer,
+        # so it passes frame_panel down (render_cognition_reply
+        # falls back to its plain panel without one).
+        from ...social.chat.output_style import frame_panel
 
         parts = (tail or "").strip().split()
         verb = parts[0].lower() if parts else "overview"
@@ -69,7 +74,7 @@ class RuntimeCognitionMixin:
             if len(rest) > 1:
                 kw["candidates"] = rest[1]
         result = cognition_action(verb, context=self.context, **kw)
-        return render_cognition_reply(result)
+        return render_cognition_reply(result, frame=frame_panel)
 
     # ── /agency ───────────────────────────────────────────────────────
     def _control_agency(self, tail: str, chat_key: str = "") -> str:

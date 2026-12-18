@@ -17,7 +17,8 @@ from typing import Any
 from ..ai import GameMind, battleship_shot, connect4_move
 from ...core.limits import cap_value, register_cap
 from ..players import Player
-from .base import (DIFFICULTY_LEVELS, MultiGame, Room, spend_mirrored_item,
+from .base import (DIFFICULTY_LEVELS, MultiGame, Room,
+                   request_wallet_spend, spend_mirrored_item,
                    normalize_difficulty)
 from .laser import LaserAsteroidsGame
 
@@ -1083,6 +1084,13 @@ class ClickerGame(MultiGame):
     deepening store, so a clicker is a long game, not one sitting.
     In a group the table rotates: tap when it's your turn, income
     accrues for everyone regardless.
+
+    Wallet spending: 'buy <upgrade> wallet' spends real wallet
+    coins mid-game instead of banked ones — the engine mirrors
+    the wallet into the table at setup, the purchase applies at
+    once, and the engine deducts the wallet right after the move
+    (a balance that moved since the mirror refunds the upgrade
+    instead of keeping a purchase nobody paid for).
     """
     name = "clicker"
     description = "clicker / idle — tap for coins, upgrade, earn while away"
@@ -1096,16 +1104,20 @@ class ClickerGame(MultiGame):
         "3s of the last adds +5% tap power, uncapped). 'buy <upgrade>' "
         "spends banked coins: finger (+1/tap), autoclicker (+1/sec), "
         "factory (+10/sec), mine (+100/sec) — costs grow per level, "
-        "levels never cap. 'collect' banks the idle income earned "
-        "since your last move. 'prestige' resets the bank and "
-        "upgrades for a permanent +25% on everything, per prestige "
-        "level, forever. 'cashout' ends the table and pays the whole "
-        "bank into your wallet. Income accrues while you're away — "
-        "come back richer.")
+        "levels never cap. 'buy <upgrade> wallet' spends real wallet "
+        "coins instead, mid-game, while the table runs — the wallet "
+        "balance is the one the table opened with, refreshed by shop "
+        "buys and every wallet purchase. 'collect' banks the idle "
+        "income earned since your last move. 'prestige' resets the "
+        "bank and upgrades for a permanent +25% on everything, per "
+        "prestige level, forever. 'cashout' ends the table and pays "
+        "the whole bank into your wallet. Income accrues while "
+        "you're away — come back richer.")
     howto = ("clicker — 'tap' to earn, 'buy autoclicker' to earn "
-             "while away, 'cashout' to bank it all into your wallet. "
-             "Taps rotate around the table; income accrues for "
-             "everyone.")
+             "while away, 'buy autoclicker wallet' to pay from your "
+             "wallet mid-game, 'cashout' to bank it all into your "
+             "wallet. Taps rotate around the table; income accrues "
+             "for everyone.")
     variants = {}
 
     # ── per-player math ────────────────────────────────────────────
@@ -1285,6 +1297,10 @@ class ClickerGame(MultiGame):
         s = room.state
         key = player.key
         bits = rest.split()
+        # the wallet token rides anywhere: "buy autoclicker wallet",
+        # "buy wallet autoclicker", "buy max autoclicker wallet".
+        wallet = "wallet" in bits
+        bits = [b for b in bits if b != "wallet"]
         # both orders work: "buy autoclicker max" and "buy max autoclicker".
         if len(bits) >= 2 and bits[0] == "max" \
                 and bits[1] in CLICKER_UPGRADES:
@@ -1293,11 +1309,19 @@ class ClickerGame(MultiGame):
             opts = ", ".join(
                 f"{slug} ({clicker_upgrade_cost(slug, 0)} 🪙)"
                 for slug in CLICKER_UPGRADES)
-            return [f"buy what? {opts} — e.g. 'buy autoclicker'."]
+            return [f"buy what? {opts} — e.g. 'buy autoclicker' "
+                    "(banked coins) or 'buy autoclicker wallet' "
+                    "(wallet coins)."]
         slug = bits[0]
         ups = self._upgrades(room, key)
         level = int(ups.get(slug, 0))
         bank = int((s.get("bank") or {}).get(key, 0))
+        funds = (int((s.get("wallet") or {}).get(key, 0)) if wallet
+                 else bank)
+        funds_name = "wallet" if wallet else "bank"
+        if wallet and not isinstance(s.get("wallet"), dict):
+            return ["no wallet on this table — it wasn't opened by "
+                    "the engine, so wallet coins can't be spent here."]
         count = 1
         if len(bits) > 1:
             if bits[1] == "max":
@@ -1306,21 +1330,18 @@ class ClickerGame(MultiGame):
                 lvl = level
                 while True:
                     cost = clicker_upgrade_cost(slug, lvl)
-                    if total + cost > bank:
+                    if total + cost > funds:
                         break
                     total += cost
                     lvl += 1
                     count += 1
                 if count == 0:
-                    return [f"not enough banked — {slug} "
+                    return [f"not enough {funds_name} — {slug} "
                             f"{clicker_upgrade_cost(slug, level):,} 🪙, "
-                            f"bank {bank:,}."]
-                ups[slug] = lvl
-                (s.setdefault("bank", {}))[key] = bank - total
-                return [f"🛒 {player.name} bought {slug} ×{count} "
-                        f"(now lv {lvl}) for {total:,} 🪙 — bank "
-                        f"{bank - total:,}, earning "
-                        f"{self._rate(room, key):,.1f}/sec."]
+                            f"{funds_name} {funds:,}."]
+
+                return self._apply_buy(room, player, slug, level, lvl,
+                                       total, count, wallet)
             try:
                 count = max(1, int(bits[1]))
             except ValueError:
@@ -1328,15 +1349,56 @@ class ClickerGame(MultiGame):
                         f"or 'buy max {slug}'."]
         total = sum(clicker_upgrade_cost(slug, level + i)
                     for i in range(count))
-        if total > bank:
-            return [f"not enough banked — {slug} ×{count} costs "
-                    f"{total:,} 🪙, bank {bank:,}."]
-        ups[slug] = level + count
-        (s.setdefault("bank", {}))[key] = bank - total
+        if total > funds:
+            return [f"not enough {funds_name} — {slug} ×{count} costs "
+                    f"{total:,} 🪙, {funds_name} {funds:,}."]
+
+        return self._apply_buy(room, player, slug, level, level + count,
+                               total, count, wallet)
+
+    def _apply_buy(self, room: Room, player: Player, slug: str,
+                   old_level: int, new_level: int, total: int,
+                   count: int, wallet: bool) -> list[str]:
+        """Apply a priced purchase: the upgrade lands at once; the
+        money leaves the bank now, or the wallet via the engine
+        drain (recorded spend + rollback payload)."""
+        s = room.state
+        key = player.key
+        ups = self._upgrades(room, key)
+        if wallet:
+            if not request_wallet_spend(
+                    room, player, total, f"clicker:{slug}x{count}",
+                    undo={"slug": slug, "level": old_level}):
+                return [f"not enough wallet — {slug} ×{count} costs "
+                        f"{total:,} 🪙, wallet "
+                        f"{int((s.get('wallet') or {}).get(key, 0)):,}. "
+                        "win games or cash out to top it up."]
+            left = int((s.get("wallet") or {}).get(key, 0))
+            funds_note = f"wallet {left:,}"
+        else:
+            bank = int((s.get("bank") or {}).get(key, 0))
+            (s.setdefault("bank", {}))[key] = bank - total
+            funds_note = f"bank {bank - total:,}"
+        ups[slug] = new_level
         return [f"🛒 {player.name} bought {slug} ×{count} "
-                f"(now lv {level + count}) for {total:,} 🪙 — bank "
-                f"{bank - total:,}, earning "
+                f"(now lv {new_level}) for {total:,} 🪙 — "
+                f"{funds_note}, earning "
                 f"{self._rate(room, key):,.1f}/sec."]
+
+    def rollback_wallet_spend(self, room: Room, player: Player,
+                              record: dict[str, Any]) -> None:
+        """The wallet moved since the mirror: the upgrade the spend
+        bought is taken back, so nobody keeps a purchase unpaid."""
+        undo = (record or {}).get("undo") or {}
+        slug = str(undo.get("slug") or "")
+        if slug not in CLICKER_UPGRADES:
+            return
+        ups = self._upgrades(room, player.key)
+        old_level = int(undo.get("level") or 0)
+        if old_level <= 0:
+            ups.pop(slug, None)
+        else:
+            ups[slug] = old_level
 
     def _prestige(self, room: Room, player: Player) -> list[str]:
         s = room.state
@@ -1390,7 +1452,10 @@ class ClickerGame(MultiGame):
 
     def describe_options(self, room: Room) -> list[str]:
         return ["tap", "collect", "buy finger", "buy autoclicker",
-                "buy factory", "buy mine", "prestige", "cashout"]
+                "buy factory", "buy mine",
+                "buy finger wallet", "buy autoclicker wallet",
+                "buy factory wallet", "buy mine wallet",
+                "prestige", "cashout"]
 
     def describe_state(self, room: Room) -> str:
         s = room.state
@@ -1399,13 +1464,17 @@ class ClickerGame(MultiGame):
             if p.is_ai:
                 continue
             bank = int((s.get("bank") or {}).get(p.key, 0))
+            wallet = (s.get("wallet") or {}).get(p.key)
+            wallet_note = (f" · wallet {int(wallet):,} 🪙"
+                           if wallet is not None else "")
             rate = self._rate(room, p.key)
             prestige = int((s.get("prestige") or {}).get(p.key, 0))
             ups = self._upgrades(room, p.key)
             owned = ", ".join(f"{k} {v}" for k, v in ups.items()
                               if v) or "no upgrades"
-            lines.append(f"  {p.name}: {bank:,} 🪙 · {rate:,.1f}/sec · "
-                         f"prestige {prestige} · {owned}")
+            lines.append(f"  {p.name}: {bank:,} 🪙{wallet_note} · "
+                         f"{rate:,.1f}/sec · prestige {prestige} · "
+                         f"{owned}")
         return "\n".join(lines)
 
 

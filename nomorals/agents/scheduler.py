@@ -1658,7 +1658,7 @@ class Scheduler:
         the grant cannot gate what the registry never checks; that
         registry change is listed in the worker report.
         """
-        if self.tool_grant_mode == "all":
+        if getattr(self, "tool_grant_mode", "minimal") == "all":
             _log.warning("scheduler: tool %r runs with CapabilitySet.all() "
                          "(tool_grant_mode='all' — explicit opt-in)", tool)
             return CapabilitySet.all()
@@ -1679,7 +1679,8 @@ class Scheduler:
     def grant_for_command(self) -> CapabilitySet:
         """Grant for a scheduled shell command (via the ``shell_run`` tool)."""
         grant = self.grant_for_tool("shell_run")
-        if grant == CapabilitySet.none() and self.tool_grant_mode == "minimal":
+        if grant == CapabilitySet.none() and getattr(
+                self, "tool_grant_mode", "minimal") == "minimal":
             # shell_run unregistered in this registry (test doubles):
             # fall back to its declared capability name, not all().
             return CapabilitySet.of(Capability.EXEC_SHELL)

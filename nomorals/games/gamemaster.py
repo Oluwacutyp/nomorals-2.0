@@ -31,6 +31,10 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from .engine_failures import record_failure
 from .npc import NPCProfile, NPCStore
+from .store_home import (
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 
 _log = get_logger(__name__)
 
@@ -1050,6 +1054,20 @@ def forge_scene(seed: int | None = None) -> SceneCard:
                      hook=rng.choice(hooks))
 
 
+def _default_quests_dir() -> Path:
+    """The QuestBoard default: ``$NM_QUESTS_DIR``, else a
+    per-process temp dir under pytest, else ``$NM_HOME/games/
+    quests`` — see ``nomorals/games/store_home.py``. Never the
+    repo tree (slice 56)."""
+    return _resolve_store_dir("NM_QUESTS_DIR", "quests")
+
+
+def _legacy_quests_dir() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("quests")
+
+
 class QuestBoard:
     """Persistent quest log per game: post, advance beats, complete.
 
@@ -1060,26 +1078,42 @@ class QuestBoard:
 
     def __init__(self, data_dir: Path | str | None = None,
                  seed: int | None = None) -> None:
-        self.data_dir = Path(data_dir) if data_dir else Path(
-            __file__).resolve().parent / "data" / "quests"
+        self.data_dir = (Path(data_dir) if data_dir
+                         else _default_quests_dir())
         self.rng = random.Random(seed)
         self._lock = threading.RLock()
 
     def _path(self, game_id: str) -> Path:
         return self.data_dir / f"{_safe_game_id(game_id)}.json"
 
+    def _legacy_path(self, game_id: str) -> Path:
+        return _legacy_quests_dir() / f"{_safe_game_id(game_id)}.json"
+
     def _load(self, game_id: str) -> dict[str, Any]:
-        try:
-            return json.loads(self._path(game_id).read_text(
-                encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            return {"quests": [], "continuity": []}
+        """Load a game's quest board: the live store first, the
+        legacy repo-tree file when the live store has no file for
+        it yet. A corrupt live file still wins over the legacy —
+        the old never-raise behaviour."""
+        for path in (self._path(game_id), self._legacy_path(game_id)):
+            if not path.exists():
+                continue
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                return {"quests": [], "continuity": []}
+        return {"quests": [], "continuity": []}
 
     def _save(self, game_id: str, data: dict[str, Any]) -> None:
         try:
             p = self._path(game_id)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            # First save of a legacy board migrates it: the live
+            # file now holds the whole board, so the repo-tree
+            # copy can go.
+            legacy = self._legacy_path(game_id)
+            if legacy != p:
+                legacy.unlink(missing_ok=True)
         except Exception:  # noqa: BLE001
             _log.debug("quest board save failed", exc_info=True)
 

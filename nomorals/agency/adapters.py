@@ -115,9 +115,18 @@ class AgencyAuthority:
         self.explicit_submit_ids = frozenset(self.explicit_submit_ids or ())
 
     # -- action gates (core/policy.py, injected) --
-    def check(self, capability: str, *, explicit_override: bool = False,
+    def check(self, capability: str, *, explicit_override: Any = False,
               draft: str = "", context: dict[str, Any] | None = None) -> Any:
-        """One policy+gradient decision. Never raises (fail closed)."""
+        """One policy+gradient decision. Never raises (fail closed).
+
+        ``explicit_override`` accepts a bare bool or a structured
+        :class:`ExplicitOverride` (minted by
+        ``Policy.mint_explicit_override`` from a real operator turn).
+        H-24: a bare ``True`` never bypasses the confirmation gate —
+        the policy refuses it; only the structured form bypasses, and
+        only as the policy validates it (capability match, single-use,
+        args-digest binding for confirmable actions).
+        """
         if self.gradient is None:
             return _DeniedDecision(
                 reason="no authority gradient injected — fail closed "
@@ -134,12 +143,33 @@ class AgencyAuthority:
         return self.check(self.CAP_POST,
                           draft=draft or "autonomous social post")
 
-    def may_dm(self, *, draft: str = "", explicit: bool = False) -> Any:
+    def may_dm(self, *, draft: str = "", explicit: bool = False,
+               override: Any = None) -> Any:
         """DM decision. ``social.dm`` is confirmable: autonomous sends
-        need a confirmation token (gradient denies without one), while
-        ``explicit=True`` is the trial pattern — the owner explicitly
-        approved THIS draft, so the confirmation gate is bypassed
-        (deny rules, grants, and biometric still apply)."""
+        need a confirmation token (gradient denies without one).
+
+        H-24: a bare ``explicit=True`` NEVER bypasses the confirmation
+        gate — the policy refuses it (``Policy.check`` validates the
+        override claim before any gate; a failed claim is a denial).
+        The bypass is a structured override: pass an
+        ``ExplicitOverride`` minted by
+        ``Policy.mint_explicit_override`` from the operator's own words
+        as ``override=`` — e.g. ``may_dm(override=policy.
+        mint_explicit_override("Yes, do it", capability="social.dm",
+        args_digest="dm-abc"))``. Because ``social.dm`` is
+        confirmable the override must be args-digest-bound; the adapter
+        passes the override's own ``args_digest`` as the call context
+        so the policy can match the exact arguments approved (an
+        unbound override is refused). When ``override`` is given it
+        takes precedence over the bool; ``explicit`` on its own keeps
+        its current meaning (refused by the policy).
+        """
+        if override is not None:
+            return self.check(
+                self.CAP_DM, draft=draft or "autonomous DM",
+                explicit_override=override,
+                context={"args_digest": getattr(
+                    override, "args_digest", None)})
         return self.check(self.CAP_DM, draft=draft or "autonomous DM",
                           explicit_override=explicit)
 
@@ -157,15 +187,34 @@ class AgencyAuthority:
                           context={"amount": amount})
 
     def may_submit(self, gig_id: str, *, explicit: bool = False,
-                   draft: str = "") -> Any:
+                   draft: str = "", override: Any = None) -> Any:
         """Gig-submit decision: trial-pattern explicit go-ahead + policy.
 
+        H-24: a bare ``explicit=True`` NEVER bypasses the confirmation
+        gate — the policy refuses it. The bypass is a structured
+        override: pass an ``ExplicitOverride`` minted by
+        ``Policy.mint_explicit_override`` from the operator's own words
+        as ``override=`` — e.g. ``may_submit("g1", override=policy.
+        mint_explicit_override("Yes, do it", capability="gig.submit"))``.
+        The override is itself the operator's instruction (the policy
+        validates capability match, single-use, and expiry), so it is
+        not gated by the trial-pattern ``explicit_submit_ids`` list —
+        that list scopes only the weak bool go-ahead below. When
+        ``override`` is given it takes precedence over the bool.
+
         * ``explicit=True`` + gig in ``explicit_submit_ids`` → the
-          owner's explicit instruction for THAT gig: gradient bypassed,
-          but deny rules, grants, and biometric still apply.
+          owner's explicit instruction for THAT gig is claimed to the
+          policy, which refuses the bare bool under H-24 (deny rules,
+          grants, and biometric still apply).
+        * ``explicit=True`` + gig NOT in ``explicit_submit_ids`` →
+          denied at the adapter: submit needs the owner's explicit
+          instruction for THAT gig (trial pattern).
         * Otherwise the gradient's propose level records a proposal —
           never a silent submit.
         """
+        if override is not None:
+            return self.check(self.CAP_SUBMIT, explicit_override=override,
+                              context={"gig_id": gig_id})
         if explicit and gig_id in self.explicit_submit_ids:
             return self.check(self.CAP_SUBMIT, explicit_override=True,
                               context={"gig_id": gig_id})
@@ -856,18 +905,28 @@ class LeadsAdapter:
 
     def send_dm(self, lead: dict[str, Any], *,
                 draft: str = "", authority: Any | None = None,
-                explicit: bool = False) -> dict[str, Any]:
+                explicit: bool = False,
+                override: Any = None) -> dict[str, Any]:
         """Send the owner-approved DM draft for a lead, when authorized.
 
         The contact step's executor. Gates: (1) ``authority.may_dm``
-        when an authority is given — ``explicit=True`` means the
-        owner approved THIS draft (trial pattern: the confirmation
-        gate is bypassed, deny/grant/biometric still apply); without
-        it, a confirmable capability denies and the draft stays held;
-        (2) a ``dm_sender`` channel must be injected. On a successful
-        send the store status moves to ``dmed`` and the result
-        carries the sent evidence (platform / contact / draft) —
-        never a bare claim.
+        when an authority is given — a bare ``explicit=True`` NEVER
+        bypasses the confirmation gate (H-24: the policy refuses it;
+        the bypass is a structured override minted by
+        ``Policy.mint_explicit_override`` from the operator's own
+        words, passed as ``override=`` — e.g. ``send_dm(lead,
+        draft=draft, authority=auth, override=policy.
+        mint_explicit_override("Yes, do it", capability="social.dm",
+        args_digest="dm-abc"))``. Because ``social.dm`` is
+        confirmable the override must be args-digest-bound; the
+        authority passes the override's own ``args_digest`` as the
+        call context. When ``override`` is given it takes precedence
+        over the bool; without it, a confirmable capability denies
+        and the draft stays held. A structured override with no
+        authority to validate it is refused; (2) a ``dm_sender``
+        channel must be injected. On a successful send the store
+        status moves to ``dmed`` and the result carries the sent
+        evidence (platform / contact / draft) — never a bare claim.
         """
         lead_id = str(lead.get("lead_id", ""))
         platform = str(lead.get("platform", ""))
@@ -877,9 +936,22 @@ class LeadsAdapter:
             may_dm = getattr(authority, "may_dm", None)
             if callable(may_dm):
                 try:
-                    decision = may_dm(draft=text, explicit=explicit)
+                    decision = may_dm(draft=text, explicit=explicit,
+                                      override=override)
                 except TypeError:
-                    decision = may_dm(draft=text)
+                    if override is not None:
+                        # An authority that cannot take a structured
+                        # override cannot validate one: refuse rather
+                        # than silently downgrading to the bool.
+                        return {"lead_id": lead_id, "sent": False,
+                                "reason": "authority does not accept "
+                                          "structured overrides — DM "
+                                          "not sent",
+                                "draft": text}
+                    try:
+                        decision = may_dm(draft=text, explicit=explicit)
+                    except TypeError:
+                        decision = may_dm(draft=text)
                 if not getattr(decision, "allowed", False):
                     return {"lead_id": lead_id, "sent": False,
                             "reason": getattr(
@@ -888,6 +960,13 @@ class LeadsAdapter:
                             "proposal_id": getattr(
                                 decision, "proposal_id", "") or None,
                             "draft": text}
+        elif override is not None:
+            # No authority to validate the override against: the
+            # override is not itself a send instruction.
+            return {"lead_id": lead_id, "sent": False,
+                    "reason": "structured override needs an authority "
+                              "to validate it — no authority given",
+                    "draft": text}
         if self.dm_sender is None:
             return {"lead_id": lead_id, "sent": False,
                     "reason": "no DM sender injected — no DM channel "
@@ -997,7 +1076,8 @@ class GigsAdapter:
         return out
 
     def submit(self, gig_id: str, *, explicit: bool = False,
-               authority: Any | None = None) -> dict[str, Any]:
+               authority: Any | None = None,
+               override: Any = None) -> dict[str, Any]:
         """Submit through the EXISTING authority systems.
 
         ``authority`` is an :class:`AgencyAuthority` (policy gradient
@@ -1005,14 +1085,46 @@ class GigsAdapter:
         decision the result is ``submit_attempted`` with no evidence —
         never a fabricated "submitted". A gradient proposal
         (``proposal_id``) is surfaced so the owner can approve it.
+
+        H-24: a bare ``explicit=True`` NEVER bypasses the confirmation
+        gate — the policy refuses it. The bypass is a structured
+        override minted by ``Policy.mint_explicit_override`` from the
+        operator's own words, passed as ``override=`` — e.g.
+        ``submit("g1", authority=auth, override=policy.
+        mint_explicit_override("Yes, do it", capability="gig.submit"))``.
+        The override is itself the operator's instruction (the policy
+        validates capability match, single-use, and expiry), so it is
+        not gated by the trial-pattern ``explicit_submit_ids`` list —
+        that list scopes only the weak bool go-ahead. When ``override``
+        is given it takes precedence over the bool. A structured
+        override with no authority to validate it is refused.
         """
         if authority is not None:
-            decision = authority.may_submit(gig_id, explicit=explicit)
+            try:
+                decision = authority.may_submit(gig_id, explicit=explicit,
+                                                override=override)
+            except TypeError:
+                if override is not None:
+                    # An authority that cannot take a structured
+                    # override cannot validate one: refuse rather
+                    # than silently downgrading to the bool.
+                    return {"gig_id": gig_id, "status": "submit_attempted",
+                            "evidence": None,
+                            "reason": "authority does not accept "
+                                      "structured overrides"}
+                decision = authority.may_submit(gig_id, explicit=explicit)
             if not decision.allowed:
                 return {"gig_id": gig_id, "status": "submit_attempted",
                         "evidence": None, "reason": decision.reason,
                         "proposal_id": getattr(
                             decision, "proposal_id", "") or None}
+        elif override is not None:
+            # No authority to validate the override against: the
+            # override is not itself a submit instruction.
+            return {"gig_id": gig_id, "status": "submit_attempted",
+                    "evidence": None,
+                    "reason": "structured override needs an authority "
+                              "to validate it — no authority given"}
         elif not explicit:
             return {"gig_id": gig_id, "status": "submit_attempted",
                     "evidence": None,

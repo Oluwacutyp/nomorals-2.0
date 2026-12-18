@@ -54,6 +54,8 @@ def _voice_think_runtime(context: Any, device: str) -> Any:
     from ...social.chat.base import ChatMessage, ChatRef
     from ...social.chat.gateway import ChatGateway
     from ...agents.partner_runtime import PartnerRuntime
+    # CLI verb names injected (runtime is L5, may not import cmdline/L7).
+    from ..dispatch import _COMMANDS
 
     chat = ChatRef(platform="voice", chat_id=device, kind="dm",
                    title="Voice call", peer="owner")
@@ -61,7 +63,8 @@ def _voice_think_runtime(context: Any, device: str) -> Any:
     gateway.register_chat(chat)  # marks is_owner in the chat registry
     # Resource advisor injected (runtime is L5, may not import os/L6).
     runtime = PartnerRuntime(context, gateway=gateway,
-                             resource_advisor=default_manager)
+                             resource_advisor=default_manager,
+                             cli_commands=set(_COMMANDS))
     counter = [0]
 
     def think(transcript: str) -> str:

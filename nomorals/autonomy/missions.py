@@ -65,6 +65,7 @@ __all__ = [
     "produce_commitment_missions",
     "notify_owner_handler",
     "make_wal_checkpoint_tick",
+    "register_mission_handlers",
     "register_boot_autonomy",
 ]
 
@@ -250,6 +251,28 @@ def make_wal_checkpoint_tick(db: Any, *, marker_path: str | Path,
 # ── boot wiring ──────────────────────────────────────────────────────
 
 
+def register_mission_handlers(
+        stack: Any,
+        notify_fn: Callable[[str, str, str], Any]) -> dict[str, Any]:
+    """Register the production mission handlers on a stack.
+
+    The handler set is the one :func:`register_boot_autonomy` puts on
+    the boot-built stack, factored out so a stack built later gets the
+    same handlers: the ``__unified_scheduler_tick__`` fallback builds
+    a fresh stack from home when boot never ran, and a fresh stack
+    with no handlers defers every mission it reads from the durable
+    queue instead of firing it (handlers are in-memory callables —
+    the queue file alone is not enough, see
+    ``UnifiedScheduler._run_mission``). Organ ticks are deliberately
+    NOT part of this: they are time-based, and re-arming them on a
+    stack rebuilt every tick would fire them on every tick.
+    Idempotent: re-registering replaces the handler.
+    """
+    stack.scheduler.register_handler(
+        NOTIFY_HANDLER_NAME, notify_owner_handler(notify_fn))
+    return {"handler": NOTIFY_HANDLER_NAME}
+
+
 def register_boot_autonomy(stack: Any, *, db: Any, ledger: Any,
                            notify_fn: Callable[[str, str, str], Any],
                            scheduler: Any = None,
@@ -285,8 +308,7 @@ def register_boot_autonomy(stack: Any, *, db: Any, ledger: Any,
         WAL_TICK_INTERVAL_S,
         priority="scheduled", organ="storage",
         start_now=now - WAL_TICK_INTERVAL_S)
-    stack.scheduler.register_handler(
-        NOTIFY_HANDLER_NAME, notify_owner_handler(notify_fn))
+    register_mission_handlers(stack, notify_fn)
 
     def _produce() -> list[str]:
         return produce_commitment_missions(stack, ledger, now=tick_clock())

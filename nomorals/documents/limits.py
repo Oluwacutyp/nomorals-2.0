@@ -4,8 +4,8 @@ Each resolver returns the live value of its ``NM_DOCUMENTS_*`` env knob
 (read at call time, so a knob takes effect without a restart); ``0``
 means unlimited. Defaults reproduce today's behaviour, except where
 today's behaviour silently drops user-visible content — those default
-to unlimited (see :func:`max_json_depth` and
-:func:`max_xml_parse_depth`), the same rule as
+to unlimited (see :func:`max_json_depth`,
+:func:`max_xml_parse_depth` and :func:`max_read_chars`), the same rule as
 :mod:`nomorals.games.limits`.
 
 Hostile-input guards (package/part sizes, XML depth and element
@@ -31,6 +31,7 @@ __all__ = [
     "max_json_depth",
     "max_xml_parse_depth",
     "max_sheet_cells",
+    "max_read_chars",
 ]
 
 
@@ -154,11 +155,28 @@ def max_sheet_cells() -> int:
                     protective=True)
 
 
+def max_read_chars() -> int:
+    """Most characters of full text a ``documents`` read returns
+    (default unlimited).
+
+    The old hard cut at 4,000 characters silently dropped the rest of
+    the document from the read reply, so the default here is unlimited
+    (0) — the same rule as :func:`max_json_depth` and
+    :func:`max_xml_parse_depth`: a bound that silently drops
+    user-visible content defaults to unlimited. Set the knob to opt
+    back into a cap, e.g. ``NM_DOCUMENTS_READ_MAX_CHARS=4000`` to
+    restore the old cut.
+    """
+    return _resolve("NM_DOCUMENTS_READ_MAX_CHARS", 0,
+                    what="most characters of full text a documents read "
+                         "returns")
+
+
 # Populate the central registry at import so the caps-status view is
 # complete without a prior call (same pattern as media/caps.py).
 for _resolver in (max_package_bytes, max_part_bytes, max_xml_depth,
                   max_xml_elements, max_item_depth, max_group_depth,
                   max_ocr_pages, max_json_depth, max_xml_parse_depth,
-                  max_sheet_cells):
+                  max_sheet_cells, max_read_chars):
     _resolver()
 del _resolver

@@ -62,6 +62,7 @@ CLI_ALIASES: dict[str, list[str]] = {
     "sandbox": ["sb"],
     "apps": ["ap"],
     "arena": ["ar"],
+    "artist": [],
     "arena-research": [],
     "autonomy": ["auto"],
     "cognition": ["cog"],
@@ -1694,12 +1695,39 @@ def _parser() -> argparse.ArgumentParser:
     m_motion.add_argument("--title", default="", help="title text")
     m_motion.add_argument("--tagline", default="", help="tagline text")
     m_motion.add_argument("--json", action="store_true", help="Output as JSON")
+    m_artist = media_sub.add_parser(
+        "artist",
+        help="artist IDE: build the scene, then generate (ArtCraft port)",
+        description=("nm media artist list | create <title> | show <id> | "
+                     "status | compose <id> | generate <id> --prompt P | "
+                     "video <id> [--narrate]"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    from .commands.media import _artist_action_parsers as _add_artist
+
+    _add_artist(m_artist.add_subparsers(dest="artist_action",
+                                        required=True))
     for _act, _help in (("status", "honest media standalone status: engines, backends, caps"),
                         ("engines", "list every media sub-engine"),
                         ("backends", "which media backends are present on this box"),
                         ("caps", "effective media write caps (unlimited default)")):
         _p = media_sub.add_parser(_act, help=_help)
         _p.add_argument("--json", action="store_true", help="Output as JSON")
+
+    artist = sub.add_parser("artist", aliases=CLI_ALIASES["artist"],
+        help="Artist IDE: build the scene before generating (ArtCraft port)",
+        description=("nm artist list | create <title> [--width W --height H] | "
+                     "show <id> | status | layer <id> <kind> ... | pose <id> "
+                     "<character> <pose> | camera <id> ... | location <id> "
+                     "<name> | stage <id> <name> ... | shot <id> <name> ... | "
+                     "compose <id> | generate <id> --prompt P | edit <id> "
+                     "<image> <prompt> | cutout <id> <image> | upscale <id> "
+                     "<image> | video <id> [--narrate] | delete <id>\n"
+                     "Same surface as `nm media artist` and the /artist "
+                     "chat verb — one brain tool underneath."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_artist(artist.add_subparsers(dest="artist_action", required=True))
 
     trendops = sub.add_parser("trendops", aliases=CLI_ALIASES["trendops"],
         help="Trend-driven video editing: cut footage to a trend format",
@@ -5487,7 +5515,9 @@ def _parser() -> argparse.ArgumentParser:
                      "nm imggen lora-train --data ./style --base <ckpt>\n"
                      "nm imggen checkpoints | nm imggen dashboard <run>\n"
                      "nm imggen merge base.pt other.pt --alpha 0.5\n"
-                     "nm imggen character \"anchor\" \"pose 1\" \"pose 2\""),
+                     "nm imggen character \"anchor\" \"pose 1\" \"pose 2\"\n"
+                     "nm imggen defer \"prompt\" [--steps 50] [--seed 42]\n"
+                     "nm imggen deferred [list|run [JOB]|cancel JOB]"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ig_sub = imggen.add_subparsers(dest="imggen_action", required=True)
@@ -5608,6 +5638,31 @@ def _parser() -> argparse.ArgumentParser:
     ig_ch.add_argument("--steps", type=int, default=50)
     ig_ch.add_argument("--checkpoint", default="")
     ig_ch.add_argument("--device", default="")
+    ig_df = ig_sub.add_parser(
+        "defer",
+        help="record a generate request to run later (works without torch)")
+    ig_df.add_argument("prompt", help="text prompt")
+    ig_df.add_argument("--steps", type=int, default=None)
+    ig_df.add_argument("--guidance", type=float, default=None)
+    ig_df.add_argument("--seed", type=int, default=None)
+    ig_df.add_argument("--batch", type=int, default=None)
+    ig_df.add_argument("--ar", default="", help="aspect ratio, e.g. 16:9")
+    ig_df.add_argument("--negative", default="", help="negative prompt")
+    ig_df.add_argument("--sampler", default="",
+                       choices=["", "ddim", "ddpm", "flow"])
+    ig_df.add_argument("--checkpoint", default="")
+    ig_df.add_argument("--device", default="")
+    ig_df.add_argument("--dtype", default="",
+                       choices=["", "fp32", "fp16", "bf16"])
+    ig_df.add_argument("--quant", default="", choices=["", "none", "int8"])
+    ig_df.add_argument("--save-to", default="", dest="save_to")
+    ig_dd = ig_sub.add_parser(
+        "deferred",
+        help="deferred generate jobs: list | run [JOB] | cancel JOB")
+    ig_dd.add_argument("deferred_action", nargs="?", default="list",
+                       help="list|run|cancel")
+    ig_dd.add_argument("job", nargs="?", default="", help="job id")
+    ig_dd.add_argument("--json", action="store_true")
 
     shorts = sub.add_parser("shorts", aliases=CLI_ALIASES["shorts"],
         help="Short-form content empire: make, queue, post vertical videos",

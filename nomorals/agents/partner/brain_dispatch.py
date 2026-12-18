@@ -337,6 +337,27 @@ def dispatch_kind_handlers() -> dict[str, str]:
     return mapping
 
 
+def warm_brain_gate() -> None:
+    """Pre-build the gate's shared one-time structures (slice 76).
+
+    The dispatch map is parsed live from ``runtime.py`` (``ast`` over
+    ~900KB) on first use, and the first :func:`consult_brain` in a
+    process pays that parse plus the first handler classification:
+    ~0.8s unloaded, 5–8s under load in the slice-76 probe — enough
+    to blow the 2s reply bound the /tour ack test used to carry, and
+    enough that a real first turn after a restart answers seconds
+    late. Warming here moves that shared cost to runtime
+    construction, where a few hundred ms is invisible, so no first
+    chat turn ever pays it. Per-kind handler classification stays
+    lazy (bounded, cached per handler after first use) — warming
+    every handler is the survey's job, not this one's. Never raises.
+    """
+    try:
+        dispatch_kind_handlers()
+    except Exception:  # noqa: BLE001 - warm-up never breaks boot
+        _log.debug("brain gate warm-up failed", exc_info=True)
+
+
 def _kinds_in_test(test: ast.AST) -> list[str]:
     """The kind names a chain ``if`` tests, or [] when it tests none."""
     if not isinstance(test, ast.Compare) or len(test.ops) != 1 \
@@ -690,6 +711,10 @@ def consult_brain(kind: str, runtime: Any, context: Any, *,
     handler returns for a standalone kind. For a needs-brain kind
     with no model, the decision carries the owner's no-model ruling
     (see :const:`NO_MODEL_BEHAVIOUR`).
+
+    ``context`` may be ``None`` (a runtime assembled without
+    ``__init__`` has no context to pass): that reads exactly as no
+    router / no model, and the decision simply isn't recorded.
     """
     if registry is None:
         registry = getattr(context, "tools", None) \

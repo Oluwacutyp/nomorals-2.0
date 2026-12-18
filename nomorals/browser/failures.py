@@ -13,12 +13,12 @@ all. This ledger fixes that half of the contract without touching the
 other half: failures are recorded, never re-raised, and readable from
 the package.
 
-Stdlib only. ``record`` itself never raises — a ledger that can crash
+Stdlib plus core only. ``record`` itself never raises — a ledger that can crash
 its callers would defeat the purpose.
 
-Layering: this module imports only ``nomorals.core.failure_store``,
-which is stdlib-only and imports no ``nomorals`` module, so it is safe
-to import from any browser layer — no organ is imported here.
+Layering: this module imports only ``nomorals.core`` (failure_store,
+limits) and the L1-pinned ``browser.limits`` leaf (slice 112), so it is
+safe to import from any browser layer — no organ is imported here.
 """
 
 from __future__ import annotations

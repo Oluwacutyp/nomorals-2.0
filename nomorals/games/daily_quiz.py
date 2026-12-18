@@ -48,6 +48,11 @@ from typing import Any
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
+from .store_home import (
+    _under_pytest as _store_under_pytest,
+    env_override as _env_override,
+    resolve_store_dir as _resolve_store_dir,
+)
 from .tournaments_seasons import record_season_results
 
 _log = get_logger(__name__)
@@ -79,17 +84,59 @@ QUIZ_LETTERS = ("A", "B", "C", "D")
 
 
 def _quiz_default_root() -> Path:
+    """Where the quiz store lives: ``$NM_DAILY_QUIZ_DIR``, else a
+    per-process temp dir under pytest, else
+    ``$NM_HOME/community/daily_quiz`` in production — see
+    ``nomorals/games/store_home.py``. The store is the community
+    dir's ``daily_quiz`` folder, so the production home keeps the
+    community shape (slice 58, same as seasons slice 57); the old
+    ``~/.devon/community/daily_quiz`` default is read-only legacy."""
+    return _resolve_store_dir("NM_DAILY_QUIZ_DIR", "daily_quiz",
+                              family="community")
+
+
+def _legacy_quiz_root() -> Path:
+    """The pre-slice-58 location under ``~/.devon/community``.
+    Read-only legacy — loads still read it, nothing is ever
+    written there."""
     return Path.home() / ".devon" / "community" / "daily_quiz"
 
 
+def _legacy_quiz_enabled() -> bool:
+    """Whether the legacy location may be consulted at all.
+
+    Under pytest the real home is off-limits: test runs must never
+    read, migrate, or delete the user's real quiz data. Tests use
+    the same group ids as real data (``telegram:g1`` …), so a bare
+    load + save through an explicit temp root would otherwise
+    migrate a real file into a temp dir that tearDown deletes —
+    which is exactly what the first combined run after the
+    seasons move did to ``~/.devon/community/seasons`` (see
+    docs/CAPS_SWEEP_SLICE57.md). Only an explicitly patched legacy
+    root (the migration tests) is consulted under pytest; in
+    production the real legacy is always consulted."""
+    if not _store_under_pytest():
+        return True
+    return _legacy_quiz_root() != (
+        Path.home() / ".devon" / "community" / "daily_quiz")
+
+
 def quiz_root(context: Any = None) -> Path:
-    """The quiz store root: the community dir's ``daily_quiz``
-    folder when the runtime context carries one (the same
-    resolution the season store uses), else the default."""
+    """The quiz store root: ``$NM_DAILY_QUIZ_DIR`` first, then the
+    community dir's ``daily_quiz`` folder when the runtime context
+    carries one (the same resolution the season store uses — a real
+    production mechanism, unchanged), else the default community
+    root. The directory is created."""
+    override = _env_override("NM_DAILY_QUIZ_DIR")
+    if override is not None:
+        override.mkdir(parents=True, exist_ok=True)
+        return override
     settings = getattr(context, "settings", None)
     root = getattr(settings, "community_dir", None)
     if root:
-        return Path(root) / "daily_quiz"
+        p = Path(root) / "daily_quiz"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     return _quiz_default_root()
 
 
@@ -156,8 +203,21 @@ class DailyQuizStore:
         safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
         return self.root / f"{safe}.json"
 
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
+        return _legacy_quiz_root() / f"{safe}.json"
+
     def load(self, group_id: str) -> dict[str, Any]:
+        """Load a group's quiz state: the live store first, the
+        legacy ``~/.devon`` location second (slice 58 — a corrupt
+        live file still wins over legacy, as before; the legacy
+        location is never consulted under pytest unless a test
+        patched it — see :func:`_legacy_quiz_enabled`)."""
         path = self._path(group_id)
+        if not path.exists() and _legacy_quiz_enabled():
+            legacy = self._legacy_path(group_id)
+            if legacy.exists():
+                path = legacy
         if not path.exists():
             return {"group_id": group_id, "enabled": False,
                     "hour_utc": QUIZ_DEFAULT_HOUR_UTC, "round": None,
@@ -182,18 +242,33 @@ class DailyQuizStore:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         tmp.replace(path)
+        # First save of a legacy group migrates it: the live file
+        # now holds the data, the legacy file goes away. Only when
+        # the legacy location is enabled (never the real home
+        # under pytest — see _legacy_quiz_enabled).
+        if _legacy_quiz_enabled():
+            legacy = self._legacy_path(group_id)
+            if legacy != path:
+                legacy.unlink(missing_ok=True)
 
     def group_ids(self) -> list[str]:
         """Groups with a quiz file, by the id stored inside each
-        file (the filename is only a sanitized routing key)."""
+        file (the filename is only a sanitized routing key). Live
+        first, legacy second — a group that exists in both is
+        listed once, live wins. The legacy location is listed only
+        when enabled (never the real home under pytest)."""
         out: list[str] = []
-        for path in sorted(self.root.glob("*.json")):
-            try:
-                gid = json.loads(path.read_text(encoding="utf-8")).get("group_id")
-            except (json.JSONDecodeError, OSError):
-                continue
-            if gid:
-                out.append(str(gid))
+        bases = [self.root]
+        if _legacy_quiz_enabled():
+            bases.append(_legacy_quiz_root())
+        for base in bases:
+            for path in sorted(base.glob("*.json")):
+                try:
+                    gid = json.loads(path.read_text(encoding="utf-8")).get("group_id")
+                except (json.JSONDecodeError, OSError):
+                    continue
+                if gid and str(gid) not in out:
+                    out.append(str(gid))
         return out
 
 

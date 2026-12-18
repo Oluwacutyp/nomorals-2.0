@@ -27,7 +27,6 @@ import hashlib
 import json
 import re
 import threading
-import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -614,6 +613,14 @@ class RoutineGrant:
     issued_at: float = 0.0
     uses: int = 0
     revoked: bool = False
+    # Injected clock (same convention as Policy/TimedGrant: ``clock=``
+    # kwarg, SystemClock by default). Excluded from repr/compare so a
+    # grant's value/repr is unchanged by which clock object it holds.
+    # ``__post_init__``/``expired`` read time from it — never from the
+    # wall clock directly (see tests/test_audit_fix_docs.py,
+    # TestInjectableClockInventory).
+    clock: Any = field(default_factory=SystemClock, repr=False,
+                       compare=False)
     _lock: Any = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -625,12 +632,12 @@ class RoutineGrant:
 
             self.grant_id = new_short_id("rtg_")
         if not self.issued_at:
-            self.issued_at = time.time()
+            self.issued_at = self.clock.now()
 
     @property
     def expired(self) -> bool:
         return (self.ttl_s is not None
-                and time.time() > self.issued_at + float(self.ttl_s))
+                and self.clock.now() > self.issued_at + float(self.ttl_s))
 
     @property
     def exhausted(self) -> bool:
@@ -1257,7 +1264,8 @@ class Policy:
         """Mint a per-job scoped routine grant (see :class:`RoutineGrant`)."""
         grant = RoutineGrant(job=job, tool=tool, capability=capability,
                              path_scope=tuple(path_scope or ()),
-                             ttl_s=ttl_s, max_uses=max_uses)
+                             ttl_s=ttl_s, max_uses=max_uses,
+                             clock=self._clock)
         decision = PolicyDecision(
             allowed=True, reason=f"routine grant issued for job {job!r}",
             capability=capability, actor=f"scheduler:{job}" if job else "scheduler")
@@ -2552,7 +2560,10 @@ class PermissionGradient:
           skipped; deny rules, grants, and biometric approval still
           enforced). In ``override_mode="message"`` also accepts
           ``explicit_override=True`` with ``explicit_override_message=``
-          the exact operator message. Bare ``True`` alone is refused.
+          the exact operator message. Bare ``True`` alone is refused,
+          and a refused override is returned as the policy denied it
+          (denied, with the policy's reason) at the honest gradient
+          level — never stamped act_silent or explicit_override.
         * ``autonomous=True`` (default) — the propose level records a
           proposal and returns a denied-pending-approval decision carrying
           its id.
@@ -2569,8 +2580,23 @@ class PermissionGradient:
                     explicit_override=explicit_override,
                     explicit_override_message=explicit_override_message,
                 )
-                decision.gradient = GRADIENT_ACT_SILENT
-                decision.explicit_override = True
+                if decision.explicit_override:
+                    # The policy accepted the override and granted the
+                    # action: it ran silently, bypassing the
+                    # confirmation-token gate.
+                    decision.gradient = GRADIENT_ACT_SILENT
+                else:
+                    # Slice 94: the override was refused (H-24 — a bare
+                    # True never bypasses, a structured override still
+                    # needs its args digest) or the action was stopped
+                    # by another gate (biometric/deny). Do not stamp
+                    # the decision as an executed silent override:
+                    # leave decision.explicit_override exactly as
+                    # Policy.check recorded it (False) and report the
+                    # honest gradient level instead, so a refused
+                    # override can never read as a bypass.
+                    level = self.level_for(capability)
+                    decision.gradient = level if level is not None else ""
                 return decision
 
             level = self.level_for(capability)

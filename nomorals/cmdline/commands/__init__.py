@@ -72,6 +72,7 @@ from .matching import _cmd_matching
 from .immune import _cmd_immune
 from .media import (
     _VIDEO_EXTS,
+    _cmd_artist,
     _cmd_media,
     _cmd_media_convert,
     _cmd_media_edit,
@@ -248,6 +249,7 @@ __all__ = [
     "_media_call",
     "_cmd_maps",
     "_cmd_media",
+    "_cmd_artist",
     "_cmd_studio",
     "_cmd_trendops",
     "_is_video_file",

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .calibration_loop import (
@@ -502,10 +503,19 @@ def cognition_action(action: str = "overview", *, context: Any = None,
 
 
 def render_cognition_reply(result: dict[str, Any], *,
-                           platform: str | None = None) -> str:
+                           platform: str | None = None,
+                           frame: Callable[..., str] | None = None) -> str:
     """Designed system-message rendering: framed body (output_style)
     + each command on its own copyable line + Home. Buttons derive
-    from those command lines on button surfaces."""
+    from those command lines on button surfaces.
+
+    The framer is injected by the caller: ``frame`` takes
+    ``(title, text, *, kind, platform)`` — the L5 chat runtime passes
+    ``social.chat.output_style.frame_panel``. This module is the L3
+    cognition engine and must not import the L4 chat style layer
+    (slice 112). With no framer the plain ASCII panel below is the
+    honest fallback — art never breaks the reply.
+    """
     title = f"cognition {result.get('action', 'overview')}"
     body = str(result.get("text") or result.get("error") or "")
     commands = [c for c in (result.get("commands") or _COMMANDS)
@@ -519,12 +529,13 @@ def render_cognition_reply(result: dict[str, Any], *,
     lines = [body, "", "├─ copyable commands ─────────────"]
     lines += [f"`{cmd}`" for cmd in seen]
     text = "\n".join(lines)
-    try:
-        from ..social.chat.output_style import frame_panel
-        return frame_panel(title, text, kind="system",
-                           platform=platform)
-    except Exception:  # noqa: BLE001 — art never breaks the reply
-        return f"╭─ 🧠 {title} ─────\n{text}\n╰──────────────────"
+    if frame is not None:
+        try:
+            return frame(title, text, kind="system",
+                         platform=platform)
+        except Exception:  # noqa: BLE001 — art never breaks the reply
+            pass
+    return f"╭─ 🧠 {title} ─────\n{text}\n╰──────────────────"
 
 
 def register(registry: Any) -> None:

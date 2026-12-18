@@ -3721,7 +3721,9 @@ class RuntimeMetaMixin:
         is the tool's output.
 
         ``/artist`` lists the scenes. ``create <title>`` starts
-        one. ``layer <id> <kind> [name <n>] [path <p>] [text
+        one. ``character <id> <name> [ref_image <p>] [lora <n>]
+        [pose <p>]`` adds a character (pose needs one first).
+        ``layer <id> <kind> [name <n>] [path <p>] [text
         <words>] [color <c>] [x <n>] [y <n>] [opacity <n>] [shape
         <s>] [font_size <n>]`` adds a 2D layer (text, when given,
         is last). ``pose <id> <character> <pose>`` poses a
@@ -3743,7 +3745,8 @@ class RuntimeMetaMixin:
         """
         import shlex
 
-        usage = ("usage: /artist [list] | create <title> | layer <id> "
+        usage = ("usage: /artist [list] | create <title> | character <id> "
+                 "<name> [ref_image <p>] [lora <n>] [pose <p>] | layer <id> "
                  "<kind> [name <n>] [path <p>] [text <words>] [color "
                  "<c>] [x <n>] [y <n>] [opacity <n>] [shape <s>] "
                  "[font_size <n>] | pose <id> <character> <pose> | "
@@ -3762,6 +3765,7 @@ class RuntimeMetaMixin:
             return usage
         verb = words[0].lower() if words else "list"
         if verb not in ("list", "create", "show", "delete", "status",
+                        "character",
                         "layer", "pose", "camera", "location",
                         "backdrop", "stage", "shot", "compose",
                         "generate", "edit", "cutout", "upscale",
@@ -3831,6 +3835,22 @@ class RuntimeMetaMixin:
                 else:
                     lines.append(f"  {rung}: {detail}")
             return "\n".join(lines)
+        if verb == "character":
+            rest, pairs = _verb_pairs(
+                words[1:], {"ref_image", "lora", "pose"})
+            if len(rest) != 2:
+                return usage
+            scene_id, name = rest
+            ok, value = _call_tool(
+                tools, "artist", action="character", id=scene_id,
+                name=name, ref_image=pairs.get("ref_image") or "",
+                lora=pairs.get("lora") or "",
+                pose=pairs.get("pose") or "")
+            if not ok:
+                return f"artist character failed: {value['error']}"
+            char = value.get("character") or {}
+            return (f"character {char.get('name')} added to scene "
+                    f"{scene_id}.")
         if verb == "layer":
             head, text = _verb_trailing(words, "text")
             rest, pairs = _verb_pairs(
@@ -4590,27 +4610,39 @@ class RuntimeMetaMixin:
         if verb == "audit":
             data = core_data("audit", settings=settings)
             try:
-                from ...cmdline.dispatch import _COMMANDS
                 from ...core.command_inventory import inventory
                 from ...social.chat.control import (
                     CONTROL_COMMANDS, GAME_COMMANDS, LIST_GROUPS,
                     PUBLIC_COMMANDS)
                 classified = {name for _group, names in LIST_GROUPS
                               for name in names}
-                inv = inventory(
-                    cli_commands=set(_COMMANDS),
-                    chat_commands=(set(PUBLIC_COMMANDS)
-                                   | set(GAME_COMMANDS)
-                                   | set(CONTROL_COMMANDS)),
-                    classified_chat=classified)
-                data.update({
-                    "cli_count": len(inv["cli_commands"]),
-                    "chat_count": len(inv["chat_commands"]),
-                    "overlap_count": len(inv["overlap"]),
-                    "unclassified": inv["unclassified"],
-                })
-                if inv["unclassified"]:
+                # Slice 114: the CLI verb names are injected at boot
+                # (PartnerRuntime(cli_commands=...)) — this module is
+                # L5 and must not import cmdline (L7). When nothing
+                # was injected, the audit says the CLI side is not
+                # wired instead of inventing one.
+                cli_commands = getattr(self, "_cli_commands", None)
+                if cli_commands is None:
+                    data.setdefault("problems", []).append(
+                        "command inventory: CLI command set not wired "
+                        "into this runtime — the CLI side of the audit "
+                        "is unavailable (boot passes cli_commands in)")
                     data["ok"] = False
+                else:
+                    inv = inventory(
+                        cli_commands=set(cli_commands),
+                        chat_commands=(set(PUBLIC_COMMANDS)
+                                       | set(GAME_COMMANDS)
+                                       | set(CONTROL_COMMANDS)),
+                        classified_chat=classified)
+                    data.update({
+                        "cli_count": len(inv["cli_commands"]),
+                        "chat_count": len(inv["chat_commands"]),
+                        "overlap_count": len(inv["overlap"]),
+                        "unclassified": inv["unclassified"],
+                    })
+                    if inv["unclassified"]:
+                        data["ok"] = False
             except Exception as exc:  # noqa: BLE001
                 data.setdefault("problems", []).append(
                     f"command inventory failed: {exc}")

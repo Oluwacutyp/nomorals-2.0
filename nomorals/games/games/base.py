@@ -30,7 +30,7 @@ from ..players import AI_PLAYER, Player
 
 __all__ = ["Room", "MultiGame", "parse_command", "GAME_COMMANDS",
            "DIFFICULTY_LEVELS", "DEFAULT_DIFFICULTY", "table_purse",
-           "spend_mirrored_item"]
+           "spend_mirrored_item", "request_wallet_spend"]
 
 #: in-game commands understood by the engine (not the game).
 GAME_COMMANDS = {
@@ -247,6 +247,43 @@ def spend_mirrored_item(room: Room, player: Player, slug: str) -> bool:
     inv[slug] = int(inv.get(slug, 0)) - 1
     used = s.setdefault("consumed", {}).setdefault(player.key, {})
     used[slug] = int(used.get(slug, 0)) + 1
+    return True
+
+
+def request_wallet_spend(room: Room, player: Player, amount: int,
+                         reason: str,
+                         undo: dict[str, Any] | None = None
+                         ) -> bool:
+    """Spend wallet coins from inside a game, mid-match.
+
+    The engine mirrors each human's wallet into
+    ``room.state["wallet"][player.key]`` at setup; a game that
+    wants the player to pay real wallet coins mid-game checks
+    that mirror, decrements it here, and records the spend in
+    ``state["wallet_spent"]`` for the engine to deduct from the
+    real wallet right after the move (see
+    ``GameEngine._drain_wallet_spends``). The game applies its own
+    effect immediately — the money and the effect stay consistent
+    because a drain failure rolls the effect back through the
+    game's ``rollback_wallet_spend`` hook, fed the ``undo`` payload
+    recorded here. False = the mirror holds too little (or there
+    is no mirror: a bare rig with no engine never spends).
+    """
+    amount = int(amount or 0)
+    if amount <= 0:
+        return False
+    s = room.state
+    wallet = s.get("wallet")
+    if not isinstance(wallet, dict) or player.key not in wallet:
+        return False
+    balance = int(wallet.get(player.key) or 0)
+    if balance < amount:
+        return False
+    wallet[player.key] = balance - amount
+    s.setdefault("wallet_spent", []).append({
+        "player_key": player.key, "amount": amount,
+        "reason": str(reason or ""), "undo": dict(undo or {}),
+    })
     return True
 
 
@@ -493,6 +530,21 @@ class MultiGame:
         them (or closes around them) never leaves escrowed money
         behind.  Moves the money through ``room.purse`` and returns
         a line for the chat, or None when nothing was held.
+        """
+        return None
+
+    def rollback_wallet_spend(self, room: Room, player: Player,
+                              record: dict[str, Any]) -> None:
+        """Undo a mid-game wallet spend the engine could not deduct.
+
+        The game applied its effect immediately when it recorded
+        the spend (see ``request_wallet_spend``); when the drain
+        finds the real wallet short — the balance moved since the
+        mirror was taken — the engine calls this with the recorded
+        ``undo`` payload so the game restores its own effect. The
+        engine itself restores the wallet mirror; the game must
+        not touch it. The default is a no-op: games that never
+        spend from the wallet have nothing to roll back.
         """
         return None
 

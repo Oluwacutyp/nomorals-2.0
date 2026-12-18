@@ -231,7 +231,10 @@ def _backends_section(context: Any) -> dict[str, Any]:
 
     # Price sources: the market-data layer's own status (no network).
     try:
-        from ..integrations import market_data
+        # Absolute form on purpose: market_data is pinned L2 in
+        # tests/test_layering.py; the relative form is attributed to
+        # the L5 integrations package by the layering scan.
+        import nomorals.integrations.market_data as market_data
 
         status = market_data.source_status()
         keyed_env = {

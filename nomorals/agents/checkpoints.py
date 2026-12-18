@@ -35,6 +35,11 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+# Canonical dir-fsync (slice 65): the inline open/fsync/close leg this
+# module used to carry is now the single shared helper — behaviourally
+# identical on every leg (open/fsync/close failure all silent, payload
+# intact, replace failure still surfaces); see docs/CAPS_SWEEP_SLICE65.md.
+from ..storage.atomic_write import fsync_dir
 
 _log = get_logger(__name__)
 
@@ -54,14 +59,9 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
-        try:
-            dfd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass  # dir fsync unavailable on this platform; rename is enough
+        # Best-effort dir fsync so the rename itself is durable; never
+        # fails the write (canonical helper, slice 65).
+        fsync_dir(path.parent)
     except BaseException:
         import contextlib
         with contextlib.suppress(OSError):

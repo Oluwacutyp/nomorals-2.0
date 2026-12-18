@@ -127,7 +127,7 @@ from .commands.finance_commerce import (
 from .commands.immune import _cmd_immune
 from .commands.impossible import _cmd_impossible
 from .commands.legacy import _cmd_legacy
-from .commands.media import _cmd_media, _cmd_studio, _cmd_trendops
+from .commands.media import _cmd_artist, _cmd_media, _cmd_studio, _cmd_trendops
 from .commands.memory import _cmd_memory
 from .commands.meta import _cmd_commands, _cmd_connectors, _cmd_deliver, _cmd_help, _cmd_integrations, _cmd_zip
 from .commands.mind import _cmd_mind
@@ -707,6 +707,7 @@ _COMMANDS: dict[str, _CommandSpec] = {
     "browse": _CommandSpec(_cmd_browse),
     "repo": _CommandSpec(_cmd_repo),
     "media": _CommandSpec(_cmd_media),
+    "artist": _CommandSpec(_cmd_artist),
     "trendops": _CommandSpec(_cmd_trendops),
     "studio": _CommandSpec(_cmd_studio),
     "voice": _CommandSpec(_cmd_voice),

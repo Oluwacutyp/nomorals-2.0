@@ -706,7 +706,9 @@ class RepresentationLedger:
 
     def import_json(self, path: str | Path) -> dict:
         """Import a payload written by :meth:`export_json`.  Upserts by
-        id.  Returns ``{"actions": n, "counterfactuals": m}``."""
+        id.  Returns ``{"actions": n, "counterfactuals": m, "audit": k}``
+        — the audit rows the export carried are restored too, so a
+        round-trip keeps the trail, not just the actions."""
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         if payload.get("kind") != "cognition-representation":
             raise ValueError("not a cognition-representation export")

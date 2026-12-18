@@ -12,7 +12,7 @@ import threading
 import time
 import traceback
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from typing import Any
@@ -601,6 +601,7 @@ class PartnerRuntime(
         dry_run: bool = False,
         session_bridge: Any = None,
         resource_advisor: Callable[[], Any] | None = None,
+        cli_commands: Iterable[str] | None = None,
     ) -> None:
         """Create the runtime.
 
@@ -613,9 +614,28 @@ class PartnerRuntime(
         manager (``os.resources.default_manager``, injected for the same
         layering reason). When None, the scheduler runs ungated — the
         same fallback as a missing advisor.
+
+        ``cli_commands`` is the optional set of CLI verb names (``nm
+        <verb>``, the keys of ``cmdline.dispatch._COMMANDS`` — injected
+        for the same layering reason: this module is L5 and must not
+        import ``cmdline``/L7). The ``/core audit`` handler classifies
+        CLI vs chat commands from it. When None, the audit says the CLI
+        side is not wired instead of inventing one (slice 114).
         """
         self.context = context
         self.settings = context.settings
+        # Slice 76: warm the brain gate's shared one-time build (the
+        # live AST parse of this file) at construction, so the first
+        # chat turn never pays it in front of a reply — the cold gate
+        # cost a first /tour ack 10.5s under load. Best-effort, like
+        # the cognitive-import warm below: a failed warm-up only
+        # means the gate builds lazily on first use, as before.
+        try:
+            from .brain_dispatch import warm_brain_gate
+
+            warm_brain_gate()
+        except Exception as exc:  # noqa: BLE001 - warm-up never breaks boot
+            record_failure("runtime.PartnerRuntime.warm_brain_gate", exc)
         self.brain = brain or PartnerBrain(context)
         # Register #28: the brain consults the SAME owner-replied
         # ledger the runtime feeds from adapter own-echoes.
@@ -660,9 +680,14 @@ class PartnerRuntime(
             context.extras["partner_runtime"] = self
         except Exception as exc:  # noqa: BLE001 - publication never breaks boot
             record_failure("runtime.PartnerRuntime.__init__", exc)
-        #: Optional resource-advisor factory (os.resources, L6), injected
+        #: Optional resource-advisor factory (os.resources, L5), injected
         #: to keep layering clean. None means the scheduler runs ungated.
         self._resource_advisor = resource_advisor
+        #: Optional CLI verb names (cmdline.dispatch._COMMANDS keys, L7),
+        #: injected to keep layering clean (slice 114). None means the
+        #: /core audit reports the CLI side as not wired, honestly.
+        self._cli_commands = (set(cli_commands)
+                              if cli_commands is not None else None)
         #: Optional os.SessionBridge (L6), injected to keep layering clean.
         #: Also published on context.extras so CLI/tools can reach it.
         #: (Restored: the resource_advisor commit accidentally replaced
@@ -3200,7 +3225,10 @@ class PartnerRuntime(
                             player=self._game_player(message),
                             kind=message.chat.kind,
                             is_owner=self._is_operator(message),
-                            is_group_admin=quiz_admin)
+                            is_group_admin=quiz_admin,
+                            # the live message rides along: a hunt
+                            # photo proof is the attachment on it.
+                            message=message)
                     _log.debug("game command reply: %r",
                                str(getattr(reply, "text", reply))[:100]
                                if reply else "")
@@ -13832,7 +13860,14 @@ class PartnerRuntime(
         # branch below is the one-line flip: it only fires when the
         # switch is set to "hold".
         from .brain_dispatch import consult_brain
-        _brain_decision = consult_brain(kind, self, self.context)
+        # A runtime assembled without __init__ (a test fixture that
+        # hand-wires a brain — the same case _get_brain_gate covers)
+        # has no .context; consult_brain is built to take None (no
+        # router reads as no brain, and there are no extras to record
+        # the decision on), so read it defensively instead of dying
+        # here. With a context present the decision is unchanged.
+        _brain_decision = consult_brain(
+            kind, self, getattr(self, "context", None))
         if _brain_decision.hold:
             return ""
 
@@ -16253,7 +16288,10 @@ class PartnerRuntime(
                 kind=getattr(getattr(message, "chat", None),
                              "kind", "dm"),
                 is_owner=is_owner,
-                is_group_admin=quiz_admin)
+                is_group_admin=quiz_admin,
+                # the live message rides along (None on the console
+                # path): a hunt photo proof is the attachment on it.
+                message=message)
         if kind == "math":
             # Math Class via its standalone handler (same as the
             # any-chat game dispatch). A None return means the

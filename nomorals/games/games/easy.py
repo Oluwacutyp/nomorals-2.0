@@ -3491,6 +3491,16 @@ GUESS_SONG_STREAK_PER = 10
 GUESS_SONG_HINT_FACTOR = 0.75
 #: Wrong guesses per player per round before they sit the round out.
 GUESS_SONG_MAX_WRONG = 2
+#: Battle mode: songs in the bracket (one elimination bracket of
+#: this many queued songs, ``pool - 1`` head-to-head battles), and
+#: the points a vote for the battle winner earns.
+GUESS_SONG_BATTLE_POOL = 8
+GUESS_SONG_BATTLE_VOTE_POINTS = 50
+#: Clip mode: each round plays this many seconds of the song, cut
+#: from one of these sections.
+GUESS_SONG_CLIP_SECONDS = 15
+GUESS_SONG_CLIP_SECTIONS = ("intro", "verse", "chorus", "bridge",
+                            "outro")
 
 
 def _normalize_guess(text: str) -> str:
@@ -3529,6 +3539,10 @@ class GuessSongPartyBridge:
     ``record_scores``: fold the game's final scores into the party's
     own score ledger (its trivia scores — the recap already renders
     them), so the party's recap shows the guessing game.
+    ``resolve_clip_audio``: fetch the audio file for one clip's
+    song (``{"path", "title", "artist", "duration", "source"}``),
+    or None when it cannot be fetched. A clip round still plays
+    without it — the clip is described, never faked.
     """
 
     def live_tracks(self, chat_key: str) -> list[dict[str, Any]] | None:
@@ -3537,6 +3551,10 @@ class GuessSongPartyBridge:
     def record_scores(self, chat_key: str,
                       scores: dict[str, int]) -> None:
         raise NotImplementedError
+
+    def resolve_clip_audio(self, chat_key: str,
+                           clip: dict[str, Any]) -> dict[str, Any] | None:
+        return None
 
 
 class DefaultGuessSongPartyBridge(GuessSongPartyBridge):
@@ -3592,6 +3610,26 @@ class DefaultGuessSongPartyBridge(GuessSongPartyBridge):
         except Exception:  # noqa: BLE001 - the fold-in never sinks
             pass
 
+    def resolve_clip_audio(self, chat_key: str,
+                           clip: dict[str, Any]) -> dict[str, Any] | None:
+        """Fetch the clip's song through the party's audio resolver
+        — the same unified search + downloader the party itself
+        plays through. No live party is needed: the resolver works
+        from the title/artist alone. None when the track cannot be
+        found or fetched (offline box, dead source) — the clip
+        round then describes the slice instead of claiming audio."""
+        try:
+            from ...community.parties import default_party_audio_resolver
+            title = str((clip or {}).get("title") or "").strip()
+            artist = str((clip or {}).get("artist") or "").strip()
+            if not title:
+                return None
+            resolve = default_party_audio_resolver(self.context)
+            query = f"{title} {artist}".strip()
+            return resolve(query)
+        except Exception:  # noqa: BLE001 - no audio, no crash
+            return None
+
 
 #: The installed party bridge (the runtime installs one built from
 #: its own context at engine build; tests install fakes). None = the
@@ -3612,6 +3650,18 @@ def guesssong_party_bridge() -> GuessSongPartyBridge:
     return _GUESS_SONG_PARTY_BRIDGE or DefaultGuessSongPartyBridge()
 
 
+def _make_clip(rng: random.Random, title: str, artist: str
+               ) -> dict[str, Any]:
+    """One standalone audio clip: a 15-second slice of a song,
+    cut from one section. The slice is the round's song — the
+    title stays masked, the clip is what the table identifies."""
+    section = rng.choice(GUESS_SONG_CLIP_SECTIONS)
+    start = rng.randrange(0, 150)
+    return {"title": title, "artist": artist, "section": section,
+            "start_s": start, "end_s": start + GUESS_SONG_CLIP_SECONDS,
+            "duration_s": GUESS_SONG_CLIP_SECONDS}
+
+
 class GuessSongGame(MultiGame):
     """Guess the song — the listening party's game layer.
 
@@ -3625,6 +3675,17 @@ class GuessSongGame(MultiGame):
     and the final scores fold into the party's recap. Otherwise the
     rounds come from the house song bank, with the title masked,
     the artist initialled, and the year and genre as clues.
+
+    Two more modes share the bank and the bridge:
+
+    * ``battle`` — the queued songs fight head-to-head: every seat
+      votes A or B, most votes wins the battle and the winner
+      advances through the bracket; a vote for the winner is 50
+      points. The last song standing is the champion.
+    * ``clip`` — each round plays a standalone 15-second audio
+      clip of a bank song (no live party needed — the bridge
+      resolves the audio by title/artist, or the clip is described
+      when no audio can be fetched). Identify the clip.
     """
     name = "guesssong"
     description = "guess the song — title/artist, scored by speed"
@@ -3637,6 +3698,8 @@ class GuessSongGame(MultiGame):
     variants = {
         "quick": "3 rounds, a fast table",
         "long": "10 rounds, the full set",
+        "battle": "queued songs fight head-to-head — vote the winner",
+        "clip": "standalone 15s audio clips, no party needed",
     }
     rules = (
         "Each round a song plays (or is described) and the table "
@@ -3647,29 +3710,50 @@ class GuessSongGame(MultiGame):
         "wrong guesses and you sit the round out; 'pass' sits it out "
         "deliberately. 5 rounds (quick: 3, long: 10), most points "
         "wins. During a live listening party the songs come from the "
-        "party's queue and the scores land in the party recap.")
+        "party's queue and the scores land in the party recap. "
+        "'battle' mode votes the queued songs head-to-head (A vs B, "
+        "most votes advances, 50 points a correct vote, last song "
+        "standing is the champion). 'clip' mode plays a standalone "
+        "15-second clip of a bank song per round — no party needed — "
+        "and the table identifies the clip.")
     howto = ("guess the song — type the title or the artist, 'hint' "
              "for more clues, 'pass' to sit a round out. Fast "
-             "guesses earn more!")
+             "guesses earn more! 'battle' votes songs head-to-head; "
+             "'clip' plays a 15s clip to identify.")
 
     def new_state(self, rng: random.Random,
                   variant: str = "",
                   difficulty: str = "normal") -> dict[str, Any]:
         variant = (variant or "").strip().lower()
-        rounds = {"quick": 3, "long": 10}.get(variant, 5)
+        if variant == "battle":
+            rounds = GUESS_SONG_BATTLE_POOL
+        elif variant == "clip":
+            rounds = 5
+        else:
+            rounds = {"quick": 3, "long": 10}.get(variant, 5)
         pool = list(GUESS_SONG_BANK)
         rng.shuffle(pool)
         songs = [{"title": t, "artist": a, "year": y, "genre": g,
                   "hint": h, "source": "bank"}
                  for t, a, y, g, h in pool[:rounds]]
+        mode = variant if variant in ("battle", "clip") else ""
+        if mode == "clip":
+            for song in songs:
+                song["clip"] = _make_clip(rng, song["title"],
+                                          song["artist"])
         return {
-            "variant": variant if variant in ("quick", "long") else "",
+            "variant": variant if variant in ("quick", "long",
+                                              "battle", "clip") else "",
             "difficulty": difficulty,
+            "mode": mode,
             "rounds": rounds, "round": 0, "songs": songs,
             "scores": {}, "streaks": {}, "attempts": {},
             "passed": [], "out": [], "hints": {},
             "round_started": 0.0, "tier": 0,
             "done": False, "party_id": None, "party_live": False,
+            # battle mode: the bracket queue + the live battle
+            "bracket": [], "battle": None, "battle_no": 0,
+            "battles_total": 0, "champion": None,
         }
 
     def load_shared(self, db: Any, room: Room) -> None:
@@ -3709,18 +3793,160 @@ class GuessSongGame(MultiGame):
                     break
         s["songs"] = songs[:rounds]
         s["party_live"] = True
+        if s.get("mode") == "clip":
+            # party-seeded songs carry no clip yet — cut one each
+            # from the room stream, like the bank songs got.
+            for song in s["songs"]:
+                if "clip" not in song:
+                    song["clip"] = _make_clip(
+                        room.rng(), song.get("title") or "",
+                        song.get("artist") or "")
 
     def setup(self, room: Room, mind: GameMind) -> str:
         s = room.state
+        if s.get("mode") == "battle":
+            return self._setup_battle(room)
         tag = (" — 🎧 live listening party: the songs are tonight's "
                "queue, playing right now"
                if s.get("party_live") else
                " — guess the title, the artist, or both")
+        if s.get("mode") == "clip":
+            tag = (" — ▶️ standalone clips: a 15-second slice per "
+                   "round, no party needed")
         intro = (f"🎵 guess the song{tag} — "
                  f"{s.get('rounds')} rounds, title 100 · artist 40 · "
                  f"both 150, plus speed + streak. 'hint' costs a "
                  f"quarter of the round.")
         return intro + "\n" + self._present_round(room)
+
+    # ── battle mode ──────────────────────────────────────────────
+    def _setup_battle(self, room: Room) -> str:
+        """Seed the elimination bracket from the queued songs and
+        present the first head-to-head."""
+        s = room.state
+        songs = [dict(song) for song in (s.get("songs") or [])]
+        if len(songs) < 2:  # pragma: no cover - the bank always deals 8
+            songs = [{"title": t, "artist": a, "year": y, "genre": g,
+                      "hint": h, "source": "bank"}
+                     for t, a, y, g, h in list(GUESS_SONG_BANK)[:2]]
+        s["bracket"] = songs
+        s["battles_total"] = len(songs) - 1
+        s["battle_no"] = 0
+        tag = (" — 🎧 live party queue" if s.get("party_live")
+               else " — from the house bank")
+        intro = (f"⚔️ guess-the-song battle{tag} — {len(songs)} songs, "
+                 f"{s['battles_total']} head-to-head battles. Every "
+                 "seat votes A or B; most votes advances, a vote for "
+                 "the winner is "
+                 f"{GUESS_SONG_BATTLE_VOTE_POINTS} points. Last song "
+                 "standing is the champion.")
+        return intro + "\n" + self._present_battle(room)
+
+    def _present_battle(self, room: Room) -> str:
+        """Pop the next two contenders into the live battle."""
+        s = room.state
+        bracket = s.setdefault("bracket", [])
+        a = bracket.pop(0)
+        b = bracket.pop(0)
+        s["battle"] = {"a": a, "b": b, "votes": {}, "passed": []}
+        s["battle_no"] = int(s.get("battle_no") or 0) + 1
+        total = int(s.get("battles_total") or 0)
+        return (f"⚔️ battle {s['battle_no']}/{total}:\n"
+                f"  A: **{a.get('title')}** — {a.get('artist')}\n"
+                f"  B: **{b.get('title')}** — {b.get('artist')}\n"
+                "vote 'A' or 'B' (or the title) — 'pass' abstains.")
+
+    def _on_move_battle(self, room: Room, player: Player,
+                        text: str) -> list[str]:
+        """One vote in the live battle (re-votes move it)."""
+        s = room.state
+        battle = s.get("battle") or {}
+        t = " ".join((text or "").strip().lower().split())
+        if t in ("pass", "skip"):
+            passed = battle.setdefault("passed", [])
+            if player.key not in passed:
+                passed.append(player.key)
+            (battle.setdefault("votes", {})).pop(player.key, None)
+            out = [f"{player.name} abstains from this battle."]
+            return out + self._check_battle_end(room)
+        if t.startswith("vote "):
+            t = t[5:].strip()
+        choice = None
+        if t in ("a", "1"):
+            choice = "a"
+        elif t in ("b", "2"):
+            choice = "b"
+        else:
+            for side in ("a", "b"):
+                song = battle.get(side) or {}
+                if _phrase_in(str(song.get("title") or ""), t) \
+                        or _normalize_guess(
+                            str(song.get("title") or "")) \
+                        == _normalize_guess(t):
+                    choice = side
+                    break
+        if choice is None:
+            a = (battle.get("a") or {}).get("title") or "A"
+            b = (battle.get("b") or {}).get("title") or "B"
+            return [f"vote 'A' ({a}) or 'B' ({b}) — or 'pass' to "
+                    "abstain."]
+        battle.setdefault("votes", {})[player.key] = choice
+        out = [f"🗳️ {player.name} votes {choice.upper()}."]
+        return out + self._check_battle_end(room)
+
+    def _check_battle_end(self, room: Room) -> list[str]:
+        """Every seated player has voted or abstained: resolve."""
+        s = room.state
+        battle = s.get("battle") or {}
+        votes = battle.get("votes") or {}
+        passed = set(battle.get("passed") or [])
+        if any(p.key not in votes and p.key not in passed
+               for p in room.players):
+            return []
+        return self._resolve_battle(room)
+
+    def _resolve_battle(self, room: Room) -> list[str]:
+        """Most votes wins the battle and advances; voters for the
+        winner score. A tie goes to the earlier-queued song."""
+        s = room.state
+        battle = s.get("battle") or {}
+        votes = battle.get("votes") or {}
+        a_votes = sum(1 for v in votes.values() if v == "a")
+        b_votes = sum(1 for v in votes.values() if v == "b")
+        if a_votes == b_votes:
+            winner_side, tie_note = "a", \
+                " — tied, the earlier-queued song advances"
+        else:
+            winner_side = "a" if a_votes > b_votes else "b"
+            tie_note = ""
+        winner = battle[winner_side]
+        loser = battle["b" if winner_side == "a" else "a"]
+        scores = s.setdefault("scores", {})
+        scorers: list[str] = []
+        for key, v in votes.items():
+            if v == winner_side:
+                scores[key] = int(scores.get(key, 0)) \
+                    + GUESS_SONG_BATTLE_VOTE_POINTS
+                p = room.player(key)
+                scorers.append(p.name if p is not None else key)
+        out = [f"⚔️ **{winner.get('title')}** beats "
+               f"**{loser.get('title')}** {a_votes}–{b_votes}{tie_note}."]
+        if scorers:
+            out.append(f"  +{GUESS_SONG_BATTLE_VOTE_POINTS} each: "
+                       f"{', '.join(scorers)}.")
+        bracket = s.setdefault("bracket", [])
+        bracket.append(winner)
+        if len(bracket) == 1:
+            s["champion"] = winner
+            s["done"] = True
+            board = ", ".join(
+                f"{p.name} {int((s.get('scores') or {}).get(p.key, 0))}"
+                for p in room.players)
+            out.append(f"🏆 champion: **{winner.get('title')}** — "
+                       f"{winner.get('artist')}. Final votes — {board}")
+            self._fold_into_party(room)
+            return out
+        return out + [self._present_battle(room)]
 
     # ── rounds ─────────────────────────────────────────────────────
     def _current_song(self, room: Room) -> dict[str, Any]:
@@ -3755,6 +3981,45 @@ class GuessSongGame(MultiGame):
             base += f"\n   fact: {song.get('hint')}"
         return base
 
+    def _resolve_clip_audio(self, room: Room,
+                            song: dict[str, Any]) -> None:
+        """Resolve this round's clip audio through the bridge (once
+        per song — the result, hit or miss, rides the song dict so
+        a re-presentation never re-fetches)."""
+        if "clip_audio" in song:
+            return
+        clip = song.get("clip") or {}
+        audio: dict[str, Any] | None = None
+        try:
+            resolve = getattr(guesssong_party_bridge(),
+                              "resolve_clip_audio", None)
+            if callable(resolve):
+                audio = resolve(room.chat_key, dict(clip))
+        except Exception:  # noqa: BLE001 - no audio, no crash
+            audio = None
+        song["clip_audio"] = audio
+
+    def _clip_line(self, room: Room) -> str:
+        """The clip line for the current round: what slice plays,
+        and whether its audio resolved (honestly named)."""
+        song = self._current_song(room)
+        clip = song.get("clip") or {}
+        self._resolve_clip_audio(room, song)
+        audio = song.get("clip_audio")
+        start = int(clip.get("start_s") or 0)
+        end = int(clip.get("end_s") or start + GUESS_SONG_CLIP_SECONDS)
+        stamp = f"{start // 60}:{start % 60:02d}–{end // 60}:{end % 60:02d}"
+        section = str(clip.get("section") or "clip")
+        if isinstance(audio, dict) and audio.get("path"):
+            return (f"▶️ clip playing: {section} {stamp} "
+                    f"({int(clip.get('duration_s') or 0)}s) — audio: "
+                    f"{audio.get('path')} "
+                    f"({audio.get('source') or 'fetched'})")
+        return (f"▶️ clip: {section} {stamp} "
+                f"({int(clip.get('duration_s') or 0)}s) — audio not "
+                "fetched on this table, the clip is described below, "
+                "not faked.")
+
     def _present_round(self, room: Room) -> str:
         s = room.state
         s["round_started"] = time.time()
@@ -3765,6 +4030,9 @@ class GuessSongGame(MultiGame):
         s["hints"] = {}
         n = int(s.get("round") or 0) + 1
         total = int(s.get("rounds") or 5)
+        if s.get("mode") == "clip":
+            return (f"round {n}/{total}:\n{self._clip_line(room)}\n"
+                    f"{self._clue_text(room)}")
         return f"round {n}/{total}:\n{self._clue_text(room)}"
 
     def _active_players(self, room: Room) -> list[Player]:
@@ -3861,6 +4129,8 @@ class GuessSongGame(MultiGame):
     def on_move(self, room: Room, player: Player, text: str,
                 mind: GameMind) -> list[str]:
         s = room.state
+        if s.get("mode") == "battle":
+            return self._on_move_battle(room, player, text)
         t = (text or "").strip().lower()
         if t in ("hint", "clue"):
             tier = int(s.get("tier") or 0)
@@ -3913,6 +4183,15 @@ class GuessSongGame(MultiGame):
         if me is None:
             return []
         s = room.state
+        if s.get("mode") == "battle":
+            battle = s.get("battle") or {}
+            if me.key in (battle.get("votes") or {}) or \
+                    me.key in (battle.get("passed") or []):
+                return [f"{me.name} already voted this battle."]
+            choice = room.rng().choice(["a", "b"])
+            battle.setdefault("votes", {})[me.key] = choice
+            out = [f"🗳️ {me.name} votes {choice.upper()}."]
+            return out + self._check_battle_end(room)
         if me.key in (s.get("passed") or []) or \
                 me.key in (s.get("out") or []):
             return [f"{me.name} sits this round out."]
@@ -3972,6 +4251,17 @@ class GuessSongGame(MultiGame):
         return int((room.state.get("scores") or {}).get(player.key, 0))
 
     def final_message(self, room: Room, mind: GameMind) -> str:
+        if (room.state or {}).get("mode") == "battle":
+            champ = (room.state or {}).get("champion") or {}
+            w = self.winner(room)
+            if isinstance(w, Player):
+                return (f"🏁 {w.name} tops the battle votes with "
+                        f"{self.score(room, w)} points — champion song: "
+                        f"**{champ.get('title')}**"
+                        + (f" — {champ.get('artist')}"
+                           if champ.get("artist") else "") + "!")
+            return (f"battle over — champion song: "
+                    f"**{champ.get('title')}**.")
         w = self.winner(room)
         if isinstance(w, Player):
             return (f"🏁 {w.name} wins guess-the-song with "
@@ -3979,10 +4269,24 @@ class GuessSongGame(MultiGame):
         return "guess-the-song over — it's a draw."
 
     def describe_options(self, room: Room) -> list[str]:
+        if (room.state or {}).get("mode") == "battle":
+            return ["vote A", "vote B", "pass"]
         return ["hint", "pass"]
 
     def describe_state(self, room: Room) -> str:
         s = room.state
+        if s.get("mode") == "battle":
+            battle = s.get("battle") or {}
+            board = ", ".join(
+                f"{p.name} {int((s.get('scores') or {}).get(p.key, 0))}"
+                for p in room.players)
+            a = (battle.get("a") or {}).get("title") or "?"
+            b = (battle.get("b") or {}).get("title") or "?"
+            voted = len(battle.get("votes") or {})
+            total = int(s.get("battles_total") or 0)
+            return (f"⚔️ battle {int(s.get('battle_no') or 0)}/{total} "
+                    f"· A: {a} vs B: {b} · {voted}/{len(room.players)} "
+                    f"voted · votes — {board}")
         n = int(s.get("round") or 0) + 1
         total = int(s.get("rounds") or 5)
         board = ", ".join(

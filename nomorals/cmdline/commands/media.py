@@ -43,12 +43,275 @@ def _cmd_media(args: argparse.Namespace, context: Any) -> int:
         return _cmd_media_status(args, context)
     if action == "craft":
         return _cmd_media_craft(args, context)
+    if action == "artist":
+        return _cmd_artist(args, context)
     if action == "scene-intel":
         return _cmd_media_scene_intel(args, context)
     if action == "motion":
         return _cmd_media_motion(args, context)
     print(f"unknown media action: {action}", file=sys.stderr)
     return 2
+
+
+def _artist_action_parsers(subparsers: Any) -> None:
+    """Add the artist-IDE action subparsers (``nm artist`` and
+    ``nm media artist`` share this one surface, so the two spellings
+    can never drift apart)."""
+    def _json(p: Any) -> None:
+        p.add_argument("--json", action="store_true",
+                       help="Output as JSON")
+
+    p = subparsers.add_parser("list", help="list artist scenes")
+    _json(p)
+    p = subparsers.add_parser("status",
+                              help="which artist rungs this host can run")
+    _json(p)
+    p = subparsers.add_parser("create", help="start a scene")
+    p.add_argument("title", nargs="+", help="scene title")
+    p.add_argument("--width", type=int, default=0)
+    p.add_argument("--height", type=int, default=0)
+    _json(p)
+    p = subparsers.add_parser("show", help="show a scene")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("delete", help="delete a scene")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("character", help="add a character")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="character name")
+    p.add_argument("--ref-image", default="", dest="ref_image",
+                   help="face/reference photo path")
+    p.add_argument("--lora", default="", help="persona LoRA adapter name")
+    p.add_argument("--pose", default="")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("layer", help="add a 2D layer")
+    p.add_argument("id", help="scene id")
+    p.add_argument("kind", help="image|text|shape|solid")
+    p.add_argument("--name", default="")
+    p.add_argument("--path", default="")
+    p.add_argument("--text", default="")
+    p.add_argument("--color", default="")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--opacity", type=float, default=1.0)
+    p.add_argument("--shape", default="")
+    p.add_argument("--font-size", type=int, default=0, dest="font_size")
+    _json(p)
+    p = subparsers.add_parser("pose", help="pose a character")
+    p.add_argument("id", help="scene id")
+    p.add_argument("character", help="character name")
+    p.add_argument("pose", help="pose name")
+    p.add_argument("--joints", default="",
+                   help="JSON object of joint angles, e.g. '{\"elbow\": 0.5}'")
+    _json(p)
+    p = subparsers.add_parser("camera", help="place the scene camera")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--z", type=float, default=0.0)
+    p.add_argument("--fov", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("location", help="set the scene location")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", nargs="+", help="location name")
+    p.add_argument("--backdrop", default="", help="backdrop image path")
+    p.add_argument("--notes", default="")
+    _json(p)
+    p = subparsers.add_parser("backdrop", help="set a location backdrop")
+    p.add_argument("id", help="scene id")
+    p.add_argument("path", help="backdrop image path")
+    _json(p)
+    p = subparsers.add_parser("stage", help="stage a 3D item")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="item name")
+    p.add_argument("--image", default="")
+    p.add_argument("--depth", type=float, default=1.0)
+    p.add_argument("--x", type=float, default=0.0)
+    p.add_argument("--y", type=float, default=0.0)
+    p.add_argument("--character", default="")
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("shot", help="add a shot")
+    p.add_argument("id", help="scene id")
+    p.add_argument("name", help="shot name")
+    p.add_argument("--mode", default="",
+                   help="t2v|i2v|motion|talk")
+    p.add_argument("--duration", type=float, default=0.0, dest="duration_s")
+    p.add_argument("--prompt", default="")
+    p.add_argument("--lines", default="")
+    p.add_argument("--character", default="")
+    p.add_argument("--image", default="")
+    _json(p)
+    p = subparsers.add_parser("compose", help="render the staged frame")
+    p.add_argument("id", help="scene id")
+    _json(p)
+    p = subparsers.add_parser("generate", help="generate an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--prompt", default="")
+    p.add_argument("--mode", default="", help="text|img2img|auto")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--strength", type=float, default=0.6)
+    _json(p)
+    p = subparsers.add_parser("edit", help="img2img / inpaint an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    p.add_argument("prompt", help="edit prompt")
+    p.add_argument("--mask", default="")
+    p.add_argument("--strength", type=float, default=0.6)
+    _json(p)
+    p = subparsers.add_parser("cutout", help="remove an image background")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    _json(p)
+    p = subparsers.add_parser("upscale", help="upscale an image")
+    p.add_argument("id", help="scene id")
+    p.add_argument("image", help="image path")
+    p.add_argument("--scale", type=float, default=0.0)
+    _json(p)
+    p = subparsers.add_parser("video", help="cut the shots into one video")
+    p.add_argument("id", help="scene id")
+    p.add_argument("--backend", default="")
+    p.add_argument("--narrate", action="store_true")
+    _json(p)
+
+
+def _cmd_artist(args: argparse.Namespace, context: Any) -> int:
+    """``nm artist <action> ...`` / ``nm media artist <action> ...`` —
+    thin CLI over the ``artist`` brain tool (slice 46: the tool and
+    the /artist chat verb existed since the ArtCraft port, but no
+    CLI reached them)."""
+    act = (getattr(args, "artist_action", "") or "list").strip().lower()
+    try:
+        kwargs: dict[str, Any] = {}
+        if act == "create":
+            kwargs = {"title": " ".join(args.title),
+                      "width": args.width, "height": args.height}
+        elif act in ("show", "delete"):
+            kwargs = {"id": args.id}
+        elif act == "character":
+            kwargs = {"id": args.id, "name": args.name,
+                      "ref_image": args.ref_image, "lora": args.lora,
+                      "pose": args.pose, "x": args.x, "y": args.y,
+                      "scale": args.scale}
+        elif act == "layer":
+            kwargs = {"id": args.id, "kind": args.kind,
+                      "name": args.name or args.kind,
+                      "path": args.path, "text": args.text,
+                      "color": args.color, "x": args.x, "y": args.y,
+                      "opacity": args.opacity, "shape": args.shape,
+                      "font_size": args.font_size}
+        elif act == "pose":
+            joints = None
+            if getattr(args, "joints", ""):
+                try:
+                    joints = json.loads(args.joints)
+                except json.JSONDecodeError as exc:
+                    print(f"artist: --joints is not valid JSON: {exc}",
+                          file=sys.stderr)
+                    return 2
+                if not isinstance(joints, dict):
+                    print("artist: --joints must be a JSON object",
+                          file=sys.stderr)
+                    return 2
+            kwargs = {"id": args.id, "name": args.character,
+                      "pose": args.pose, "joints": joints}
+        elif act == "camera":
+            kwargs = {"id": args.id, "x": args.x, "y": args.y,
+                      "z": args.z, "fov": args.fov}
+        elif act == "location":
+            kwargs = {"id": args.id, "name": " ".join(args.name),
+                      "backdrop": args.backdrop, "notes": args.notes}
+        elif act == "backdrop":
+            kwargs = {"id": args.id, "name": "",
+                      "backdrop": args.path}
+            act = "location"
+        elif act == "stage":
+            kwargs = {"id": args.id, "name": args.name,
+                      "image": args.image, "depth": args.depth,
+                      "x": args.x, "y": args.y,
+                      "character": args.character, "scale": args.scale}
+        elif act == "shot":
+            kwargs = {"id": args.id, "name": args.name,
+                      "mode": args.mode, "duration_s": args.duration_s,
+                      "prompt": args.prompt, "lines": args.lines,
+                      "character": args.character, "image": args.image}
+        elif act == "compose":
+            kwargs = {"id": args.id}
+        elif act == "generate":
+            kwargs = {"id": args.id, "prompt": args.prompt,
+                      "mode": args.mode, "seed": args.seed,
+                      "strength": args.strength}
+        elif act == "edit":
+            kwargs = {"id": args.id, "image": args.image,
+                      "prompt": args.prompt, "mask": args.mask,
+                      "strength": args.strength}
+        elif act == "cutout":
+            kwargs = {"id": args.id, "image": args.image}
+        elif act == "upscale":
+            kwargs = {"id": args.id, "image": args.image,
+                      "scale": args.scale}
+        elif act == "video":
+            kwargs = {"id": args.id, "backend": args.backend,
+                      "narrate": args.narrate}
+        elif act in ("list", "status"):
+            kwargs = {}
+        else:
+            print(f"unknown artist action: {act}", file=sys.stderr)
+            return 2
+        # NB: _media_call() takes the tool name as `name`, and the
+        # artist tool's own kwargs include `name` (layer/pose/stage)
+        # — so call the registry directly like _cmd_media_craft does
+        # instead of colliding on that parameter.
+        outcome = _media_tools(context).call(
+            "artist", actor="cli", action=act, **kwargs)
+        if not outcome.ok:
+            err = outcome.error
+            msg = getattr(err, "message", None) or str(err)
+            print(f"artist: {msg}", file=sys.stderr)
+            return 1
+        value = outcome.value
+    except RuntimeError as exc:
+        print(f"artist: {exc}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(value, indent=2, default=str))
+        return 0 if value.get("ok", True) else 1
+    if not value.get("ok", True):
+        print(f"artist: {value.get('error')}", file=sys.stderr)
+        return 1
+    if act == "list":
+        scenes = value.get("scenes") or []
+        if not scenes:
+            print("no artist scenes yet — nm artist create <title> "
+                  "starts one.")
+            return 0
+        print("artist scenes:")
+        for row in scenes:
+            print(f"  {str(row.get('id', ''))[:8]} — {row.get('title')} "
+                  f"({row.get('width')}x{row.get('height')}, "
+                  f"{row.get('shots')} shot(s), {row.get('layers')} "
+                  f"layer(s))")
+        return 0
+    if act == "create":
+        print(f"scene created: {value.get('id')} — {value.get('title')} "
+              f"({value.get('width')}x{value.get('height')})")
+        return 0
+    if act in ("show", "status"):
+        print(json.dumps(value, indent=2, default=str))
+        return 0
+    if "path" in value:
+        print(f"{act}: {value['path']}", end="")
+        for key in ("mode", "rung", "narration"):
+            if value.get(key):
+                print(f" [{key}: {value[key]}]", end="")
+        print()
+        return 0
+    print(value)
+    return 0
 
 
 def _cmd_media_scene_intel(args: argparse.Namespace, context: Any) -> int:

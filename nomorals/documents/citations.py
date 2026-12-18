@@ -3,7 +3,9 @@
 Extracts every in-text citation (numeric ``[12]``, author-year
 ``(Smith, 2020)`` / ``Smith (2020)``, markdown footnotes ``[^1]``)
 and every bibliography entry (``References`` / ``Bibliography`` /
-``Works Cited`` / ``Sources`` section), then cross-checks them:
+``Works Cited`` / ``Sources`` section, plus markdown footnote
+definitions ``[^key]: ...``, which are entries keyed to their
+reference marker), then cross-checks them:
 
 * a citation with no matching bibliography entry (unmatched),
 * a bibliography entry nothing cites (uncited),
@@ -45,6 +47,27 @@ _AUTHORYEAR_NARRATIVE_RE = re.compile(
     r"([A-Z][A-Za-z'’\-]+(?:\s+et al\.)?)\s*\((\d{4}[a-z]?)\)")
 #: Markdown footnotes ``[^1]`` / ``[^note]``.
 _FOOTNOTE_RE = re.compile(r"\[\^([^\]]+)\]")
+#: A footnote *definition* line: ``[^key]: definition text``.
+_FOOTNOTE_DEF_RE = re.compile(r"^\s*\[\^([^\]]+)\]:\s*(.*)$")
+#: Words/phrases that mark a sentence as *talking about a source*
+#: rather than narrating prose: a bare ``Name (Year)`` only counts as
+#: a citation when it resolves to the bibliography or sits in such a
+#: sentence (see :func:`_in_citation_context`). The parenthetical
+#: form ``(Smith, 2020)`` is a strong enough shape on its own and is
+#: not gated.
+_CITATION_CUE_RE = re.compile(
+    r"(?:\baccording to\b|\bas (?:shown|described|noted|discussed|"
+    r"reported|argued|demonstrated|established)\b|\bsee\b|\bcf\.|"
+    r"\be\.g\.|\bfor example\b|\bcited (?:in|by)\b|"
+    r"\b(?:argues?|argued|shows?|showed|shown|finds?|found|reports?|"
+    r"reported|claims?|claimed|notes?|noted|suggests?|suggested|"
+    r"demonstrates?|demonstrated|concludes?|concluded|observes?|"
+    r"observed|states?|stated|proposes?|proposed|describes?|described|"
+    r"discusses?|discussed|reviews?|reviewed|presents?|presented|"
+    r"establishes?|established|writes?|wrote)\b)",
+    re.IGNORECASE)
+#: Sentence boundaries for :func:`_sentence_spans`.
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)|\n+")
 #: A section that holds the bibliography.
 _BIB_HEADING_RE = re.compile(
     r"^\s*(references|bibliography|works cited|works consulted|sources)"
@@ -157,7 +180,60 @@ def _authoryear_key(author: str, year: str) -> str:
     return f"{author.strip().lower().replace(' ', '')}{year.strip().lower()}"
 
 
-def _extract_citations(sections: list[Section]) -> list[Citation]:
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` spans of the sentences in ``text``
+    (newline- and terminal-punctuation-delimited)."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _SENTENCE_END_RE.finditer(text):
+        spans.append((start, match.end()))
+        start = match.end()
+    if start < len(text):
+        spans.append((start, len(text)))
+    elif not spans:
+        spans.append((0, len(text)))
+    return spans
+
+
+def _in_citation_context(text: str, match: re.Match[str]) -> bool:
+    """Does the sentence holding ``match`` talk about a source?
+
+    True when the sentence carries a citation cue (``according to``,
+    ``see``, a citing verb such as ``argues``/``shows``/``found``) or
+    another citation marker (numeric, parenthetical author-year, or
+    footnote). A bare ``Name (Year)`` in a sentence with neither is
+    ordinary prose — ``Mars (2020)`` as a mission date, ``Smith
+    (2020) retired`` — not a citation.
+    """
+    for start, end in _sentence_spans(text):
+        if not start <= match.start() < end:
+            continue
+        sentence = text[start:end]
+        if _CITATION_CUE_RE.search(sentence):
+            return True
+        rest = sentence[:match.start() - start] \
+            + sentence[match.end() - start:]
+        return bool(_NUMERIC_RE.search(rest)
+                    or _AUTHORYEAR_PAREN_RE.search(rest)
+                    or _FOOTNOTE_RE.search(rest))
+    return False
+
+
+def _strip_footnote_definitions(text: str) -> str:
+    """Blank out footnote-definition lines (same length, so offsets
+    hold): a definition's own ``[^key]`` is not a citation."""
+    lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if _FOOTNOTE_DEF_RE.match(stripped):
+            lines.append(" " * len(stripped) + line[len(stripped):])
+        else:
+            lines.append(line)
+    return "".join(lines)
+
+
+def _extract_citations(sections: list[Section],
+                       entry_keys: set[str] | None = None) -> list[Citation]:
     citations: list[Citation] = []
     offset = 0
     for section in sections:
@@ -170,22 +246,37 @@ def _extract_citations(sections: list[Section]) -> list[Citation]:
         for text in (heading, section.text):
             if not text:
                 continue
-            for match in _NUMERIC_RE.finditer(text):
+            # A footnote definition's own ``[^key]`` is not a
+            # citation; mask definition lines before scanning.
+            scan = _strip_footnote_definitions(text) \
+                if text is section.text else text
+            for match in _NUMERIC_RE.finditer(scan):
                 for key in _numeric_keys(match.group(1)):
                     citations.append(Citation(
                         marker=match.group(0), style="numeric", key=key,
                         section=heading, offset=offset + match.start()))
-            for match in _AUTHORYEAR_PAREN_RE.finditer(text):
+            for match in _AUTHORYEAR_PAREN_RE.finditer(scan):
                 citations.append(Citation(
                     marker=match.group(0), style="author-year",
                     key=_authoryear_key(match.group(1), match.group(2)),
                     section=heading, offset=offset + match.start()))
-            for match in _AUTHORYEAR_NARRATIVE_RE.finditer(text):
+            for match in _AUTHORYEAR_NARRATIVE_RE.finditer(scan):
+                key = _authoryear_key(match.group(1), match.group(2))
+                # Narrative ``Name (Year)`` is ambiguous in prose:
+                # it only counts when it resolves to the bibliography
+                # or sits in citation context (a cue, or another
+                # citation in the same sentence).
+                if entry_keys is not None and key in entry_keys:
+                    pass
+                elif _in_citation_context(scan, match):
+                    pass
+                else:
+                    continue
                 citations.append(Citation(
                     marker=match.group(0), style="author-year",
-                    key=_authoryear_key(match.group(1), match.group(2)),
-                    section=heading, offset=offset + match.start()))
-            for match in _FOOTNOTE_RE.finditer(text):
+                    key=key, section=heading,
+                    offset=offset + match.start()))
+            for match in _FOOTNOTE_RE.finditer(scan):
                 citations.append(Citation(
                     marker=match.group(0), style="footnote",
                     key=match.group(1).strip().lower(),
@@ -213,6 +304,13 @@ def _split_bibliography(text: str) -> list[str]:
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
+            continue
+        if _FOOTNOTE_DEF_RE.match(line):
+            # A footnote definition is its own keyed entry (see
+            # _extract_footnote_definitions), not a bibliography line.
+            if current:
+                entries.append(current.strip())
+                current = ""
             continue
         starts = bool(_ENTRY_NUM_RE.match(line)
                       or _ENTRY_AUTHORYEAR_RE.match(line))
@@ -245,6 +343,56 @@ def _entry_keys(raw: str) -> list[str]:
     return keys
 
 
+def _extract_footnote_definitions(
+        sections: list[Section]) -> list[BibliographyEntry]:
+    """Footnote definitions, keyed to their reference markers.
+
+    A ``[^key]: ...`` line anywhere in the document (usually at the
+    end, often with no ``References`` heading at all) is a
+    bibliography entry answering to ``key`` — so ``[^key]`` in the
+    text resolves to it, and a definition nothing cites is reported
+    uncited instead of being invisible. Continuation lines (up to the
+    next blank line, definition, or bibliography-entry lead) join the
+    definition.
+    """
+    entries: list[BibliographyEntry] = []
+    for section in sections:
+        current_key: str | None = None
+        current_parts: list[str] = []
+
+        def flush() -> None:
+            nonlocal current_key, current_parts
+            if current_key is not None:
+                raw = " ".join(p for p in current_parts if p).strip()
+                doi_match = _DOI_LIKE_RE.search(raw)
+                entries.append(BibliographyEntry(
+                    key=current_key, raw=raw,
+                    doi=doi_match.group(0) if doi_match else "",
+                    urls=_URL_RE.findall(raw), keys=[current_key]))
+            current_key = None
+            current_parts = []
+
+        for raw_line in (section.text or "").splitlines():
+            line = raw_line.strip()
+            def_match = _FOOTNOTE_DEF_RE.match(line)
+            if def_match:
+                flush()
+                current_key = def_match.group(1).strip().lower()
+                current_parts = [def_match.group(2).strip()]
+            elif current_key is not None:
+                if not line:
+                    flush()
+                elif (_ENTRY_NUM_RE.match(line)
+                        or _ENTRY_AUTHORYEAR_RE.match(line)):
+                    # A bibliography entry lead ends the definition;
+                    # the line itself belongs to the bibliography.
+                    flush()
+                else:
+                    current_parts.append(line)
+        flush()
+    return entries
+
+
 def _extract_entries(sections: list[Section]) -> list[BibliographyEntry]:
     entries: list[BibliographyEntry] = []
     for section in sections:
@@ -257,6 +405,9 @@ def _extract_entries(sections: list[Section]) -> list[BibliographyEntry]:
                 key=keys[0] if keys else "", raw=raw,
                 doi=doi_match.group(0) if doi_match else "",
                 urls=_URL_RE.findall(raw), keys=keys))
+    # Footnote definitions are entries too, keyed to their markers —
+    # a footnote-only document has a bibliography to check against.
+    entries.extend(_extract_footnote_definitions(sections))
     return entries
 
 
@@ -297,14 +448,19 @@ def verify_citations(doc: Document | str) -> CitationReport:
     else:
         raise DocumentError("verify_citations needs a Document or str",
                             kind="invalid_argument")
-    citations = _extract_citations(sections)
     entries = _extract_entries(sections)
     if not entries:
+        # Narrative ``Name (Year)`` is only a citation when it
+        # resolves to an entry or sits in citation context, so
+        # citations are extracted against the entry keys.
+        citations = _extract_citations(sections)
         return CitationReport(
             ok=False, score=0, citations=citations, entries=[],
-            error="no References/Bibliography/Works Cited section found — "
-                  "citations cannot be checked without one")
+            error="no References/Bibliography/Works Cited section or "
+                  "footnote definitions found — citations cannot be "
+                  "checked without one")
     entry_keys = {key for entry in entries for key in entry.keys}
+    citations = _extract_citations(sections, entry_keys=entry_keys)
     cited_keys = {c.key for c in citations}
     unmatched = [c for c in citations if c.key not in entry_keys]
     uncited = [e for e in entries
