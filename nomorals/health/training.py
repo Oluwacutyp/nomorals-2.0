@@ -38,6 +38,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any, Callable
 
+from ..core.paths import nm_path
 from .coach import Readiness as _CoachReadiness, guard_coaching
 from .failures import record_failure
 
@@ -550,7 +551,7 @@ def coaching_cues(workout: Workout) -> list[Cue]:
 
 
 def _store_path(path: str) -> str:
-    return path or os.path.expanduser("~/.nomorals/health/training.db")
+    return path or str(nm_path("health", "training.db"))
 
 
 #: The store's own DDL — the native path executes it and the seam

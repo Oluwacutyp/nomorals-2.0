@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from ..core.paths import nm_path
 from .timeline import BANNED_PHRASES as _TIMELINE_BANNED
 
 _log = logging.getLogger(__name__)
@@ -776,8 +777,7 @@ class HealthCoach:
     # -- readiness history -------------------------------------------------
 
     def _history_path(self) -> str:
-        import os
-        return os.path.expanduser("~/.nomorals/health/coach.db")
+        return str(nm_path("health", "coach.db"))
 
     def _readiness_port(self):  # SidecarPort or None; never raises
         """The seam path for the readiness log, when a store resolves.

@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.paths import nm_path
+
 _log = logging.getLogger(__name__)
 
 __all__ = [
@@ -78,7 +80,7 @@ def health_db_path() -> Path:
     override = health_db_override()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".nomorals" / "health" / "timeline.db"
+    return nm_path("health", "timeline.db")
 
 
 @dataclass

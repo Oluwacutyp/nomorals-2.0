@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.paths import nm_path
 from ..scheduler.ensure import ensure_job
 from .coach import guard_coaching
 from .previsit import CRISIS_RESOURCES
@@ -345,8 +346,7 @@ class DriftMonitor:
         self.hrv_series = hrv_series
         self.activity_series = activity_series
         self.rhr_series = rhr_series
-        path = Path(db_path) if db_path else (
-            Path.home() / ".nomorals" / "health" / "drift.db")
+        path = Path(db_path) if db_path else nm_path("health", "drift.db")
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = Database(path)
         self._db.execute(

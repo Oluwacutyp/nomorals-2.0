@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 
 __all__ = [
     "NIGERIAN_FOODS",
@@ -496,7 +497,10 @@ _DEFAULT_NUTRITION_DB = None  # resolved lazily (keeps import side-effect free)
 
 def _nutrition_db_path() -> str:
     import os
-    base = os.environ.get("NOMORALS_HOME", os.path.expanduser("~/.nomorals"))
+    # Legacy NOMORALS_HOME still wins when set; otherwise the home
+    # seam (NM_HOME, default ~/.nomorals) — the old expanduser fallback
+    # ignored NM_HOME entirely (slice 162).
+    base = os.environ.get("NOMORALS_HOME") or str(nm_home())
     return os.path.join(base, "health", "nutrition.db")
 
 
