@@ -990,6 +990,38 @@ MODULE_PINS: dict[str, int] = {
     # (simulated before editing, in a scratch worktree at base:
     # ~/workspace/cap-sweep-scratch/s130/sim-wt, 14 -> 13).
     "nomorals.games.tutorial_steps": 1,
+    # Slice 131: tools/codews is the brain tool surface over the L5
+    # codews organ — "the CodeWorkspace for Devon herself" (its own
+    # docstring), mirroring `nm repo` verb for verb over the same
+    # CodeWorkspace / patch / run the CLI drives: status/branches/
+    # diff/log/commit compose CodeWorkspace (codews/workspace.py:46),
+    # patch_review/patch_apply compose review_patch/apply_patch
+    # (codews/patch.py:292/:506), test/build compose run_tests/
+    # run_build (codews/run.py:326/:444) — all five names defined
+    # only in the organ, with no lower-layer home. Same shape as
+    # tools.mesh above: a genuine L5 composition, not an L4
+    # foundation tool. max_imported 5 (the codews package :32,
+    # core.policy L1 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3630 "codews"), and the `nm repo`
+    # CLI imports the codews organ directly, never the tool — so
+    # 5 <= 5 <= (no importer) satisfies the pin rule. The full
+    # scan with this pin applied removes exactly the 1 codews line
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s131/simulate_all.py,
+    # scenario A: 13 -> 12). The codews organ itself stays L5:
+    # pinning it down was simulated and is mechanically clean at
+    # every variant (13 -> 12, 0 added, scenarios B/C/D — the
+    # package pin matches its submodules by longest prefix, so C
+    # re-layers the whole organ too) but rejected on role (see
+    # docs/CAPS_SWEEP_SLICE131.md) — it is a declared L5 organ
+    # (LAYERS: "an L5 organ beside agents/missions"), the
+    # repo-mutation engine (patch apply, commit, test runs,
+    # builds); re-layering it as L4 foundation would let any L4
+    # module import it. The three sibling surfaces over the same
+    # organ (tools/compute, tools/explain_command,
+    # tools/datatools) are already pinned L5 above.
+    "nomorals.tools.codews": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -3689,6 +3721,123 @@ class TestLayering(unittest.TestCase):
         # today's /quests — never a dead command.
         self.assertIn("<code>/quests</code>", outcome.reply)
         self.assertNotIn("<code>/quest</code>", outcome.reply)
+
+    def test_tools_codews_composition_pin(self) -> None:
+        """The code-workspace tool is an L5 composition surface (slice 131).
+
+        ``tools/codews.py`` is the brain tool surface over the L5
+        codews organ — "the CodeWorkspace for Devon herself",
+        mirroring ``nm repo`` verb for verb: status/branches/diff/
+        log/commit compose CodeWorkspace, patch_review/patch_apply
+        compose review_patch/apply_patch, test/build compose
+        run_tests/run_build — so it pins at L5, the T1.6
+        agent-composition shape (tools.mesh, slice 128;
+        tools/hub_server, slice 129), and the codews organ itself
+        stays L5. The pin removes exactly the 1 codews line from
+        the violation list (13 -> 12) and adds none. The
+        composition still exists: the module still statically
+        imports the codews package, and the :32 leg still runs:
+        status / branches / patch_review / patch_apply all run
+        through the organ against a scratch git repo (the same
+        drive as tests/test_craft_webgames_standalone.py's
+        test_code_workspace_tool). The tool has no production
+        static importer at all — the registry loads it dynamically
+        by dotted name and the `nm repo` CLI imports the codews
+        organ directly — so 5 <= 5 <= (no importer) satisfies the
+        pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.codews"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.codews"), 5)
+        for dotted in ("nomorals.codews.workspace",
+                       "nomorals.codews.patch",
+                       "nomorals.codews.run"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the codews package (the pin re-layers the composer, it
+        # does not remove the composition).
+        path = PACKAGE_ROOT / "tools/codews.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.codews", targets)
+        # The :32 leg still runs, through the same FakeRegistry
+        # drive as tests/test_craft_webgames_standalone.py's
+        # test_code_workspace_tool, against a scratch git repo.
+        import shutil
+        import subprocess
+        import tempfile
+
+        from nomorals.tools.codews import register
+
+        class _FakeRegistry:
+            def __init__(self) -> None:
+                from types import SimpleNamespace
+
+                self.context = SimpleNamespace(
+                    settings=SimpleNamespace(home=""), db=None)
+                self.tools: dict = {}
+
+            def register(self, name, **kwargs):
+                def deco(fn):
+                    self.tools[name] = fn
+                    return fn
+                return deco
+
+        root = tempfile.mkdtemp(prefix="layering-codews-")
+        try:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "-C", root, "config", "user.email",
+                            "t@t.t"], check=True)
+            subprocess.run(["git", "-C", root, "config", "user.name",
+                            "t"], check=True)
+            (Path(root) / "a.txt").write_text("hello\n",
+                                              encoding="utf-8")
+            subprocess.run(["git", "-C", root, "add", "."], check=True)
+            subprocess.run(["git", "-C", root, "commit", "-qm",
+                            "init"], check=True)
+            fake = _FakeRegistry()
+            register(fake)
+            self.assertIn("code_workspace", fake.tools)
+            fn = fake.tools["code_workspace"]
+            status = fn(action="status", root=root)
+            self.assertIn("branch", status)
+            branches = fn(action="branches", root=root)
+            self.assertTrue(branches["branches"])
+            diff = ("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n"
+                    "-hello\n+bye\n")
+            review = fn(action="patch_review", root=root, diff=diff)
+            self.assertEqual(review["totals"]["files"], 1)
+            dry = fn(action="patch_apply", root=root, diff=diff)
+            self.assertTrue(dry["dry_run"])
+            self.assertFalse(dry["applied"])
+            self.assertIn("error",
+                          fn(action="frobnicate", root=root))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        # No production module statically imports the tool at all:
+        # the registry loads it dynamically by dotted name, and the
+        # `nm repo` CLI imports the codews organ directly.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.codews":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.codews" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"codews",  # the CodeWorkspace object: '
+                      'status/branches/commit/patch/test/build',
+                      registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
