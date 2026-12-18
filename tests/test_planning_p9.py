@@ -289,11 +289,26 @@ class GoalDeadlineTests(unittest.TestCase):
         self.assertAlmostEqual(g.deadline, before + 172800, delta=60)
 
     def test_set_deadline_iso(self):
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
         gs = self._gs()
         g = gs.create("D", plan=["a"])
-        g = gs.set_deadline(g.id, "2026-12-01")
+        # The ISO date must sit in the future at any run time: derive it
+        # from the goal's own creation stamp (production's real now),
+        # never a hardcoded calendar date — a literal goes stale the day
+        # it passes (this test's old "2026-12-01" did exactly that, so
+        # its assertGreater failed from 2026-12-01 on). No new clock
+        # read: created_at is already stamped by production, and the
+        # date math below is pure calendar conversion.
+        future = _dt.fromtimestamp(g.created_at) + _td(days=30)
+        iso_date = future.strftime("%Y-%m-%d")
+        g = gs.set_deadline(g.id, iso_date)
         assert g is not None
         self.assertGreater(g.deadline, time.time())
+        # ... and it parses to exactly local midnight on that day.
+        self.assertEqual(
+            g.deadline,
+            _dt(future.year, future.month, future.day).timestamp())
 
     def test_set_deadline_bad_raises(self):
         gs = self._gs()
