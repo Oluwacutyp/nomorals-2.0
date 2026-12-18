@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .contracts import DISCLAIMER
 
 __all__ = [
@@ -61,9 +62,27 @@ REGCHECK_CRON = "0 7 * * *"  # 07:00 daily, before the morning briefing
 REGCHECK_JOB = "regulatory watch"
 REGCHECK_TICK_TOOL = "__regulatory_check_tick__"
 
-_DEFAULT_DB = os.path.join(
-    os.path.expanduser("~"), ".nomorals", "legal", "regulatory.db"
-)
+def _default_db_path() -> str:
+    """Default regulatory DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/legal/regulatory.db`` regardless of ``NM_HOME``
+    (slice 160: the same violation as the portfolio's, same organ).
+    A test that reassigns ``_DEFAULT_DB`` (test_ten_packages_tier0)
+    still wins: the reassignment lands in the module globals and is
+    read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("legal", "regulatory.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: The store's own DDL — the native path (file and :memory: fallback
 #: alike) executes it and the seam mapping is derived from it, so the
@@ -499,7 +518,7 @@ class RegulatoryWatch:
     """
 
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
-        path = db_path or _DEFAULT_DB
+        path = db_path or _default_db_path()
         self._port: Any = None
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)

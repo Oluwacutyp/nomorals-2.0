@@ -9,6 +9,8 @@ hard-capped. These tests pin the fixes.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from nomorals.legal import limits
@@ -280,3 +282,27 @@ def test_status_unknown_scheduler_is_honest():
             regwatch=RegulatoryWatch(db_path=os.path.join(td, "r.db")))
     assert status["contracts"] == 0
     assert "unknown" in status["jobs"]["registered"]
+
+
+def test_regulatory_default_db_honours_nm_home(monkeypatch, tmp_path):
+    """Slice 160: the regulatory default DB honours NM_HOME — the
+    same import-time freeze as the portfolio's, same organ, same
+    fix (lazy, via nm_path)."""
+    import nomorals.legal.regulatory as regulatory_mod
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — the resolved default must
+    # follow the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = regulatory_mod._DEFAULT_DB
+    assert default == str(nm_path("legal", "regulatory.db"))
+    assert default == str(home / "legal" / "regulatory.db")
+    RegulatoryWatch()
+    assert (home / "legal" / "regulatory.db").is_file()
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    default = regulatory_mod._DEFAULT_DB
+    assert default == str(nm_path("legal", "regulatory.db"))
+    assert default.endswith(
+        os.path.join(".nomorals", "legal", "regulatory.db"))
