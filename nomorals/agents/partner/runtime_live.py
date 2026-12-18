@@ -2457,6 +2457,15 @@ class RuntimeLiveMixin:
             return "\n".join(lines)
         if verb == "run":
             domain = parts[1] if len(parts) > 1 and parts[1] in DOMAINS else None
+            # (slice 37) a research cycle runs as a background chat job;
+            # the job sees the stage and stops before the cycle.
+            from ...core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — research cycle not started."
+            report(f"research: running a cycle"
+                   f"{f' on {domain}' if domain else ''}…")
             result = agent.run_cycle(domain)
             if not result.get("ok"):
                 return f"research failed: {result.get('error')}"

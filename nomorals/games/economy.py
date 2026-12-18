@@ -120,12 +120,17 @@ class GameEconomy:
         for item in items:
             self._items[item.slug] = item
 
-    def _price(self, base_cost: int) -> int:
+    def _price(self, base_cost: int, sale_pct: float = 0.0) -> int:
         """The price the player actually pays: the base cost bent by
-        server earn velocity (``dynamic_price``). With no ledger data
+        server earn velocity (``dynamic_price``), then by a live
+        shop-sale policy when one is running. With no ledger data
         the base stands — a fresh economy charges list price."""
         db = getattr(self.store, "db", None)
-        return dynamic_price(int(base_cost), db)
+        price = dynamic_price(int(base_cost), db)
+        if sale_pct:
+            price = max(1, int(round(
+                price * (1.0 - float(sale_pct) / 100.0))))
+        return price
 
     def catalog(self, game: str = "any") -> list[ShopItem]:
         """Everything sellable to a given game (its items + shared ones)."""
@@ -207,12 +212,16 @@ class GameEconomy:
     def balance(self, player: Player) -> int:
         return self.store.get_for(player).coins
 
-    def purchase(self, player: Player, slug: str) -> tuple[bool, str]:
+    def purchase(self, player: Player, slug: str,
+                 sale_pct: float = 0.0) -> tuple[bool, str]:
         """Buy one item. Returns (ok, message).
 
-        Durable gear (swords, armor) becomes a persistent piece in the
-        player's inventory with its own durability — it is never a
-        one-shot consumable.  Legacy ``gear_sword``/``gear_armor`` slugs
+        ``sale_pct`` is the live shop-sale policy discount for the
+        player's group (0 when no sale is running) — the receipt
+        names it so a discounted price is never a silent surprise.
+        Durable gear (swords, armor) becomes a persistent piece in
+        the player's inventory with its own durability — it is never
+        a one-shot consumable.  Legacy ``gear_sword``/``gear_armor`` slugs
         map onto their modern equivalents.
         """
         from .gear import GEAR_CATALOG, LEGACY_GEAR_MAP, effective_stats
@@ -221,12 +230,14 @@ class GameEconomy:
         if slug in LEGACY_GEAR_MAP:
             slug = LEGACY_GEAR_MAP[slug]
         gear_defn = GEAR_CATALOG.get(slug)
+        sale_note = (f" (shop sale −{float(sale_pct):g}%)"
+                     if sale_pct else "")
         if gear_defn is not None and self.gear is not None:
             if gear_defn.raid_only:
                 return False, (f"{gear_defn.name} isn't for sale — it "
                                f"drops from raid bosses. /raid and get "
                                f"lucky.")
-            price = self._price(gear_defn.cost)
+            price = self._price(gear_defn.cost, sale_pct=sale_pct)
             new_balance = self.store.spend_coins(
                 player, price, f"buy:{slug}")
             if new_balance is None:
@@ -248,12 +259,13 @@ class GameEconomy:
             _ledger_sink(self.store, player, price, f"shop:{slug}")
             return True, (f"bought {gear_defn.name} for 🪙 {price} — "
                           f"{stats}, {dur_note} "
-                          f"/equip {slug} to wear it in the arena.")
+                          f"/equip {slug} to wear it in the arena."
+                          f"{sale_note}")
         item = self._items.get(slug)
         if item is None:
             known = ", ".join(sorted(self._items))
             return False, f"no such item {slug!r}. in stock: {known}"
-        price = self._price(item.cost)
+        price = self._price(item.cost, sale_pct=sale_pct)
         new_balance = self.store.spend_coins(player, price,
                                              f"buy:{slug}")
         if new_balance is None:
@@ -264,7 +276,7 @@ class GameEconomy:
         _ledger_sink(self.store, player, price, f"shop:{slug}")
         return True, (f"bought {item.name} for 🪙 {price} — "
                       f"{item.effect} (you now have "
-                      f"{self.count(player, slug)}).")
+                      f"{self.count(player, slug)}).{sale_note}")
 
     def purchase_gem(self, player: Player, slug: str) -> tuple[bool, str]:
         """Buy a gem-shop item. Returns (ok, message).

@@ -8418,8 +8418,17 @@ class RuntimeMediaMixin:
             return "\n".join(lines)
 
         genre = tail
+        # Inside a background chat job (slice 36) the render reports
+        # itself — report_progress is a no-op without a job, so the
+        # synchronous path is untouched.
+        from ...core.jobs import report_progress
+
         try:
+            report_progress("dj: rendering the Devon FM show…")
             show = dj.build_show(genre=genre, n_tracks=4)
+            report_progress(
+                f"dj: show ready — {len(show.get('tracklist') or [])} "
+                "tracks")
         except Exception as exc:  # noqa: BLE001
             return f"dj error: {exc}"
         if not show.get("ok"):
@@ -8477,6 +8486,14 @@ class RuntimeMediaMixin:
         tail = (tail or "").strip()
         store = load_taste(getattr(self, "context", None))
         producer = Producer(self.context)
+        # (slice 37) produce is one LLM call + one render: the job
+        # sees both stages and stops before the render on cancel.
+        from ...core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
+
+        def _stopped(what: str) -> str:
+            return f"🛑 stopped — {what} not started."
 
         def _deliver(res: dict, intro: str) -> str:
             if not res.get("ok"):
@@ -8509,6 +8526,9 @@ class RuntimeMediaMixin:
                     note = ("based on your taste profile — "
                             f"{store.profile.production_count} productions "
                             "and counting.")
+                if cancelled():
+                    return _stopped("the production")
+                report("produce: composing from your taste…")
                 res = producer.produce_from_profile(prof, source_note=note)
                 if res.get("ok"):
                     store.record_production(res["profile"], source="taste",
@@ -8527,6 +8547,9 @@ class RuntimeMediaMixin:
                     if tweaked is not base:
                         note = (f"iterating on the last one — {tail}. "
                                 f"{base.bpm:g}→{tweaked.bpm:g} BPM.")
+                        if cancelled():
+                            return _stopped("the rework")
+                        report("produce: reworking the last production…")
                         res = producer.produce_from_profile(
                             tweaked, source_note=note)
                         if res.get("ok"):
@@ -8541,20 +8564,29 @@ class RuntimeMediaMixin:
             from ...media.composer_llm import compose_song_spec
             if "open.spotify.com" in tail:
                 from ...media.producer import analyze_reference
+                report("produce: analysing the reference track…")
                 ref_prof = analyze_reference(tail)
                 style_ctx = (
                     f"{ref_prof.genre} at {ref_prof.bpm:g} BPM in "
                     f"{ref_prof.key} {ref_prof.mode}, mood: {ref_prof.mood or ', '.join(ref_prof.energy_words[:2])}"
                     if ref_prof.ok else "")
+                report("produce: composing the song spec…")
                 spec = compose_song_spec(
                     self.context, tail, style_hint=style_ctx)
+                if cancelled():
+                    return _stopped("the production")
+                report("produce: rendering the original…")
                 res = producer.produce_from_spec(spec)
                 if res.get("ok"):
                     store.record_production(
                         describe_to_profile(tail), source="link", ref=tail)
                 return _deliver(res, "🎛 produced:")
             # pure description → LLM composes the song spec directly
+            report("produce: composing the song spec…")
             spec = compose_song_spec(self.context, tail)
+            if cancelled():
+                return _stopped("the production")
+            report("produce: rendering the original…")
             res = producer.produce_from_spec(spec)
             if res.get("ok"):
                 store.record_production(describe_to_profile(tail),
@@ -9230,10 +9262,19 @@ class RuntimeMediaMixin:
             return _send("usage: /video brief <url|path> [--abstractive] | "
                          "/video brief list | /video brief show <id>")
         target = targets[0]
+        # (slice 37) the brief reports each stage to the running chat
+        # job and stops between stages on cancel — see
+        # video_brief.brief_video. A cancelled brief is ok=False with
+        # the reason naming the stage; the reply says so, never a
+        # complete-looking brief.
+        from ...core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
         try:
             brief = brief_video(
                 target, home=home, context=self.context,
-                abstractive=abstractive, store=store)
+                abstractive=abstractive, store=store, progress=report,
+                cancel=cancelled)
             return _send(format_brief_reply(brief))
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return _send(f"video brief error: {exc}")
@@ -9334,17 +9375,25 @@ class RuntimeMediaMixin:
                          "attach a video, or pass its link or path")
         target = targets[0]
         question = " ".join(t for t in tokens if t != target).strip()
+        # (slice 37) the watch reports per frame to the running chat
+        # job and stops mid-watch on cancel, returning the partial
+        # notes — see video_watch.watch_video.
+        from ...core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
         try:
             if target.startswith(("http://", "https://")):
                 from ...media.video import VideoFinder
 
+                report(f"video: downloading {target[:80]} to watch…")
                 out = VideoFinder(self.context).download(
                     target, audio_only=False)
                 path = str(out.get("path") or out)
             else:
                 path = target
             result = watch_video(path, context=self.context,
-                                 question=question)
+                                 question=question, progress=report,
+                                 cancel=cancelled)
             return _send(render_watch(result))
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return _send(f"video watch error: {exc}")
@@ -9431,6 +9480,12 @@ class RuntimeMediaMixin:
                         "use `nm video chain scenes.json` on the CLI")
             return f"unknown /video studio action {action!r}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
+            # (slice 37) a stop mid-render is a stop, not an error —
+            # the message already names how far the render got.
+            from ...core.jobs import job_cancelled
+
+            if job_cancelled():
+                return f"🛑 stopped — video studio: {exc}"
             return f"video studio error: {exc}"
 
     def _control_alternatives(self, tail: str) -> str:
@@ -10980,10 +11035,19 @@ class RuntimeMediaMixin:
             return f"unknown explainer preset {name!r}"
         if title:
             params["title"] = title
+        # (slice 37) the explainer render reports itself to the running
+        # chat job and stops before the render on cancel.
+        from ...core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
+        report(f"video: explaining with preset '{name}'…")
         try:
             res = render_preset(name, duration_s=seconds,
-                                narrate=narrate, **params)
+                                narrate=narrate, progress=report,
+                                cancel=cancelled, **params)
         except VideogenError as exc:
+            if cancelled():
+                return (f"🛑 stopped — explain {name!r} cancelled: {exc}")
             return f"explain: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
             return f"explain error: {exc}"
@@ -11046,6 +11110,15 @@ class RuntimeMediaMixin:
                 if not sep or not script.strip():
                     return ("usage: /movie <title>: Name: <line> | "
                             "Name: <line> … [--silent]")
+                # (slice 37) the movie renders as a background chat
+                # job; the job sees the stage and stops before the
+                # render on cancel.
+                from ...core.jobs import job_hooks
+
+                note, cancelled = job_hooks()
+                if cancelled():
+                    return "🛑 stopped — movie not started."
+                note(f"movie: rendering {title.strip()[:60]}…")
                 res = render_format("movie", title=title.strip(),
                                     script=script.strip(),
                                     duration_s=seconds, narrate=narrate,
@@ -11263,8 +11336,17 @@ class RuntimeMediaMixin:
         mm = re.search(r"--model\s+(\S+)", flags)
         model = mm.group(1) if mm else None
         loras = re.findall(r"--lora\s+(\S+)", flags)
+        # (slice 37) the render reports itself to the running chat job
+        # and stops before the heavy dispatch on cancel; the motion
+        # fallback reports per frame.
+        from ...core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
+        report(f"video: generating '{prompt[:60]}' "
+               f"(backend {backend}, {seconds:g}s)…")
         res = generate(prompt, backend=backend, duration_s=seconds,
-                       seed=seed, model=model, lora=loras or None)
+                       seed=seed, model=model, lora=loras or None,
+                       progress=report, cancel=cancelled)
         return res.message()
 
     def _video_studio_qc(self, tail: str) -> str:
@@ -11293,7 +11375,13 @@ class RuntimeMediaMixin:
             return ('usage: /video qc <path-to-render> | /video qc '
                     '"<prompt>" [--seconds N]')
         try:
+            # (slice 37) the QC matrix reports per variant and stops
+            # between variants on cancel, returning the partial matrix.
+            from ...core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
             if Path(target).expanduser().is_file():
+                report(f"video qc: measuring {target}…")
                 out = qc_existing(target)
                 lines = [f"🎬 QC — {target}",
                          f"  verdict: {out['verdict'].upper()}",
@@ -11304,8 +11392,11 @@ class RuntimeMediaMixin:
                 lines.append(f"  contact sheet: {out['contact_sheet']}")
                 lines.append(f"  report: {out['report_path']}")
                 return "\n".join(lines)
-            report = render_matrix(prompt=target, duration_s=seconds)
-            return matrix_message(report)
+            report(f"video qc: rendering the variants matrix for "
+                   f"'{target[:60]}'…")
+            matrix = render_matrix(prompt=target, duration_s=seconds,
+                                   progress=report, cancel=cancelled)
+            return matrix_message(matrix)
         except VideogenError as exc:
             return f"video qc: {exc}"
         except Exception as exc:  # noqa: BLE001 - chat surfaces as text
@@ -11314,7 +11405,21 @@ class RuntimeMediaMixin:
     def _video_studio_motion(self, tail: str) -> str:
         import shlex
 
+        from ...core.jobs import job_hooks
         from ...media.motion_studio import studio
+
+        # (slice 37) the motion renders report per frame/segment to the
+        # running chat job and stop mid-render on cancel — the frame
+        # pipe raises MotionStudioError("render cancelled (N frames
+        # in)"), assemble raises naming the joined segments.
+        report, cancelled = job_hooks()
+
+        def _motion_pcb(done: int, total: int) -> None:
+            if total and total > 0:
+                report(f"video motion: {done}/{total} frames…")
+            else:
+                report(f"video motion: {done} frames…")
+
         try:
             parts = shlex.split(tail)
         except ValueError:
@@ -11350,26 +11455,34 @@ class RuntimeMediaMixin:
             if len(positional) < 2:
                 return 'usage: /video motion lyric <audio> "<lyrics>" [--preset NAME]'
             path = studio.make_lyric_video(positional[0], positional[1],
-                                           preset=preset)
+                                           preset=preset,
+                                           progress_cb=_motion_pcb,
+                                           cancel_cb=cancelled)
             return f"🎤 lyric video → {path}"
         if kind == "visual":
             if not positional:
                 return "usage: /video motion visual <audio> [--preset phonk]"
             vpreset = preset if preset != "neon_pop" else "phonk"
-            path = studio.make_music_visualizer(positional[0], preset=vpreset)
+            path = studio.make_music_visualizer(positional[0], preset=vpreset,
+                                                progress_cb=_motion_pcb,
+                                                cancel_cb=cancelled)
             return f"🎛️ visualizer → {path}"
         if kind == "slideshow":
             if not positional:
                 return "usage: /video motion slideshow <img1,img2> [audio]"
             images = [i for i in positional[0].split(",") if i]
             audio = positional[1] if len(positional) > 1 else None
-            path = studio.make_slideshow(images, audio=audio)
+            path = studio.make_slideshow(images, audio=audio,
+                                         progress_cb=_motion_pcb,
+                                         cancel_cb=cancelled)
             return f"🖼️ slideshow → {path}"
         if kind == "trailer":
             if not positional:
                 return "usage: /video motion trailer <clip1,clip2> [--title T]"
             clips = [c for c in positional[0].split(",") if c]
-            path = studio.make_trailer(clips, title=title)
+            path = studio.make_trailer(clips, title=title,
+                                       progress_cb=_motion_pcb,
+                                       cancel_cb=cancelled)
             return f"🎬 trailer → {path}"
         return f"unknown /video motion kind {kind!r}"
 
@@ -11423,6 +11536,17 @@ class RuntimeMediaMixin:
             return m.group(1) if m else default
 
         try:
+            # (slice 37) cover/plan/shoot/regen run as background chat
+            # jobs; the job sees the stage and stops before the work.
+            from ...core.jobs import job_hooks
+            from .chat_jobs import _long_director
+
+            note, cancelled = job_hooks()
+            long_action = _long_director(" ".join(parts))
+            if long_action:
+                if cancelled():
+                    return f"🛑 stopped — director {action} not started."
+                note(f"director: {action}…")
             if action == "styles":
                 lines = ["🎞️ director style packs (data over the "
                          "design primitives — the engine bakes no look):"]
@@ -11463,19 +11587,38 @@ class RuntimeMediaMixin:
                     return ("usage: /director shoot <production-id> "
                             "[--shots 1.1,2.3] [--no-qa]")
                 shot_ids = [s for s in flag("shots").split(",") if s]
+                # (slice 37) shoot/regen take the job hooks — the job
+                # sees each shot and stops between shots.
+                from ...core.jobs import job_hooks
+
+                report, cancelled = job_hooks()
                 prod = director.shoot(
                     rest[0], shot_ids=shot_ids or None,
                     backend=flag("backend", "auto"),
                     model=flag("model") or None,
-                    qa="--no-qa" not in rest)
-                return director.summary(prod.id)
+                    qa="--no-qa" not in rest,
+                    progress=report, cancel=cancelled)
+                text = director.summary(prod.id)
+                if cancelled():
+                    done = sum(1 for s in prod.shots
+                               if s.status in ("generated", "qa_pass",
+                                               "qa_fail",
+                                               "qa_unavailable"))
+                    text += (f"\n🛑 stopped — {done}/{len(prod.shots)} "
+                             "shots done; re-run /director shoot "
+                             f"{prod.id} to finish the rest")
+                return text
             if action == "regen":
                 if len(rest) < 2:
                     return ("usage: /director regen <production-id> "
                             "<shot-id>")
+                from ...core.jobs import job_hooks
+
+                report, cancelled = job_hooks()
                 prod = director.regen(rest[0], rest[1],
                                       backend=flag("backend", "auto"),
-                                      model=flag("model") or None)
+                                      model=flag("model") or None,
+                                      progress=report, cancel=cancelled)
                 shot = prod.shot(rest[1])
                 return (f"🎬 shot {shot.id} regenerated → {shot.status}\n"
                         f"clip: {shot.clip_path}\n"
@@ -12250,6 +12393,13 @@ class RuntimeMediaMixin:
                         path = " ".join(
                             bits[:i] + bits[i + 2:]).strip()
                         break
+                # (slice 37) upscale runs as a background chat job.
+                from ...core.jobs import job_hooks
+
+                note, cancelled = job_hooks()
+                if cancelled():
+                    return "🛑 stopped — upscale not started."
+                note("imggen: upscaling the image…")
                 paths = Studio().upscale(path, scale=scale)
                 return f"🎨 upscaled ×{scale}: {paths[0]}"
             # Default: generation. Parse --flags inline. The
@@ -12257,6 +12407,15 @@ class RuntimeMediaMixin:
             # subcommand (those are handled above), and splitting
             # on ``rest`` ate it — "/imggen cyberpunk city"
             # generated "city" alone.
+            # (slice 37) generation/upscale run as background chat
+            # jobs; the job sees the stage and stops before the
+            # diffusion run on cancel.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — image generation not started."
+            note("imggen: generating the image…")
             import shlex
 
             try:
@@ -12489,6 +12648,14 @@ class RuntimeMediaMixin:
                                       "seed": seed}
             if resolution:
                 kwargs["resolution"] = resolution
+            # (slice 37) the 3D run is a background chat job; the job
+            # sees the stage and stops before the GPU run on cancel.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — trellis run not started."
+            note("trellis: building the 3D model…")
             outcome = self.context.tools.call("trellis_image_to_3d",
                                               **kwargs)
             data, error = _tool_result_dict(outcome)
@@ -12563,6 +12730,14 @@ class RuntimeMediaMixin:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 stem = Path(mesh_path).stem
                 out = str(out_dir / f"{stem}_{time.time_ns()}.fbx")
+            # (slice 37) the rig run is a background chat job; the
+            # job sees the stage and stops before the GPU run.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — unirig run not started."
+            note("unirig: rigging the mesh…")
             outcome = self.context.tools.call(
                 "unirig_rig_mesh", mesh=mesh_path, out=out, seed=seed)
             data, error = _tool_result_dict(outcome)
@@ -12730,6 +12905,15 @@ class RuntimeMediaMixin:
                 job = pipe.plan(niche, topic, style=style,
                                 footage=footage, voice=voice)
                 if now:
+                    # (slice 37) --now renders as a background chat
+                    # job; the job sees the stage and stops before
+                    # the render on cancel.
+                    from ...core.jobs import job_hooks
+
+                    note, cancelled = job_hooks()
+                    if cancelled():
+                        return "🛑 stopped — shorts render not started."
+                    note(f"shorts: rendering {job.id}…")
                     result = pipe.run(job)
                     if result.ok:
                         return (f"🎬 rendered {job.id}\n📁 {result.final_path}\n"
@@ -12754,6 +12938,13 @@ class RuntimeMediaMixin:
             if action == "resume":
                 if not rest:
                     return "usage: /shorts resume <run_id>"
+                # (slice 37) resume renders as a background chat job.
+                from ...core.jobs import job_hooks
+
+                note, cancelled = job_hooks()
+                if cancelled():
+                    return "🛑 stopped — shorts resume not started."
+                note(f"shorts: resuming {rest[0]}…")
                 result = pipe.resume(rest[0])
                 if result.ok:
                     return f"🎬 resumed → {result.final_path}"
@@ -13382,6 +13573,13 @@ class RuntimeMediaMixin:
             pipe_with_brain = TrendclipPipeline(
                 trendclip_root(self.settings), copy_fn=_copy_fn)
             try:
+                # (slice 37) render runs as a background chat job.
+                from ...core.jobs import job_hooks
+
+                note, cancelled = job_hooks()
+                if cancelled():
+                    return "🛑 stopped — clip render not started."
+                note(f"clip: rendering {toks[1]} pick {pick_n}…")
                 job = pipe_with_brain.render(
                     toks[1], pick_n, layout=layout,
                     destinations=destinations)
@@ -13434,6 +13632,14 @@ class RuntimeMediaMixin:
         pipe_with_brain = TrendclipPipeline(
             trendclip_root(self.settings),
             pick_fn=_pick_fn if use_brain else None)
+        # (slice 37) ingest runs as a background chat job; the job
+        # sees the stage and stops before the analysis on cancel.
+        from ...core.jobs import job_hooks
+
+        note, cancelled = job_hooks()
+        if cancelled():
+            return "🛑 stopped — clip ingest not started."
+        note("clip: ingesting and scoring the video…")
         job = pipe_with_brain.analyze(url, topic, brain=use_brain)
         if job.stage == "failed":
             return f"analysis failed: {job.error or 'unknown error'}"
@@ -13681,6 +13887,13 @@ class RuntimeMediaMixin:
         if not prompt:
             return ('usage: /shorts hero "<prompt>" [--seconds N] '
                     '[--seed N] [--model NAME] [--lora NAME[:W]]')
+        # (slice 37) the hero clip renders as a background chat job.
+        from ...core.jobs import job_hooks
+
+        note, cancelled = job_hooks()
+        if cancelled():
+            return "🛑 stopped — hero clip not started."
+        note("shorts: rendering the hero clip…")
         res = request_hero_clip(prompt, duration_s=seconds, seed=seed,
                                 model=model, lora=loras or None)
         if res.get("ok"):

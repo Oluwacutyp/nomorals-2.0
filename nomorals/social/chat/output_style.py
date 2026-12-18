@@ -358,6 +358,49 @@ def _known_commands() -> frozenset[str]:
     return _KNOWN_COMMANDS_CACHE
 
 
+_PROVISION_WORDS_CACHE: frozenset[str] | None = None
+
+
+def _provision_words() -> frozenset[str]:
+    """Service/bundle words that are part of a ``/provision`` command.
+
+    Lazy + cached, like :func:`_known_commands`: the provision
+    registry's ids, aliases and bundle names (``huggingface``,
+    ``hf``, ``desk``, …). A bare service word after /provision is
+    the command's argument — ``say /provision huggingface`` must
+    mark as ONE copyable span, not ``/provision`` with the service
+    left outside it (the offer's whole command has to paste). The
+    registry is the source of truth, so a new service is covered
+    without touching this layer.
+    """
+    global _PROVISION_WORDS_CACHE
+    if _PROVISION_WORDS_CACHE is None:
+        try:
+            from ...accounts.provisioning import (
+                PROVISION_BUNDLES, PROVISION_REGISTRY)
+            words: set[str] = set()
+            for svc in PROVISION_REGISTRY.values():
+                words.add(str(svc.id).lower())
+                for alias in getattr(svc, "aliases", ()) or ():
+                    words.add(str(alias).lower())
+            for bundle in PROVISION_BUNDLES:
+                words.add(str(bundle).lower())
+            _PROVISION_WORDS_CACHE = frozenset(words)
+        except Exception:  # noqa: BLE001 - style never eats a message
+            _PROVISION_WORDS_CACHE = frozenset()
+    return _PROVISION_WORDS_CACHE
+
+
+#: Per-command argument vocabularies: command name → words that,
+#: right after that command, are its argument rather than the
+#: sentence resuming. Only commands whose arguments are bare plain
+#: words (no underscore/hyphen/digit/shape to mark them arg-like)
+#: need an entry here.
+_COMMAND_ARG_WORDS: dict[str, Any] = {
+    "provision": _provision_words,
+}
+
+
 #: Words that, right after a command, are almost always part of the
 #: command (subcommands/verbs) rather than the sentence resuming.
 _SUBCOMMAND_WORDS = frozenset({
@@ -448,6 +491,20 @@ def _arg_like(token: str) -> bool:
     return False
 
 
+def _is_command_arg_word(text: str, start: int, name_end: int,
+                         token: str) -> bool:
+    """True when ``token`` is a known argument word for the command
+    beginning at ``start`` (see :data:`_COMMAND_ARG_WORDS`)."""
+    name = text[start + 1:name_end].lower().split("@", 1)[0]
+    loader = _COMMAND_ARG_WORDS.get(name)
+    if loader is None:
+        return False
+    try:
+        return token.lower() in loader()
+    except Exception:  # noqa: BLE001 - marking never eats a message
+        return False
+
+
 def _command_end(text: str, start: int, name_end: int,
                  lineish: bool) -> int:
     """End offset of the command beginning at ``start``.
@@ -521,6 +578,11 @@ def _command_end(text: str, start: int, name_end: int,
         if lineish:
             include = True
         elif _arg_like(trimmed) or trimmed.lower() in _SUBCOMMAND_WORDS:
+            include = True
+        elif _is_command_arg_word(text, start, name_end, trimmed):
+            # A per-command argument word (a /provision service id:
+            # "huggingface" after /provision is the command's
+            # argument, not the sentence resuming).
             include = True
         elif trimmed[:1].isupper() and trimmed[1:2].islower():
             # A capitalised argument (a theme/name: /party theme

@@ -83,6 +83,26 @@ def current_job() -> Optional["Job"]:
     return _current_job.get()
 
 
+def job_hooks() -> tuple[Callable[[str], None], Callable[[], bool]]:
+    """``(report, cancelled)`` bound to the running job, if any.
+
+    The slice-36 chat handlers each wired these by hand; this is the
+    one shared form (slice 37). ``report`` is :func:`report_progress`
+    — a no-op without a job, so the synchronous path is untouched.
+    ``cancelled`` is True only while a live job has had its stop
+    requested; outside a job it is always False, so a pipeline that
+    honours it never stops a CLI run.
+    """
+    job = _current_job.get()
+    return report_progress, lambda: bool(
+        job is not None and job.cancel_requested)
+
+
+def job_cancelled() -> bool:
+    """True when the running job (if any) was asked to stop."""
+    return job_hooks()[1]()
+
+
 @dataclass
 class Job:
     """One background tool execution."""

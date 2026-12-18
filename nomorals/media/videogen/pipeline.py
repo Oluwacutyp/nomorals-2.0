@@ -32,7 +32,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .capabilities import VideogenError, neural_capability
 from ..motion_studio._core import record_ledger
@@ -223,16 +223,21 @@ def _motion_fallback(prompt: str, **kw) -> tuple[str, str]:
     duration = float(kw.get("duration_s", 5.0))
     size = kw.get("size")
     fps = kw.get("fps")
+    progress_cb = kw.get("progress_cb")
+    cancel_cb = kw.get("cancel_cb")
     if image and Path(image).exists():
         path = kenburns(image, duration=duration, move="auto",
-                        letterbox=True, size=size, fps=fps)
+                        letterbox=True, size=size, fps=fps,
+                        progress_cb=progress_cb, cancel_cb=cancel_cb)
         note = ("no neural backend on this machine — rendered as a "
                 "cinematic still-animation instead")
     else:
         text = prompt if len(prompt) <= 90 else prompt[:87] + "…"
         path = render_quote_card(text, duration=duration,
                                  preset="bold_statement",
-                                 size=size, fps=fps)
+                                 size=size, fps=fps,
+                                 progress_cb=progress_cb,
+                                 cancel_cb=cancel_cb)
         note = ("no neural backend on this machine — rendered as kinetic "
                 "typography instead of a diffusion clip")
     return path, note
@@ -254,6 +259,8 @@ def generate(prompt: str, *, backend: str = "auto",
              narrate: bool = True,
              captions: bool = True,
              preset: str | None = None,
+             progress: Callable[[str], None] | None = None,
+             cancel: Callable[[], bool] | None = None,
              **kw) -> VideoResult:
     """Generate a video clip — neural when possible, motion otherwise.
 
@@ -291,13 +298,41 @@ def generate(prompt: str, *, backend: str = "auto",
     ``preset``: the explainer preset that built ``scene`` (see
     :mod:`.presets`) — recorded in the result's ``meta["preset"]``
     and note, so a render always names the preset that ran.
+
+    ``progress`` (slice 37) gets a note when the backend is selected
+    and when the render starts; ``cancel`` is polled before the heavy
+    render dispatch — a stop raises :class:`VideogenError` naming
+    that nothing was written. The motion-studio fallback forwards
+    per-frame progress/cancel into the frame pipe, so a motion render
+    stops mid-render too; the neural/code renders are single
+    dispatches and can only be stopped before they start.
     """
     if not (prompt or "").strip() and not image and not scene:
         raise VideogenError(
             "empty prompt, no image and no scene — nothing to generate")
     backend = (backend or "auto").lower()
 
+    def _note(note: str) -> None:
+        if progress is not None:
+            try:
+                progress(note)
+            except Exception:  # noqa: BLE001 - progress never breaks a render
+                pass
+
+    def _stop_requested() -> bool:
+        try:
+            return bool(cancel is not None and cancel())
+        except Exception:  # noqa: BLE001 - a broken cancel check never stops a render
+            return False
+
     sel = _resolve_selection(backend, model, lora)
+    _note(f"video: backend {sel['backend'] or backend} selected"
+          + (f" ({sel['label']})" if sel.get("label") else "")
+          + f" — {duration_s:g}s clip…")
+    if _stop_requested():
+        raise VideogenError(
+            "generation cancelled before the render started — "
+            "nothing was written")
     if backend == "motion" and (model or sel["loras"]):
         raise VideogenError(
             "model/LoRA selection needs a neural backend — "
@@ -478,9 +513,16 @@ def generate(prompt: str, *, backend: str = "auto",
     else:
         fallback_note = "motion studio explicitly requested"
 
+    def _frame_progress(done: int, total: int) -> None:
+        if total and total > 0:
+            _note(f"video: motion render {done}/{total} frames…")
+        else:
+            _note(f"video: motion render {done} frames…")
+
     path, motion_note = _motion_fallback(
         prompt or "untitled", image=image, duration_s=duration_s,
-        size=size, fps=fps)
+        size=size, fps=fps, progress_cb=_frame_progress,
+        cancel_cb=(lambda: bool(cancel is not None and cancel())))
     result = VideoResult(
         path=path, engine="motion", routed="motion",
         note=f"{fallback_note}. {motion_note}", prompt=prompt,

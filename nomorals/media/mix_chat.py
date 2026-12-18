@@ -146,7 +146,14 @@ def _render_reply(descriptor: Any, rendered: Any) -> str:
     from .mix_surface import format_mix_card
 
     lines = [format_mix_card(descriptor)]
-    if rendered.audio_path:
+    if getattr(rendered, "cancelled", False):
+        done = len(getattr(rendered, "completed_indices", []) or [])
+        total = len(getattr(descriptor, "tracks", []) or [])
+        lines.append(
+            f"\n🛑 stopped after {done}/{total} track(s) — no partial "
+            f"audio was written. The checkpoint holds the finished "
+            f"tracks, so /mix render resumes from track {done + 1}.")
+    elif rendered.audio_path:
         lines.append(f"\nrendered: {rendered.audio_path} "
                      f"({rendered.total_duration_s:.0f}s)")
     else:
@@ -286,13 +293,20 @@ def _control_mix_inner(
         return format_mix_card(current)
 
     if verb == "render":
+        from ..core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
         chat_dir = _chat_dir(workdir, chat_key)
         chat_dir.mkdir(parents=True, exist_ok=True)
+        report(f"mix: rendering '{current.title}' "
+               f"({len(current.tracks)} tracks)…")
         rendered = render_mix(
             current,
             out_path=chat_dir / f"{current.id or 'mix'}.wav",
             checkpoint_path=chat_dir / f"{current.id or 'mix'}.checkpoint.json",
             resume=True,
+            progress=lambda note: report(note),
+            cancel=cancelled,
         )
         return _render_reply(current, rendered)
 
@@ -307,14 +321,22 @@ def _control_mix_inner(
                     "/mix send telegram:123456789")
         if sender is None:
             return "can't send from here — no sender is attached to this chat."
+        from ..core.jobs import job_hooks
+
+        report, cancelled = job_hooks()
         chat_dir = _chat_dir(workdir, chat_key)
         chat_dir.mkdir(parents=True, exist_ok=True)
+        report(f"mix: rendering '{current.title}' to send…")
         rendered = render_mix(
             current,
             out_path=chat_dir / f"{current.id or 'mix'}.wav",
             checkpoint_path=chat_dir / f"{current.id or 'mix'}.checkpoint.json",
             resume=True,
+            progress=lambda note: report(note),
+            cancel=cancelled,
         )
+        if rendered.cancelled:
+            return _render_reply(current, rendered)
         if rendered.audio_path is None:
             missing = ", ".join(rendered.missing_tracks) or "no tracks"
             return (f"nothing to send — plan only, missing {missing}. "

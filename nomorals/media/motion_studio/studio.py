@@ -123,11 +123,17 @@ def make_music_visualizer(audio: str | os.PathLike,
                           grade_preset: str = "",
                           format: str = "",
                           size: tuple[int, int] | None = None,
-                          fps: float | None = None) -> str:
+                          fps: float | None = None,
+                          progress_cb: Callable[[int, int], None] | None = None,
+                          cancel_cb: Callable[[], bool] | None = None) -> str:
     """Audio-reactive visualizer video with the song muxed in.
 
     ``preset``: lofi | phonk | shorts | ambient | club | minimal.
     ``duration`` caps the render (default: full song).
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    frame pipe — a stop raises ``MotionStudioError("render cancelled
+    (N frames in)")`` instead of rendering on.
     """
     audio_p = _need(audio, "audio")
     if preset not in VISUAL_PRESETS:
@@ -139,7 +145,8 @@ def make_music_visualizer(audio: str | os.PathLike,
     size = size or (defaults["size"] if vertical else defaults["landscape"])
     path = render_visualizer(audio_p, None, preset=preset,
                              images=[str(i) for i in images],
-                             duration=duration, size=size, fps=fps)
+                             duration=duration, size=size, fps=fps,
+                             progress_cb=progress_cb, cancel_cb=cancel_cb)
     path = _finish(path, out, grade_preset=grade_preset, format=format)
     record_ledger({"kind": "studio.visualizer", "path": path,
                    "preset": preset, "format": format})
@@ -155,8 +162,15 @@ def make_slideshow(images: Sequence[str | os.PathLike],
                    grade_preset: str = "cinematic",
                    format: str = "9:16",
                    size: tuple[int, int] | None = None,
-                   fps: float | None = None) -> str:
-    """Cinematic slideshow: eased Ken Burns moves + crossfades + music bed."""
+                   fps: float | None = None,
+                   progress_cb: Callable[[int, int], None] | None = None,
+                   cancel_cb: Callable[[], bool] | None = None) -> str:
+    """Cinematic slideshow: eased Ken Burns moves + crossfades + music bed.
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    montage assemble — a stop raises ``MotionStudioError`` naming how
+    many segments were joined; no partial file is written.
+    """
     if not images:
         raise MotionStudioError("no images — nothing to slide")
     for img in images:
@@ -172,7 +186,8 @@ def make_slideshow(images: Sequence[str | os.PathLike],
                 move=move, transition=transition)
         for img in images
     ]
-    path = assemble(timeline, None, audio=audio, size=size, fps=fps)
+    path = assemble(timeline, None, audio=audio, size=size, fps=fps,
+                    progress_cb=progress_cb, cancel_cb=cancel_cb)
     path = _finish(path, out, grade_preset=grade_preset, format=format)
     record_ledger({"kind": "studio.slideshow", "path": path,
                    "images": len(images), "format": format})
@@ -188,11 +203,17 @@ def make_trailer(clips: Sequence[str | os.PathLike],
                  grade_preset: str = "cinematic",
                  format: str = "16:9",
                  size: tuple[int, int] | None = None,
-                 fps: float | None = None) -> str:
+                 fps: float | None = None,
+                 progress_cb: Callable[[int, int], None] | None = None,
+                 cancel_cb: Callable[[], bool] | None = None) -> str:
     """Trailer cut: title card → rapid clips → tagline card, graded.
 
     Clips are trimmed to ``clip_len`` each and hard-cut (or ``transition``)
     together — trailers want impact, not dissolves.
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    montage assemble — a stop raises ``MotionStudioError`` naming how
+    many segments were joined; no partial file is written.
     """
     if not clips:
         raise MotionStudioError("no clips — nothing to cut")
@@ -212,7 +233,8 @@ def make_trailer(clips: Sequence[str | os.PathLike],
         timeline.append(Segment(kind="text", text=tagline, duration=2.6,
                                 preset="neon_pop", transition="fadeblack",
                                 transition_duration=0.5))
-    path = assemble(timeline, None, audio=audio, size=size, fps=fps)
+    path = assemble(timeline, None, audio=audio, size=size, fps=fps,
+                    progress_cb=progress_cb, cancel_cb=cancel_cb)
     path = _finish(path, out, grade_preset=grade_preset, format=format)
     record_ledger({"kind": "studio.trailer", "path": path,
                    "clips": len(clips), "format": format})

@@ -1088,13 +1088,31 @@ def heal_all(handle_control, kinds: list[str], chat_key: str = "",
              skip: frozenset = frozenset(),
              intelligence: Any = None,
              allow_source_edits: bool | None = None) -> dict[str, Any]:
-    """Run the full loop over candidate commands. Never raises."""
+    """Run the full loop over candidate commands. Never raises.
+
+    Reports progress and honours cancellation when it runs as a
+    background chat job (slice 36): a cancelled loop stops at the
+    next command and the summary says so (``cancelled`` /
+    ``cancelled_at`` / ``truncated``) instead of looking complete.
+    """
+    from .jobs import current_job, report_progress
+
+    job = current_job()
     results: list[HealResult] = []
     loop_error = ""
+    cancelled_at = ""
     try:
-        for kind in kinds:
+        for index, kind in enumerate(kinds):
             if kind in skip:
                 continue
+            if job is not None and job.cancel_requested:
+                cancelled_at = kind
+                break
+            if index % 16 == 0:
+                # kinds may be any iterable (a generator included) —
+                # never len() it; the checked count is the results.
+                report_progress(
+                    f"heal: {kind} ({len(results)} checked…)")
             try:
                 results.append(heal_one(handle_control, kind, chat_key,
                                         dry_run=dry_run,
@@ -1125,5 +1143,9 @@ def heal_all(handle_control, kinds: list[str], chat_key: str = "",
     }
     if loop_error:
         summary["error"] = loop_error
+        summary["truncated"] = True
+    if cancelled_at:
+        summary["cancelled"] = True
+        summary["cancelled_at"] = cancelled_at
         summary["truncated"] = True
     return summary

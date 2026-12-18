@@ -53,7 +53,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .capabilities import VideogenError, neural_capability
 
@@ -429,7 +429,9 @@ def render_matrix(scene: dict[str, Any] | None = None,
                   seed: int = 0,
                   variants: list[dict[str, Any]] | None = None,
                   size: tuple[int, int] | None = None,
-                  fps: float | None = None) -> dict[str, Any]:
+                  fps: float | None = None,
+                  progress: Callable[[str], None] | None = None,
+                  cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Render the variants matrix for a job and QC every variant.
 
     ``scene`` is an explainer design dict (or HTML scene) — the code
@@ -441,6 +443,12 @@ def render_matrix(scene: dict[str, Any] | None = None,
     winner, winner_reason, matrix_sheet, report_path}``. The winner
     is the cleanest passing variant; when none passes, ``winner`` is
     None and the report names why each variant lost.
+
+    ``progress`` (slice 37) gets a note per variant; ``cancel`` is
+    polled before each variant — a stop returns the partial report
+    (``cancelled: True``, only the finished variants, winner picked
+    from those) instead of rendering on, and the matrix sheet covers
+    just what finished.
     """
     planned = list(variants) if variants is not None else plan_variants(
         scene=scene, prompt=prompt)
@@ -451,8 +459,27 @@ def render_matrix(scene: dict[str, Any] | None = None,
     job_label = prompt or (scene or {}).get("title", "") or "untitled"
     fps_value = float(fps) if fps else None
 
+    def _note(note: str) -> None:
+        if progress is not None:
+            try:
+                progress(note)
+            except Exception:  # noqa: BLE001 - progress never breaks a matrix
+                pass
+
+    def _stop_requested() -> bool:
+        try:
+            return bool(cancel is not None and cancel())
+        except Exception:  # noqa: BLE001 - a broken cancel check never stops a matrix
+            return False
+
     done: list[dict[str, Any]] = []
-    for variant in planned:
+    cancelled = False
+    for i, variant in enumerate(planned):
+        if _stop_requested():
+            cancelled = True
+            break
+        _note(f"video qc: variant {i + 1}/{len(planned)} — "
+              f"{variant.get('name', '?')}…")
         rec = _render_variant(variant, scene=scene, prompt=prompt,
                               duration_s=duration_s,
                               fps=fps_value or 24.0, seed=seed,
@@ -552,6 +579,9 @@ def render_matrix(scene: dict[str, Any] | None = None,
         "winner": winner,
         "winner_reason": winner_reason,
         "matrix_sheet": str(sheet_path),
+        "cancelled": cancelled,
+        "cancelled_after": len(done) if cancelled else 0,
+        "planned_variants": len(planned),
     }
     report_path = out / "matrix.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -563,6 +593,10 @@ def matrix_message(report: dict[str, Any]) -> str:
     """The chat/CLI rendering of a matrix report — one block."""
     lines = [f"🎬 QC matrix — {report['job']['prompt'] or 'scene'} "
              f"({len(report['variants'])} variants)"]
+    if report.get("cancelled"):
+        lines.append(f"  🛑 stopped after {report.get('cancelled_after', 0)}"
+                     f"/{report.get('planned_variants', '?')} variants — "
+                     f"partial matrix below")
     if report.get("winner"):
         lines.append(f"  winner: {report['winner']} — "
                      f"{report['winner_reason']}")

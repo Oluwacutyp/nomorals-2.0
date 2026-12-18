@@ -584,9 +584,16 @@ def render_lyrics(lyrics: str | Sequence,
 def render_quote_card(text: str, out: str | os.PathLike | None = None, *,
                       duration: float = 5.0, preset: str = "bold_statement",
                       size: tuple[int, int] | None = None,
-                      fps: float | None = None, seed: int = 21) -> str:
-    """One big statement, word-by-word pop — quote cards / hooks."""
+                      fps: float | None = None, seed: int = 21,
+                      progress_cb: Callable[[int, int], None] | None = None,
+                      cancel_cb: Callable[[], bool] | None = None) -> str:
+    """One big statement, word-by-word pop — quote cards / hooks.
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    lyric render — a stop raises instead of rendering on.
+    """
     words = [Word(w, i * 0.45, i * 0.45 + 0.6, timing_source="authored")
              for i, w in enumerate(text.split())]
     return render_lyrics(words, out, duration=duration, preset=preset,
-                         size=size, fps=fps, seed=seed)
+                         size=size, fps=fps, seed=seed,
+                         progress_cb=progress_cb, cancel_cb=cancel_cb)

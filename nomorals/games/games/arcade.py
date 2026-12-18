@@ -15,12 +15,29 @@ import time
 from typing import Any
 
 from ..ai import GameMind, battleship_shot, connect4_move
+from ...core.limits import cap_value, register_cap
 from ..players import Player
 from .base import (DIFFICULTY_LEVELS, MultiGame, Room, spend_mirrored_item,
                    normalize_difficulty)
 from .laser import LaserAsteroidsGame
 
 __all__ = ["ARCADE_GAMES"]
+
+#: Most hours of idle clicker income accrued on a return
+#: (``NM_GAMES_CLICKER_OFFLINE_HOURS``; 0 = unlimited — the whole
+#: time away pays out, however long). Registered so the cap census
+#: sees it; read live via :func:`cap_value` so the knob stays live.
+_OFFLINE_HOURS_CAP = register_cap(
+    "NM_GAMES_CLICKER_OFFLINE_HOURS", 0, area="games",
+    what="most hours of idle clicker income accrued per return "
+         "(0 = unlimited)")
+
+#: Banked coins a prestige costs (``NM_GAMES_CLICKER_PRESTIGE_COST``;
+#: 0 = free). A prestige resets the bank and upgrades and grants a
+#: permanent +25% earnings multiplier per prestige level, uncapped.
+_PRESTIGE_COST_CAP = register_cap(
+    "NM_GAMES_CLICKER_PRESTIGE_COST", 10000, area="games",
+    what="banked coins a clicker prestige costs (0 = free)")
 
 
 # ── 1. 2048 ─────────────────────────────────────────────────────────────────
@@ -1004,10 +1021,399 @@ class BattleshipGame(MultiGame):
         return self._count_hits(s.get("ai_shots", []))
 
 
+# ── 6. clicker / idle ──────────────────────────────────────────────────────
+
+#: What the bank buys: slug → (display name, base cost, cost growth,
+#: tap power per level, coins/sec per level). Costs grow geometrically
+#: per level owned; levels themselves are uncapped.
+CLICKER_UPGRADES: dict[str, dict[str, Any]] = {
+    "finger": {"name": "Stronger Finger", "base": 50, "growth": 1.6,
+               "tap": 1, "rate": 0},
+    "autoclicker": {"name": "Auto-Clicker", "base": 100, "growth": 1.6,
+                    "tap": 0, "rate": 1},
+    "factory": {"name": "Coin Factory", "base": 1000, "growth": 1.7,
+                "tap": 0, "rate": 10},
+    "mine": {"name": "Coin Mine", "base": 10000, "growth": 1.8,
+             "tap": 0, "rate": 100},
+}
+
+#: Tap combo: taps inside this window build the combo; a pause
+#: longer than the window resets it.
+CLICKER_COMBO_WINDOW_S = 3.0
+#: Each combo step adds this much tap power (multiplicative).
+CLICKER_COMBO_STEP = 0.05
+#: Each prestige level adds this much to ALL earnings.
+CLICKER_PRESTIGE_STEP = 0.25
+
+
+def clicker_upgrade_cost(slug: str, level: int) -> int:
+    """Cost of the next level of ``slug`` at ``level`` owned."""
+    spec = CLICKER_UPGRADES[slug]
+    return int(spec["base"] * (float(spec["growth"]) ** max(0, int(level))))
+
+
+def clicker_offline_hours() -> float:
+    """Live offline-hours knob; 0 = unlimited."""
+    try:
+        return max(0.0, float(
+            cap_value("NM_GAMES_CLICKER_OFFLINE_HOURS", 0) or 0))
+    except Exception:  # noqa: BLE001 - a bad knob never breaks the game
+        return 0.0
+
+
+def clicker_prestige_cost() -> int:
+    """Live prestige-cost knob; 0 = free."""
+    try:
+        return max(0, int(
+            cap_value("NM_GAMES_CLICKER_PRESTIGE_COST", 10000) or 0))
+    except Exception:  # noqa: BLE001
+        return 10000
+
+
+class ClickerGame(MultiGame):
+    """Tap-to-earn idle game: tap for coins, buy upgrades, earn
+    while away, prestige for a permanent multiplier, cash out.
+
+    Every tap earns coins into the table bank; upgrades spend banked
+    coins (never wallet coins) and pay for themselves in auto-income;
+    income accrues in real time, so the bank grows between visits.
+    'cashout' (or /game quit) ends the table and pays the whole bank
+    into the wallet — that is the group-economy integration. The
+    bank, upgrades and prestige persist across tables in the
+    deepening store, so a clicker is a long game, not one sitting.
+    In a group the table rotates: tap when it's your turn, income
+    accrues for everyone regardless.
+    """
+    name = "clicker"
+    description = "clicker / idle — tap for coins, upgrade, earn while away"
+    min_players = 1
+    max_players = 8
+    ai_seats = 0
+    move_timeout = 0  # no turn clock: taps are free-form, income is idle
+    idle_ttl = 30 * 24 * 3600  # the table lives a month of quiet
+    rules = (
+        "'tap' earns coins (fast taps build a combo — each tap inside "
+        "3s of the last adds +5% tap power, uncapped). 'buy <upgrade>' "
+        "spends banked coins: finger (+1/tap), autoclicker (+1/sec), "
+        "factory (+10/sec), mine (+100/sec) — costs grow per level, "
+        "levels never cap. 'collect' banks the idle income earned "
+        "since your last move. 'prestige' resets the bank and "
+        "upgrades for a permanent +25% on everything, per prestige "
+        "level, forever. 'cashout' ends the table and pays the whole "
+        "bank into your wallet. Income accrues while you're away — "
+        "come back richer.")
+    howto = ("clicker — 'tap' to earn, 'buy autoclicker' to earn "
+             "while away, 'cashout' to bank it all into your wallet. "
+             "Taps rotate around the table; income accrues for "
+             "everyone.")
+    variants = {}
+
+    # ── per-player math ────────────────────────────────────────────
+    @staticmethod
+    def _prestige_mult(prestige: int) -> float:
+        return 1.0 + CLICKER_PRESTIGE_STEP * max(0, int(prestige))
+
+    def _upgrades(self, room: Room, key: str) -> dict[str, int]:
+        # setdefault, never ``(get(...) or {})``: an empty upgrades
+        # dict is falsy, and the ``or`` form writes levels into a
+        # throwaway dict the room never sees.
+        return room.state.setdefault("upgrades", {}).setdefault(key, {})
+
+    def _tap_power(self, room: Room, key: str) -> float:
+        ups = self._upgrades(room, key)
+        base = 1 + int(ups.get("finger", 0))
+        combo = (room.state.get("combo") or {}).get(key, {})
+        mult = 1.0 + CLICKER_COMBO_STEP * int(combo.get("n", 0))
+        prestige = int((room.state.get("prestige") or {}).get(key, 0))
+        return base * mult * self._prestige_mult(prestige)
+
+    def _rate(self, room: Room, key: str) -> float:
+        ups = self._upgrades(room, key)
+        per_sec = sum(
+            int(ups.get(slug, 0)) * int(spec["rate"])
+            for slug, spec in CLICKER_UPGRADES.items())
+        prestige = int((room.state.get("prestige") or {}).get(key, 0))
+        return per_sec * self._prestige_mult(prestige)
+
+    def _accrue(self, room: Room, now: float | None = None) -> dict[str, int]:
+        """Bank idle income for every human up to ``now``. Returns
+        the coins accrued per player key (0 when nothing accrued)."""
+        now = time.time() if now is None else float(now)
+        s = room.state
+        gained: dict[str, int] = {}
+        for p in room.players:
+            if p.is_ai:
+                continue
+            last = float((s.get("last_accrue") or {}).get(p.key, now))
+            elapsed = max(0.0, now - last)
+            gain = int(self._rate(room, p.key) * elapsed)
+            if gain > 0:
+                bank = s.setdefault("bank", {})
+                bank[p.key] = int(bank.get(p.key, 0)) + gain
+                peak = s.setdefault("peak_bank", {})
+                peak[p.key] = max(int(peak.get(p.key, 0)),
+                                  int(bank[p.key]))
+            (s.setdefault("last_accrue", {}))[p.key] = now
+            gained[p.key] = gain
+        return gained
+
+    # ── lifecycle ──────────────────────────────────────────────────
+    def new_state(self, rng: random.Random) -> dict[str, Any]:
+        return {"bank": {}, "taps": {}, "upgrades": {}, "prestige": {},
+                "last_accrue": {}, "combo": {}, "peak_bank": {},
+                "offline_gains": {}, "done": False}
+
+    def load_shared(self, db: Any, room: Room) -> None:
+        """Restore the persistent clicker (bank, upgrades, prestige)
+        and pay out the idle income earned since the last table."""
+        if db is None:
+            return
+        try:
+            from ..deepening import clicker_load
+        except Exception:  # noqa: BLE001 - no persistence, no restore
+            return
+        s = room.state
+        now = time.time()
+        hours = clicker_offline_hours()
+        for p in room.players:
+            if p.is_ai:
+                continue
+            try:
+                saved = clicker_load(db, str(room.chat_key), p.key)
+            except Exception:  # noqa: BLE001 - one bad row ≠ no game
+                saved = None
+            if not saved:
+                (s.setdefault("last_accrue", {}))[p.key] = now
+                continue
+            (s.setdefault("bank", {}))[p.key] = int(saved.get("bank") or 0)
+            (s.setdefault("taps", {}))[p.key] = int(saved.get("taps") or 0)
+            ups = dict(saved.get("upgrades") or {})
+            (s.setdefault("upgrades", {}))[p.key] = {
+                k: int(v) for k, v in ups.items() if k in CLICKER_UPGRADES}
+            (s.setdefault("prestige", {}))[p.key] = int(
+                saved.get("prestige") or 0)
+            last_seen = float(saved.get("last_seen") or now)
+            elapsed = max(0.0, now - last_seen)
+            if hours > 0:
+                elapsed = min(elapsed, hours * 3600.0)
+            gain = int(self._rate(room, p.key) * elapsed)
+            if gain > 0:
+                bank = s.setdefault("bank", {})
+                bank[p.key] = int(bank.get(p.key, 0)) + gain
+                (s.setdefault("offline_gains", {}))[p.key] = gain
+                peak = s.setdefault("peak_bank", {})
+                peak[p.key] = max(int(peak.get(p.key, 0)),
+                                  int(bank[p.key]))
+            (s.setdefault("last_accrue", {}))[p.key] = now
+
+    def setup(self, room: Room, mind: GameMind) -> str:
+        lines = ["👆 clicker — 'tap' to earn, 'buy <upgrade>' to earn "
+                 "while away, 'cashout' to bank it all."]
+        for p in room.players:
+            if p.is_ai:
+                continue
+            gain = int((room.state.get("offline_gains") or {}).get(p.key, 0))
+            bank = int((room.state.get("bank") or {}).get(p.key, 0))
+            prestige = int((room.state.get("prestige") or {}).get(p.key, 0))
+            if gain > 0:
+                lines.append(f"💤 {p.name} earned {gain:,} 🪙 while away "
+                             f"(bank {bank:,}).")
+            elif bank > 0 or prestige > 0:
+                lines.append(f"👋 {p.name} back — bank {bank:,} 🪙, "
+                             f"prestige {prestige} "
+                             f"(×{self._prestige_mult(prestige):.2f}).")
+        return "\n".join(lines)
+
+    # ── moves ──────────────────────────────────────────────────────
+    def is_move_text(self, text: str) -> bool:
+        t = (text or "").strip().lower()
+        if not t:
+            return False
+        first = t.split(None, 1)[0]
+        return first in ("tap", "click", "buy", "collect", "prestige",
+                         "cashout", "status")
+
+    def on_move(self, room: Room, player: Player, text: str,
+                mind: GameMind) -> list[str]:
+        s = room.state
+        t = " ".join((text or "").strip().lower().split())
+        now = time.time()
+        gained = self._accrue(room, now)
+        key = player.key
+        if t in ("tap", "click"):
+            combo = (s.setdefault("combo", {})).setdefault(
+                key, {"n": 0, "at": 0.0})
+            if now - float(combo.get("at", 0.0)) <= CLICKER_COMBO_WINDOW_S:
+                combo["n"] = int(combo.get("n", 0)) + 1
+            else:
+                combo["n"] = 1
+            combo["at"] = now
+            gain = int(self._tap_power(room, key))
+            bank = s.setdefault("bank", {})
+            bank[key] = int(bank.get(key, 0)) + gain
+            taps = s.setdefault("taps", {})
+            taps[key] = int(taps.get(key, 0)) + 1
+            peak = s.setdefault("peak_bank", {})
+            peak[key] = max(int(peak.get(key, 0)), int(bank[key]))
+            n = int(combo["n"])
+            combo_note = (f" 🔥 combo ×{1 + CLICKER_COMBO_STEP * n:.2f}"
+                          if n >= 5 else "")
+            idle_note = ""
+            if gained.get(key, 0) > 0:
+                idle_note = f" (+{gained[key]:,} idle)"
+            return [f"👆 {player.name} +{gain:,} 🪙{combo_note} — bank "
+                    f"{bank[key]:,}{idle_note}."]
+        if t.startswith("buy"):
+            return self._buy(room, player, t[3:].strip())
+        if t == "collect":
+            gain = gained.get(key, 0)
+            bank = int((s.get("bank") or {}).get(key, 0))
+            rate = self._rate(room, key)
+            return [f"💰 {player.name} collected {gain:,} 🪙 — bank "
+                    f"{bank:,} · earning {rate:,.1f}/sec."]
+        if t == "prestige":
+            return self._prestige(room, player)
+        if t == "cashout":
+            bank = int((s.get("bank") or {}).get(key, 0))
+            s["done"] = True
+            return [f"🏦 {player.name} cashes out — the table closes "
+                    f"and the bank pays into the wallet."]
+        return ["tap to earn · buy <finger|autoclicker|factory|mine> · "
+                "collect · prestige · cashout"]
+
+    def _buy(self, room: Room, player: Player, rest: str) -> list[str]:
+        s = room.state
+        key = player.key
+        bits = rest.split()
+        # both orders work: "buy autoclicker max" and "buy max autoclicker".
+        if len(bits) >= 2 and bits[0] == "max" \
+                and bits[1] in CLICKER_UPGRADES:
+            bits = [bits[1], "max"]
+        if not bits or bits[0] not in CLICKER_UPGRADES:
+            opts = ", ".join(
+                f"{slug} ({clicker_upgrade_cost(slug, 0)} 🪙)"
+                for slug in CLICKER_UPGRADES)
+            return [f"buy what? {opts} — e.g. 'buy autoclicker'."]
+        slug = bits[0]
+        ups = self._upgrades(room, key)
+        level = int(ups.get(slug, 0))
+        bank = int((s.get("bank") or {}).get(key, 0))
+        count = 1
+        if len(bits) > 1:
+            if bits[1] == "max":
+                count = 0
+                total = 0
+                lvl = level
+                while True:
+                    cost = clicker_upgrade_cost(slug, lvl)
+                    if total + cost > bank:
+                        break
+                    total += cost
+                    lvl += 1
+                    count += 1
+                if count == 0:
+                    return [f"not enough banked — {slug} "
+                            f"{clicker_upgrade_cost(slug, level):,} 🪙, "
+                            f"bank {bank:,}."]
+                ups[slug] = lvl
+                (s.setdefault("bank", {}))[key] = bank - total
+                return [f"🛒 {player.name} bought {slug} ×{count} "
+                        f"(now lv {lvl}) for {total:,} 🪙 — bank "
+                        f"{bank - total:,}, earning "
+                        f"{self._rate(room, key):,.1f}/sec."]
+            try:
+                count = max(1, int(bits[1]))
+            except ValueError:
+                return [f"“{bits[1]}” isn't a count — 'buy {slug} 5' "
+                        f"or 'buy max {slug}'."]
+        total = sum(clicker_upgrade_cost(slug, level + i)
+                    for i in range(count))
+        if total > bank:
+            return [f"not enough banked — {slug} ×{count} costs "
+                    f"{total:,} 🪙, bank {bank:,}."]
+        ups[slug] = level + count
+        (s.setdefault("bank", {}))[key] = bank - total
+        return [f"🛒 {player.name} bought {slug} ×{count} "
+                f"(now lv {level + count}) for {total:,} 🪙 — bank "
+                f"{bank - total:,}, earning "
+                f"{self._rate(room, key):,.1f}/sec."]
+
+    def _prestige(self, room: Room, player: Player) -> list[str]:
+        s = room.state
+        key = player.key
+        cost = clicker_prestige_cost()
+        bank = int((s.get("bank") or {}).get(key, 0))
+        if bank < cost:
+            return [f"prestige needs {cost:,} 🪙 banked — bank "
+                    f"{bank:,}. Keep tapping."]
+        prestige = s.setdefault("prestige", {})
+        prestige[key] = int(prestige.get(key, 0)) + 1
+        (s.setdefault("bank", {}))[key] = 0
+        (s.setdefault("upgrades", {}))[key] = {}
+        (s.setdefault("combo", {}))[key] = {"n": 0, "at": 0.0}
+        (s.setdefault("last_accrue", {}))[key] = time.time()
+        mult = self._prestige_mult(int(prestige[key]))
+        return [f"🌟 {player.name} prestiges to level "
+                f"{prestige[key]} — bank and upgrades reset, all "
+                f"earnings now ×{mult:.2f} forever."]
+
+    # ── outcome ────────────────────────────────────────────────────
+    def is_over(self, room: Room) -> bool:
+        return bool(room.state.get("done"))
+
+    def winner(self, room: Room) -> Player | str | None:
+        # nobody wins a clicker — the bank is the prize, paid out
+        # per player through coin_payout.
+        return None
+
+    def finish_won(self, room: Room, player: Player) -> bool | None | str:
+        return None  # a cashout is a draw: the bank pays, not a win
+
+    def score(self, room: Room, player: Player) -> int:
+        # the season-quest yardstick: the biggest bank this session.
+        return int((room.state.get("peak_bank") or {}).get(player.key, 0))
+
+    def coin_payout(self, room: Room, player: Player, won: bool | None,
+                    score: int, difficulty: str, streak_after: int
+                    ) -> tuple[int, str] | None:
+        """The cashout: the whole bank lands in the wallet. The bank
+        is zeroed here so the deepening finish-hook (which runs after
+        the settle) saves an empty bank — never paid twice."""
+        bank = int((room.state.get("bank") or {}).get(player.key, 0))
+        (room.state.setdefault("bank", {}))[player.key] = 0
+        if bank <= 0:
+            return (0, "clicker cashout — empty bank")
+        return (bank, f"clicker cashout — banked {bank:,} 🪙")
+
+    def final_message(self, room: Room, mind: GameMind) -> str:
+        return "clicker table closed — banks paid into wallets."
+
+    def describe_options(self, room: Room) -> list[str]:
+        return ["tap", "collect", "buy finger", "buy autoclicker",
+                "buy factory", "buy mine", "prestige", "cashout"]
+
+    def describe_state(self, room: Room) -> str:
+        s = room.state
+        lines = ["👆 clicker:"]
+        for p in room.players:
+            if p.is_ai:
+                continue
+            bank = int((s.get("bank") or {}).get(p.key, 0))
+            rate = self._rate(room, p.key)
+            prestige = int((s.get("prestige") or {}).get(p.key, 0))
+            ups = self._upgrades(room, p.key)
+            owned = ", ".join(f"{k} {v}" for k, v in ups.items()
+                              if v) or "no upgrades"
+            lines.append(f"  {p.name}: {bank:,} 🪙 · {rate:,.1f}/sec · "
+                         f"prestige {prestige} · {owned}")
+        return "\n".join(lines)
+
+
 ARCADE_GAMES: tuple[MultiGame, ...] = (
     TwentyFortyEightGame(),
     SnakeGame(),
     ConnectFourGame(),
     BattleshipGame(),
     LaserAsteroidsGame(),
+    ClickerGame(),
 )

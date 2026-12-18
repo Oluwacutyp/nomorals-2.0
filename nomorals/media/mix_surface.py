@@ -53,7 +53,7 @@ import wave
 from array import array
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 from ..core.logging_setup import get_logger
 from .failures import record_failure
@@ -195,6 +195,12 @@ class RenderedMix:
     missing_tracks: list[str] = field(default_factory=list)
     resumed_from_checkpoint: bool = False
     completed_indices: list[int] = field(default_factory=list)
+    #: True when a stop was requested mid-render: the checkpoint on
+    #: disk holds every finished track (slice 37), so re-running
+    #: /mix render resumes from there instead of starting over.
+    #: ``audio_path`` is None — no partial WAV is ever presented as
+    #: a finished mix.
+    cancelled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -206,6 +212,7 @@ class RenderedMix:
             "missing_tracks": list(self.missing_tracks),
             "resumed_from_checkpoint": self.resumed_from_checkpoint,
             "completed_indices": list(self.completed_indices),
+            "cancelled": self.cancelled,
         }
 
 
@@ -327,6 +334,8 @@ def render_mix(
     out_path: str | Path | None = None,
     checkpoint_path: str | Path | None = None,
     resume: bool = False,
+    progress: Callable[[str], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> RenderedMix:
     """Render a mix from its descriptor. Resumable via checkpoint.
 
@@ -339,6 +348,11 @@ def render_mix(
     * ``resume=True`` + an existing checkpoint for the same
       fingerprint skips already-rendered track indices and reports
       ``resumed_from_checkpoint=True``.
+    * ``progress`` (slice 37) gets a note per track; ``cancel`` is
+      polled before each track — a stop returns the partial
+      :class:`RenderedMix` with ``cancelled=True`` and the checkpoint
+      already holding the finished tracks, so the next render
+      resumes instead of restarting. No partial WAV is written.
     """
     from . import dj_engine as _dj
 
@@ -385,7 +399,29 @@ def render_mix(
     prev_samples: array = array("f")
     # Sequential render: track 0 lays the bed; each later track blends
     # per its transition plan. Checkpoint after each track index.
+    # (slice 37) a stop between tracks returns the partial mix —
+    # checkpoint already written — instead of rendering on.
+    total = len(descriptor.tracks)
     for idx, track in enumerate(descriptor.tracks):
+        if cancel is not None and cancel():
+            return RenderedMix(
+                descriptor=descriptor,
+                fingerprint=fp,
+                plan=plan,
+                total_duration_s=plan["total_duration_s"],
+                audio_path=None,
+                missing_tracks=missing,
+                resumed_from_checkpoint=resumed,
+                completed_indices=sorted(done),
+                cancelled=True,
+            )
+        if progress is not None:
+            try:
+                progress(
+                    f"mix: track {idx + 1}/{total} — "
+                    f"{track.title or track.path}")
+            except Exception:  # noqa: BLE001 - progress never breaks a render
+                pass
         if idx in done:
             # Re-read the already-rendered prefix? For resumability
             # without storing partial audio, we re-render skipped

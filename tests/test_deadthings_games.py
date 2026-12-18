@@ -717,15 +717,15 @@ class ListTests(_EngineCase):
         text = self.engine.list_games()
         self.assertIn("/game pvp", text)
         self.assertIn("/game raid", text)
-        self.assertIn("48 total", text)
+        self.assertIn("51 total", text)
         self.assertIn("/game roulette", text)
         self.assertIn("/game gomoku", text)
         self.assertIn("/game sudoku", text)
 
     def test_all_game_names_covers_the_whole_catalogue(self):
         names = _all_game_names(self.engine)
-        self.assertEqual(len(names), 48)
-        self.assertEqual(len(set(names)), 48)
+        self.assertEqual(len(names), 51)
+        self.assertEqual(len(set(names)), 51)
         for want in ("wordchain", "mafia", "arena", "poker", "laser",
                      "blackjack", "gomoku", "sudoku", "pvp", "raid"):
             self.assertIn(want, names)
@@ -739,7 +739,7 @@ class ListTests(_EngineCase):
             try:
                 names = _all_game_names(engine)
                 self.assertIn("test_quest", names)
-                self.assertEqual(len(names), 49)
+                self.assertEqual(len(names), 52)
             finally:
                 engine.shutdown()
                 _db.close()

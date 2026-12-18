@@ -84,6 +84,8 @@ def watch_video(
     transcribe_fn: Callable[[str], dict[str, Any]] | None = None,
     sample_fn: Callable[..., Any] | None = None,
     audio_fn: Callable[..., Any] | None = None,
+    progress: Callable[[str], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Watch ``path`` and understand it: what it shows, what it says.
 
@@ -93,6 +95,12 @@ def watch_video(
     ``stt`` result (``text`` / ``provider`` / ``seconds``). Both default
     to the real rungs; tests inject fakes. ``sample_fn`` / ``audio_fn``
     are the ffmpeg seams (same shape as the real calls, tests only).
+
+    ``progress`` (slice 37) gets a note per sampled frame and before
+    transcription; ``cancel`` is polled per frame and before the audio
+    leg — a stop returns the partial result (frames seen so far, no
+    transcript) with ``cancelled: True`` and the stop named in
+    ``limits``, never a complete-looking watch.
 
     Never raises for a bad video: an unreadable file, a failed probe,
     a failed sample, or both understanding rungs down yields a dict
@@ -108,27 +116,50 @@ def watch_video(
     try:
         info = video_probe(source)
     except Exception as exc:  # noqa: BLE001 - bad video reports, never crashes
-        return _unavailable(source, f"could not read the video: {exc}")
+        return _unavailable(source, f"could not read the video: {exc}",
+                            cancelled=False)
     duration = float(info.get("duration") or 0.0)
     fps = float(info.get("fps") or 0.0)
     streams = info.get("streams") or []
     has_audio = any(str(s.get("type") or "") == "audio" for s in streams)
     if duration <= 0:
         return _unavailable(source, "no duration to watch — empty or "
-                                    "unreadable video")
+                                    "unreadable video", cancelled=False)
 
     describe = describe_fn or (
         lambda data, prompt: _describe_frame(data, prompt, context))
     transcribe = transcribe_fn or _transcribe_audio
     frame_notes: list[dict[str, Any]] = []
     seen = False
+
+    def _note(note: str) -> None:
+        if progress is not None:
+            try:
+                progress(note)
+            except Exception:  # noqa: BLE001 - progress never breaks a watch
+                pass
+
+    def _stop_requested() -> bool:
+        try:
+            return bool(cancel is not None and cancel())
+        except Exception:  # noqa: BLE001 - a broken cancel check never stops a watch
+            return False
+
+    cancelled = False
     with tempfile.TemporaryDirectory(prefix="videowatch-") as tmp:
         try:
             sampled = (sample_fn or _sample_frames)(source, count, tmp)
         except Exception as exc:  # noqa: BLE001 - seeing may still fail alone
             sampled = []
             limits.append(f"could not sample frames: {exc}")
-        for stamp, frame_path in sampled:
+        _note(f"watch: {len(sampled)} frame(s) sampled — describing them…")
+        for i, (stamp, frame_path) in enumerate(sampled):
+            if _stop_requested():
+                cancelled = True
+                limits.append(
+                    f"stopped by request after {i}/{len(sampled)} "
+                    f"frames — partial notes only, audio not transcribed")
+                break
             try:
                 data = Path(frame_path).read_bytes()
             except OSError as exc:
@@ -148,6 +179,7 @@ def watch_video(
                 "scene_type": str(got.get("scene_type") or "unknown"),
             })
             seen = True
+            _note(f"watch: frame {i + 1}/{len(sampled)} seen…")
         if sampled and not seen:
             first_err = next((f.get("error", "") for f in frame_notes
                               if f.get("error")), "")
@@ -157,21 +189,29 @@ def watch_video(
         transcript = ""
         transcript_provider = ""
         heard = False
-        if not has_audio:
+        if cancelled:
+            pass  # no audio leg — the partial report below says so
+        elif not has_audio:
             limits.append("silent video — no audio track to hear")
             heard = True  # silence is a fact, not a failed rung
         else:
-            try:
-                audio_path = (audio_fn or _extract_audio_track)(source, tmp)
-                got = transcribe(audio_path)
-                transcript = str(got.get("text") or "").strip()
-                transcript_provider = str(got.get("provider") or "")
-                heard = bool(transcript)
-                if not heard:
-                    limits.append("audio transcribed to nothing — the "
-                                  "track may be silent or unintelligible")
-            except Exception as exc:  # noqa: BLE001 - hearing may fail alone
-                limits.append(f"could not hear the audio: {exc}")
+            if _stop_requested():
+                cancelled = True
+                limits.append("stopped by request before transcription — "
+                              "frames only, no transcript")
+            else:
+                _note("watch: transcribing the audio…")
+                try:
+                    audio_path = (audio_fn or _extract_audio_track)(source, tmp)
+                    got = transcribe(audio_path)
+                    transcript = str(got.get("text") or "").strip()
+                    transcript_provider = str(got.get("provider") or "")
+                    heard = bool(transcript)
+                    if not heard:
+                        limits.append("audio transcribed to nothing — the "
+                                      "track may be silent or unintelligible")
+                except Exception as exc:  # noqa: BLE001 - hearing may fail alone
+                    limits.append(f"could not hear the audio: {exc}")
 
     if seen and heard:
         status = "watched"
@@ -181,7 +221,8 @@ def watch_video(
         return _unavailable(source, "; ".join(limits) or
                             "neither seeing nor hearing worked",
                             duration=duration, fps=fps,
-                            limits=limits, frames=frame_notes)
+                            limits=limits, frames=frame_notes,
+                            cancelled=cancelled)
     return {
         "status": status,
         "summary": _compose_summary(frame_notes, transcript, question),
@@ -196,6 +237,7 @@ def watch_video(
         "limits": limits,
         "source": source,
         "backend": "ffmpeg",
+        "cancelled": cancelled,
     }
 
 

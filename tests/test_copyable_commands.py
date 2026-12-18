@@ -80,6 +80,26 @@ class TestFindCommands(unittest.TestCase):
                       "<value|off> please"),
             ["/gsettings economy_limits show|<key> <value|off>"])
 
+    def test_provision_service_word_is_part_of_the_command(self):
+        # Slice 38: the missing-credential offer says "say
+        # /provision huggingface and I'll fetch one" — the service
+        # word is the command's argument, so the whole command is
+        # ONE copyable span (tap it, paste it), not "/provision"
+        # with the service left outside the span. Aliases count too;
+        # prose after the service still resumes.
+        self.assertEqual(
+            self.cmds("say /provision huggingface and I'll fetch one"),
+            ["/provision huggingface"])
+        self.assertEqual(
+            self.cmds("say /provision hf and I'll fetch one"),
+            ["/provision hf"])
+        self.assertEqual(
+            self.cmds("run /provision groq for a key"),
+            ["/provision groq"])
+        self.assertEqual(
+            self.cmds("use /menu to go home"),
+            ["/menu"])
+
 
 class TestMarking(unittest.TestCase):
     def test_telegram_html_code_entity_exact_span(self):

@@ -140,6 +140,7 @@ def _all_game_names(engine: Any) -> list[str]:
     """
     from ...games.games.ambitious import AMBITIOUS_GAMES
     from ...games.games.arcade import ARCADE_GAMES
+    from ...games.games.cards import CARDS_GAMES
     from ...games.games.casino import CASINO_GAMES
     from ...games.games.easy import EASY_GAMES
     from ...games.games.inbox import INBOX_GAMES
@@ -149,8 +150,8 @@ def _all_game_names(engine: Any) -> list[str]:
     from ...games.games.wild import WILD_GAMES
 
     groups = (EASY_GAMES, MEDIUM_GAMES, AMBITIOUS_GAMES, WILD_GAMES,
-              ARCADE_GAMES, CASINO_GAMES, PUZZLE_GAMES, PVP_GAMES,
-              INBOX_GAMES)
+              ARCADE_GAMES, CARDS_GAMES, CASINO_GAMES, PUZZLE_GAMES,
+              PVP_GAMES, INBOX_GAMES)
     names = [g.name for group in groups for g in group
              if g.name in engine.games]
     names += [name for name in sorted(engine.games)
@@ -935,8 +936,8 @@ class RuntimeGamesMixin:
     def _control_tournament(self, parts: list, chat_key: str, *,
                             player: Any = None, kind: str = "dm") -> Any:
         from ...games.tournaments import (
-            TOURNAMENT_FORMATS, delete_tournament, list_tournaments,
-            load_tournament, new_tournament,
+            TOURNAMENT_FORMATS, cancel_tournament,
+            list_tournaments, load_tournament, new_tournament,
         )
         from ...games.tournaments_seasons import record_season_results
 
@@ -949,7 +950,8 @@ class RuntimeGamesMixin:
                 return "tournaments need a chat sender — run it where the group plays."
             if len(parts) < 4:
                 return ("usage: /game tournament create <name> <game> [game…] "
-                        "[swiss|elimination|round_robin|points] [rounds N] [stake N]\n"
+                        "[swiss|elimination|round_robin|points] [rounds N] "
+                        "[stake N | stake gems N]\n"
                         "e.g. /game tournament create friday trivia wordchain swiss rounds 3")
             engine = self._game_engine()
             tname = parts[2]
@@ -957,6 +959,7 @@ class RuntimeGamesMixin:
             fmt = "points"
             rounds = 3
             stake = 0
+            stake_currency = "coins"
             i = 3
             while i < len(parts):
                 tok = parts[i].lower()
@@ -969,11 +972,23 @@ class RuntimeGamesMixin:
                         return "rounds must be a number — e.g. rounds 3."
                     i += 1
                 elif tok == "stake" and i + 1 < len(parts):
-                    try:
-                        stake = max(0, int(parts[i + 1]))
-                    except ValueError:
-                        return "stake must be a number of coins — e.g. stake 100."
-                    i += 1
+                    # stake 100 (coins) or stake gems 50 / stake coins 100
+                    nxt = parts[i + 1].lower()
+                    if nxt in ("coins", "gems") and i + 2 < len(parts):
+                        try:
+                            stake = max(0, int(parts[i + 2]))
+                        except ValueError:
+                            return ("stake must be a number — "
+                                    "e.g. stake gems 50.")
+                        stake_currency = nxt
+                        i += 2
+                    else:
+                        try:
+                            stake = max(0, int(parts[i + 1]))
+                        except ValueError:
+                            return ("stake must be a number of coins — "
+                                    "e.g. stake 100.")
+                        i += 1
                 else:
                     games.append(tok)
                 i += 1
@@ -984,12 +999,13 @@ class RuntimeGamesMixin:
                 return (f"no such game(s): {', '.join(unknown)}. "
                         f"/game list shows the games that exist.")
             t = new_tournament(tname, games, [], rounds=rounds,
-                               stake=stake, format=fmt, group_id=chat_key)
+                               stake=stake, format=fmt, group_id=chat_key,
+                               stake_currency=stake_currency)
             ok, msg = t.join(name, getattr(player, "key", ""))
             return _actionable_or_text(
                 f"🏟️ **{t.name}** is open for signups — {fmt}, "
                 f"{rounds} round(s), games: {', '.join(games)}"
-                + (f", stake 🪙 {stake} each" if stake else "")
+                + (f", stake {t.stake_symbol()} {stake} each" if stake else "")
                 + f"\n{t.id}\n{msg}\n"
                 f"sign up with /game tournament join {t.id}, "
                 f"start it with /game tournament start {t.id}.",
@@ -1087,6 +1103,17 @@ class RuntimeGamesMixin:
                 ok, msg = t.begin()
                 if not ok:
                     return msg
+                # Slice 40: the round-1 prediction markets open the
+                # moment the bracket starts, so spectators can stake
+                # before the first match is played.
+                try:
+                    from ...games.tournament_predictions import (
+                        book_for, ensure_open_markets,
+                    )
+                    ensure_open_markets(book_for(t), t)
+                except Exception:  # noqa: BLE001 - markets never block a start
+                    _log.debug("tournament prediction markets failed to open",
+                               exc_info=True)
                 return _actionable_or_text(
                     msg,
                     [[("🎮 Play", f"game {t.game_for_round()}")]]
@@ -1110,15 +1137,422 @@ class RuntimeGamesMixin:
                     return "\n".join(msgs)
                 return self._tournament_after_result(t, msgs)
             if sub == "cancel":
-                if t.status not in ("signup", "open"):
-                    return (f"can't cancel — this tournament is {t.status} "
-                            f"(only signups cancel).")
-                if delete_tournament(t.id):
-                    return f"🏟️ **{t.name}** cancelled — signups closed."
-                return "couldn't cancel that tournament."
+                # Slice 40: a cancel refunds every collected ante
+                # and every open spectator bet before the file goes
+                # — a cancelled tournament keeps nobody's stake.
+                engine = self._game_engine()
+                platform = chat_key.split(":", 1)[0]
+                try:
+                    from ...games.tournament_predictions import (
+                        book_for, refund_open,
+                    )
+                    book = book_for(t)
+                    refunds = refund_open(book, engine.store, platform)
+                except Exception:  # noqa: BLE001 - a refund failure is reported, not fatal
+                    refunds = ["⚠️ prediction refunds couldn't be checked"]
+                ok, msgs = cancel_tournament(
+                    t.id, engine.store, platform)
+                if not ok:
+                    return "\n".join(msgs)
+                return "\n".join(list(msgs) + refunds)
+        if sub in ("predict", "predictions"):
+            return self._control_tournament_predictions(
+                sub, parts, chat_key, player=player, kind=kind)
         return ("usage: /game tournament [create <name> <game>… · join [id] · "
                 "leave [id] · list · start <id> · standings [id] · "
-                "result <id> <winner|draw> · cancel <id>]")
+                "result <id> <winner|draw> · cancel <id> · "
+                "predict <id> <player|draw> <stake> [vs <player>] · "
+                "predictions [id]]")
+
+    def _control_tournament_predictions(self, sub: str, parts: list,
+                                        chat_key: str, *,
+                                        player: Any = None,
+                                        kind: str = "dm") -> Any:
+        """Spectator predictions on a tournament (slice 40).
+
+        ``/game tournament predict <id> <player> <stake>`` — stake
+        coins on a player in this round's pairings (the book's
+        currency follows the tournament's stake currency when the
+        book is born; a free tournament's book is coins).
+        ``/game tournament predict <id> draw <stake> vs <player>``
+        — stake on a draw in that player's match.
+        ``/game tournament predictions [id]`` — open markets, pools,
+        implied odds, and the predictor leaderboard.
+        """
+        from ...games.tournament_predictions import (
+            book_for, book_text, place_prediction,
+        )
+        from ...games.tournaments import list_tournaments, load_tournament
+
+        tid = parts[2] if len(parts) > 2 else ""
+        t = load_tournament(tid) if tid else None
+        if t is None and not tid:
+            live = [x for x in list_tournaments(group_id=chat_key)
+                    if x.status == "running"]
+            if len(live) == 1:
+                t = live[0]
+            elif not live:
+                return ("no running tournament in this group — "
+                        "predictions open once a tournament starts.")
+            else:
+                return ("several are running — pick one by id:\n"
+                        + "\n".join(f"  • {x.name} ({x.id})"
+                                    for x in live))
+        if t is None:
+            return f"no tournament {tid!r} — check the id with /game tournament list."
+        if t.group_id not in ("", chat_key):
+            return "that tournament belongs to another group."
+        currency = t.stake_currency if t.stake else "coins"
+        book = book_for(t, currency=currency)
+        engine = self._game_engine()
+        platform = chat_key.split(":", 1)[0] or "spine"
+        if sub == "predictions":
+            return _actionable_or_text(
+                book_text(book, t),
+                [[("📊 Bracket", f"game tournament standings {t.id}")]]
+                + self._group_games_home_rows())
+        # predict: <id> <pick…> <stake> | <id> draw <stake> vs <player…>
+        if player is None:
+            return "predictions need a chat sender — stake where the group plays."
+        tail = parts[3:]
+        if not tail:
+            return ("usage: /game tournament predict <id> <player> <stake>\n"
+                    "or: /game tournament predict <id> draw <stake> vs <player>")
+        vs = ""
+        if tail[0].lower() == "draw":
+            if len(tail) < 4 or tail[2].lower() != "vs":
+                return ("usage: /game tournament predict <id> draw <stake> "
+                        "vs <player>")
+            try:
+                stake = int(tail[1])
+            except ValueError:
+                return "the stake must be a number."
+            pick = "draw"
+            vs = " ".join(tail[3:]).strip()
+        else:
+            if len(tail) < 2:
+                return ("usage: /game tournament predict <id> <player> <stake>")
+            try:
+                stake = int(tail[-1])
+            except ValueError:
+                return "the stake must be a number."
+            pick = " ".join(tail[:-1]).strip()
+        spectator_key = getattr(player, "key", "") or ""
+        spectator_name = self._group_games_name(player)
+        ok, msg = place_prediction(
+            book, engine.store, platform, t, spectator_key,
+            spectator_name, pick, stake, vs=vs)
+        rows = []
+        if ok:
+            rows = [[("🔮 Predictions",
+                      f"game tournament predictions {t.id}")]]
+        return _actionable_or_text(msg, rows
+                                   + self._group_games_home_rows())
+
+    def _control_jam(self, parts: list, chat_key: str, *,
+                     player: Any = None, kind: str = "dm") -> Any:
+        """The invented-game jam (slice 40): submit → vote →
+        play-test → promote. A thin command shell over
+        ``games.game_jam`` — the rules live there."""
+        from ...games.game_jam import (
+            GameJam, active_jam, jam_store, new_jam, save_jam,
+        )
+        from ...games.tournaments_seasons import record_season_results
+
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        store = jam_store(self.context)
+        jam = active_jam(store, chat_key)
+        name = self._group_games_name(player) if player else ""
+        member_key = getattr(player, "key", "") or ""
+
+        def _home(extra: list | None = None) -> list:
+            return (extra or []) + self._group_games_home_rows()
+
+        if sub == "new":
+            if jam is not None:
+                return _actionable_or_text(
+                    f"a jam is already open here ({jam.id}, {jam.status}) — "
+                    f"finish it before opening another.",
+                    _home())
+            theme = " ".join(parts[2:]).strip()
+            jam = new_jam(chat_key, theme)
+            save_jam(store, jam)
+            return _actionable_or_text(
+                f"🎲 **game jam {jam.id}** is open for submissions"
+                + (f" — theme: {theme}" if theme else "")
+                + "\nsubmit a design with:\n"
+                "/game jam submit <name> | <title> | <blurb> | "
+                "<min>–<max> players | <setup> | <turn> | <win>",
+                [[("🎲 Submit", "game jam submit ")]]
+                + self._group_games_home_rows())
+
+        if jam is None:
+            return _actionable_or_text(
+                "no game jam in this group yet.\n"
+                "/game jam new [theme] — open one.",
+                [[("🎲 New jam", "game jam new")]]
+                + self._group_games_home_rows())
+
+        # A play-test-phase jam re-registers its entries on every
+        # command, so a restart mid-phase never strands the games.
+        if jam.status == "playtest":
+            try:
+                jam.register_entries(self._game_engine())
+            except Exception:  # noqa: BLE001 - registration never blocks status
+                _log.debug("game jam re-register failed", exc_info=True)
+
+        if sub == "status":
+            return _actionable_or_text(jam.status_text(), _home())
+        if sub == "list":
+            past = [GameJam.from_dict(d)
+                    for d in store.load_all(chat_key)]
+            lines = ["🎲 **game jams in this group**"]
+            for j in sorted(past, key=lambda x: x.created_at, reverse=True)[:5]:
+                lines.append(f"  • {j.id} — {j.status}"
+                             + (f" · theme: {j.theme}" if j.theme else "")
+                             + (f" · 🏆 {', '.join(j.promoted)}" if j.promoted else ""))
+            return _actionable_or_text("\n".join(lines), _home())
+        if sub == "submit":
+            if player is None:
+                return "submissions need a chat sender — invent where the group plays."
+            spec = " ".join(parts[2:]).strip()
+            fields = [f.strip() for f in spec.split("|")]
+            if len(fields) != 7:
+                return ("usage: /game jam submit <name> | <title> | <blurb> | "
+                        "<min>–<max> players | <setup> | <turn> | <win>\n"
+                        "e.g. /game jam submit wordrace | Word Race | race to "
+                        "shout the word | 2–4 | a word is whispered | shout a "
+                        "word starting with the last letter | first to 10")
+            slug, title, blurb, players, setup, turn, win = fields
+            try:
+                lo, hi = players.replace("–", "-").split("-", 1)
+                min_p, max_p = int(lo), int(hi)
+            except ValueError:
+                return "players must look like 2–4 (min–max)."
+            design = {"name": slug, "title": title, "blurb": blurb,
+                      "min_players": min_p, "max_players": max_p,
+                      "setup": setup, "turn": turn, "win": win}
+            ok, msg = jam.submit(name, design, author_key=member_key)
+            if ok:
+                save_jam(store, jam)
+            return _actionable_or_text(msg, _home())
+        if sub == "voting":
+            ok, msg = jam.start_voting()
+            if ok:
+                save_jam(store, jam)
+            return _actionable_or_text(msg, _home())
+        if sub == "vote":
+            if player is None:
+                return "voting needs a chat sender — vote where the group plays."
+            if len(parts) < 3:
+                return "usage: /game jam vote <game name>"
+            ok, msg = jam.vote(member_key or name, parts[2].strip(),
+                               member_name=name)
+            if ok:
+                save_jam(store, jam)
+            return _actionable_or_text(msg, _home())
+        if sub == "playtest":
+            if len(parts) >= 4:
+                # playtest <slug> <stars> [note…]
+                if player is None:
+                    return "play-tests need a chat sender."
+                try:
+                    stars = int(parts[3])
+                except ValueError:
+                    return "stars must be 1–5."
+                note = " ".join(parts[4:]).strip()
+                ok, msg = jam.record_playtest(
+                    parts[2].strip(), name, stars,
+                    player_key=member_key, note=note)
+                if ok:
+                    save_jam(store, jam)
+                return _actionable_or_text(msg, _home())
+            ok, msg = jam.start_playtest(self._game_engine())
+            if ok:
+                save_jam(store, jam)
+            return _actionable_or_text(msg, _home())
+        if sub in ("promote", "close"):
+            engine = self._game_engine()
+            platform = chat_key.split(":", 1)[0] or "spine"
+            winner = jam.winner()
+            ok, msgs = jam.promote(engine.store, platform=platform)
+            if ok:
+                save_jam(store, jam)
+                if winner is not None:
+                    try:
+                        record_season_results(
+                            chat_key, "game_jam",
+                            [(str(winner.get("author", "")),
+                              str(winner.get("author_key", "")),
+                              25, True)],
+                            context=self.context)
+                    except Exception:  # noqa: BLE001 - a board write never sinks a promotion
+                        pass
+            return _actionable_or_text("\n".join(msgs), _home())
+        return ("usage: /game jam [new [theme] · submit <design> · voting · "
+                "vote <name> · playtest [<name> <stars> [note]] · "
+                "promote · status · list]")
+
+    def _control_league(self, parts: list, chat_key: str, *,
+                        player: Any = None, kind: str = "dm",
+                        is_owner: bool = True) -> Any:
+        """Seasonal leagues (slice 40): ``math`` delegates to the
+        Math Class handler (``/math league`` — same league, same
+        store); ``film`` is the weekly VOD league, run here."""
+        sub = parts[1].lower() if len(parts) > 1 else "status"
+        if sub == "math":
+            tail = "league " + " ".join(parts[2:])
+            return self._control_math(tail, chat_key, player=player,
+                                      kind=kind, is_owner=is_owner)
+        if sub != "film":
+            return ("usage: /game league math … — the math league "
+                    "(/math league … works too)\n"
+                    "/game league film [new [weeks] · submit <clip> <game> "
+                    "[mistakes] [highlights] · vote <player> · settle · "
+                    "standings · close]")
+        return self._control_film_league(parts[2:], chat_key,
+                                         player=player, kind=kind)
+
+    def _control_film_league(self, args: list, chat_key: str, *,
+                             player: Any = None, kind: str = "dm") -> Any:
+        """The weekly film league (slice 40): submit a clip, vote,
+        settle the week, close the season. Thin shell over
+        ``games.leagues.FilmLeague``."""
+        from ...games.leagues import (
+            load_film_league, new_film_league, save_film_league,
+        )
+        from ...games.tournaments import _player_for_key
+        from ...games.tournaments_seasons import record_season_results
+        from ...games.leagues import league_store
+
+        store = league_store(self.context)
+        sub = args[0].lower() if args else "status"
+        rest = args[1:]
+        league = load_film_league(store, chat_key)
+        name = self._group_games_name(player) if player else ""
+        member_key = getattr(player, "key", "") or ""
+        platform = chat_key.split(":", 1)[0] or "spine"
+
+        def _home(extra: list | None = None) -> list:
+            return (extra or []) + self._group_games_home_rows()
+
+        def _ledger() -> Any:
+            engine = self._game_engine()
+
+            def ledger(player_name: str, amount: int,
+                       reason: str) -> bool:
+                key = (league.members or {}).get(player_name, "")
+                if not key:
+                    return False
+                try:
+                    p = _player_for_key(key, platform)
+                    engine.store.record_outcome(
+                        p, won=True, game="film_league", coins=int(amount))
+                    return True
+                except Exception:  # noqa: BLE001 - a failed credit is unpaid
+                    return False
+            return ledger
+
+        def _fold() -> None:
+            try:
+                rows = league.season_results()
+                if rows:
+                    record_season_results(chat_key, "film_league", rows,
+                                          context=self.context)
+            except Exception:  # noqa: BLE001 - a board write never sinks a settle
+                pass
+
+        if sub == "new":
+            if league is not None and league.status != "finished":
+                return _actionable_or_text(
+                    "a film league is already open here — "
+                    "/game league film status to see it.", _home())
+            weeks = 0
+            if rest:
+                try:
+                    weeks = max(0, int(rest[0]))
+                except ValueError:
+                    return "weeks must be a number — e.g. /game league film new 4."
+            league = new_film_league(chat_key, weeks=weeks)
+            save_film_league(store, league)
+            return _actionable_or_text(
+                f"🎬 **film league** — season {league.season_id} is open\n"
+                f"submit a clip with /game league film submit <clip> <game> "
+                f"[mistakes] [highlights], then vote with "
+                f"/game league film vote <player>.",
+                _home())
+        if league is None:
+            return _actionable_or_text(
+                "no film league in this group yet.\n"
+                "/game league film new [weeks] — open one.",
+                [[("🎬 New league", "game league film new")]]
+                + self._group_games_home_rows())
+        if sub in ("status", "standings"):
+            return _actionable_or_text(league.standings_text(), _home())
+        if sub == "submit":
+            if player is None:
+                return "submissions need a chat sender."
+            if len(rest) < 2:
+                return ("usage: /game league film submit <clip> <game> "
+                        "[mistakes] [highlights]\n"
+                        "e.g. /game league film submit vod-104 valorant 2 4")
+            mistakes = highlights = None
+            try:
+                if len(rest) >= 3:
+                    mistakes = int(rest[2])
+                if len(rest) >= 4:
+                    highlights = int(rest[3])
+            except ValueError:
+                return "mistakes and highlights must be numbers."
+            ok, msg = league.submit_clip(
+                name, rest[0], rest[1], mistakes=mistakes,
+                highlights=highlights, member_id=member_key)
+            if ok:
+                save_film_league(store, league)
+            return _actionable_or_text(msg, _home())
+        if sub == "vote":
+            if player is None:
+                return "voting needs a chat sender."
+            if not rest:
+                return "usage: /game league film vote <player>"
+            ok, msg = league.vote(name, " ".join(rest).strip())
+            if ok:
+                save_film_league(store, league)
+            return _actionable_or_text(msg, _home())
+        if sub == "settle":
+            ok, msgs = league.settle_week()
+            if not ok:
+                return _actionable_or_text("\n".join(msgs), _home())
+            save_film_league(store, league)
+            _fold()
+            if league.status == "finished":
+                payouts = league.close(_ledger())
+                save_film_league(store, league)
+                _fold()
+                msgs.append("🏁 season closed — prizes:")
+                for p in payouts:
+                    mark = "paid" if p.get("paid") else "BLOCKED (not paid)"
+                    msgs.append(f"  • {p['player']} — rank {p['rank']}: "
+                                f"🪙 {p['amount']} ({mark})")
+            return _actionable_or_text("\n".join(msgs), _home())
+        if sub == "close":
+            if league.status != "finished":
+                return ("the season isn't finished yet — settle the last "
+                        "week first.")
+            payouts = league.close(_ledger())
+            save_film_league(store, league)
+            _fold()
+            lines = ["🏁 film league season closed — prizes:"]
+            for p in payouts:
+                mark = "paid" if p.get("paid") else "BLOCKED (not paid)"
+                lines.append(f"  • {p['player']} — rank {p['rank']}: "
+                             f"🪙 {p['amount']} ({mark})")
+            if not payouts:
+                lines.append("  (no prizes — nobody scored)")
+            return _actionable_or_text("\n".join(lines), _home())
+        return ("usage: /game league film [new [weeks] · submit <clip> <game> "
+                "[mistakes] [highlights] · vote <player> · settle · "
+                "standings · close]")
 
     def _tournament_draw(self, t: Any) -> Any:
         """Record a draw for the first unplayed pairing this round."""
@@ -1144,6 +1578,21 @@ class RuntimeGamesMixin:
         from ...games.tournaments_seasons import record_season_results
 
         lines = list(msgs)
+        # Slice 40: the recorded match settles its spectator market.
+        if t.matches:
+            try:
+                from ...games.tournament_predictions import (
+                    book_for, resolve_match,
+                )
+                engine = self._game_engine()
+                book = book_for(t)
+                lines.extend(resolve_match(
+                    book, engine.store,
+                    t.group_id.split(":", 1)[0] or "spine",
+                    t, t.matches[-1]))
+            except Exception:  # noqa: BLE001 - predictions never sink a result
+                _log.debug("tournament prediction resolve failed",
+                           exc_info=True)
         if t.status == "finished" and t.winner:
             try:
                 record_season_results(
@@ -1318,11 +1767,23 @@ class RuntimeGamesMixin:
                         f"/game hunt found <item> <proof> — attach a "
                         f"photo/voice note, or describe the find in "
                         f"words naming the thing (a bare claim doesn't "
-                        f"count).")
+                        f"count).\n"
+                        f"📸 photo proof: send the find as "
+                        f"`/game hunt found <item> photo:<photo-id>` — "
+                        f"one photo proves one find (hash-checked, no "
+                        f"re-use), verified photos score +5. "
+                        f"verify mode is '{obj.verify_mode()}' — "
+                        f"/game hunt verify confirm makes photo finds "
+                        f"wait for an admin to confirm them.")
             else:
                 text = (f"🗳️ election for "
                         f"{obj.state.state['office']} is open — nominate "
-                        f"with /game election nominate <name>.")
+                        f"with /game election nominate <name>.\n"
+                        f"🏛️ the office carries real powers — "
+                        f"/game election offices lists them; the winner "
+                        f"holds a {obj.state.state['term_days']}-day term "
+                        f"and can enact policies that move the group "
+                        f"economy.")
             return _actionable_or_text(
                 text, self._async_rows(game, True))
         if sub == "join":
@@ -1341,8 +1802,24 @@ class RuntimeGamesMixin:
             if ok:
                 save_async_game(store, obj)
             return _actionable_or_text(msg, self._async_rows(game, True))
-        # The rest need a live game.
+        # The offices catalogue needs no live game — it is the menu
+        # players read before opening an election.
+        if game == "election" and sub == "offices":
+            from ...games.tournaments_seasons import offices_text
+            return _actionable_or_text(
+                offices_text(), self._async_rows(game, False))
+        # The rest need a live game — except the election's holder
+        # verbs (policy / revoke / policies / recall / term), which
+        # act on the seated holder of the latest election, closed
+        # included: a closed election is terminal history, and the
+        # holder it seated is exactly who those verbs address.
+        _holder_verbs = ("policy", "revoke", "policies", "recall",
+                         "impeach", "term")
         state = active_async_game(store, chat_key, key)
+        if state is None and game == "election" and sub in _holder_verbs:
+            from ...games.tournaments_seasons import latest_async_game
+
+            state = latest_async_game(store, chat_key, key)
         if state is None:
             return f"no {title} is running — start one with /game {game} start."
         obj = rehydrate_async_game(state)
@@ -1387,7 +1864,8 @@ class RuntimeGamesMixin:
                 if len(parts) < 3:
                     return ("usage: /game hunt found <item> <proof> — "
                             "proof is a photo/voice note, or words "
-                            "naming the thing you found.")
+                            "naming the thing you found. Photo proof: "
+                            "/game hunt found <item> photo:<photo-id>.")
                 tail = " ".join(parts[2:]).strip()
                 # longest item first: the item is a prefix of the
                 # tail, everything after it is the proof text.
@@ -1405,16 +1883,93 @@ class RuntimeGamesMixin:
                 if item is None:
                     return (f"{tail!r} isn't on the hunt list — "
                             f"items: {', '.join(obj.state.state['items'])}")
+                # photo proof: `photo:<id>` carries the photo's id
+                # as the dedup hash — the game layer rejects a
+                # re-used photo outright.
+                proof_kind = "text"
+                photo_hash = None
+                if proof.lower().startswith("photo:"):
+                    proof_kind = "photo"
+                    photo_hash = proof[6:].strip() or None
+                    proof = photo_hash or ""
                 ok, msg = obj.submit(name, item, proof=proof,
-                                     member_id=getattr(player, "key", ""))
+                                     member_id=getattr(player, "key", ""),
+                                     proof_kind=proof_kind,
+                                     photo_hash=photo_hash)
                 save_async_game(store, obj)
                 if obj.state.phase == "finished":
                     msg += _settle(obj)
                 return _actionable_or_text(
                     msg + f"\n{obj.status()}",
                     self._async_rows(game, True))
+            if sub == "pending":
+                pend = obj.pending_list()
+                if not pend:
+                    text = "no photo finds are waiting for confirm."
+                else:
+                    lines = ["📸 photo finds awaiting an admin:"]
+                    for rec in pend:
+                        lines.append(
+                            f"  • {rec['player']} — {rec['item']!r} "
+                            f"(/game hunt confirm {rec['player']} "
+                            f"{rec['item']})")
+                    text = "\n".join(lines)
+                return _actionable_or_text(
+                    text, self._async_rows(game, True))
+            if sub in ("confirm", "reject"):
+                if player is None:
+                    return "confirms need a chat sender."
+                if len(parts) < 4:
+                    return (f"usage: /game hunt {sub} <player> <item>")
+                target_player = parts[2]
+                target_item = " ".join(parts[3:]).strip()
+                ok, msg = obj.confirm(name, target_player, target_item,
+                                      approve=(sub == "confirm"))
+                if ok:
+                    save_async_game(store, obj)
+                if obj.state.phase == "finished":
+                    msg += _settle(obj)
+                return _actionable_or_text(
+                    msg + f"\n{obj.status()}",
+                    self._async_rows(game, True))
+            if sub == "scores":
+                rows = obj.scores()
+                if not rows or not any(s for _, s in rows):
+                    text = "no finds yet — nobody has scored."
+                else:
+                    lines = ["🏆 hunt scores (10/find · +5 first · "
+                             "+5 photo-verified):"]
+                    for pname, pts in rows:
+                        found_n = len(obj.state.state.get(
+                            "found", {}).get(pname, []))
+                        lines.append(f"  • {pname} — {pts} pts "
+                                     f"({found_n} finds)")
+                    text = "\n".join(lines)
+                return _actionable_or_text(
+                    text, self._async_rows(game, True))
+            if sub == "verify":
+                if player is None:
+                    return "verify mode needs a chat sender."
+                if len(parts) < 3:
+                    return ("usage: /game hunt verify <auto|confirm> — "
+                            f"current: {obj.verify_mode()}")
+                ok, msg = obj.set_verify_mode(name, parts[2])
+                if ok:
+                    save_async_game(store, obj)
+                return _actionable_or_text(msg, self._async_rows(game, True))
+            if sub == "admin":
+                if player is None:
+                    return "admins need a chat sender."
+                if len(parts) < 3:
+                    return "usage: /game hunt admin <name>"
+                ok, msg = obj.add_admin(name, " ".join(parts[2:]).strip())
+                if ok:
+                    save_async_game(store, obj)
+                return _actionable_or_text(msg, self._async_rows(game, True))
             return ("usage: /game hunt [start [item, …] · join · "
-                    "found <item> <proof> · status]")
+                    "found <item> <proof> · confirm <player> <item> · "
+                    "reject <player> <item> · pending · scores · "
+                    "verify <auto|confirm> · admin <name> · status]")
         # election
         if sub == "nominate":
             if player is None:
@@ -1454,8 +2009,69 @@ class RuntimeGamesMixin:
             if obj.state.phase == "closed":
                 msg += _settle(obj)
             return _actionable_or_text(msg, self._async_rows(game, True))
+        if sub == "policies":
+            live = obj.active_policies()
+            lines = [obj.term_status()]
+            if not live:
+                lines.append("no policies are live right now.")
+            else:
+                lines.append("📜 live policies:")
+                for rec in live:
+                    from ...games.tournaments_seasons import POLICIES
+                    spec = POLICIES.get(str(rec.get("slug") or ""), {})
+                    lines.append(
+                        f"  • {rec.get('slug')} — {spec.get('blurb', '')} "
+                        f"(by {rec.get('by')} · {rec.get('office')})")
+            return _actionable_or_text(
+                "\n".join(lines), self._async_rows(game, True))
+        if sub == "term":
+            return _actionable_or_text(
+                obj.term_status(), self._async_rows(game, True))
+        if sub == "policy":
+            if player is None:
+                return "policies need a chat sender."
+            if len(parts) < 3:
+                return ("usage: /game election policy <slug> [days] — "
+                        "see /game election offices")
+            days = None
+            if len(parts) >= 4 and parts[3].strip().isdigit():
+                days = int(parts[3].strip())
+            ok, msg = obj.enact_policy(name, parts[2], duration_days=days)
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(
+                msg + f"\n{obj.status()}", self._async_rows(game, True))
+        if sub == "revoke":
+            if player is None:
+                return "revokes need a chat sender."
+            if len(parts) < 3:
+                return "usage: /game election revoke <slug>"
+            ok, msg = obj.revoke_policy(name, parts[2])
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(
+                msg + f"\n{obj.status()}", self._async_rows(game, True))
+        if sub in ("recall", "impeach"):
+            if player is None:
+                return "recalls need a chat sender."
+            if len(parts) >= 3 and parts[2].lower() in ("yes", "no"):
+                ok, msg = obj.recall_vote(name, parts[2].lower() == "yes")
+                if ok:
+                    save_async_game(store, obj)
+                return _actionable_or_text(
+                    msg + f"\n{obj.status()}", self._async_rows(game, True))
+            if len(parts) >= 3:
+                return ("usage: /game election recall [yes|no] — "
+                        "bare /game election recall opens one")
+            ok, msg = obj.start_recall(name)
+            if ok:
+                save_async_game(store, obj)
+            return _actionable_or_text(
+                msg + f"\n{obj.status()}", self._async_rows(game, True))
         return ("usage: /game election [start [office] · nominate <name> · "
-                "open · vote <name> · close · status]")
+                "open · vote <name> · close · offices · policy <slug> "
+                "[days] · revoke <slug> · policies · recall [yes|no] · "
+                "term · status]")
 
     def _async_rows(self, game: str, live: bool) -> list:
         """The action buttons for an async game's screens — one per
@@ -1467,12 +2083,18 @@ class RuntimeGamesMixin:
                      ("📋 Status", "game mystery status")]]
         elif game == "hunt":
             rows = [[("➕ Join", "game hunt join"),
-                     ("📋 Status", "game hunt status")]]
+                     ("📋 Status", "game hunt status")],
+                    [("📸 Pending", "game hunt pending"),
+                     ("🏆 Scores", "game hunt scores")]]
         else:
             rows = [[("🗳️ Nominate", "game election nominate "),
                      ("🗳️ Vote", "game election vote ")],
                     [("▶️ Open voting", "game election open"),
-                     ("🏁 Close", "game election close")]]
+                     ("🏁 Close", "game election close")],
+                    [("🏛️ Offices", "game election offices"),
+                     ("📜 Policies", "game election policies")],
+                    [("⚠️ Recall", "game election recall"),
+                     ("⏳ Term", "game election term")]]
         if not live:
             rows = [[("▶️ Start", f"game {game} start")]]
         return rows + self._group_games_home_rows()
@@ -1605,6 +2227,8 @@ class RuntimeGamesMixin:
                          ("events", "Events", "game events")])
             spec.append([("quiz", "Daily quiz", "game quiz"),
                          ("tournament", "Tournament", "game tournament")])
+            spec.append([("jam", "Game jam", "game jam"),
+                         ("league", "Leagues", "game league")])
             rows = buttons_from_spec(spec)
             return actionable("\n".join(lines), rows)
         if verb == "quit":
@@ -2034,7 +2658,17 @@ class RuntimeGamesMixin:
             _shop_session = (
                 _SHOP_SESSION if _edits_in_place(player) else "")
             if rest.startswith("buy ") and player is not None:
-                ok, msg = engine.economy.purchase(player, rest[4:].strip())
+                # election policy: a live shop_sale in this chat
+                # discounts the buy — the receipt names it.
+                try:
+                    from ...games.tournaments_seasons import (
+                        policy_multipliers_for_chat)
+                    _sale = float(policy_multipliers_for_chat(
+                        self.context, chat_key).get("shop_sale") or 0.0)
+                except Exception:  # noqa: BLE001 - no sale, list price
+                    _sale = 0.0
+                ok, msg = engine.economy.purchase(
+                    player, rest[4:].strip(), sale_pct=_sale)
                 return _actionable_or_text(
                     msg,
                     [[("🛒 Shop", "game shop"),
@@ -2279,6 +2913,12 @@ class RuntimeGamesMixin:
         if verb == "tournament":
             return self._control_tournament(parts, chat_key, player=player,
                                             kind=kind)
+        if verb == "jam":
+            return self._control_jam(parts, chat_key, player=player,
+                                     kind=kind)
+        if verb == "league":
+            return self._control_league(parts, chat_key, player=player,
+                                        kind=kind, is_owner=is_owner)
         if verb in ("mystery", "hunt", "election"):
             return self._control_async_game(verb, parts, chat_key,
                                             player=player, kind=kind)
@@ -4695,6 +5335,14 @@ class RuntimeGamesMixin:
                 handler.economy.prestige_db = self.context.db
             except Exception:  # noqa: BLE001 - prestige is garnish
                 pass
+            # Slice 40: the math league is group-scoped — the handler
+            # resolves its league/season stores from the runtime
+            # context (community dir), the same way prestige_db
+            # above is injected.
+            try:
+                handler.league_context = self.context
+            except Exception:  # noqa: BLE001 - league context is garnish
+                pass
             self._math_handler_obj = handler
         return handler
 
@@ -4832,7 +5480,8 @@ class RuntimeGamesMixin:
             handler.sweep_rounds()
         except Exception:  # noqa: BLE001 - the sweep never blocks play
             _log.warning("math round sweep failed", exc_info=True)
-        result = handler.handle(f"/math {tail or ''}".strip(), player_key)
+        result = handler.handle(f"/math {tail or ''}".strip(), player_key,
+                                room=chat_key)
         self._math_save(handler)
         if kind != "dm" and isinstance(result, dict) \
                 and result.get("status") == "finished" \
@@ -4972,8 +5621,10 @@ class RuntimeGamesMixin:
         if not isinstance(result, dict):
             return "🧮 math hiccup — try /math for a new problem."
         if not result.get("ok", False):
-            msg = (result.get("message") or result.get("error")
-                   or "math hiccup")
+            # League results carry their message in "text" (both ok
+            # and error shapes) — read it before falling back.
+            msg = (result.get("message") or result.get("text")
+                   or result.get("error") or "math hiccup")
             if result.get("error") == "cooldown" and result.get("wait_s") is not None:
                 msg = f"{msg} Try again in {result['wait_s']}s."
             return f"🧮 {msg}"
@@ -5156,6 +5807,11 @@ class RuntimeGamesMixin:
                                  f"+{reward.get('xp', 0)} XP")
                 return "\n".join(lines)
             return f"❌ {result.get('message', 'Not quite.')}"
+        if kind.startswith("league_"):
+            # Slice 40: league results carry a pre-rendered "text"
+            # board — the handler already did the formatting.
+            return str(result.get("text") or result.get("message") or
+                       "🧮 math league.")
         # Generic fallback: surface the handler's own message / fields.
         if result.get("message"):
             return f"🧮 {result['message']}"
@@ -5702,6 +6358,23 @@ class RuntimeGamesMixin:
                     suggest=self._game_suggest("character_tactics"))
             except Exception as e:
                 record_failure("runtime_games.RuntimeGamesMixin._game_engine", e)
+            # guess-the-song's listening-party bridge (slice 39): the
+            # game reads the live party from THIS runtime's party
+            # store (its community dir), not the store default —
+            # without the install the game only sees parties in the
+            # default location. Fail-soft: a missing bridge just
+            # means bank rounds.
+            try:
+                from ...games.games.easy import (
+                    DefaultGuessSongPartyBridge,
+                    install_guesssong_party_bridge,
+                )
+                install_guesssong_party_bridge(
+                    DefaultGuessSongPartyBridge(self.context))
+            except Exception as e:
+                record_failure(
+                    "runtime_games.RuntimeGamesMixin._game_engine."
+                    "guesssong_bridge", e)
             self._game_engine_obj = engine
         return engine
 

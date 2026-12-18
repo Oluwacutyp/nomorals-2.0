@@ -62,3 +62,21 @@ def test_2040_missing_madmom_is_reported_unavailable():
     ok, reason = madmom_available()
     assert ok is False
     assert reason  # a wall, not an empty string
+
+
+def test_2040_venv_failure_keeps_named_wall_with_cause():
+    # Slice 38: a bare/half-provisioned venv used to leak the raw
+    # subprocess wall ("madmom venv run failed … ModuleNotFoundError:
+    # No module named 'numpy'") instead of the function's named wall.
+    # The named wall stays, with the venv's own cause kept inside it,
+    # and the availability probe names the missing piece too.
+    if not _madmom_missing():
+        pytest.skip("madmom is installed here; the probe cannot fail")
+    with pytest.raises(RuntimeError) as excinfo:
+        madmom_beat_track("/nonexistent/track.wav")
+    assert str(excinfo.value).startswith("madmom beat tracking failed")
+    assert "numpy" in str(excinfo.value) or "madmom" in str(
+        excinfo.value).lower()
+    ok, reason = madmom_available()
+    assert ok is False
+    assert "numpy" in reason or "not installed" in reason

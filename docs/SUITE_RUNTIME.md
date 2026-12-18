@@ -11,14 +11,14 @@ shard records its executed-vs-collected counts.
 ## Current measured shape
 
 - **Date:** 2026-12-16, branch `feat/phone-osint` (base main 2e906e7)
-- **Test files:** 2,585 (`tests/test_*.py`)
-- **Test functions:** 53,831 test functions (`def test_` in
+- **Test files:** 2,590 (`tests/test_*.py`)
+- **Test functions:** 54,021 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,306,329 non-blank, non-comment lines across
-  5,992 files (1,509,478 lines in `nomorals/` across 3,371 files)
+- **Python in repo:** 2,315,810 non-blank, non-comment lines across
+  6,002 files (1,515,865 lines in `nomorals/` across 3,376 files)
 - **Tool census:** 1087 tools (measured live 2026-12-16 on `feat/phone-osint`
   with numpy/Pillow installed): 1087 names, 1087 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain — pinned in

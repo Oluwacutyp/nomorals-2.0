@@ -32,6 +32,7 @@ Only stdlib + ``nomorals.core``. No owner-data imports.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import random
 import time
@@ -750,18 +751,41 @@ class MurderMysteryGame:
 
 
 class ScavengerHuntGame:
-    """Multi-day scavenger hunt. Phases: hunting → finished."""
+    """Multi-day scavenger hunt. Phases: hunting → finished.
+
+    Photo proof: a photo submission carries a hash (of the photo's
+    file id / bytes) that is registered hunt-wide — the same photo
+    can never prove two finds, for two items or two players. Hunts
+    run in one of two verify modes: ``auto`` (a hash-unique photo
+    counts at once) or ``confirm`` (photo finds sit pending until a
+    hunt admin confirms them). Scoring pays for speed and for
+    verified proof: 10 per find, +5 when you are the first to find
+    that item, +5 more when the find is photo-verified.
+    """
+
+    #: Photo-like proof kinds — the attachment IS the evidence, and
+    #: it is the kind that carries a hash and can pend for confirm.
+    PHOTO_KINDS = frozenset({"photo", "image", "picture"})
 
     def __init__(self, group_id: str, players: list[str],
                  items: list[str] | None = None,
-                 members: dict[str, str] | None = None) -> None:
+                 members: dict[str, str] | None = None,
+                 verify_mode: str = "auto") -> None:
+        mode = (verify_mode or "auto").strip().lower()
+        if mode not in ("auto", "confirm"):
+            mode = "auto"
         self.state = AsyncGameState(
             id=new_short_id(), game="scavenger_hunt", group_id=group_id,
             players=list(players), phase="hunting",
             state={"items": list(items or ["a photo of a cat", "a local proverb",
                                            "a screenshot of today's weather",
                                            "a voice note saying hello"]),
-                   "found": {}, "first_finish": None},
+                   "found": {}, "first_finish": None,
+                   # photo-proof bookkeeping
+                   "verify_mode": mode,
+                   "admins": list(players[:1]),
+                   "pending": {}, "photo_hashes": {},
+                   "first_finder": {}},
             members=dict(members or {}),
             created_ts=time.time(), updated_ts=time.time())
 
@@ -781,6 +805,135 @@ class ScavengerHuntGame:
         self.state.note_member(name, member_id)
         self.state.updated_ts = time.time()
         return True, f"🧭 {name} joined the hunt ({len(self.state.players)} in)"
+
+    # ── photo proof: hash / dedup / admin confirm / scoring ──────
+
+    @staticmethod
+    def photo_hash_for(proof: str) -> str:
+        """The dedup hash for one photo: sha256 of the file id (or
+        the raw bytes repr) the chat layer hands over. Two
+        submissions with the same hash are the same photo."""
+        return hashlib.sha256(
+            str(proof or "").strip().encode("utf-8")).hexdigest()
+
+    @classmethod
+    def is_photo_kind(cls, proof_kind: str = "") -> bool:
+        return (proof_kind or "").strip().lower() in cls.PHOTO_KINDS
+
+    def verify_mode(self) -> str:
+        return str(self.state.state.get("verify_mode") or "auto")
+
+    def set_verify_mode(self, admin: str, mode: str) -> tuple[bool, str]:
+        mode = (mode or "").strip().lower()
+        if mode not in ("auto", "confirm"):
+            return False, "verify mode is 'auto' or 'confirm'"
+        if self.state.state.get("found"):
+            return False, "the hunt already has finds — mode is locked in"
+        if admin not in self.state.state.get("admins", []):
+            return False, f"only a hunt admin can set the verify mode ({admin} isn't one)"
+        self.state.state["verify_mode"] = mode
+        self.state.updated_ts = time.time()
+        return True, (f"🧭 verify mode is now '{mode}'"
+                      + (" — photo finds wait for an admin to confirm them"
+                         if mode == "confirm"
+                         else " — hash-unique photos count at once"))
+
+    def add_admin(self, admin: str, name: str) -> tuple[bool, str]:
+        if admin not in self.state.state.get("admins", []):
+            return False, f"only a hunt admin can add admins ({admin} isn't one)"
+        admins = self.state.state.setdefault("admins", [])
+        if name in admins:
+            return False, f"{name} is already a hunt admin"
+        admins.append(name)
+        self.state.updated_ts = time.time()
+        return True, f"🧭 {name} is now a hunt admin"
+
+    def pending_list(self) -> list[dict[str, Any]]:
+        """Photo finds waiting for an admin confirm."""
+        out: list[dict[str, Any]] = []
+        for player, items in (self.state.state.get("pending") or {}).items():
+            for item, rec in (items or {}).items():
+                out.append({"player": player, "item": item, **dict(rec)})
+        out.sort(key=lambda r: float(r.get("ts") or 0))
+        return out
+
+    def _register_find(self, player: str, item: str,
+                       proof: str, proof_kind: str, why: str,
+                       photo_hash: str | None, verified: bool,
+                       now: float) -> None:
+        found = self.state.state["found"].setdefault(player, [])
+        if item not in found:
+            found.append(item)
+        if item not in self.state.state.setdefault("first_finder", {}):
+            self.state.state["first_finder"][item] = player
+        if photo_hash:
+            self.state.state.setdefault("photo_hashes", {})[photo_hash] = {
+                "player": player, "item": item, "ts": now}
+        proofs = self.state.state.setdefault("proofs", {})
+        proofs.setdefault(player, {})[item] = {
+            "proof": (proof or "").strip(),
+            "kind": (proof_kind or "text").strip().lower(),
+            "why": why, "verified": bool(verified),
+            "photo_hash": photo_hash, "ts": now}
+        self.state.updated_ts = now
+
+    def confirm(self, admin: str, player: str, item: str,
+                approve: bool = True,
+                now: float | None = None) -> tuple[bool, str]:
+        """An admin rules on a pending photo find. Approve → the
+        find counts (photo-verified, hash registered). Reject → the
+        find is dropped and the hash is freed for a real photo."""
+        if admin not in self.state.state.get("admins", []):
+            return False, f"only a hunt admin can confirm finds ({admin} isn't one)"
+        pending = self.state.state.setdefault("pending", {})
+        rec = (pending.get(player) or {}).get(item)
+        if rec is None:
+            return False, f"no pending photo find for {player} on {item!r}"
+        now = time.time() if now is None else float(now)
+        del pending[player][item]
+        if not pending[player]:
+            del pending[player]
+        if not approve:
+            self.state.updated_ts = now
+            return True, (f"❌ {admin} rejected {player}'s photo for "
+                          f"{item!r} — the find doesn't count")
+        self._register_find(player, item, str(rec.get("proof") or ""),
+                            str(rec.get("kind") or "photo"),
+                            "admin-confirmed photo", rec.get("photo_hash"),
+                            True, now)
+        if len(self.state.state["found"].get(player, [])) >= len(
+                self.state.state["items"]):
+            self.state.phase = "finished"
+            self.state.state["first_finish"] = player
+            return True, (f"✅ {admin} confirmed {player}'s photo for "
+                          f"{item!r} — 🏁 {player} found everything!")
+        return True, (f"✅ {admin} confirmed {player}'s photo for "
+                      f"{item!r} "
+                      f"({len(self.state.state['found'].get(player, []))}/"
+                      f"{len(self.state.state['items'])})")
+
+    def score(self, player: str) -> int:
+        """10 per find, +5 for being first to an item, +5 per
+        photo-verified find. Pending finds score nothing — an
+        unconfirmed photo is not a find yet."""
+        found = self.state.state.get("found", {}).get(player, [])
+        proofs = (self.state.state.get("proofs", {}).get(player, {}))
+        first = self.state.state.get("first_finder", {})
+        total = 0
+        for item in found:
+            total += 10
+            if first.get(item) == player:
+                total += 5
+            if (proofs.get(item) or {}).get("verified"):
+                total += 5
+        return total
+
+    def scores(self) -> list[tuple[str, int]]:
+        """Every hunter by score, best first (ties: most finds, then name)."""
+        found = self.state.state.get("found", {})
+        return sorted(
+            ((p, self.score(p)) for p in self.state.players),
+            key=lambda r: (-r[1], -len(found.get(r[0], [])), r[0]))
 
     #: Words in a hunt item that carry no evidence on their own
     #: ("a", "photo of", …) — a text proof must name at least one of
@@ -841,7 +994,10 @@ class ScavengerHuntGame:
                        "find in your own words (40+ chars).")
 
     def submit(self, player: str, item: str, proof: str = "",
-               member_id: str = "", proof_kind: str = "text"
+               member_id: str = "", proof_kind: str = "text",
+               photo_hash: str | None = None,
+               photo_file_id: str | None = None,
+               now: float | None = None
                ) -> tuple[bool, str]:
         if self.state.phase != "hunting":
             return False, f"hunt is {self.state.phase}"
@@ -853,24 +1009,49 @@ class ScavengerHuntGame:
         found = self.state.state["found"].setdefault(player, [])
         if item in found:
             return False, f"{player} already found {item!r}"
-        ok, why = self.validate_proof(item, proof,
-                                      proof_kind=proof_kind)
-        if not ok:
-            return False, why
-        found.append(item)
-        # the proof itself is kept on the record, so a disputed find
-        # can be audited later instead of re-argued from memory.
-        proofs = self.state.state.setdefault("proofs", {})
-        proofs.setdefault(player, {})[item] = {
-            "proof": (proof or "").strip(),
-            "kind": (proof_kind or "text").strip().lower(),
-            "why": why}
-        self.state.updated_ts = time.time()
-        if len(found) >= len(self.state.state["items"]):
+        now = time.time() if now is None else float(now)
+        kind = (proof_kind or "text").strip().lower()
+        # ── photo proof: hash + dedup + (in confirm mode) pend ──
+        if self.is_photo_kind(kind):
+            photo_id = (photo_file_id or "").strip() or (proof or "").strip()
+            if not photo_id and not (photo_hash or "").strip():
+                return False, ("a photo find needs the photo itself — "
+                               "attach it, don't just name it.")
+            phash = (photo_hash or "").strip() or self.photo_hash_for(photo_id)
+            prior = (self.state.state.get("photo_hashes") or {}).get(phash)
+            if prior is not None:
+                return False, (f"that photo was already used — "
+                               f"{prior.get('player')} proved "
+                               f"{prior.get('item')!r} with it. One "
+                               f"photo, one find.")
+            pending = self.state.state.setdefault("pending", {})
+            if (pending.get(player) or {}).get(item) is not None:
+                return False, (f"{player}'s photo for {item!r} is "
+                               f"already waiting for an admin to confirm")
+            if self.verify_mode() == "confirm":
+                pending.setdefault(player, {})[item] = {
+                    "proof": (proof or "").strip(),
+                    "kind": kind, "photo_hash": phash, "ts": now,
+                    "why": "photo proof — awaiting admin confirm"}
+                self.state.updated_ts = now
+                return True, (f"📸 {player}'s photo for {item!r} is in — "
+                              f"waiting for a hunt admin to confirm it "
+                              f"(/game hunt confirm {player} {item})")
+            self._register_find(player, item, proof, kind,
+                                "photo proof (hash-unique)", phash, True, now)
+        else:
+            ok, why = self.validate_proof(item, proof,
+                                          proof_kind=proof_kind)
+            if not ok:
+                return False, why
+            self._register_find(player, item, proof, kind, why, None,
+                                False, now)
+        if len(self.state.state["found"].get(player, [])) >= len(
+                self.state.state["items"]):
             self.state.phase = "finished"
             self.state.state["first_finish"] = player
             return True, f"🏁 {player} found everything — hunt complete!"
-        return True, f"✅ {player} found {item!r} ({len(found)}/{len(self.state.state['items'])})"
+        return True, f"✅ {player} found {item!r} ({len(self.state.state['found'].get(player, []))}/{len(self.state.state['items'])})"
 
     def standings(self) -> list[tuple[str, int]]:
         found = self.state.state["found"]
@@ -878,21 +1059,90 @@ class ScavengerHuntGame:
                       key=lambda r: (-r[1], r[0]))
 
     def status(self) -> str:
-        top = self.standings()
-        lead = f"leading: {top[0][0]} ({top[0][1]})" if top else "no finds yet"
-        return f"🧭 scavenger hunt — {self.state.phase} · {lead}"
+        top = self.scores()
+        lead = (f"leading: {top[0][0]} ({top[0][1]} pts)"
+                if top and top[0][1] else "no finds yet")
+        pend = len(self.pending_list())
+        pend_note = f" · {pend} photo(s) awaiting confirm" if pend else ""
+        return (f"🧭 scavenger hunt — {self.state.phase} · {lead}"
+                f"{pend_note} · verify: {self.verify_mode()}")
+
+
+#: Offices a group can elect. Each office has distinct powers —
+#: the policies its holder may enact — and a default term in days
+#: (0 = unlimited: a term length is a knob, never a hard cap).
+#: An election for an office outside this table is a custom office:
+#: it elects a holder with no policies of its own.
+OFFICES: dict[str, dict[str, Any]] = {
+    "mayor": {"blurb": "runs the town — festivals and double-XP days",
+              "policies": ("double_xp", "quest_boost"), "term_days": 7},
+    "treasurer": {"blurb": "holds the purse — coin rushes and shop sales",
+                  "policies": ("coin_rush", "shop_sale"), "term_days": 7},
+    "quizmaster": {"blurb": "runs quiz night — double XP and quest boosts",
+                   "policies": ("double_xp", "quest_boost"), "term_days": 7},
+    "sheriff": {"blurb": "keeps the peace — bounties on arena and duel wins",
+                "policies": ("bounty",), "term_days": 7},
+}
+
+#: Policies an office-holder can enact. ``kind`` is the economy
+#: dial it moves; ``days`` is the default duration (0 = lasts
+#: until revoked or the holder is recalled).
+POLICIES: dict[str, dict[str, Any]] = {
+    "double_xp": {"kind": "xp", "mult": 2.0, "days": 3,
+                  "blurb": "every game pays double XP while active"},
+    "coin_rush": {"kind": "coins", "mult": 1.5, "days": 3,
+                  "blurb": "every game pays +50% coins while active"},
+    "shop_sale": {"kind": "shop", "pct": 10, "days": 3,
+                  "blurb": "the shop sells at 10% off while active"},
+    "quest_boost": {"kind": "quest", "mult": 1.25, "days": 3,
+                    "blurb": "season-quest payouts pay +25% while active"},
+    "bounty": {"kind": "bounty", "bonus": 25, "days": 3,
+               "blurb": "arena and duel wins pay +25 🪙 while active"},
+}
+
+
+def offices_text() -> str:
+    """The offices catalogue — one line per office, powers included."""
+    lines = ["🏛️ offices — elect one per election; the holder's "
+             "policies move the group economy:"]
+    for office, spec in OFFICES.items():
+        powers = ", ".join(
+            f"{slug} ({POLICIES[slug]['blurb']})"
+            for slug in spec["policies"])
+        term = spec["term_days"]
+        term_note = f"{term}-day term" if term else "unlimited term"
+        lines.append(f"  • {office} — {spec['blurb']} · {term_note}\n"
+                     f"    powers: {powers}")
+    return "\n".join(lines)
 
 
 class ElectionGame:
-    """Group election over days. Phases: nominations → voting → closed."""
+    """Group election over days. Phases: nominations → voting → closed.
+
+    A closed election seats a holder for a term: the holder's
+    office carries real powers — policies that move the group
+    economy (double XP, coin rush, shop sale, quest boost, bounty)
+    while they are active. The group can take the office back: a
+    recall vote by a strict majority of the roster removes the
+    holder and revokes every policy they enacted.
+    """
 
     def __init__(self, group_id: str, players: list[str], office: str = "mayor",
-                 members: dict[str, str] | None = None) -> None:
+                 members: dict[str, str] | None = None,
+                 term_days: int | None = None,
+                 now: float | None = None) -> None:
+        office = (office or "mayor").strip().lower()
+        spec = OFFICES.get(office)
+        term = (int(spec["term_days"]) if term_days is None and spec
+                else (7 if term_days is None else int(term_days)))
         self.state = AsyncGameState(
             id=new_short_id(), game="election", group_id=group_id,
             players=list(players), phase="nominations",
             state={"office": office, "candidates": [], "votes": {},
-                   "winner": None},
+                   "winner": None, "holder": None,
+                   "term_days": max(0, term),
+                   "term_started_ts": None, "term_ends_ts": None,
+                   "policies": [], "recall": None, "recalled": False},
             members=dict(members or {}),
             created_ts=time.time(), updated_ts=time.time())
 
@@ -901,6 +1151,16 @@ class ElectionGame:
         """Rehydrate a stored election without resetting votes."""
         obj = cls.__new__(cls)
         obj.state = state
+        # legacy files predate terms/policies/recall — fill the
+        # missing keys so old elections read, not crash.
+        st = obj.state.state
+        st.setdefault("holder", st.get("winner"))
+        st.setdefault("term_days", 7)
+        st.setdefault("term_started_ts", None)
+        st.setdefault("term_ends_ts", None)
+        st.setdefault("policies", [])
+        st.setdefault("recall", None)
+        st.setdefault("recalled", False)
         return obj
 
     def add_player(self, name: str, member_id: str = "") -> tuple[bool, str]:
@@ -947,19 +1207,310 @@ class ElectionGame:
         self.state.state["votes"][voter] = candidate
         return True, f"✅ {voter} voted for {candidate}"
 
-    def close(self) -> tuple[bool, str]:
+    def close(self, now: float | None = None) -> tuple[bool, str]:
         if self.state.phase != "voting":
             return False, f"cannot close from {self.state.phase}"
+        now = time.time() if now is None else float(now)
         tally: dict[str, int] = {}
         for cand in self.state.state["votes"].values():
             tally[cand] = tally.get(cand, 0) + 1
+        self.state.phase = "closed"
+        self.state.updated_ts = now
         if not tally:
-            self.state.phase = "closed"
             return True, "election closed — no votes cast"
         winner = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
         self.state.state["winner"] = winner
-        self.state.phase = "closed"
-        return True, f"🏆 {winner} wins {self.state.state['office']} with {tally[winner]} vote(s)"
+        self.state.state["holder"] = winner
+        self.state.state["term_started_ts"] = now
+        term_days = int(self.state.state.get("term_days") or 0)
+        self.state.state["term_ends_ts"] = (
+            now + term_days * 86400 if term_days > 0 else None)
+        term_note = (f" — {term_days}-day term"
+                     if term_days > 0 else " — unlimited term")
+        return True, (f"🏆 {winner} wins {self.state.state['office']} "
+                      f"with {tally[winner]} vote(s){term_note}. "
+                      f"As {self.state.state['office']} they can enact "
+                      f"policies — /game election offices to see them.")
+
+    # ── terms ──────────────────────────────────────────────────────
+
+    def term_expired(self, now: float | None = None) -> bool:
+        ends = self.state.state.get("term_ends_ts")
+        if ends is None:
+            return False
+        now = time.time() if now is None else float(now)
+        return now >= float(ends)
+
+    def term_status(self, now: float | None = None) -> str:
+        st = self.state.state
+        holder = st.get("holder")
+        if not holder:
+            return "the office is vacant — no holder in term"
+        now = time.time() if now is None else float(now)
+        ends = st.get("term_ends_ts")
+        if ends is None:
+            return (f"{holder} holds {st.get('office')} — unlimited term")
+        left = float(ends) - now
+        if left <= 0:
+            return (f"{holder}'s term as {st.get('office')} has expired — "
+                    f"a new election can open")
+        days = left / 86400
+        return (f"{holder} holds {st.get('office')} — "
+                f"{days:.1f} day(s) left of a "
+                f"{int(st.get('term_days') or 0)}-day term")
+
+    # ── policies: the office's real powers ─────────────────────────
+
+    def office_policies(self) -> tuple[str, ...]:
+        spec = OFFICES.get(str(self.state.state.get("office") or ""))
+        return tuple(spec["policies"]) if spec else ()
+
+    def active_policies(self, now: float | None = None
+                        ) -> list[dict[str, Any]]:
+        """Live policies, expired ones pruned as they are found."""
+        now = time.time() if now is None else float(now)
+        live: list[dict[str, Any]] = []
+        changed = False
+        for rec in self.state.state.get("policies") or []:
+            ends = rec.get("ends_ts")
+            if ends is not None and now >= float(ends):
+                changed = True
+                continue
+            live.append(rec)
+        if changed:
+            self.state.state["policies"] = live
+            self.state.updated_ts = now
+        return live
+
+    def enact_policy(self, holder: str, slug: str,
+                     duration_days: int | None = None,
+                     now: float | None = None) -> tuple[bool, str]:
+        """The holder enacts one of their office's policies. Only
+        the sitting holder, only their own office's policies, one
+        live copy of each policy at a time."""
+        st = self.state.state
+        if self.state.phase != "closed":
+            return False, "policies come from a seated holder — this election hasn't closed"
+        if st.get("holder") != holder:
+            return False, f"only the sitting {st.get('office')} ({st.get('holder')}) can enact policies"
+        slug = (slug or "").strip().lower()
+        spec = POLICIES.get(slug)
+        if spec is None:
+            return False, f"no such policy {slug!r} — see /game election offices"
+        if slug not in self.office_policies():
+            return False, (f"a {st.get('office')} cannot enact {slug} — "
+                           f"their policies are: "
+                           f"{', '.join(self.office_policies()) or 'none'}")
+        now = time.time() if now is None else float(now)
+        live = self.active_policies(now)
+        if any(r.get("slug") == slug for r in live):
+            return False, f"{slug} is already active — revoke it first to re-enact"
+        days = (int(spec["days"]) if duration_days is None
+                else max(0, int(duration_days)))
+        rec = {"slug": slug, "kind": str(spec["kind"]),
+               "by": holder, "office": str(st.get("office") or ""),
+               "enacted_ts": now,
+               "ends_ts": now + days * 86400 if days > 0 else None}
+        live.append(rec)
+        st["policies"] = live
+        self.state.updated_ts = now
+        dur = f"for {days} day(s)" if days > 0 else "until revoked"
+        return True, (f"📜 {holder} ({st.get('office')}) enacts {slug} "
+                      f"{dur} — {spec['blurb']}")
+
+    def revoke_policy(self, holder: str, slug: str,
+                      now: float | None = None) -> tuple[bool, str]:
+        st = self.state.state
+        if st.get("holder") != holder:
+            return False, f"only the sitting {st.get('office')} ({st.get('holder')}) can revoke policies"
+        slug = (slug or "").strip().lower()
+        now = time.time() if now is None else float(now)
+        live = self.active_policies(now)
+        kept = [r for r in live if r.get("slug") != slug]
+        if len(kept) == len(live):
+            return False, f"{slug} is not active"
+        st["policies"] = kept
+        self.state.updated_ts = now
+        return True, f"📜 {holder} revoked {slug}"
+
+    # ── recall / impeachment: the group takes the office back ─────
+
+    def start_recall(self, caller: str,
+                     now: float | None = None) -> tuple[bool, str]:
+        st = self.state.state
+        if self.state.phase != "closed" or not st.get("holder"):
+            return False, "there is no sitting holder to recall"
+        if st.get("recall") is not None:
+            return False, "a recall is already running — vote on it"
+        now = time.time() if now is None else float(now)
+        st["recall"] = {"started_by": caller, "started_ts": now,
+                        "votes": {}}
+        self.state.updated_ts = now
+        return True, (f"⚠️ {caller} opened a recall against "
+                      f"{st['holder']} ({st.get('office')}). Every "
+                      f"player votes: /game election recall yes (remove "
+                      f"them) or /game election recall no (keep them). "
+                      f"A strict majority of the roster removes them.")
+
+    def recall_vote(self, voter: str, approve: bool,
+                    now: float | None = None) -> tuple[bool, str]:
+        st = self.state.state
+        rec = st.get("recall")
+        if rec is None:
+            return False, "no recall is running — open one with /game election recall"
+        if voter not in self.state.players:
+            return False, f"{voter} is not in this election"
+        if voter in rec["votes"]:
+            return False, f"{voter} already voted in this recall"
+        now = time.time() if now is None else float(now)
+        rec["votes"][voter] = bool(approve)
+        self.state.updated_ts = now
+        yes = sum(1 for v in rec["votes"].values() if v)
+        no = len(rec["votes"]) - yes
+        roster = len(self.state.players)
+        if yes > roster // 2:
+            holder = st.get("holder")
+            st["holder"] = None
+            st["policies"] = []
+            st["recall"] = None
+            st["recalled"] = True
+            return True, (f"🏛️ recall passes {yes}–{no}: {holder} is "
+                          f"removed as {st.get('office')} and every "
+                          f"policy they enacted is revoked. The office "
+                          f"is vacant — a new election can open.")
+        if no > roster // 2:
+            st["recall"] = None
+            self.state.updated_ts = now
+            return True, (f"🏛️ recall fails {yes}–{no}: "
+                          f"{st.get('holder')} keeps the office.")
+        return True, (f"🗳️ {voter} voted "
+                      f"{'to remove' if approve else 'to keep'} — "
+                      f"recall stands {yes}–{no} "
+                      f"(majority of {roster} decides)")
+
+    def recall_status(self) -> str:
+        rec = self.state.state.get("recall")
+        if rec is None:
+            return "no recall is running"
+        yes = sum(1 for v in rec["votes"].values() if v)
+        no = len(rec["votes"]) - yes
+        return (f"recall against {self.state.state.get('holder')} "
+                f"({self.state.state.get('office')}) — {yes} to remove, "
+                f"{no} to keep, majority of "
+                f"{len(self.state.players)} decides")
+
+    def status(self) -> str:
+        st = self.state.state
+        base = (f"🗳️ election — {st.get('office')} · {self.state.phase}")
+        if st.get("winner"):
+            base += f" · winner: {st['winner']}"
+        if st.get("holder"):
+            base += f" · holder: {st['holder']}"
+        live = self.active_policies()
+        if live:
+            base += " · policies: " + ", ".join(
+                r.get("slug", "?") for r in live)
+        if st.get("recall") is not None:
+            base += f" · {self.recall_status()}"
+        if st.get("recalled"):
+            base += " · last holder was recalled"
+        return base
+
+
+# ── election policies: the economy dials a holder moves ─────────────
+# Policies live on closed elections (one record per office held).
+# These readers scan the group's stored elections and answer what
+# is live right now — the engine and the shop call them at settle
+# time, so a policy enacted in chat really does move payouts.
+
+def policies_for_group(store: AsyncGameStore, group_id: str,
+                       now: float | None = None) -> list[dict[str, Any]]:
+    """Every live policy in this group, across all offices held."""
+    now = time.time() if now is None else float(now)
+    live: list[dict[str, Any]] = []
+    try:
+        games = store.load_all(group_id)
+    except Exception:  # noqa: BLE001 - no store, no policies
+        return []
+    for game in games:
+        if game.game != "election" or game.phase != "closed":
+            continue
+        holder = game.state.get("holder")
+        if not holder:
+            continue
+        for rec in game.state.get("policies") or []:
+            ends = rec.get("ends_ts")
+            if ends is not None and now >= float(ends):
+                continue
+            live.append({**dict(rec), "holder": holder,
+                         "office": str(game.state.get("office") or ""),
+                         "group_id": str(group_id)})
+    return live
+
+
+def policy_multiplier(store: AsyncGameStore, group_id: str, kind: str,
+                      now: float | None = None) -> float:
+    """The live multiplier for one economy dial (``xp`` / ``coins`` /
+    ``quest``). Policies of the same kind do not stack — the best
+    live one wins, so two mayors cannot quadruple XP."""
+    kind = (kind or "").strip().lower()
+    best = 1.0
+    for rec in policies_for_group(store, group_id, now=now):
+        spec = POLICIES.get(str(rec.get("slug") or ""), {})
+        if str(spec.get("kind") or "") != kind:
+            continue
+        best = max(best, float(spec.get("mult") or 1.0))
+    return best
+
+
+def policy_shop_discount_pct(store: AsyncGameStore, group_id: str,
+                             now: float | None = None) -> float:
+    """The live shop discount percent (best live ``shop_sale``)."""
+    best = 0.0
+    for rec in policies_for_group(store, group_id, now=now):
+        spec = POLICIES.get(str(rec.get("slug") or ""), {})
+        if str(spec.get("kind") or "") != "shop":
+            continue
+        best = max(best, float(spec.get("pct") or 0))
+    return best
+
+
+def bounty_active(store: AsyncGameStore, group_id: str,
+                  now: float | None = None) -> bool:
+    """Is a bounty policy live in this group right now?"""
+    return any(str(POLICIES.get(str(rec.get("slug") or ""), {}).get(
+        "kind") or "") == "bounty"
+        for rec in policies_for_group(store, group_id, now=now))
+
+
+def policy_multipliers_for_chat(context: Any, chat_key: str,
+                                now: float | None = None
+                                ) -> dict[str, Any]:
+    """The live policy dials for one chat, fail-soft to no-ops.
+
+    Only resolves the async store when the context names a
+    community dir — in a bare test context there is no store to
+    read, and the default root must not be created as a side
+    effect of a game finish.
+    """
+    out = {"xp": 1.0, "coins": 1.0, "quest": 1.0,
+           "shop_sale": 0.0, "bounty": False}
+    try:
+        settings = getattr(context, "settings", None)
+        base = getattr(settings, "community_dir", None)
+        if not base:
+            return out
+        store = async_store(context)
+        now = time.time() if now is None else float(now)
+        out["xp"] = policy_multiplier(store, chat_key, "xp", now=now)
+        out["coins"] = policy_multiplier(store, chat_key, "coins", now=now)
+        out["quest"] = policy_multiplier(store, chat_key, "quest", now=now)
+        out["shop_sale"] = policy_shop_discount_pct(store, chat_key, now=now)
+        out["bounty"] = bounty_active(store, chat_key, now=now)
+    except Exception:  # noqa: BLE001 - policies never sink a finish
+        return {"xp": 1.0, "coins": 1.0, "quest": 1.0,
+                "shop_sale": 0.0, "bounty": False}
+    return out
 
 
 # ── async-game command wiring ───────────────────────────────────────────────
@@ -1008,6 +1559,17 @@ def active_async_game(store: AsyncGameStore, group_id: str,
     if not live:
         return None
     return max(live, key=lambda g: g.updated_ts)
+
+
+def latest_async_game(store: AsyncGameStore, group_id: str,
+                      game: str) -> AsyncGameState | None:
+    """The group's latest game of this kind in ANY phase, terminal
+    included — the history the holder verbs (policy / recall / term)
+    act on, since the election that seated a holder is closed."""
+    games = [g for g in store.load_all(group_id) if g.game == game]
+    if not games:
+        return None
+    return max(games, key=lambda g: g.updated_ts)
 
 
 def rehydrate_async_game(state: AsyncGameState) -> Any:

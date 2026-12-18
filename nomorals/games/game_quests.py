@@ -118,6 +118,51 @@ GAME_QUESTS: dict[str, list[dict[str, Any]]] = {
         _quest("predict-score-50", "Big Pot",
                "Score 50+ in a single prediction arena", "score", 50, 80),
     ],
+    "uno": [
+        _quest("uno-plays-3", "Card Shark Regular",
+               "Finish 3 UNO games this season", "plays", 3, 50),
+        _quest("uno-wins-2", "UNO Champion",
+               "Win 2 UNO games this season", "wins", 2, 120),
+        _quest("uno-score-200", "High Roller",
+               "Score 200+ in a single UNO game", "score", 200, 100),
+    ],
+    "clicker": [
+        _quest("clicker-plays-3", "Tap Regular",
+               "Finish 3 clicker tables this season", "plays", 3, 50),
+        _quest("clicker-bank-500", "First Fortune",
+               "Bank 500+ coins in a single clicker session",
+               "score", 500, 100),
+        _quest("clicker-bank-5000", "Coin Tycoon",
+               "Bank 5,000+ coins in a single clicker session",
+               "score", 5000, 150),
+    ],
+    "guesssong": [
+        _quest("guesssong-plays-3", "Ear Regular",
+               "Finish 3 guess-the-song games this season",
+               "plays", 3, 50),
+        _quest("guesssong-wins-2", "Golden Ear",
+               "Win 2 guess-the-song games this season", "wins", 2, 100),
+        _quest("guesssong-score-300", "Name That Tune",
+               "Score 300+ in a single guess-the-song game",
+               "score", 300, 100),
+    ],
+    "spy": [
+        _quest("spy-plays-3", "Undercover Regular",
+               "Finish 3 spy games this season", "plays", 3, 50),
+        _quest("spy-wins-2", "Master of Disguise",
+               "Win 2 spy games this season (either side)",
+               "wins", 2, 120),
+        _quest("spy-score-150", "Sharp Eye",
+               "Score 150+ in a single spy game", "score", 150, 100),
+    ],
+    "political": [
+        _quest("political-plays-3", "Campaign Regular",
+               "Finish 3 political games this season", "plays", 3, 50),
+        _quest("political-wins-2", "Vote Winner",
+               "Win 2 political games this season", "wins", 2, 120),
+        _quest("political-score-30", "Power Broker",
+               "Score 30+ in a single political game", "score", 30, 100),
+    ],
 }
 
 #: The fallback every other game gets: show up, then win one.
@@ -153,12 +198,14 @@ def ensure_game_quest_tables(db: Any) -> None:
 
 def record_game_finish(db: Any, store: Any, group_id: str, game: str,
                        player: Any, won: bool | None,
-                       score: int) -> list[str]:
+                       score: int, quest_coin_mult: float = 1.0) -> list[str]:
     """Fold one finished game into this player's season quests.
 
     Returns the quest-completion lines (already coin-paid) for the
     finish message, or [] when nothing completed / nothing could be
-    recorded. Never raises.
+    recorded. Never raises. ``quest_coin_mult`` is the live
+    election-policy multiplier for quest payouts (quest_boost) —
+    1.0 when no policy is live.
     """
     try:
         if db is None or store is None or player is None:
@@ -204,7 +251,8 @@ def record_game_finish(db: Any, store: Any, group_id: str, game: str,
                 (key, str(group_id or ""), str(game), qid, season,
                  int(progress), 1 if now_done else 0, time.time()))
             if now_done:
-                coins = int(quest["coins"])
+                coins = int(round(int(quest["coins"])
+                                  * max(1.0, float(quest_coin_mult or 1.0))))
                 try:
                     store.add_coins(player, coins,
                                     reason=f"quest:{qid}")
@@ -212,7 +260,10 @@ def record_game_finish(db: Any, store: Any, group_id: str, game: str,
                     pass
                 lines.append(
                     f"🎯 {name} completed the {quest['title']} quest "
-                    f"({game}) — +{coins} 🪙")
+                    f"({game}) — +{coins} 🪙"
+                    + (" (quest boost ×"
+                       f"{float(quest_coin_mult or 1.0):g})"
+                       if float(quest_coin_mult or 1.0) > 1.0 else ""))
                 # tutorial (slice 4): finishing a quest is the quest
                 # step, done for real — it completes only when it is
                 # the next step, and pays out through the same store.

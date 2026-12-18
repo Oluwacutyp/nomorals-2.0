@@ -112,7 +112,10 @@ def test_report_outcome_swallows_intelligence_failure():
 
 # ------------------------------------------------------------- 854 and 858
 def _flaky_heal_one(handle, kind, chat_key="", dry_run=False,
-                    intelligence=None):
+                    intelligence=None, allow_source_edits=None):
+    # Same kwargs heal_all passes to the real heal_one; without
+    # allow_source_edits the stub TypeErrors on EVERY kind and the
+    # test measures the stub, not the crash recording.
     if kind == "boom":
         raise RuntimeError("heal_one exploded")
     return sh.HealResult(kind)

@@ -51,7 +51,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from ..documents.summarize import DocumentError, keyphrases, summarize_text, tldr
@@ -322,6 +322,10 @@ class VideoBrief:
     limits: list[str] = field(default_factory=list)
     reason: str = ""
     created_at: float = 0.0
+    #: (slice 37) True when a stop was requested mid-brief — the
+    #: brief was not built and nothing was saved; ``reason`` names
+    #: the stage reached and what had already been obtained.
+    cancelled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -337,6 +341,7 @@ class VideoBrief:
             "summary_rung": self.summary_rung,
             "limits": list(self.limits), "reason": self.reason,
             "created_at": self.created_at,
+            "cancelled": self.cancelled,
         }
 
     @classmethod
@@ -360,7 +365,8 @@ class VideoBrief:
                              or "extractive"),
             limits=[str(item) for item in (data.get("limits") or [])],
             reason=str(data.get("reason", "") or ""),
-            created_at=float(data.get("created_at", 0.0) or 0.0))
+            created_at=float(data.get("created_at", 0.0) or 0.0),
+            cancelled=bool(data.get("cancelled", False)))
 
 
 # ── summarising ─────────────────────────────────────────────────────────
@@ -662,6 +668,8 @@ def brief_video(
         abstractive_fn: Any = None,
         translate_fn: Any = None,
         store: Any = None,
+        progress: Callable[[str], None] | None = None,
+        cancel: Callable[[], bool] | None = None,
 ) -> VideoBrief:
     """Brief a video: captions first, ASR fallback, honest refusal.
 
@@ -672,6 +680,12 @@ def brief_video(
     the real rungs. The brief is saved to the durable store when one is
     given (or built from ``home``). Never raises for a bad ref or a
     dead rung — it returns ``ok: False`` with the reason.
+
+    ``progress`` (slice 37) gets a note at each stage (captions →
+    download → transcribe → build → save); ``cancel`` is polled
+    between stages — a stop returns ``ok: False`` with
+    ``cancelled: True`` and the reason naming the stage reached and
+    what had already been obtained. Nothing is saved on cancel.
     """
     parsed = parse_video_ref(ref)
     if parsed["kind"] == "unknown":
@@ -679,6 +693,28 @@ def brief_video(
             ok=False, video_ref=ref,
             reason=f"not a YouTube link or video file: {ref}",
             created_at=time.time())
+
+    def _note(note: str) -> None:
+        if progress is not None:
+            try:
+                progress(note)
+            except Exception:  # noqa: BLE001 - progress never breaks a brief
+                pass
+
+    def _stop_requested() -> bool:
+        try:
+            return bool(cancel is not None and cancel())
+        except Exception:  # noqa: BLE001 - a broken cancel check never stops a brief
+            return False
+
+    def _cancelled(stage: str, obtained: str) -> VideoBrief:
+        return VideoBrief(
+            ok=False, video_ref=ref, cancelled=True,
+            reason=(f"stopped by request after {stage}"
+                    + (f" — {obtained}" if obtained else "")
+                    + " — no brief was built or saved"),
+            created_at=time.time())
+
     failures: list[str] = []
     title = ""
     language = "en"
@@ -686,6 +722,7 @@ def brief_video(
     source = ""
     caption_manual = True
     if parsed["kind"] == "youtube":
+        _note("brief: fetching the caption track…")
         fetcher = caption_fetcher or _default_caption_fetcher
         try:
             got = fetcher(parsed["video_id"])
@@ -703,9 +740,14 @@ def brief_video(
                 (got or {}).get("reason") or "no captions on this video"))
     if not words:
         # ASR fallback: download (YouTube) or transcribe the file as-is.
+        if _stop_requested():
+            return _cancelled("captions",
+                              "no captions found" if parsed["kind"] == "youtube"
+                              else "no transcript yet")
         path = ""
         try:
             if parsed["kind"] == "youtube":
+                _note("brief: no captions — downloading the video…")
                 if download_fn is not None:
                     path = str(download_fn(ref))
                 elif context is not None:
@@ -715,6 +757,11 @@ def brief_video(
                         "no download route — pass a context or download_fn")
             else:
                 path = str(parsed["path"])
+            if _stop_requested():
+                return _cancelled(
+                    "download",
+                    f"video downloaded to {path}" if path else "")
+            _note("brief: transcribing the audio…")
             transcribe = transcribe_fn or transcribe_words
             got_words = transcribe(path)
             asr_lang = ""
@@ -735,6 +782,10 @@ def brief_video(
             reason="no transcript to brief from — "
                    + "; ".join(failures),
             created_at=time.time())
+    if _stop_requested():
+        return _cancelled("transcribe" if source == "asr" else "captions",
+                          f"{len(words)} transcript words ready")
+    _note(f"brief: building sections from the {source} transcript…")
     resolved_translate = translate_fn
     if resolved_translate is None and context is not None:
         try:
@@ -755,6 +806,7 @@ def brief_video(
         brief.limits.append("built from ASR transcription (faster-whisper)"
                             " — quality follows the audio")
     if brief.ok:
+        _note("brief: saving…")
         target_store = store or VideoBriefStore(home)
         try:
             target_store.save(brief)

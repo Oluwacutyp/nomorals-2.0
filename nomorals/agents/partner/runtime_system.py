@@ -6623,6 +6623,14 @@ class RuntimeSystemMixin:
                            if result.test_cmd else ""))
                 return card_for_text(text, "briefing", title="Build")
             try:
+                # (slice 37) verify runs as a background chat job; the
+                # job sees the stage and stops before the run on cancel.
+                from ...core.jobs import job_hooks
+
+                note, cancelled = job_hooks()
+                if cancelled():
+                    return "🛑 stopped — build verify not started."
+                note(f"build: verifying {kind}/{name}…")
                 report = build_and_verify(kind, name, dest)
             except Exception as exc:  # noqa: BLE001 - reported
                 return str(exc)
@@ -8456,6 +8464,13 @@ class RuntimeSystemMixin:
             return f"stripe failed: {exc}"
 
     # ── wave 73: media hub / podcast / CI fix ──────────────────────────────
+    @staticmethod
+    def _hub_stopped_line(out: dict) -> str:
+        """The honest partial line for a hub pipeline stopped mid-run."""
+        stage = str(out.get("stopped_after") or "?")
+        return (f"  🛑 stopped after {stage} — partial result above; "
+                f"re-run /hub to finish it.")
+
     def _control_hub(self, tail: str, chat_key: str = "") -> str:
         """/hub song <topic…> [style] | video <query…> [platform] |
         podcast <query…> | status — the one-call media orchestrator."""
@@ -8472,6 +8487,13 @@ class RuntimeSystemMixin:
             rest = tail
         try:
             hub = MediaHub(self.context)
+            # (slice 37) the hub pipelines report each stage to the
+            # running chat job and stop between stages on cancel —
+            # report_progress is a no-op outside a job, so the sync
+            # path is untouched.
+            from ..core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
             if action == "status":
                 out = hub.status()
                 backend = out.get("backend") or {}
@@ -8509,7 +8531,8 @@ class RuntimeSystemMixin:
                         pass
                 elif words:
                     topic = words[0]
-                out = hub.run("song", topic=topic, style=style)
+                out = hub.run("song", topic=topic, style=style,
+                              progress=report, cancel=cancelled)
                 song = out.get("song", {})
                 lines = [f"🎵 {song.get('title', topic)}  "
                          f"({song.get('style', style)})"]
@@ -8518,6 +8541,8 @@ class RuntimeSystemMixin:
                 pb = out.get("playback")
                 if pb:
                     lines.append(f"  playback: {pb.get('status', pb)}")
+                if out.get("cancelled"):
+                    lines.append(self._hub_stopped_line(out))
                 return "\n".join(lines)
             if action == "video":
                 words = rest.split()
@@ -8529,7 +8554,8 @@ class RuntimeSystemMixin:
                     query = " ".join(words[:-1])
                 else:
                     query = rest
-                out = hub.run("video", query=query, platform=platform)
+                out = hub.run("video", query=query, platform=platform,
+                              progress=report, cancel=cancelled)
                 pick = out.get("pick") or {}
                 fc = (out.get("found_count")
                       or (out.get("found") or {}).get("count", "?"))
@@ -8542,11 +8568,14 @@ class RuntimeSystemMixin:
                                  f"{out['playback'].get('status', out['playback'])}")
                 if out.get("error"):
                     lines.append(f"  {out['error']}")
+                if out.get("cancelled"):
+                    lines.append(self._hub_stopped_line(out))
                 return "\n".join(lines)
             # podcast — transcript auto-sends to your newest live chat on
             # any connected platform (send_transcript=None = auto)
             out = hub.run("podcast", query=rest, send_transcript=None,
-                          send_to=send_to)
+                          send_to=send_to, progress=report,
+                          cancel=cancelled)
             pick = out.get("pick") or {}
             fc = (out.get("found_count")
                   or (out.get("found") or {}).get("count", "?"))
@@ -8578,6 +8607,8 @@ class RuntimeSystemMixin:
                 lines.append(f"  note: {out['note']}")
             if out.get("error"):
                 lines.append(f"  {out['error']}")
+            if out.get("cancelled"):
+                lines.append(self._hub_stopped_line(out))
             return "\n".join(lines)
         except Exception as exc:  # noqa: BLE001
             return f"hub error: {exc}"

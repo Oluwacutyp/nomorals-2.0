@@ -3344,25 +3344,54 @@ class PoliticalGame(MultiGame):
     ai_seats = 2
     needs_group = True
     move_timeout = 120
-    rules = ("Everyone here is a candidate. Three elections, each with "
-             "two phases: campaign (your turn: a pledge — your words or "
-             "'pledge N' from the board) and vote (your turn: a "
+    rules = ("Everyone here is a candidate. Three elections, each for a "
+             "different office — sheriff, then treasurer, then mayor — "
+             "each with two phases: campaign (your turn: a pledge — your "
+             "words or 'pledge N' from the board) and vote (your turn: a "
              "candidate's name — you can vote yourself). Most votes wins "
-             "the election; ties void it. After 3, the most election "
-             "wins makes mayor. One free 'veto <name>' per game cancels "
-             "one vote — a Veto Token (/game shop, 🪙 250) buys another.")
+             "the election and the office. Each office carries a real "
+             "power: the sheriff gets a second free veto, the treasurer "
+             "banks +15 score, and the mayor breaks ties — in the "
+             "mayoral election a tie goes to the tied candidate who "
+             "pledged first. Other ties void the election. After 3, the "
+             "most election wins makes mayor. One free 'veto <name>' per "
+             "game cancels one vote — a Veto Token (/game shop, 🪙 250) "
+             "buys another.")
     howto = ("\U0001f5f3\ufe0f Political is live — /game join to run (up to 6 candidates).\n"
-             "3 elections. Each: campaign (your turn: make a pledge), then vote "
+             "3 elections, one office each: sheriff, treasurer, mayor. Each: campaign (your turn: make a pledge), then vote "
              "(name a candidate — yourself counts).\n"
-             "Most votes takes the election; ties void it. Most election wins "
-             "becomes mayor.\n"
+             "Most votes takes the election and the office. Offices carry powers: sheriff +1 free veto, treasurer +15 score, mayor breaks ties "
+             "(a mayoral tie goes to whoever pledged first).\n"
              "One free 'veto <name>' per game cancels a single vote — a "
              "Veto Token buys another.")
+
+    #: the office fought over in each of the three elections, in
+    #: order — sheriff first so the extra veto is usable in the
+    #: elections after it, mayor last so the tie-break decides the
+    #: final office.
+    OFFICES: tuple[str, ...] = ("sheriff", "treasurer", "mayor")
+
+    #: what each office is worth inside the game.
+    OFFICE_POWERS: dict[str, str] = {
+        "sheriff": "a second free veto for the rest of the game",
+        "treasurer": "+15 score at the finish (the purse)",
+        "mayor": "breaks ties — a mayoral tie goes to whoever pledged first",
+    }
+
+    def _office(self, room) -> str:
+        idx = int(room.state.get("election", 1)) - 1
+        if 0 <= idx < len(self.OFFICES):
+            return self.OFFICES[idx]
+        return self.OFFICES[-1]
 
     def new_state(self, rng: random.Random) -> dict[str, Any]:
         return {"election": 1, "elections": 3, "phase": "campaign",
                 "pledged": {}, "votes": {}, "wins": {}, "done": False,
                 "veto_used": {},
+                # office → winner key, in election order — the
+                # finish hook persists it as the group's office
+                # holders, and score()/veto read the powers off it.
+                "office_wins": {},
                 # every pledge ever made, per candidate — the mayor's
                 # pledges become group quests at the finish.
                 "all_pledges": {}}
@@ -3372,8 +3401,10 @@ class PoliticalGame(MultiGame):
         for p in room.players:
             s["wins"][p.key] = 0
         names = ", ".join(p.name for p in room.players)
+        office = self._office(room)
         return (f"political — candidates: {names}.\n"
-                f"election 1/3, campaign phase — "
+                f"election 1/3 for {office} "
+                f"({self.OFFICE_POWERS[office]}), campaign phase — "
                 f"{room.players[0].name}, your pledge "
                 f"(your words, or 'pledge 1–8').\n"
                 "the mayor's pledges become group quests — "
@@ -3400,14 +3431,32 @@ class PoliticalGame(MultiGame):
         lines = ["the ballot counts: " +
                  ", ".join(f"{room.player(k).name} {v}"
                            for k, v in counts.items()) or "empty"]
+        office = self._office(room)
         if counts:
             top = max(counts.values())
             leaders = [k for k, v in counts.items() if v == top]
             if len(leaders) == 1:
-                w = room.player(leaders[0])
-                s["wins"][leaders[0]] = int(s["wins"].get(leaders[0], 0)) + 1
+                winner_key = leaders[0]
+            elif office == "mayor":
+                # the mayoral power: a tie goes to the tied
+                # candidate who pledged first (pledge order is
+                # insertion order of the pledged map).
+                pledged_order = list(s.get("pledged", {}).keys())
+                winner_key = min(
+                    leaders,
+                    key=lambda k: pledged_order.index(k)
+                    if k in pledged_order else len(pledged_order))
+                lines.append("a tie — but the mayoral power breaks it: "
+                             "the tied candidate who pledged first takes it.")
+            else:
+                winner_key = None
+            if winner_key is not None:
+                w = room.player(winner_key)
+                s["wins"][winner_key] = int(s["wins"].get(winner_key, 0)) + 1
+                s.setdefault("office_wins", {})[office] = winner_key
                 lines.append(f"{w.name if w else '?'} wins election "
-                             f"{s['election']}.")
+                             f"{s['election']} and takes the office of "
+                             f"{office} ({self.OFFICE_POWERS[office]}).")
             else:
                 lines.append("a tie — the election is void.")
         else:
@@ -3435,11 +3484,26 @@ class PoliticalGame(MultiGame):
                                  "quests — '/game pledges' to see them, "
                                  "'/game pledge done <n>' pays 🪙 50 "
                                  "when one is kept.")
+            # the offices won stand as the group's office holders —
+            # the deepening hook persists them at the finish.
+            s["offices"] = [
+                {"office": office,
+                 "holder_key": key,
+                 "holder_name": (room.player(key).name
+                                 if room.player(key) else key)}
+                for office, key in (s.get("office_wins") or {}).items()]
+            if s["offices"]:
+                holders = ", ".join(
+                    f"{o['holder_name']} ({o['office']})"
+                    for o in s["offices"])
+                lines.append(f"🏛️ office holders: {holders}.")
         else:
             s["phase"] = "campaign"
             s["pledged"], s["votes"] = {}, {}
             first = room.players[0]
-            lines.append(f"election {s['election']}/{s['elections']} — "
+            office = self._office(room)
+            lines.append(f"election {s['election']}/{s['elections']} for "
+                         f"{office} ({self.OFFICE_POWERS[office]}) — "
                          f"campaign phase. {first.name}, your pledge?")
         return lines
 
@@ -3478,7 +3542,13 @@ class PoliticalGame(MultiGame):
                             "'veto <name>'."]
                 used = int(s["veto_used"].get(player.key, 0))
                 spent_token = False
-                if used >= 1:
+                # the sheriff's power: a second free veto for the
+                # rest of the game (one free veto otherwise).
+                free_vetoes = 1
+                if (s.get("office_wins") or {}).get("sheriff") \
+                        == player.key:
+                    free_vetoes = 2
+                if used >= free_vetoes:
                     # the free veto is spent — a Veto Token buys
                     # another (the shop item's consumer).
                     if not spend_mirrored_item(room, player, "veto"):
@@ -3563,14 +3633,24 @@ class PoliticalGame(MultiGame):
         return w
 
     def score(self, room, player):
-        return int(room.state.get("wins", {}).get(player.key, 0)) * 10
+        pts = int(room.state.get("wins", {}).get(player.key, 0)) * 10
+        # the treasurer's power: the purse pays +15 at the finish.
+        if (room.state.get("office_wins") or {}).get("treasurer") \
+                == player.key:
+            pts += 15
+        return pts
 
     def describe_state(self, room):
         s = room.state
-        return (f"election {min(s['election'], s['elections'])}/"
-                f"{s['elections']} · phase: {s['phase']} · standings: "
+        holders = " · ".join(
+            f"{room.player(k).name if room.player(k) else k} ({o})"
+            for o, k in (s.get("office_wins") or {}).items())
+        base = (f"election {min(s['election'], s['elections'])}/"
+                f"{s['elections']} · office: {self._office(room)} · "
+                f"phase: {s['phase']} · standings: "
                 + " · ".join(f"{room.player(k).name if room.player(k) else k} "
                              f"{v}" for k, v in s["wins"].items()))
+        return base + (f" · offices: {holders}" if holders else "")
 
 
 AMBITIOUS_GAMES: tuple[MultiGame, ...] = (

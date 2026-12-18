@@ -98,6 +98,13 @@ def _handled_kinds(body: str) -> set[str]:
         kinds.update(re.findall(r'"([^"]+)"', m.group(1)))
     for m in re.finditer(r"if kind in \(([^)]+)\)", body):
         kinds.update(re.findall(r'"([^"]+)"', m.group(1)))
+    # Pre-parse interception: kinds routed before parse_control by a
+    # regex on the raw text (``/cognition``, ``/agency``,
+    # ``/autonomy``, ``/braineval`` — the full tail must reach the
+    # handler, so they never go through the ``kind ==`` branches).
+    # The interception lives in the same method body this scans.
+    for m in re.finditer(r"\^/\(([^)]+)\)\\b", body):
+        kinds.update(k for k in m.group(1).split("|") if k)
     return kinds
 
 
@@ -398,6 +405,40 @@ class RuntimeProbeRoutingTests(unittest.TestCase):
                 "/say accent=british hello", "telegram:1", message=None)
         self.assertEqual(reply, "rich")
         rich.assert_called_once()
+
+    def test_cognition_family_dispatches_through_handle_control(self):
+        # /cognition, /agency, /autonomy, /braineval are catalog
+        # kinds routed by the pre-parse interception in
+        # _handle_control_inner (not by ``kind ==`` branches): prove
+        # the live path, not just the static scan — each kind reaches
+        # its handler through handle_control.
+        for kind, method in (
+                ("cognition", "_control_cognition"),
+                ("agency", "_control_agency"),
+                ("autonomy", "_control_autonomy"),
+                ("braineval", "_control_braineval")):
+            with self.subTest(kind=kind):
+                with mock.patch.object(
+                        self.runtime, method,
+                        return_value=f"{kind} ok") as handler:
+                    reply = self.runtime.handle_control(
+                        f"/{kind} status", "telegram:1", message=None)
+                self.assertEqual(reply, f"{kind} ok")
+                handler.assert_called_once()
+
+    def test_cognition_interception_passes_the_full_tail(self):
+        # The interception exists so the FULL tail reaches the
+        # handler (a parse-dispatch branch would hand it only the
+        # first word): /cognition proposals approve 3 must arrive
+        # whole.
+        with mock.patch.object(
+                self.runtime, "_control_cognition",
+                return_value="proposals") as handler:
+            self.runtime.handle_control(
+                "/cognition proposals approve 3", "telegram:1",
+                message=None)
+        handler.assert_called_once_with(
+            "proposals approve 3", chat_key="telegram:1")
 
 
 if __name__ == "__main__":

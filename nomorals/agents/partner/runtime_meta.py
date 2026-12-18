@@ -3470,6 +3470,13 @@ class RuntimeMetaMixin:
                 settings = getattr(self.context, "settings", None)
                 out = str(film_path(settings).parent / "renders"
                           / f"{name}.mp4")
+            # (slice 37) render runs as a background chat job.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — film render not started."
+            note(f"filmcraft: rendering {name}…")
             ok, value = _call_tool(
                 tools, "filmcraft", action="render", name=name, out=out,
                 narration_wav=pairs.get("narration") or "",
@@ -3686,6 +3693,13 @@ class RuntimeMetaMixin:
                 settings = getattr(self.context, "settings", None)
                 out = str(effects_path(settings).parent / "renders"
                           / f"{name}.mp4")
+            # (slice 37) render runs as a background chat job.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — effect render not started."
+            note(f"effect: rendering {name}…")
             ok, value = _call_tool(
                 tools, "effectcraft", action="render", name=name,
                 out=out, audio=pairs.get("audio") or "")
@@ -5731,6 +5745,14 @@ class RuntimeMetaMixin:
                                 "self_correction"} else None
         if tail and not dims:
             return "dimensions: reasoning, planning, tool_use, self_correction"
+        # (slice 37) the benchmark runs as a background chat job; the
+        # job sees the stage and stops before the run on cancel.
+        from ...core.jobs import job_hooks
+
+        note, cancelled = job_hooks()
+        if cancelled():
+            return "🛑 stopped — benchmark not started."
+        note("benchmark: running the agent benchmark…")
         report = run_benchmark(self.context, dimensions=dims, limit=1)
         if not report.measurable:
             return (f"can't benchmark with the {report.provider!r} provider "
@@ -5925,7 +5947,8 @@ class RuntimeMetaMixin:
             # dying on .strip() and reporting the command broken.
             reply = str(getattr(reply, "text", "") or "")
         if timed_out:
-            return {"kind": kind, "verdict": "skip", "reason": "slow (>6s)",
+            return {"kind": kind, "verdict": "skip",
+                    "reason": f"slow (>{self._TOUR_PROBE_TIMEOUT:g}s)",
                     "help_ok": help_ok}
         if error:
             return {"kind": kind, "verdict": "broken", "error": error,
@@ -5948,13 +5971,28 @@ class RuntimeMetaMixin:
                 "reply": (reply or "")[:120], "help_ok": help_ok}
 
     def _tour_all(self, chat_key: str) -> str:
-        """Probe every registered command, return a compact report."""
+        """Probe every registered command, return a compact report.
+
+        Reports progress and honours cancellation when it runs as a
+        background chat job (slice 36): a cancelled tour stops at
+        the next probe and reports the partial run honestly instead
+        of a complete-looking result set.
+        """
+        from ...core.jobs import current_job, report_progress
         from ...social.chat.control import CONTROL_COMMANDS
 
         kinds = sorted(k for k in CONTROL_COMMANDS if k != "error")
         ok, broken, skipped = [], [], []
         skip_reasons: dict[str, int] = {}
-        for kind in kinds:
+        job = current_job()
+        cancelled_at = ""
+        for i, kind in enumerate(kinds):
+            if job is not None and job.cancel_requested:
+                cancelled_at = kind
+                break
+            if i % 64 == 0:
+                report_progress(
+                    f"tour: probed {i}/{len(kinds)} commands…")
             try:
                 res = self._tour_probe(kind, chat_key)
             except Exception as exc:  # noqa: BLE001 — the tour never dies
@@ -5969,9 +6007,14 @@ class RuntimeMetaMixin:
                 r = res.get("reason", "?")
                 skip_reasons[r] = skip_reasons.get(r, 0) + 1
 
+        probed = len(ok) + len(broken) + len(skipped)
         lines = [f"🧪 tour — {len(kinds)} commands probed",
                  f"✅ {len(ok)} OK · ❌ {len(broken)} broken · "
                  f"⏭️ {len(skipped)} skipped"]
+        if cancelled_at:
+            lines.append(f"🛑 stopped early — cancelled at /{cancelled_at} "
+                         f"({probed}/{len(kinds)} probed); this is a "
+                         f"partial run, not a full tour.")
         if broken:
             lines.append("")
             lines.append("❌ broken:")
@@ -6109,6 +6152,10 @@ class RuntimeMetaMixin:
 
         if dry:
             lines = [f"🩹 heal --dry — {total} commands probed"]
+            if summary.get("cancelled"):
+                lines.append(f"  🛑 stopped early — cancelled at "
+                             f"/{summary.get('cancelled_at', '?')}; this "
+                             f"is a partial run, not a full heal.")
             if would:
                 lines.append(f"  would fix {len(would)}:")
                 for r in would:
@@ -6125,6 +6172,10 @@ class RuntimeMetaMixin:
                 [[("🩹 Apply the fixes", "heal")]])
 
         lines = [f"🩹 heal — {total} commands probed"]
+        if summary.get("cancelled"):
+            lines.append(f"  🛑 stopped early — cancelled at "
+                         f"/{summary.get('cancelled_at', '?')}; this is "
+                         f"a partial run, not a full heal.")
         if healed:
             lines.append(f"  ✅ healed {len(healed)}:")
             for r in healed:
@@ -6221,3 +6272,147 @@ class RuntimeMetaMixin:
         if raw.lower() == "last":
             return diagnose_last()
         return diagnose_text(raw)
+    # ── /jobs: the background chat-job board ──────────────────────────
+    # Slice 36: every long verb runs as a chat job behind one ack.
+    # /jobs lists them, /jobs <id> shows one, /jobs cancel <id> stops
+    # one, /jobs collect <id> shows a finished one's result here.
+    # Jobs belong to the chat that started them — only that chat may
+    # cancel or collect one (the /download cancel precedent). The
+    # shared registry is the record; this handler only renders it.
+
+    def _control_jobs(self, tail: str, chat_key: str = "") -> str:
+        """Background chat jobs: list / status / cancel / collect."""
+        from ...core.jobs import shared_registry
+        from .chat_jobs import (
+            CHAT_JOB_OWNER, format_job_detail, format_job_line)
+
+        registry = shared_registry()
+        runner = getattr(self, "_chat_job_runner_obj", None)
+        deliveries = getattr(runner, "deliveries", {}) or {}
+
+        def _delivery(job_id: str):
+            record = deliveries.get(job_id)
+            return dict(record) if record else None
+
+        def _resolve(ref: str):
+            """A job by exact id, or a unique id prefix."""
+            ref = (ref or "").strip()
+            if not ref:
+                return None, ""
+            job = registry.poll(ref)
+            if job is not None:
+                return job, ""
+            matches = [s for s in registry.list()
+                       if str(s.get("id") or "").startswith(ref)]
+            if len(matches) == 1:
+                return registry.poll(str(matches[0]["id"])), ""
+            if len(matches) > 1:
+                return None, (f"“{ref}” matches {len(matches)} jobs — "
+                              "use the full id.")
+            return None, f"no job {ref!r} — /jobs lists the live ones."
+
+        parts = (tail or "").strip().split()
+        verb = parts[0].lower() if parts else ""
+        rest = parts[1] if len(parts) > 1 else ""
+
+        if verb == "cancel":
+            if not rest:
+                return ("usage: /jobs cancel <id> — name the job the "
+                        "way /jobs lists it.")
+            job, err = _resolve(rest)
+            if job is None:
+                return err
+            labels = dict(getattr(job, "labels", {}) or {})
+            if labels.get("owner") != CHAT_JOB_OWNER:
+                return ("that job isn't a chat job — /jobs only stops "
+                        "chat jobs.")
+            if labels.get("chat") not in ("", chat_key or ""):
+                return "that job belongs to another chat."
+            if job.done():
+                return (f"job {job.id} already finished "
+                        f"({job.status}) — nothing left to cancel.")
+            if registry.cancel(job.id):
+                return (f"🛑 cancellation requested for job {job.id} "
+                        f"({labels.get('command') or labels.get('kind') or 'job'}) "
+                        "— the worker stops at its next checkpoint. "
+                        "A worker that never checks the flag reports "
+                        "itself honestly instead of pretending to stop; "
+                        f"/jobs {job.id} shows what happened.")
+            return (f"couldn't cancel job {job.id} — it may have just "
+                    "finished. /jobs lists the live ones.")
+
+        if verb == "collect":
+            if not rest:
+                return ("usage: /jobs collect <id> — show a finished "
+                        "job's result here.")
+            job, err = _resolve(rest)
+            if job is None:
+                return err
+            labels = dict(getattr(job, "labels", {}) or {})
+            if labels.get("owner") == CHAT_JOB_OWNER \
+                    and labels.get("chat") not in ("", chat_key or ""):
+                return "that job belongs to another chat."
+            if not job.done():
+                return format_job_detail(job, _delivery(job.id))
+            result = getattr(job, "result", "")
+            from .chat_jobs import coerce_result
+
+            text = coerce_result(result).strip()
+            if job.status == "failed":
+                return (f"❌ job {job.id} failed: "
+                        f"{(getattr(job, 'error', '') or '')[:300]}")
+            if job.status == "presumed-dead":
+                return (f"❓ job {job.id} — outcome UNKNOWN: "
+                        f"{(getattr(job, 'error', '') or '')[:300]}"
+                        + (f"\n\nlate result:\n{text[:4000]}" if text
+                           else "\n\nno late result has landed."))
+            if not text:
+                return (f"job {job.id} finished with no output — "
+                        "nothing to collect.")
+            return text
+
+        if verb and verb != "all":
+            job, err = _resolve(verb)
+            if job is None:
+                return err
+            labels = dict(getattr(job, "labels", {}) or {})
+            if labels.get("owner") == CHAT_JOB_OWNER \
+                    and labels.get("chat") not in ("", chat_key or ""):
+                return "that job belongs to another chat."
+            return format_job_detail(job, _delivery(job.id))
+
+        snaps = registry.list()
+        mine = [s for s in snaps
+                if (s.get("labels") or {}).get("owner") == CHAT_JOB_OWNER]
+        if verb != "all":
+            mine = [s for s in mine
+                    if (s.get("labels") or {}).get("chat") == (chat_key or "")]
+        live = [s for s in mine if s.get("status") in ("pending", "running")]
+        done = [s for s in mine if s.get("status") not in
+                ("pending", "running")]
+        other_live = [s for s in snaps
+                      if s.get("status") in ("pending", "running")
+                      and s not in mine]
+        lines = ["🧵 chat jobs"
+                 + (" (all chats)" if verb == "all" else "")]
+        if live:
+            lines.append(f"  ▶ {len(live)} running:")
+            for snap in live:
+                lines.append(format_job_line(
+                    snap, _delivery(str(snap.get("id") or ""))))
+        if done:
+            lines.append(f"  ✓ {len(done)} finished (recent):")
+            for snap in done[:10]:
+                lines.append(format_job_line(
+                    snap, _delivery(str(snap.get("id") or ""))))
+        if not mine:
+            lines.append("  nothing here — long verbs (/tour, /heal, "
+                         "/models install, /dj …) land here as jobs.")
+        if verb != "all" and other_live:
+            lines.append(f"  ({len(other_live)} more running in other "
+                         "chats — /jobs all lists them)")
+        lines.append("")
+        lines.append("/jobs <id> — status · /jobs cancel <id> — stop it "
+                     "· /jobs collect <id> — show its result here")
+        return "\n".join(lines)
+

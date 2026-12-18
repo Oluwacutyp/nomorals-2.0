@@ -7037,6 +7037,14 @@ class RuntimeReachMixin:
 
                 if db is None:
                     return "local backup unavailable: no database here."
+                # (slice 37) the local snapshot reports itself and
+                # stops before it starts on cancel.
+                from ...core.jobs import job_hooks
+
+                report, cancelled = job_hooks()
+                if cancelled():
+                    return ("🛑 stopped — local snapshot not started.")
+                report("backup: taking the local snapshot…")
                 manager = local_backup_manager(db, settings)
                 info = manager.create(label="chat")
                 removed = manager.rotate()
@@ -7052,6 +7060,10 @@ class RuntimeReachMixin:
 
                 if db is None:
                     return "local verify unavailable: no database here."
+                from ...core.jobs import job_hooks
+
+                report, _cancelled = job_hooks()
+                report("backup: verifying the local snapshot…")
                 manager = local_backup_manager(db, settings)
                 target = None
                 if named:
@@ -7070,23 +7082,45 @@ class RuntimeReachMixin:
             # coordinator run / ship / drill
             from ...tools.backup import _build_coordinator
 
+            # (slice 37) the coordinator pipeline reports each stage
+            # to the running chat job and stops between stages on
+            # cancel — see BackupCoordinator.run_backup / run_drill.
+            from ...core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
             coordinator = _build_coordinator(self.context)
             if verb == "drill":
-                report = coordinator.run_drill(backup_id=named)
-                mark = "✅" if report.ok else "⛔"
+                try:
+                    report("backup: starting the restore drill…")
+                    drill_report = coordinator.run_drill(
+                        backup_id=named, progress=report, cancel=cancelled)
+                except Exception as exc:  # noqa: BLE001 - a stopped drill is a stop
+                    if "stopped before it started" in str(exc):
+                        return (f"[coordinator] restore drill 🛑 stopped — "
+                                f"{exc}")
+                    raise
+                mark = "✅" if drill_report.ok else "⛔"
                 return (f"[coordinator] restore drill {mark} "
-                        f"{report.summary()}\n"
+                        f"{drill_report.summary()}\n"
                         "copyable: `/backup status` · `/backup run`")
-            result = coordinator.run_backup(label="chat")
+            report("backup: starting the coordinator generation…")
+            result = coordinator.run_backup(label="chat", progress=report,
+                                            cancel=cancelled)
             state = ("shipped" if result.get("shipped") else
                      "queued in outbox" if result.get("queued")
                      else "done")
+            stopped = ""
+            if result.get("cancelled"):
+                stopped = (f"\n🛑 stopped after {result.get('stopped_after', '?')} — "
+                           f"{result.get('reason', '')}")
             return (f"[coordinator] generation "
                     f"{result.get('backup_id')}: {state} "
                     f"({result.get('total_encrypted_bytes', 0):,} "
                     f"encrypted bytes)"
                     + (f" — {result['reason']}"
-                       if result.get("reason") else "")
+                       if result.get("reason") and not result.get("cancelled")
+                       else "")
+                    + stopped
                     + "\ncopyable: `/backup verify` · `/backup drill` · "
                       "`/backup list`")
         except Exception as exc:  # noqa: BLE001 - report, never crash chat

@@ -761,6 +761,16 @@ class RuntimeMemoryMixin:
         if store is None:
             store = FormStore()
             self._form_store = store
+        # (slice 37) analyze/gait run as background chat jobs; the job
+        # sees the stage and stops before the analysis on cancel.
+        from ...core.jobs import job_hooks
+        from .chat_jobs import _long_form
+
+        report, cancelled = job_hooks()
+        if _long_form(tail or ""):
+            if cancelled():
+                return "🛑 stopped — form analysis not started."
+            report("form: analysing the movement…")
         return control_form(tail or "", coach=coach, store=store)
 
     def _control_film(self, tail: str, *, chat_key: str = "") -> str:
@@ -782,6 +792,16 @@ class RuntimeMemoryMixin:
         if fps is None:
             fps = FingerprintStore()
             self._fingerprint_store = fps
+        # (slice 37) analyze runs as a background chat job; the job
+        # sees the stage and stops before the breakdown on cancel.
+        from ...core.jobs import job_hooks
+        from .chat_jobs import _long_film
+
+        report, cancelled = job_hooks()
+        if _long_film(tail or ""):
+            if cancelled():
+                return "🛑 stopped — film breakdown not started."
+            report("film: breaking the VOD down…")
         return control_film(tail or "", store=store, fingerprints=fps)
 
     def _control_audio(self, tail: str, *, chat_key: str = "") -> str:
@@ -792,6 +812,16 @@ class RuntimeMemoryMixin:
         /audio enhance <file> — denoise before transcribing
         """
         from ...audio.edit import control_audio
+        # (slice 37) edit/fillers/enhance run as background chat jobs;
+        # the job sees the stage and stops before the work on cancel.
+        from ...core.jobs import job_hooks
+        from .chat_jobs import _long_audio
+
+        report, cancelled = job_hooks()
+        if _long_audio(tail or ""):
+            if cancelled():
+                return "🛑 stopped — audio work not started."
+            report("audio: working on the file…")
         return control_audio(tail or "")
 
     def _control_overview(self, tail: str, *, chat_key: str = "") -> str:
@@ -803,6 +833,16 @@ class RuntimeMemoryMixin:
         /overview voices — the two hosts
         """
         from ...audio.overview import control_overview
+        # (slice 37) make runs as a background chat job; the job sees
+        # the stage and stops before the build on cancel.
+        from ...core.jobs import job_hooks
+        from .chat_jobs import _long_overview
+
+        report, cancelled = job_hooks()
+        if _long_overview(tail or ""):
+            if cancelled():
+                return "🛑 stopped — overview not started."
+            report("overview: building the episode…")
         return control_overview(tail or "")
 
     def _control_models(self, tail: str, *, chat_key: str = "") -> str:
@@ -902,6 +942,16 @@ class RuntimeMemoryMixin:
         /audiobook status — produced audiobooks
         """
         from ...audio.audiobook import control_audiobook
+        # (slice 37) make renders a whole EPUB as a background chat
+        # job; the job sees the stage and stops before the build.
+        from ...core.jobs import job_hooks
+        from .chat_jobs import _long_audiobook
+
+        report, cancelled = job_hooks()
+        if _long_audiobook(tail or ""):
+            if cancelled():
+                return "🛑 stopped — audiobook not started."
+            report("audiobook: rendering the book…")
         return control_audiobook(tail or "")
 
     def _control_graph(self, tail: str, *, chat_key: str = "") -> str:

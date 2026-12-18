@@ -35,6 +35,8 @@ from ...storage.kv import KVStore
 from .approvals import _direct_approve, _direct_deny, _key_set
 from .brain import PartnerBrain
 from .brain_gate import BrainGate, is_personal_platform
+from .chat_jobs import (
+    LONG_CHAT_VERBS, maybe_async_chat_job, strip_sync_flag)
 from .runtime_live import RuntimeLiveMixin
 from .runtime_meta import RuntimeMetaMixin
 from .runtime_mission import RuntimeMissionMixin
@@ -13591,10 +13593,13 @@ class PartnerRuntime(
                 return _handled
 
         # /cognition, /agency, /autonomy, /braineval (+ the
-        # failure-loop proposals under /proposals cognition): not
-        # control-catalog kinds, so they ride the same pre-parse
-        # interception shape as /proposals above. Owner-only: these
-        # inspect/act on Devon's own cognition and autonomy dial.
+        # failure-loop proposals under /proposals cognition): control-
+        # catalog kinds (CONTROL_COMMANDS + COMMAND_DETAILS), routed
+        # through this pre-parse interception — the same shape as
+        # /proposals above — so the FULL tail reaches the handler
+        # instead of only the first word the parse dispatch would
+        # hand it. Owner-only: these inspect/act on Devon's own
+        # cognition and autonomy dial.
         _cog = re.match(
             r"^/(cognition|agency|autonomy|braineval)\b\s*(.*)$",
             text.strip(), re.IGNORECASE | re.DOTALL)
@@ -13836,6 +13841,28 @@ class PartnerRuntime(
         # richer ref; branches that don't (watch/aeo/passport/...) previously
         # crashed with UnboundLocalError.  This default keeps them working.
         chat = self._ref_from_key(chat_key)
+
+        # Reply-first long verbs (slice 36): a live chat turn never
+        # blocks on a minutes-long verb — the job runs on a background
+        # thread behind one ack and the result lands in this chat when
+        # it finishes. Internal calls (message=None: tour/heal probes,
+        # CLI, tests) and an explicit --sync stay synchronous, as do
+        # the fast sub-paths (see chat_jobs.LONG_CHAT_VERBS). This
+        # sits after every gate above (grant, feature, confirm,
+        # progression, platform, SMS, brain) so a backgrounded verb
+        # went through exactly the checks the sync path would.
+        if kind in LONG_CHAT_VERBS:
+            command, text, _sync = strip_sync_flag(command, text)
+            kind, arg = command.kind, command.arg
+            if not _sync:
+                _async_ack = maybe_async_chat_job(
+                    self, command, text, chat_key, message)
+                if _async_ack is not None:
+                    return _async_ack
+
+        if kind == "jobs":
+            # Background chat jobs (slice 36): status / cancel / collect.
+            return self._control_jobs(command.tail or arg, chat_key=chat_key)
 
         if kind in {"list", "commands", "menu"}:
             # wave 68: /list — every executable chat command, categorized

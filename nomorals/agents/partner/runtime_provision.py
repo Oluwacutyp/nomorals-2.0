@@ -323,6 +323,14 @@ class RuntimeProvisionMixin:
             return str(exc)
         chat = getattr(message, "chat", None) if message is not None \
             else None
+        if chat is None and chat_key:
+            # (slice 37) a backgrounded drive has no message — the chat
+            # ref is rebuilt from the key so the drive still gets its
+            # LiveView instead of silently losing it (slice 36 gap).
+            try:
+                chat = self._ref_from_key(chat_key)
+            except Exception:  # noqa: BLE001 - no live view beats a crash
+                chat = None
         solver = self._provision_solver()
 
         def _open_tab(service: str) -> Any:
@@ -332,7 +340,15 @@ class RuntimeProvisionMixin:
         driver = ProvisionDriver(
             vault, open_tab=_open_tab, captcha_solver=solver)
         try:
-            result = driver.provision(service_id)
+            # (slice 37) the drive reports each stage to the running
+            # chat job and stops before the browser leg on cancel —
+            # the drive itself cannot be stopped mid-flight, and the
+            # bundle loop below stops between services.
+            from ...core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
+            result = driver.provision(service_id, progress=report,
+                                      cancel=cancelled)
         except Exception as exc:  # noqa: BLE001 - honest, value-free
             _log.exception("provisioning drive crashed for %s", service_id)
             return (f"provisioning {service_id} crashed before it could "
@@ -444,8 +460,18 @@ class RuntimeProvisionMixin:
                                              message=message)
         # A bundle word (e.g. "desk"): drive each member in turn and
         # report per-service outcomes — never one blob verdict.
+        # (slice 37) a stop between services ends the bundle with the
+        # finished services reported and the rest named, not started.
+        from ...core.jobs import job_cancelled
+
         sections: list[str] = []
-        for svc in targets:
+        for i, svc in enumerate(targets):
+            if job_cancelled():
+                sections.append(
+                    f"🛑 stopped — {len(targets) - i} service(s) not "
+                    f"started ({', '.join(s.display for s in targets[i:])}); "
+                    f"re-run /provision to finish them.")
+                break
             sections.append(f"── {svc.display} ──")
             sections.append(self._run_provision_drive(
                 svc.id, chat_key=chat_key, message=message))

@@ -157,16 +157,19 @@ class MathCommandHandler:
 
     # ── router ──
     def handle(self, text: str, player: str,
-               now: float | None = None) -> dict[str, Any]:
+               now: float | None = None, *, room: str = "") -> dict[str, Any]:
         sub, args = parse_math_command(text)
         now = now if now is not None else time.time()
+        # The group room this command ran in (the runtime stamps it):
+        # league commands are group-scoped, so they read it.
+        self._league_room_key = room or ""
         fn = getattr(self, f"_cmd_{sub}", None)
         if fn is None:
             return {"ok": False, "error": "unknown_command",
                     "message": f"Unknown /math command {sub!r}. Try /math, "
                                f"/math easy|medium|hard|expert|master|impossible, "
                                f"/math leaderboard, /math streak, /math daily, "
-                               f"/math duel <opponent>."}
+                               f"/math duel <opponent>, /math league."}
         notes = self._pending_notes.pop(player, [])
         try:
             result = fn(player, args, now)
@@ -818,6 +821,180 @@ class MathCommandHandler:
                      now: float) -> dict[str, Any]:
         return {"ok": True, "kind": "balance",
                 **self.economy.statement(player)}
+
+    # ── math league (slice 40) ───────────────────────────────────────────
+    def _league_store(self) -> Any:
+        """The league store: an explicit root when one was injected
+        (tests), else the community leagues dir from the runtime
+        context the runtime stamps on the handler (like
+        prestige_db)."""
+        from .leagues import LeagueStore, league_store
+        root = getattr(self, "league_store_root", None)
+        if root is not None:
+            return LeagueStore(root)
+        return league_store(getattr(self, "league_context", None))
+
+    def _league_room(self) -> str:
+        return getattr(self, "_league_room_key", "") or ""
+
+    def _cmd_league(self, player: str, args: list[str],
+                    now: float) -> dict[str, Any]:
+        """``/math league`` — the seasonal math league (slice 40).
+
+        Group-scoped: the room comes from the runtime's chat key.
+        Fixtures are addressed by opponent name (``answer <opponent>
+        <a1> <a2> …`` — answers in the order ``fixtures`` shows the
+        problems), never by the long fixture id.
+        """
+        from .leagues import (
+            load_math_league, new_math_league, save_math_league,
+        )
+        room = self._league_room()
+        if not room:
+            return {"ok": False, "error": "no_room",
+                    "message": "the math league runs in a group — "
+                               "start it where the group plays."}
+        sub = (args[0].lower() if args else "status")
+        rest = args[1:]
+        store = self._league_store()
+        league = load_math_league(store, room, now=now)
+
+        if sub == "new":
+            if league is not None and league.status != "finished":
+                return {"ok": False, "error": "already_open",
+                        "message": "a math league is already open here — "
+                                   "/math league status to see it."}
+            tier = (rest[0].lower() if rest else "medium")
+            league = new_math_league(room, tier)
+            ok, msg = league.join(player)
+            save_math_league(store, league)
+            return {"ok": ok, "kind": "league_new", "text": (
+                f"🧮 **math league** — {league.tier} · season "
+                f"{league.season_id}\n{msg}\n"
+                f"join with /math league join, start with "
+                f"/math league begin once 2+ are in.")}
+
+        if league is None:
+            return {"ok": False, "error": "no_league",
+                    "message": "no math league in this group yet — "
+                               "open one with /math league new [tier]."}
+
+        if sub == "join":
+            ok, msg = league.join(player)
+            if ok:
+                save_math_league(store, league)
+            return {"ok": ok, "kind": "league_join", "text": msg}
+
+        if sub in ("begin", "start"):
+            ok, msg = league.begin()
+            if ok:
+                save_math_league(store, league)
+            return {"ok": ok, "kind": "league_begin", "text": msg}
+
+        if sub == "fixtures":
+            return {"ok": True, "kind": "league_fixtures",
+                    "text": league.fixtures_text()}
+
+        if sub in ("status", "standings", "board"):
+            return {"ok": True, "kind": "league_standings",
+                    "text": league.standings_text()}
+
+        if sub == "answer":
+            if len(rest) < 2:
+                return {"ok": False, "error": "usage",
+                        "message": "usage: /math league answer <opponent> "
+                                   "<answer1> <answer2> … (one per problem, "
+                                   "in the order /math league fixtures shows them)"}
+            opponent = rest[0]
+            fixture = next(
+                (f for f in league.round_fixtures()
+                 if player in (f.get("a"), f.get("b"))
+                 and opponent.lower() in (f.get("a", "").lower(),
+                                          f.get("b", "").lower())),
+                None)
+            if fixture is None:
+                return {"ok": False, "error": "no_fixture",
+                        "message": f"no open fixture for you vs {opponent} "
+                                   f"this round — check /math league fixtures."}
+            ok, msg = league.submit(fixture["id"], player, rest[1:])
+            if ok:
+                save_math_league(store, league)
+            return {"ok": ok, "kind": "league_answer", "text": msg}
+
+        if sub == "settle":
+            if not rest:
+                return {"ok": False, "error": "usage",
+                        "message": "usage: /math league settle <opponent> [force]"}
+            opponent = rest[0]
+            force = len(rest) > 1 and rest[1].lower() == "force"
+            fixture = next(
+                (f for f in league.round_fixtures()
+                 if player in (f.get("a"), f.get("b"))
+                 and opponent.lower() in (f.get("a", "").lower(),
+                                          f.get("b", "").lower())),
+                None)
+            if fixture is None:
+                return {"ok": False, "error": "no_fixture",
+                        "message": f"no open fixture for you vs {opponent} "
+                                   f"this round."}
+            ok, msgs = league.settle_fixture(fixture["id"], force=force)
+            if ok:
+                save_math_league(store, league)
+                self._fold_league_results(room, league)
+            return {"ok": ok, "kind": "league_settle",
+                    "text": "\n".join(msgs)}
+
+        if sub == "close":
+            if league.status != "finished":
+                return {"ok": False, "error": "not_finished",
+                        "message": "the season isn't finished yet — "
+                                   "settle the last fixtures first."}
+            payouts = league.close(self._league_ledger())
+            save_math_league(store, league)
+            self._fold_league_results(room, league)
+            lines = ["🏁 math league season closed — prizes:"]
+            for p in payouts:
+                mark = "paid" if p.get("paid") else "BLOCKED (not paid)"
+                lines.append(f"  • {p['player']} — rank {p['rank']}: "
+                             f"🪙 {p['amount']} ({mark})")
+            if not payouts:
+                lines.append("  (no prizes — nobody scored)")
+            return {"ok": True, "kind": "league_close",
+                    "text": "\n".join(lines)}
+
+        return {"ok": False, "error": "unknown_league_command",
+                "message": "usage: /math league [new [tier] · join · begin · "
+                           "fixtures · answer <opponent> <answers…> · settle "
+                           "<opponent> [force] · standings · close]"}
+
+    def _league_ledger(self) -> Any:
+        """The league prize ledger over the math economy: a prize
+        is a payout, so the winner is verified on first credit
+        (the season-prize pattern) and a blocked credit is
+        reported, never silently dropped."""
+        def ledger(player_key: str, amount: int, reason: str) -> bool:
+            try:
+                self.economy.verify_member(player_key)
+                entry = self.economy.credit(player_key, int(amount), 0,
+                                            reason)
+                return entry is not None
+            except Exception:  # noqa: BLE001 - a failed credit is unpaid, not fatal
+                return False
+        return ledger
+
+    def _fold_league_results(self, room: str, league: Any) -> None:
+        """Fold the league's top rows into the group's season board
+        — a league win counts beyond the league. Fail-soft: a board
+        write never sinks a fixture settle or a close."""
+        try:
+            from .tournaments_seasons import record_season_results
+            rows = league.season_results()
+            if rows:
+                record_season_results(
+                    room, "math_league", rows,
+                    context=getattr(self, "league_context", None))
+        except Exception:  # noqa: BLE001
+            _log.warning("math league season fold failed", exc_info=True)
 
     # ── payout: reward is computed from the ladder, then credited ──
     def _pay(self, player: str, tier: str, now: float,

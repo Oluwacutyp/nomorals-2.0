@@ -324,15 +324,20 @@ class ProvisionChatTests(unittest.TestCase):
         # Owner's screenshot regression (2026-10-23): "/provision
         # odds_api" hard-failed with "I don't know how to provision"
         # — only the exact hyphenated key worked. The underscored
-        # spelling must resolve and DRIVE.
+        # spelling must resolve and DRIVE. --sync: the drive is a
+        # long verb (slice 36 backgrounds it behind one ack), so the
+        # inline-result assertions run through the explicit sync
+        # form; the async default is pinned by
+        # test_provision_async_ack_then_delivery below.
         self._setup("telegram-personal")
         from nomorals.accounts.creator import AccountCreator
         with mock.patch.object(AccountCreator, "create_email_account",
                                _chat_fake_mint):
             out = self.runtime.handle_control(
-                "/provision odds_api", f"telegram-personal:{OWNER_ID}",
+                "/provision odds_api --sync",
+                f"telegram-personal:{OWNER_ID}",
                 message=_inbound("telegram-personal",
-                                 "/provision odds_api"))
+                                 "/provision odds_api --sync"))
         self.assertNotIn("I don't know how to provision", out)
         self.assertIn("The Odds API", out)
         # the drive reached creation: with no owner identity recorded
@@ -348,14 +353,16 @@ class ProvisionChatTests(unittest.TestCase):
     def test_provision_desk_drives_both_desk_services(self):
         # Owner's screenshot regression (2026-10-23): "/provision
         # desk" hard-failed. The bundle word drives BOTH desk
-        # services and reports per-service outcomes.
+        # services and reports per-service outcomes. --sync: see
+        # test_provision_odds_api_spelling_reaches_the_drive.
         self._setup("telegram-personal")
         from nomorals.accounts.creator import AccountCreator
         with mock.patch.object(AccountCreator, "create_email_account",
                                _chat_fake_mint):
             out = self.runtime.handle_control(
-                "/provision desk", f"telegram-personal:{OWNER_ID}",
-                message=_inbound("telegram-personal", "/provision desk"))
+                "/provision desk --sync", f"telegram-personal:{OWNER_ID}",
+                message=_inbound("telegram-personal",
+                                 "/provision desk --sync"))
         self.assertNotIn("I don't know how to provision", out)
         self.assertIn("── The Odds API ──", out)
         self.assertIn("── football-data.org ──", out)
@@ -384,12 +391,40 @@ class ProvisionChatTests(unittest.TestCase):
             vault.store("huggingface", "Cutyp", "pw-for-tests",
                         credential_type="password",
                         metadata={"login_url": "https://huggingface.co/login"})
-            self._run("telegram-personal", "/provision hf")
+            self._run("telegram-personal", "/provision hf --sync")
         reply = self.adapter.sent[-1]
         self.assertIn("provisioned Hugging Face", reply)
         self.assertIn("retrying what you asked for:", reply)
         self.assertIn("🎨 generated", reply)
         # the key the drive created is the one the retry used
+        self.assertEqual(os.environ.get("HF_TOKEN"), FAKE_TOKEN)
+
+    def test_provision_async_ack_then_delivery(self):
+        # Slice 36's reply-first shape, pinned end to end: the bare
+        # /provision drive (no --sync) answers at once with the ack
+        # and the drive result lands in the chat when the job
+        # finishes — the drive is the same code the --sync form runs.
+        import time as _time
+
+        self._setup("telegram-personal")
+        vault = self.runtime._provision_vault()
+        vault.store("huggingface", "Cutyp", "pw-for-tests",
+                    credential_type="password",
+                    metadata={"login_url": "https://huggingface.co/login"})
+        self._run("telegram-personal", "/provision hf")
+        ack = self.adapter.sent[-1]
+        self.assertIn("running in the background", ack)
+        self.assertIn("/jobs", ack)
+        deadline = _time.time() + 60
+        delivered = ""
+        while _time.time() < deadline:
+            joined = "\n".join(self.adapter.sent)
+            if "provisioned Hugging Face" in joined:
+                delivered = joined
+                break
+            _time.sleep(0.5)
+        self.assertIn("provisioned Hugging Face", delivered,
+                      "the async drive result never landed in the chat")
         self.assertEqual(os.environ.get("HF_TOKEN"), FAKE_TOKEN)
 
     # ── secure login handoff ─────────────────────────────────────────

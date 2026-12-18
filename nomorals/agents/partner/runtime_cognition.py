@@ -1,13 +1,13 @@
 """RuntimeCognitionMixin: /cognition, /agency, /autonomy, /braineval.
 
 Chat faces of the cognition inspection surface + agency/autonomy
-parity with the CLI. These kinds are not in the control catalog
-(social/chat/control.py is another chunk's file), so runtime.py
-routes them through a pre-parse interception — the same shape as
-/proposals — owner-gated there. Replies are designed system
-messages: framed (output_style), every command individually
-copyable on its own line (buttons derive from those lines), Home
-(/menu) last.
+parity with the CLI. These kinds ARE in the control catalog
+(CONTROL_COMMANDS + COMMAND_DETAILS in social/chat/control.py),
+but runtime.py routes them through a pre-parse interception — the
+same shape as /proposals — so the full tail reaches the handler,
+owner-gated there. Replies are designed system messages: framed
+(output_style), every command individually copyable on its own line
+(buttons derive from those lines), Home (/menu) last.
 """
 
 from __future__ import annotations

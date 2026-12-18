@@ -129,13 +129,13 @@ def engine_game_names() -> set[str]:
     """Every game name the engine registry knows, by the same route the
     engine itself uses (``GameEngine._register_builtins``)."""
     from nomorals.games.games import (  # noqa: PLC0415
-        ambitious, arcade, casino, easy, inbox, medium, wild,
+        ambitious, arcade, cards, casino, easy, inbox, medium, wild,
     )
 
     registries = (
         easy.EASY_GAMES, medium.MEDIUM_GAMES, ambitious.AMBITIOUS_GAMES,
-        wild.WILD_GAMES, arcade.ARCADE_GAMES, casino.CASINO_GAMES,
-        inbox.INBOX_GAMES,
+        wild.WILD_GAMES, arcade.ARCADE_GAMES, cards.CARDS_GAMES,
+        casino.CASINO_GAMES, inbox.INBOX_GAMES,
     )
     return {game.name for registry in registries for game in registry}
 

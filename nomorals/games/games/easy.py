@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import random
 import re
+import time
 from typing import Any
 
 from ...core.logging_setup import get_logger
@@ -1553,12 +1554,18 @@ class SpyGame(MultiGame):
     name = "spy"
     description = "the house knows a word you never see — bluff your way out"
     min_players = 1
-    max_players = 1
+    max_players = 8
     ai_seats = 1
     move_timeout = 120
     #: the word (and the unplayed rounds holding future words) is
-    #: the house's secret — no view ever carries it while playing
-    secret_state = {"current_word": "hidden", "rounds": "hidden"}
+    #: the house's secret — no view ever carries it while playing.
+    #: In group mode the per-player word and role are secrets too:
+    #: each player sees only their own word and role, never the
+    #: spy list.
+    secret_state = {"current_word": "hidden", "rounds": "hidden",
+                    "secret_word": "hidden", "decoy_word": "hidden",
+                    "spies": "hidden", "words": "per_player",
+                    "roles": "per_player"}
     rules = ("I'm holding a word. I'll describe it in one word — you never "
              "see mine. You describe *your* guess of it in one word. If "
              "yours matches the real word (or its family), you pass as an "
@@ -1566,15 +1573,36 @@ class SpyGame(MultiGame):
              "/game spy double: 5 rounds, 3 to walk free, and some rounds "
              "are double-agent rounds — the description fits TWO words, "
              "so only the exact word counts (the association alone won't "
-             "save you). Exact hits in those rounds pay +25.")
+             "save you). Exact hits in those rounds pay +25. "
+             "/game spy group: the table becomes a social-deduction game — "
+             "one or two spies hide among the players (2 spies at 6+ "
+             "seats). Everyone knows a secret word; the spies know a "
+             "different, similar one. Each round: describe your word in "
+             "ONE word, then vote out a suspect. Spies win by guessing "
+             "the real word ('guess <word>', 2 missions a game) or by "
+             "matching the innocents in number; innocents win by "
+             "exposing every spy. House seats play too — they never "
+             "guess the word.")
 
     #: double-agent variant: 5 rounds, some descriptions fit two words.
+    #: group variant: multi-spy social deduction for the whole table.
     variants = {
         "double": "5 rounds — double-agent rounds need the exact word",
+        "group": ("multi-spy group game — spies hide among the table, "
+                  "describe then vote, missions to guess the word"),
     }
 
     def new_state(self, rng: random.Random,
                   variant: str = "") -> dict[str, Any]:
+        if (variant or "") == "group":
+            # roles are dealt in setup() — it knows the table, this
+            # doesn't. The word is dealt fresh every round there too.
+            return {"variant": "group", "round": 1, "phase": "describe",
+                    "roles": {}, "spies": [], "alive": [], "words": {},
+                    "secret_word": "", "secret_assoc": "",
+                    "decoy_word": "", "described": [], "clues": {},
+                    "votes": {}, "correct_votes": {},
+                    "missions_left": 2, "winning_guess": None}
         if (variant or "") == "double":
             # force at least two double-agent rounds: pick two shared
             # associations and take one word from each, then fill the
@@ -1600,6 +1628,8 @@ class SpyGame(MultiGame):
                 "variant": "", "ambiguous": [], "exact_hits": 0}
 
     def setup(self, room, mind):
+        if room.state.get("variant") == "group":
+            return self._group_setup(room, mind)
         word, assoc = room.state["rounds"][0]
         room.state["current_word"], room.state["current_assoc"] = word, assoc
         total = len(room.state["rounds"])
@@ -1622,7 +1652,294 @@ class SpyGame(MultiGame):
         return (f"round {room.state['round']+1}/{total} — my description: "
                 f"**{assoc}** — your one word?{tag}")
 
+    # ── group mode: multi-spy social deduction ───────────────────
+    # The 1v1 game above stays untouched; everything below is the
+    # group rewrite — same class, same table, a different game.
+
+    def _group_alive(self, room: Room) -> list[Player]:
+        s = room.state
+        return [room.player(k) for k in s.get("alive", [])
+                if room.player(k) is not None]
+
+    def _group_deal_word(self, room: Room, mind) -> None:
+        """Deal a fresh secret word for the round. The word always
+        has a sibling sharing its association — the spies' decoy —
+        so a spy's clue can sound right."""
+        s = room.state
+        groups: dict[str, list[str]] = {}
+        for w, a in SPY_WORDS:
+            groups.setdefault(a, []).append(w)
+        shared = [(w, a) for w, a in SPY_WORDS if len(groups[a]) >= 2]
+        word, assoc = mind.rng.choice(shared)
+        decoy = mind.rng.choice([w for w in groups[assoc] if w != word])
+        s["secret_word"], s["secret_assoc"] = word, assoc
+        s["decoy_word"] = decoy
+        s["words"] = {k: (decoy if k in (s.get("spies") or [])
+                          else word)
+                      for k in s.get("alive", [])}
+
+    def _group_setup(self, room, mind) -> str:
+        s = room.state
+        # a deduction table needs at least four seats — top it up
+        # with house players when the humans are few.
+        i = 0
+        while len(room.players) < 4:
+            room.players.append(Player(
+                key=f"ai:spy:group:{i}", platform="ai",
+                name=f"House {i + 2}", is_ai=True))
+            i += 1
+        s["alive"] = [p.key for p in room.players]
+        # one spy on a small table, two at six seats or more — and
+        # at least one human spy whenever humans are playing, so the
+        # table has a real traitor instead of a house-only plot.
+        n_spies = 2 if len(room.players) >= 6 else 1
+        order = list(room.players)
+        mind.rng.shuffle(order)
+        spies = [p.key for p in order[:n_spies]]
+        humans = [p for p in room.players if not p.is_ai]
+        if humans:
+            spy_players = [room.player(k) for k in spies]
+            if not any(p is not None and not p.is_ai
+                       for p in spy_players):
+                cand = [p for p in humans if p.key not in spies]
+                if cand:
+                    spies[-1] = mind.rng.choice(cand).key
+        s["spies"] = spies
+        s["roles"] = {p.key: ("spy" if p.key in spies else "innocent")
+                      for p in room.players}
+        self._group_deal_word(room, mind)
+        first = room.players[0]
+        return (f"🕵️ group spy — {len(room.players)} at the table, "
+                f"{len(spies)} {'spy hides' if len(spies) == 1 else 'spies hide'} "
+                f"among you. Everyone knows a secret word — check your "
+                f"table view for yours; the spies know a different, "
+                f"similar one.\n"
+                f"round 1 — describe your word in ONE word. "
+                f"{first.name}, you start. Spies: on your turn you may "
+                f"play 'guess <word>' instead — name the real word and "
+                f"your side wins at once (2 missions a game).")
+
+    def _purge_ghosts(self, room: Room) -> None:
+        """Seats the engine dropped (a joiner replacing a house
+        seat, a reload that lost a key) stop counting as alive —
+        otherwise a phase waits forever on a player who can never
+        move. Ghosts keep their role record; they just leave the
+        alive list."""
+        s = room.state
+        gone = [k for k in s.get("alive", [])
+                if room.player(k) is None]
+        if not gone:
+            return
+        s["alive"] = [k for k in s.get("alive", []) if k not in gone]
+
+    def _group_check_end(self, room: Room) -> list[str]:
+        s = room.state
+        if s.get("done"):
+            return []
+        alive = list(s.get("alive", []))
+        spies_alive = [k for k in alive if k in (s.get("spies") or [])]
+        inn_alive = [k for k in alive if k not in (s.get("spies") or [])]
+        if not spies_alive:
+            s["done"] = "innocents"
+            return ["🏁 every spy is exposed — the innocents win!"]
+        if len(spies_alive) >= len(inn_alive):
+            s["done"] = "spies"
+            names = ", ".join((room.player(k).name if room.player(k)
+                               else k) for k in spies_alive)
+            return [f"🏁 the spies ({names}) now match the innocents — "
+                    f"the spies win."]
+        return []
+
+    def _group_tally(self, room: Room, mind) -> list[str]:
+        s = room.state
+        counts: dict[str, int] = {}
+        for voter, target in (s.get("votes") or {}).items():
+            if target:
+                counts[target] = counts.get(target, 0) + 1
+        out: list[str] = []
+        if not counts:
+            out.append("nobody voted — no one falls.")
+        else:
+            top = max(counts.values())
+            leaders = [k for k, v in counts.items() if v == top]
+            if len(leaders) > 1:
+                names = ", ".join((room.player(k).name if room.player(k)
+                                   else k) for k in leaders)
+                out.append(f"split vote — {names}. nobody falls.")
+            else:
+                exposed = leaders[0]
+                role = (s.get("roles") or {}).get(exposed, "innocent")
+                name = (room.player(exposed).name if room.player(exposed)
+                        else exposed)
+                if role == "spy":
+                    # the voters who named this spy are hunters.
+                    for voter, target in (s.get("votes") or {}).items():
+                        if target == exposed:
+                            cv = s.setdefault("correct_votes", {})
+                            cv[voter] = int(cv.get(voter, 0)) + 1
+                out.append(f"🗳️ {name} is exposed — they were {role}.")
+                if exposed in s.get("alive", []):
+                    s["alive"].remove(exposed)
+                end = self._group_check_end(room)
+                if end:
+                    out.extend(end)
+                    return out
+        # the game goes on: a fresh word, a fresh round.
+        s["round"] = int(s.get("round", 1)) + 1
+        self._group_deal_word(room, mind)
+        s["phase"] = "describe"
+        s["described"] = []
+        s["votes"] = {}
+        s["clues"] = {}
+        alive = self._group_alive(room)
+        nxt = alive[0].name if alive else "?"
+        out.append(f"round {s['round']} — a new word is dealt. "
+                   f"{nxt}, describe your word in ONE word.")
+        return out
+
+    def _group_move(self, room, player, text, mind) -> list[str]:
+        s = room.state
+        self._purge_ghosts(room)
+        end = self._group_check_end(room)
+        if end:
+            return end
+        if player.key not in s.get("alive", []):
+            return ["you're out of this one — watch from the sidelines."]
+        t = text.strip()
+        tl = t.lower()
+        # ── the spy mission: name the real word on your turn ──
+        if tl.startswith("guess "):
+            if (s.get("roles") or {}).get(player.key) != "spy":
+                return [f"{player.name} calls a guess — but only a spy "
+                        f"can guess the word. noted."]
+            guess = _word_of(t[6:])
+            if not guess:
+                return ["guess <word> — one word."]
+            if guess == s.get("secret_word"):
+                s["done"] = "spies"
+                s["winning_guess"] = player.key
+                return [f"🏁 {player.name} names the word — "
+                        f"**{guess}** — and the spies win!"]
+            s["missions_left"] = int(s.get("missions_left", 2)) - 1
+            left = s["missions_left"]
+            out = [f"❌ {player.name} guesses **{guess}** — wrong. "
+                   f"the spies have {left} mission(s) left."]
+            if left <= 0:
+                out.append("the spies are out of missions — they can "
+                           "only win by numbers now.")
+            return out
+        if s.get("phase") == "describe":
+            word = _word_of(t)
+            if not word:
+                return ["one word — that's the spy's whole craft."]
+            if player.key in (s.get("described") or []):
+                return ["you've already described this round — "
+                        "wait for the vote."]
+            s.setdefault("described", []).append(player.key)
+            s.setdefault("clues", {})[player.key] = word
+            out = [f"{player.name}: **{word}**"]
+            if len(s["described"]) >= len(self._group_alive(room)):
+                s["phase"] = "vote"
+                s["votes"] = {}
+                out.append("everyone has described — vote: name who you "
+                           "think is a spy (or 'skip').")
+            return out
+        if s.get("phase") == "vote":
+            if tl in {"skip", "abstain", "-"}:
+                s["votes"][player.key] = None
+                out = [f"{player.name} abstains."]
+            else:
+                target = None
+                for k in s.get("alive", []):
+                    p = room.player(k)
+                    if p is not None and (p.name.lower() in tl
+                                          or tl in p.name.lower()):
+                        target = k
+                        break
+                if target is None:
+                    names = ", ".join(
+                        (room.player(k).name if room.player(k) else k)
+                        for k in s.get("alive", []))
+                    return [f"vote a suspect: {names} (or 'skip')."]
+                s["votes"][player.key] = target
+                out = [f"{player.name} votes "
+                       f"{room.player(target).name}."]
+            if all(p.key in s["votes"]
+                   for p in self._group_alive(room)):
+                out.extend(self._group_tally(room, mind))
+            return out
+        return []
+
+    def _group_ai_turn(self, room, mind) -> list[str]:
+        s = room.state
+        me = room.current
+        self._purge_ghosts(room)
+        if me is None or me.key not in s.get("alive", []):
+            return []
+        if s.get("phase") == "describe":
+            if me.key in (s.get("described") or []):
+                return []
+            # the house plays its own word: the shared association
+            # is a fair clue for either side — it never names the
+            # word itself. House seats never run the guess mission.
+            word = s.get("secret_assoc") or "thing"
+            s.setdefault("described", []).append(me.key)
+            s.setdefault("clues", {})[me.key] = word
+            out = [f"{me.name}: **{word}**"]
+            if len(s["described"]) >= len(self._group_alive(room)):
+                s["phase"] = "vote"
+                s["votes"] = {}
+                out.append("everyone has described — vote: name who you "
+                           "think is a spy (or 'skip').")
+            return out
+        if s.get("phase") == "vote":
+            if me.key in (s.get("votes") or {}):
+                return []
+            targets = [k for k in s.get("alive", []) if k != me.key]
+            if not targets:
+                return []
+            pick = mind.rng.choice(targets)
+            s["votes"][me.key] = pick
+            out = [f"{me.name} votes {room.player(pick).name}."]
+            if all(p.key in s["votes"]
+                   for p in self._group_alive(room)):
+                out.extend(self._group_tally(room, mind))
+            return out
+        return []
+
+    def on_join(self, room, player, mind):
+        s = room.state
+        if s.get("variant") != "group" or s.get("done"):
+            return None
+        # a joiner may have replaced a house seat — drop the ghost
+        # first (the end check rides on the next turn, not here:
+        # join does not finish tables).
+        self._purge_ghosts(room)
+        if player.key in (s.get("alive") or []):
+            return None
+        # a mid-game joiner sits as an innocent — the spies were
+        # dealt at setup, and a late spy would not know their partner.
+        s.setdefault("alive", []).append(player.key)
+        s.setdefault("roles", {})[player.key] = "innocent"
+        s.setdefault("words", {})[player.key] = s.get("secret_word", "")
+        return (f"{player.name} joins the table as an innocent — "
+                f"check your table view for the secret word.")
+
+    def on_leave(self, room, player, mind):
+        s = room.state
+        if s.get("variant") != "group" or s.get("done"):
+            return None
+        if player.key not in (s.get("alive") or []):
+            return None
+        s["alive"].remove(player.key)
+        role = (s.get("roles") or {}).get(player.key, "innocent")
+        out = self._group_check_end(room)
+        note = f"{player.name} leaves the table (they were {role})."
+        return note + (" " + " ".join(out) if out else "")
+
     def on_move(self, room, player, text, mind):
+        if room.state.get("variant") == "group":
+            return self._group_move(room, player, text, mind)
         s = room.state
         word = s["current_word"]
         assoc = s["current_assoc"]
@@ -1676,24 +1993,66 @@ class SpyGame(MultiGame):
         return out
 
     def ai_turn(self, room, mind):
+        if room.state.get("variant") == "group":
+            return self._group_ai_turn(room, mind)
         return []
 
     def score(self, room, player):
-        # clean rounds pay; walking free pays a bonus on top; exact
-        # hits in double-agent rounds pay +25 each.
         s = room.state
         if player.is_ai:
             return 0
+        if s.get("variant") == "group":
+            # innocents: +50 per spy they helped expose, +100 for
+            # surviving an innocent win. Spies: +100 for a side win,
+            # +100 more for the winning guess, +25 per round survived.
+            role = (s.get("roles") or {}).get(player.key)
+            if role == "innocent":
+                pts = 50 * int((s.get("correct_votes") or {}).get(
+                    player.key, 0))
+                if s.get("done") == "innocents" \
+                        and player.key in (s.get("alive") or []):
+                    pts += 100
+                return pts
+            if role == "spy":
+                pts = 0
+                if s.get("done") == "spies":
+                    pts += 100
+                if s.get("winning_guess") == player.key:
+                    pts += 100
+                if player.key in (s.get("alive") or []):
+                    pts += 25 * max(0, int(s.get("round", 1)) - 1)
+                return pts
+            return 0
+        # clean rounds pay; walking free pays a bonus on top; exact
+        # hits in double-agent rounds pay +25 each.
         return int(s.get("wins", 0)) * 50 + \
             (50 if s.get("done") == "player" else 0) + \
             int(s.get("exact_hits", 0)) * 25
+
+    def describe_state(self, room):
+        s = room.state
+        if s.get("variant") != "group":
+            return ""
+        caught = len(s.get("spies", [])) - len(
+            [k for k in s.get("alive", []) if k in (s.get("spies") or [])])
+        return (f"round {s.get('round', 1)} · phase: {s.get('phase')} · "
+                f"{len(s.get('alive', []))} alive · "
+                f"spies caught: {caught}")
+
     def describe_options(self, room) -> list[str]:
+        s = room.state
+        if s.get("variant") == "group":
+            # describe phase is a free word — no button may carry
+            # it. Vote phase: every living seat is a button.
+            if s.get("phase") == "vote" and not s.get("done"):
+                return [(room.player(k).name if room.player(k) else k)
+                        for k in s.get("alive", [])]
+            return []
         # the move is one free word, and no button may NAME the
         # hidden word — so the buttons are plausible guesses drawn
         # from the same word bank (a tap IS a guess, hit or miss),
         # re-drawn deterministically per round so the row is stable
         # while the round lasts.
-        s = room.state
         if s.get("done"):
             return []
         import zlib
@@ -1719,11 +2078,41 @@ class SpyGame(MultiGame):
         return "done" in room.state
 
     def winner(self, room):
-        if room.state.get("done") == "player":
+        s = room.state
+        if s.get("done") == "player":
             return room.humans[0] if room.humans else None
-        if room.state.get("done") == "house":
+        if s.get("done") == "house":
             return Player(key="ai:spy", platform="ai", name="The House",
                           is_ai=True)
+        if s.get("done") == "spies":
+            guesser = s.get("winning_guess")
+            if guesser:
+                p = room.player(guesser)
+                if p is not None:
+                    return p
+            for key in s.get("spies", []):
+                p = room.player(key)
+                if p is not None and key in (s.get("alive") or []):
+                    return p
+            return Player(key="ai:spy", platform="ai", name="The House",
+                          is_ai=True)
+        if s.get("done") == "innocents":
+            # the best hunter takes the win — most spies exposed by
+            # their vote; a table where only the house voted falls
+            # back to the first living innocent human.
+            hunters = sorted(
+                (s.get("correct_votes") or {}).items(),
+                key=lambda kv: (-kv[1], kv[0]))
+            for key, _ in hunters:
+                p = room.player(key)
+                if p is not None and not p.is_ai and \
+                        (s.get("roles") or {}).get(key) == "innocent":
+                    return p
+            for key in s.get("alive", []):
+                p = room.player(key)
+                if p is not None and not p.is_ai:
+                    return p
+            return "draw"
         return None
 
 
@@ -3033,9 +3422,579 @@ class PredictGame(MultiGame):
                 f"{len(s.get('picks', {}))} stakes in")
 
 
+# ── 14. guess-the-song (listening-party game) ─────────────────────────────
+
+#: The standalone song bank: (title, artist, year, genre, clue).
+#: Clues are facts about the song, never quoted lyrics.
+GUESS_SONG_BANK: tuple[tuple[str, str, int, str, str], ...] = (
+    ("Shape of You", "Ed Sheeran", 2017, "pop",
+     "from the ÷ album; 14 weeks at No. 1 in the UK"),
+    ("Blinding Lights", "The Weeknd", 2019, "synth-pop",
+     "the After Hours single; its synths nod to the 80s"),
+    ("Rolling in the Deep", "Adele", 2010, "soul pop",
+     "the lead single of 21, the decade's best-selling UK album"),
+    ("Uptown Funk", "Mark Ronson ft. Bruno Mars", 2014, "funk pop",
+     "the producer's track with the 24K Magic singer"),
+    ("Bohemian Rhapsody", "Queen", 1975, "rock",
+     "a six-minute suite with no chorus, written at the piano"),
+    ("Billie Jean", "Michael Jackson", 1982, "pop",
+     "the Thriller single with the bassline everyone knows"),
+    ("Hotel California", "Eagles", 1976, "rock",
+     "the title track about a place you can check out of but never leave"),
+    ("Smells Like Teen Spirit", "Nirvana", 1991, "grunge",
+     "the Nevermind opener that carried grunge mainstream"),
+    ("Hey Jude", "The Beatles", 1968, "rock",
+     "a seven-minute single written for a five-year-old boy"),
+    ("Lose Yourself", "Eminem", 2002, "hip-hop",
+     "from the film 8 Mile; won the Oscar for Best Original Song"),
+    ("Halo", "Beyoncé", 2008, "R&B pop",
+     "the I Am... Sasha Fierce ballad"),
+    ("Someone Like You", "Adele", 2011, "piano ballad",
+     "the 21 ballad that made arenas cry"),
+    ("Calm Down", "Rema ft. Selena Gomez", 2022, "Afrobeats",
+     "the Afrobeats global smash; the remix added a Disney star"),
+    ("Essence", "Wizkid ft. Tems", 2020, "Afrobeats",
+     "the Made in Lagos track called the song of the summer"),
+    ("Last Last", "Burna Boy", 2022, "Afropop",
+     "samples Toni Braxton's 'He Wasn't Man Enough'"),
+    ("Unavailable", "Davido ft. Musa Keys", 2023, "Amapiano",
+     "the Timeless track with the South African piano sound"),
+    ("Water", "Tyla", 2023, "Amapiano pop",
+     "the breakout that won the first Best African Music Performance Grammy"),
+    ("Ojapiano", "Kcee", 2023, "Afropop",
+     "the Oja flute meets piano; a TikTok dance craze"),
+    ("Dancing Queen", "ABBA", 1976, "disco pop",
+     "the Arrival single; the group's only US No. 1"),
+    ("Take On Me", "a-ha", 1984, "synth-pop",
+     "the Norwegian trio's sketch-animation video won six VMAs"),
+    ("Africa", "Toto", 1982, "soft rock",
+     "the Toto IV single about the rains down in Africa"),
+    ("Sweet Child O' Mine", "Guns N' Roses", 1987, "hard rock",
+     "opens with one of the most famous riffs ever written"),
+    ("Wonderwall", "Oasis", 1995, "Britpop",
+     "the (What's the Story) Morning Glory? single"),
+    ("Mr. Brightside", "The Killers", 2003, "indie rock",
+     "the Hot Fuss debut that never leaves the UK charts"),
+)
+
+#: Speed bonus: a correct guess inside this window earns the full
+#: bonus; it decays linearly to zero at the window's end.
+GUESS_SONG_SPEED_WINDOW_S = 60.0
+GUESS_SONG_SPEED_MAX = 50
+#: Base points: title, artist only, title + artist in one guess.
+GUESS_SONG_TITLE_POINTS = 100
+GUESS_SONG_ARTIST_POINTS = 40
+GUESS_SONG_BOTH_POINTS = 150
+#: Streak bonus per current streak, uncapped.
+GUESS_SONG_STREAK_PER = 10
+#: Each hint used multiplies the round's base+speed by this.
+GUESS_SONG_HINT_FACTOR = 0.75
+#: Wrong guesses per player per round before they sit the round out.
+GUESS_SONG_MAX_WRONG = 2
+
+
+def _normalize_guess(text: str) -> str:
+    """Lowercase, letters/digits/spaces only, collapsed."""
+    return " ".join(
+        re.sub(r"[^a-z0-9 ]+", " ", (text or "").lower()).split())
+
+
+def _phrase_in(phrase: str, text: str) -> bool:
+    """Is ``phrase`` in ``text`` as whole words in sequence?"""
+    p = _normalize_guess(phrase).split()
+    t = _normalize_guess(text).split()
+    if not p:
+        return False
+    return any(t[i:i + len(p)] == p for i in range(len(t) - len(p) + 1))
+
+
+def _initials(name: str) -> str:
+    """'Ed Sheeran' → 'E.S.'; featured artists collapse to the lead."""
+    lead = (name or "").split(" ft.")[0].split(" feat.")[0]
+    bits = [w for w in re.split(r"[\s\-]+", lead) if w]
+    return ".".join(w[0].upper() for w in bits) + "." if bits else "?"
+
+
+def _title_mask(title: str) -> str:
+    """'Shape of You' → '_____ __ ___' (word lengths)."""
+    return " ".join("_" * len(w) for w in
+                    re.sub(r"[^A-Za-z ]+", "", title).split())
+
+
+class GuessSongPartyBridge:
+    """What the guessing game needs from a live listening party.
+
+    ``live_tracks``: the party's current + queued tracks, each
+    ``{"title", "artist"}``, or None when no party is live.
+    ``record_scores``: fold the game's final scores into the party's
+    own score ledger (its trivia scores — the recap already renders
+    them), so the party's recap shows the guessing game.
+    """
+
+    def live_tracks(self, chat_key: str) -> list[dict[str, Any]] | None:
+        raise NotImplementedError
+
+    def record_scores(self, chat_key: str,
+                      scores: dict[str, int]) -> None:
+        raise NotImplementedError
+
+
+class DefaultGuessSongPartyBridge(GuessSongPartyBridge):
+    """The party bridge over the community party store.
+
+    ``context`` is the runtime context when the runtime installed
+    the bridge (its party store lives under the runtime's
+    community dir); None falls back to the store's own default
+    location. Fail-soft throughout: no party, no crash.
+    """
+
+    def __init__(self, context: Any = None) -> None:
+        self.context = context
+
+    def _live_party(self, chat_key: str) -> tuple[Any, Any]:
+        try:
+            from ...community.parties import live_party
+            return live_party(self.context, chat_key)
+        except Exception:  # noqa: BLE001 - no party, no crash
+            return None, None
+
+    def live_tracks(self, chat_key: str) -> list[dict[str, Any]] | None:
+        _mgr, party = self._live_party(chat_key)
+        if party is None:
+            return None
+        tracks: list[dict[str, Any]] = []
+        cur = getattr(party, "current_track", None) or {}
+        if cur.get("title"):
+            tracks.append({"title": str(cur.get("title")),
+                           "artist": str(cur.get("artist") or "")})
+        try:
+            queue = party.queue_ranked()
+        except Exception:  # noqa: BLE001
+            queue = list(getattr(party, "queue", None) or [])
+        for t in queue:
+            if t.get("title"):
+                tracks.append({"title": str(t.get("title")),
+                               "artist": str(t.get("artist") or "")})
+        return tracks or None
+
+    def record_scores(self, chat_key: str,
+                      scores: dict[str, int]) -> None:
+        if not scores:
+            return
+        mgr, party = self._live_party(chat_key)
+        if party is None or mgr is None:
+            return
+        try:
+            for name, pts in scores.items():
+                party.trivia_scores[name] = (
+                    party.trivia_scores.get(name, 0) + int(pts))
+            mgr.store.put(party)
+        except Exception:  # noqa: BLE001 - the fold-in never sinks
+            pass
+
+
+#: The installed party bridge (the runtime installs one built from
+#: its own context at engine build; tests install fakes). None = the
+#: default bridge, resolved lazily.
+_GUESS_SONG_PARTY_BRIDGE: GuessSongPartyBridge | None = None
+
+
+def install_guesssong_party_bridge(
+        bridge: GuessSongPartyBridge | None) -> None:
+    """Install the party bridge the guessing game reads (runtime
+    install at engine build; None restores the default)."""
+    global _GUESS_SONG_PARTY_BRIDGE
+    _GUESS_SONG_PARTY_BRIDGE = bridge
+
+
+def guesssong_party_bridge() -> GuessSongPartyBridge:
+    """The active bridge: installed, else the default."""
+    return _GUESS_SONG_PARTY_BRIDGE or DefaultGuessSongPartyBridge()
+
+
+class GuessSongGame(MultiGame):
+    """Guess the song — the listening party's game layer.
+
+    Each round plays (or describes) a song and the table guesses the
+    title and/or the artist. A title is 100, an artist 40, both in
+    one guess 150, plus a speed bonus (fastest guess earns most)
+    and a streak bonus; hints cost a quarter of the round's points
+    each. Two wrong guesses and you sit the round out. When a
+    listening party is live in this chat the rounds come from the
+    party's own queue — the song is playing right now, guess it —
+    and the final scores fold into the party's recap. Otherwise the
+    rounds come from the house song bank, with the title masked,
+    the artist initialled, and the year and genre as clues.
+    """
+    name = "guesssong"
+    description = "guess the song — title/artist, scored by speed"
+    min_players = 1
+    max_players = 8
+    ai_seats = 1
+    move_timeout = 120
+    family = "party"
+    difficulties = ("easy", "normal", "hard")
+    variants = {
+        "quick": "3 rounds, a fast table",
+        "long": "10 rounds, the full set",
+    }
+    rules = (
+        "Each round a song plays (or is described) and the table "
+        "guesses. Type the title (100), the artist (40), or both in "
+        "one guess (150) — plus a speed bonus for fast answers and "
+        "+10 per streak. 'hint' reveals more (first letters, then a "
+        "fact) but costs a quarter of the round's points each. Two "
+        "wrong guesses and you sit the round out; 'pass' sits it out "
+        "deliberately. 5 rounds (quick: 3, long: 10), most points "
+        "wins. During a live listening party the songs come from the "
+        "party's queue and the scores land in the party recap.")
+    howto = ("guess the song — type the title or the artist, 'hint' "
+             "for more clues, 'pass' to sit a round out. Fast "
+             "guesses earn more!")
+
+    def new_state(self, rng: random.Random,
+                  variant: str = "",
+                  difficulty: str = "normal") -> dict[str, Any]:
+        variant = (variant or "").strip().lower()
+        rounds = {"quick": 3, "long": 10}.get(variant, 5)
+        pool = list(GUESS_SONG_BANK)
+        rng.shuffle(pool)
+        songs = [{"title": t, "artist": a, "year": y, "genre": g,
+                  "hint": h, "source": "bank"}
+                 for t, a, y, g, h in pool[:rounds]]
+        return {
+            "variant": variant if variant in ("quick", "long") else "",
+            "difficulty": difficulty,
+            "rounds": rounds, "round": 0, "songs": songs,
+            "scores": {}, "streaks": {}, "attempts": {},
+            "passed": [], "out": [], "hints": {},
+            "round_started": 0.0, "tier": 0,
+            "done": False, "party_id": None, "party_live": False,
+        }
+
+    def load_shared(self, db: Any, room: Room) -> None:
+        """A live listening party in this chat seeds the rounds
+        from its own queue (current track first); the bank fills
+        whatever the queue doesn't cover."""
+        s = room.state
+        try:
+            tracks = guesssong_party_bridge().live_tracks(room.chat_key)
+        except Exception:  # noqa: BLE001 - no party, bank rounds stand
+            tracks = None
+        if not tracks:
+            return
+        rounds = int(s.get("rounds") or 5)
+        seen: set[str] = set()
+        songs: list[dict[str, Any]] = []
+        for t in tracks:
+            title = str(t.get("title") or "").strip()
+            if not title or _normalize_guess(title) in seen:
+                continue
+            seen.add(_normalize_guess(title))
+            songs.append({"title": title,
+                          "artist": str(t.get("artist") or ""),
+                          "year": 0, "genre": "party queue",
+                          "hint": "playing in the party right now",
+                          "source": "party"})
+            if len(songs) >= rounds:
+                break
+        if len(songs) < rounds:
+            bank = [dict(song) for song in s.get("songs") or []]
+            for song in bank:
+                if _normalize_guess(song["title"]) in seen:
+                    continue
+                seen.add(_normalize_guess(song["title"]))
+                songs.append(song)
+                if len(songs) >= rounds:
+                    break
+        s["songs"] = songs[:rounds]
+        s["party_live"] = True
+
+    def setup(self, room: Room, mind: GameMind) -> str:
+        s = room.state
+        tag = (" — 🎧 live listening party: the songs are tonight's "
+               "queue, playing right now"
+               if s.get("party_live") else
+               " — guess the title, the artist, or both")
+        intro = (f"🎵 guess the song{tag} — "
+                 f"{s.get('rounds')} rounds, title 100 · artist 40 · "
+                 f"both 150, plus speed + streak. 'hint' costs a "
+                 f"quarter of the round.")
+        return intro + "\n" + self._present_round(room)
+
+    # ── rounds ─────────────────────────────────────────────────────
+    def _current_song(self, room: Room) -> dict[str, Any]:
+        songs = room.state.get("songs") or []
+        idx = int(room.state.get("round") or 0)
+        if 0 <= idx < len(songs):
+            return songs[idx]
+        return {"title": "", "artist": "", "year": 0, "genre": "",
+                "hint": "", "source": "bank"}
+
+    def _clue_text(self, room: Room) -> str:
+        s = room.state
+        song = self._current_song(room)
+        tier = int(s.get("tier") or 0)
+        title = song.get("title") or ""
+        artist = song.get("artist") or ""
+        if song.get("source") == "party":
+            base = ("🎧 now playing in the party — guess it! "
+                    f"({len(title.split())} words"
+                    + (f", artist: {_initials(artist)}"
+                       if artist else "") + ")")
+        else:
+            base = (f"🎵 {_title_mask(title)} · artist: "
+                    f"{_initials(artist)} · {song.get('year')} · "
+                    f"{song.get('genre')}")
+        if tier >= 1:
+            firsts = " ".join(
+                w[0].upper() for w in
+                re.sub(r"[^A-Za-z ]+", "", title).split())
+            base += f"\n   first letters: {firsts}"
+        if tier >= 2:
+            base += f"\n   fact: {song.get('hint')}"
+        return base
+
+    def _present_round(self, room: Room) -> str:
+        s = room.state
+        s["round_started"] = time.time()
+        s["tier"] = 0
+        s["attempts"] = {}
+        s["passed"] = []
+        s["out"] = []
+        s["hints"] = {}
+        n = int(s.get("round") or 0) + 1
+        total = int(s.get("rounds") or 5)
+        return f"round {n}/{total}:\n{self._clue_text(room)}"
+
+    def _active_players(self, room: Room) -> list[Player]:
+        s = room.state
+        passed = set(s.get("passed") or [])
+        out = set(s.get("out") or [])
+        return [p for p in room.players
+                if p.key not in passed and p.key not in out]
+
+    def _check_round_end(self, room: Room) -> list[str]:
+        """Nobody left to guess: reveal and move on."""
+        if self._active_players(room):
+            return []
+        return self._end_round(room, None)
+
+    def _end_round(self, room: Room,
+                   scorer: Player | None) -> list[str]:
+        s = room.state
+        song = self._current_song(room)
+        out = [f"🎵 it was **{song.get('title')}**"
+               + (f" — {song.get('artist')}" if song.get("artist")
+                  else "") + "."]
+        s["round"] = int(s.get("round") or 0) + 1
+        if int(s.get("round") or 0) >= int(s.get("rounds") or 5):
+            s["done"] = True
+            humans = [p for p in room.players if not p.is_ai]
+            if len(humans) == 2:
+                a, b = humans
+                s["rivalry"] = {"a": a.key, "b": b.key,
+                                "a_name": a.name, "b_name": b.name}
+            s["ladder"] = True
+            board = ", ".join(
+                f"{p.name} {int((s.get('scores') or {}).get(p.key, 0))}"
+                for p in room.players)
+            out.append(f"🏁 final scores — {board}")
+            self._fold_into_party(room)
+            return out
+        return out + [self._present_round(room)]
+
+    def _fold_into_party(self, room: Room) -> None:
+        """Best-effort: the game's final scores land in the live
+        party's ledger so its recap shows the guessing game."""
+        if not room.state.get("party_live"):
+            return
+        try:
+            scores = {p.name: int((room.state.get("scores") or {}).get(
+                p.key, 0)) for p in room.players
+                if not p.is_ai
+                and int((room.state.get("scores") or {}).get(p.key, 0)) > 0}
+            guesssong_party_bridge().record_scores(room.chat_key, scores)
+        except Exception:  # noqa: BLE001 - the fold-in never sinks
+            pass
+
+    # ── scoring ────────────────────────────────────────────────────
+    def _score_guess(self, room: Room, player: Player,
+                     title_hit: bool, artist_hit: bool) -> int:
+        """Points for a correct guess: base + speed, hint-discounted,
+        plus the streak bonus (uncapped)."""
+        s = room.state
+        if title_hit and artist_hit:
+            base = GUESS_SONG_BOTH_POINTS
+        elif title_hit:
+            base = GUESS_SONG_TITLE_POINTS
+        else:
+            base = GUESS_SONG_ARTIST_POINTS
+        elapsed = max(0.0, time.time()
+                      - float(s.get("round_started") or time.time()))
+        speed = int(GUESS_SONG_SPEED_MAX
+                    * max(0.0, 1.0 - elapsed / GUESS_SONG_SPEED_WINDOW_S))
+        hints = int((s.get("hints") or {}).get(player.key, 0))
+        points = int((base + speed) * (GUESS_SONG_HINT_FACTOR ** hints))
+        streaks = s.setdefault("streaks", {})
+        streak = int(streaks.get(player.key, 0)) + 1
+        streaks[player.key] = streak
+        points += GUESS_SONG_STREAK_PER * (streak - 1)
+        scores = s.setdefault("scores", {})
+        scores[player.key] = int(scores.get(player.key, 0)) + points
+        return points
+
+    def _evaluate_guess(self, room: Room, text: str
+                        ) -> tuple[bool, bool]:
+        """(title hit, artist hit) for this guess text."""
+        song = self._current_song(room)
+        title = song.get("title") or ""
+        artist = song.get("artist") or ""
+        title_hit = bool(title) and _phrase_in(title, text)
+        artist_hit = False
+        if artist:
+            lead = artist.split(" ft.")[0].split(" feat.")[0]
+            artist_hit = _phrase_in(lead, text)
+        return title_hit, artist_hit
+
+    # ── moves ──────────────────────────────────────────────────────
+    def on_move(self, room: Room, player: Player, text: str,
+                mind: GameMind) -> list[str]:
+        s = room.state
+        t = (text or "").strip().lower()
+        if t in ("hint", "clue"):
+            tier = int(s.get("tier") or 0)
+            if tier >= 2:
+                return ["no more hints — the fact is already out. "
+                        "Guess the title or the artist."]
+            s["tier"] = tier + 1
+            hints = s.setdefault("hints", {})
+            hints[player.key] = int(hints.get(player.key, 0)) + 1
+            return [self._clue_text(room) + "\n(hint used — this "
+                    "round is worth a quarter less for you.)"]
+        if t in ("pass", "skip"):
+            passed = s.setdefault("passed", [])
+            if player.key not in passed:
+                passed.append(player.key)
+            streaks = s.setdefault("streaks", {})
+            streaks[player.key] = 0
+            out = [f"{player.name} sits this round out."]
+            out.extend(self._check_round_end(room))
+            return out
+        title_hit, artist_hit = self._evaluate_guess(room, t)
+        if not title_hit and not artist_hit:
+            attempts = s.setdefault("attempts", {})
+            attempts[player.key] = int(attempts.get(player.key, 0)) + 1
+            streaks = s.setdefault("streaks", {})
+            streaks[player.key] = 0
+            if attempts[player.key] >= GUESS_SONG_MAX_WRONG:
+                out_list = s.setdefault("out", [])
+                if player.key not in out_list:
+                    out_list.append(player.key)
+                out = [f"❌ not it, {player.name} — two misses, "
+                       "you sit this round out."]
+            else:
+                out = [f"❌ not it, {player.name} — one more miss "
+                       "and you sit this round out."]
+            out.extend(self._check_round_end(room))
+            return out
+        points = self._score_guess(room, player, title_hit, artist_hit)
+        what = ("title + artist" if title_hit and artist_hit else
+                "title" if title_hit else "artist")
+        streak = int((s.get("streaks") or {}).get(player.key, 0))
+        streak_note = (f" 🔥 {streak} streak" if streak >= 2 else "")
+        out = [f"✅ {player.name} got the {what} — +{points} "
+               f"pts{streak_note}."]
+        out.extend(self._end_round(room, player))
+        return out
+
+    def ai_turn(self, room: Room, mind: GameMind) -> list[str]:
+        me = room.current
+        if me is None:
+            return []
+        s = room.state
+        if me.key in (s.get("passed") or []) or \
+                me.key in (s.get("out") or []):
+            return [f"{me.name} sits this round out."]
+        rng = room.rng()
+        diff = (room.state.get("difficulty") or "normal")
+        know = {"easy": 0.25, "normal": 0.45, "hard": 0.65}.get(
+            str(diff).strip().lower(), 0.45)
+        if rng.random() < know:
+            song = self._current_song(room)
+            both = rng.random() < 0.5
+            guess = song.get("title") or ""
+            if both and song.get("artist"):
+                guess += " " + song["artist"].split(" ft.")[0]
+            title_hit, artist_hit = self._evaluate_guess(room, guess)
+            points = self._score_guess(room, me, title_hit, artist_hit)
+            out = [f"✅ {me.name} got it — +{points} pts."]
+            out.extend(self._end_round(room, me))
+            return out
+        # a wrong guess: some other bank title, never the answer.
+        pool = [t for t, _a, _y, _g, _h in GUESS_SONG_BANK
+                if _normalize_guess(t) != _normalize_guess(
+                    self._current_song(room).get("title") or "")]
+        wrong = rng.choice(pool) if pool else "nothing"
+        attempts = s.setdefault("attempts", {})
+        attempts[me.key] = int(attempts.get(me.key, 0)) + 1
+        streaks = s.setdefault("streaks", {})
+        streaks[me.key] = 0
+        if attempts[me.key] >= GUESS_SONG_MAX_WRONG:
+            out_list = s.setdefault("out", [])
+            if me.key not in out_list:
+                out_list.append(me.key)
+            out = [f"❌ {me.name} guessed “{wrong}” — two misses, "
+                   "out for the round."]
+        else:
+            out = [f"❌ {me.name} guessed “{wrong}” — not it."]
+        out.extend(self._check_round_end(room))
+        return out
+
+    # ── outcome ────────────────────────────────────────────────────
+    def is_over(self, room: Room) -> bool:
+        return bool(room.state.get("done"))
+
+    def winner(self, room: Room) -> Player | str | None:
+        scores = room.state.get("scores") or {}
+        if not scores:
+            return "draw"
+        best = max(int(v) for v in scores.values())
+        if best <= 0:
+            return "draw"
+        leaders = [k for k, v in scores.items() if int(v) == best]
+        if len(leaders) != 1:
+            return "draw"
+        w = room.player(leaders[0])
+        return w if w is not None else "draw"
+
+    def score(self, room: Room, player: Player) -> int:
+        return int((room.state.get("scores") or {}).get(player.key, 0))
+
+    def final_message(self, room: Room, mind: GameMind) -> str:
+        w = self.winner(room)
+        if isinstance(w, Player):
+            return (f"🏁 {w.name} wins guess-the-song with "
+                    f"{self.score(room, w)} points!")
+        return "guess-the-song over — it's a draw."
+
+    def describe_options(self, room: Room) -> list[str]:
+        return ["hint", "pass"]
+
+    def describe_state(self, room: Room) -> str:
+        s = room.state
+        n = int(s.get("round") or 0) + 1
+        total = int(s.get("rounds") or 5)
+        board = ", ".join(
+            f"{p.name} {int((s.get('scores') or {}).get(p.key, 0))}"
+            for p in room.players)
+        return (f"🎵 round {n}/{total} · scores — {board}\n"
+                f"{self._clue_text(room)}")
+
+
 EASY_GAMES: tuple[MultiGame, ...] = (
     WordChainGame(), HangmanGame(), NumberGuessGame(), TwoTruthsGame(),
     WyrrGame(), SpyGame(), AuctionGame(), TriviaRoyaleGame(),
     TwentyQuestionsGame(), RpsGame(), DigitMemoryGame(),
-    PartyGame(), PredictGame(),
+    PartyGame(), PredictGame(), GuessSongGame(),
 )

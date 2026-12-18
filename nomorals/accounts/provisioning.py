@@ -464,6 +464,9 @@ class ProvisionOutcome(StrEnum):
     KEY_REJECTED = "key_rejected"
     VALIDATION_INCONCLUSIVE = "validation_inconclusive"
     SERVICE_UNKNOWN = "service_unknown"
+    #: (slice 37) the owner stopped the drive before the browser leg
+    #: (or between bundle services) — nothing was fetched or stored.
+    CANCELLED = "cancelled"
 
 
 @dataclass
@@ -1379,7 +1382,18 @@ class ProvisionDriver:
 
     # -- main entry ------------------------------------------------------
 
-    def provision(self, service_id: str) -> ProvisionResult:
+    def provision(self, service_id: str,
+                  progress: Callable[[str], None] | None = None,
+                  cancel: Callable[[], bool] | None = None,
+                  ) -> ProvisionResult:
+        """Provision one service: probe → login/drive → create → drive.
+
+        ``progress`` (slice 37) gets a note at each stage;
+        ``cancel`` is polled before the browser leg (the drive itself
+        is one browser automation and cannot be stopped mid-flight —
+        that limit is named in the slice doc, not hidden). A stop
+        returns outcome ``CANCELLED`` — nothing was fetched or stored.
+        """
         svc = get_provision_service(service_id)
         if svc is None:
             return ProvisionResult(
@@ -1388,6 +1402,27 @@ class ProvisionDriver:
                 f"known services: {', '.join(sorted(PROVISION_REGISTRY))}")
         self._audit("start", svc.id, "begin")
 
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a drive
+                    pass
+
+        def _stop_requested() -> bool:
+            try:
+                return bool(cancel is not None and cancel())
+            except Exception:  # noqa: BLE001 - a broken cancel check never stops a drive
+                return False
+
+        def _cancelled(stage: str) -> ProvisionResult:
+            self._audit("cancel", svc.id, stage)
+            return ProvisionResult(
+                ProvisionOutcome.CANCELLED, svc.id,
+                f"stopped by request {stage} — nothing was fetched or "
+                f"stored for {svc.display}.")
+
+        _note(f"provision: checking {svc.display}…")
         # 1. Already live? env first (owner config wins), then vault.
         if any(self.environ.get(k) for k in svc.env_keys):
             self._audit("probe", svc.id, "already_provisioned_env")
@@ -1410,6 +1445,9 @@ class ProvisionDriver:
 
         # 2. A login exists → straight to the drive.
         if self._login_cred(svc) is not None:
+            if _stop_requested():
+                return _cancelled("before the drive")
+            _note(f"provision: driving {svc.display} on the saved login…")
             return self._drive_with_login(svc, account_created=False)
 
         # 3. A creation is already stopped for this service (one
@@ -1462,6 +1500,9 @@ class ProvisionDriver:
                 username=known)
 
         # 5. Nothing exists → account creation (accounts-policy path).
+        if _stop_requested():
+            return _cancelled("before account creation")
+        _note(f"provision: creating a {svc.display} account…")
         return self._create_then_drive(svc)
 
     # -- creation fallback ------------------------------------------------

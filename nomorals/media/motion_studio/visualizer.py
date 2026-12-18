@@ -18,7 +18,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 try:
     import numpy as np
@@ -422,11 +422,17 @@ def render_visualizer(audio: str | os.PathLike,
                       duration: float | None = None,
                       size: tuple[int, int] | None = None,
                       fps: float | None = None,
-                      seed: int = 11) -> str:
+                      seed: int = 11,
+                      progress_cb: Callable[[int, int], None] | None = None,
+                      cancel_cb: Callable[[], bool] | None = None) -> str:
     """Render an audio-reactive visualizer and mux the audio. Returns path.
 
     ``preset`` (lofi/phonk/shorts/ambient/…) overrides style+palette when
     given. ``duration`` caps the render (default: full audio length).
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    frame pipe — a stop raises ``MotionStudioError("render cancelled
+    (N frames in)")`` instead of rendering on.
     """
     if preset:
         p = VISUAL_PRESETS.get(preset.lower())
@@ -458,7 +464,8 @@ def render_visualizer(audio: str | os.PathLike,
     out_path = Path(out) if out else new_render_path(f"viz-{style}")
     render_sequence(analysis.n_frames, size[0], size[1], fps, out_path,
                     engine.frame, audio=audio,
-                    crf=int(defaults["crf"]), preset=str(defaults["preset"]))
+                    crf=int(defaults["crf"]), preset=str(defaults["preset"]),
+                    progress_cb=progress_cb, cancel_cb=cancel_cb)
     record_ledger({"kind": "visualizer", "path": str(out_path),
                    "style": style, "palette": palette,
                    "bpm": analysis.bpm, "beats_backend": analysis.backend,

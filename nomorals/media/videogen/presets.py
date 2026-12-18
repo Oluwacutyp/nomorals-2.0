@@ -431,6 +431,8 @@ def render_preset(name: str, *, duration_s: float = 5.0,
                   fps: float | None = None,
                   size: tuple[int, int] | None = None,
                   out: str | None = None, narrate: bool = True,
+                  progress: Callable[[str], None] | None = None,
+                  cancel: Callable[[], bool] | None = None,
                   **params: Any):
     """Build a preset's scene and render it on the code backend.
 
@@ -444,4 +446,5 @@ def render_preset(name: str, *, duration_s: float = 5.0,
     design = build_preset(name, **params)
     return generate("", backend="code", scene=design,
                     duration_s=duration_s, fps=fps, size=size, out=out,
-                    narrate=narrate, preset=name)
+                    narrate=narrate, preset=name,
+                    progress=progress, cancel=cancel)

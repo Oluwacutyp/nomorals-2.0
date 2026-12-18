@@ -242,14 +242,36 @@ class Director:
     def shoot(self, production_id: str = "", *,
               shot_ids: list[str] | None = None, backend: str = "auto",
               model: str | None = None, lora: Any = None,
-              qa: bool = True, seed: int = 0) -> Production:
+              qa: bool = True, seed: int = 0,
+              progress: Callable[[str], None] | None = None,
+              cancel: Callable[[], bool] | None = None) -> Production:
         """Generate the planned shots (all, or ``shot_ids``) through
         the videogen registry machinery, then run the QA loop on each
         generated shot. Shot-level failures are recorded on the shot
         and in the report — the shoot continues and reports honestly.
+
+        ``progress`` (slice 37) gets a note per shot; ``cancel`` is
+        polled before each shot — a stop ends the shoot with the
+        finished shots saved and the rest still in their prior
+        status, so re-running the shoot finishes it. The per-shot
+        render itself takes ``generate``'s hooks, so a motion shot
+        also stops mid-render.
         """
         from ..motion_studio._core import record_ledger
         from ..videogen import VideogenError
+
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a shoot
+                    pass
+
+        def _stop_requested() -> bool:
+            try:
+                return bool(cancel is not None and cancel())
+            except Exception:  # noqa: BLE001 - a broken cancel check never stops a shoot
+                return False
 
         prod = self.load(production_id)
         targets = [prod.shot(sid) for sid in shot_ids] if shot_ids \
@@ -257,13 +279,37 @@ class Director:
         clips_dir = Path(prod.dir) / "clips"
         clips_dir.mkdir(parents=True, exist_ok=True)
         for n, shot in enumerate(targets):
+            if _stop_requested():
+                _note(f"director: stopped after {n}/{len(targets)} shots")
+                break
+            _note(f"director: shot {n + 1}/{len(targets)} — {shot.id}…")
             prompt = assemble_prompt(shot)
             try:
-                result = self._generate(
-                    prompt, backend=backend, duration_s=shot.duration_s,
-                    seed=(seed or 41) + n * 7, model=model, lora=lora,
-                    out=str(clips_dir /
-                            f"shot-{shot.id.replace('.', '-')}.mp4"))
+                # A custom generate_fn may not take the (slice 37)
+                # hooks — fall back to a plain call rather than
+                # failing the shot for it.
+                gen_kw: dict[str, Any] = {
+                    "progress": progress, "cancel": cancel}
+                try:
+                    result = self._generate(
+                        prompt, backend=backend,
+                        duration_s=shot.duration_s,
+                        seed=(seed or 41) + n * 7, model=model,
+                        lora=lora,
+                        out=str(clips_dir /
+                                f"shot-{shot.id.replace('.', '-')}.mp4"),
+                        **gen_kw)
+                except TypeError as exc:
+                    if "progress" not in str(exc) \
+                            and "cancel" not in str(exc):
+                        raise
+                    result = self._generate(
+                        prompt, backend=backend,
+                        duration_s=shot.duration_s,
+                        seed=(seed or 41) + n * 7, model=model,
+                        lora=lora,
+                        out=str(clips_dir /
+                                f"shot-{shot.id.replace('.', '-')}.mp4"))
             except VideogenError as exc:
                 shot.status, shot.qa = "failed", {"notes": str(exc)}
                 continue
@@ -318,7 +364,9 @@ class Director:
     # -- stage 4: regenerate a failed shot (once) ------------------------------
     def regen(self, production_id: str, shot_id: str, *,
               backend: str = "auto", model: str | None = None,
-              lora: Any = None) -> Production:
+              lora: Any = None,
+              progress: Callable[[str], None] | None = None,
+              cancel: Callable[[], bool] | None = None) -> Production:
         """Regenerate one shot — once. The regen leans on the QA notes
         (the prompt gains an explicit subject emphasis) and a fresh
         seed, then re-runs QA. A shot that already used its regen, or
@@ -343,11 +391,39 @@ class Director:
         clips_dir = Path(prod.dir) / "clips"
         clips_dir.mkdir(parents=True, exist_ok=True)
         dest = clips_dir / f"shot-{shot.id.replace('.', '-')}-regen.mp4"
+        # (slice 37) a note before the render and a stop before it
+        # starts; a custom generate_fn that does not take the hooks
+        # falls back to a plain call.
+        if progress is not None:
+            try:
+                progress(f"director: regenerating shot {shot.id}…")
+            except Exception:  # noqa: BLE001 - progress never breaks a regen
+                pass
+        if cancel is not None:
+            try:
+                if cancel():
+                    raise DirectorError(
+                        f"shot {shot.id} regeneration stopped before "
+                        "it started — nothing was written")
+            except DirectorError:
+                raise
+            except Exception:  # noqa: BLE001 - a broken cancel check never stops a regen
+                pass
         try:
-            result = self._generate(
-                prompt, backend=backend, duration_s=shot.duration_s,
-                seed=1041 + shot.scene_number * 100 + shot.index,
-                model=model, lora=lora, out=str(dest))
+            try:
+                result = self._generate(
+                    prompt, backend=backend, duration_s=shot.duration_s,
+                    seed=1041 + shot.scene_number * 100 + shot.index,
+                    model=model, lora=lora, out=str(dest),
+                    progress=progress, cancel=cancel)
+            except TypeError as exc:
+                if "progress" not in str(exc) \
+                        and "cancel" not in str(exc):
+                    raise
+                result = self._generate(
+                    prompt, backend=backend, duration_s=shot.duration_s,
+                    seed=1041 + shot.scene_number * 100 + shot.index,
+                    model=model, lora=lora, out=str(dest))
         except VideogenError as exc:
             shot.qa = {**shot.qa, "regen_error": str(exc)}
             self.save(prod)

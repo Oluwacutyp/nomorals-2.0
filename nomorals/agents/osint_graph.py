@@ -868,23 +868,56 @@ class CampaignRunner:
                             if float(time_budget) > 0 else None)
 
     def run(self, seeds: list[tuple[str, str]],
-            *, source_label: str = "campaign") -> dict[str, Any]:
+            *, source_label: str = "campaign",
+            progress: Callable[[str], None] | None = None,
+            cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Walk the investigation web: seed → investigate → ingest → expand.
+
+        ``progress`` (slice 37) gets a note per investigated entity;
+        ``cancel`` is polled before each step — a stop ends the walk
+        with ``stopped: "cancelled"`` and ``cancelled: True``, keeping
+        the findings and clusters gathered so far. The chat handler
+        reaches this only through the tool-call boundary, which cannot
+        carry callables — so the handler reports start/done around the
+        call and the per-step hooks serve direct callers; that seam is
+        named in the slice doc.
+        """
         started = time.time()
         worklist: list[tuple[str, str]] = list(seeds)
         done: set[tuple[str, str]] = set()
         steps = 0
         findings: list[dict[str, Any]] = []
+        cancelled = False
+
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a walk
+                    pass
+
+        def _stop_requested() -> bool:
+            try:
+                return bool(cancel is not None and cancel())
+            except Exception:  # noqa: BLE001 - a broken cancel check never stops a walk
+                return False
+
         while worklist:
             if ((self.max_steps is not None and steps >= self.max_steps)
                     or len(done) >= self.max_entities
                     or (self.time_budget is not None
                         and time.time() - started > self.time_budget)):
                 break
+            if _stop_requested():
+                cancelled = True
+                break
             kind, value = worklist.pop(0)
             if (kind, value) in done or kind not in self.sources:
                 continue
             done.add((kind, value))
             steps += 1
+            _note(f"osint: investigating {kind}:{value[:40]} "
+                  f"(step {steps})…")
             label = f"{source_label}:{kind}:{value}"
             try:
                 output = self.sources[kind](value)
@@ -912,13 +945,15 @@ class CampaignRunner:
             "clusters": self.graph.clusters(),
             "timeline": self.graph.timeline(limit=30),
             "seconds": round(time.time() - started, 1),
-            "stopped": "budget" if ((self.max_steps is not None
+            "cancelled": cancelled,
+            "stopped": "cancelled" if cancelled else (
+                       "budget" if ((self.max_steps is not None
                                      and steps >= self.max_steps)
                                     or len(done) >= self.max_entities
                                     or (self.time_budget is not None
                                         and time.time() - started
                                         > self.time_budget))
-                       else "exhausted",
+                       else "exhausted"),
         }
 
 
@@ -1062,7 +1097,10 @@ def register(registry: Any) -> None:
     )
     def osint_campaign(*, seeds: str = "", max_steps: str = "",
                        max_entities: str = "",
-                       time_budget: str = "") -> dict[str, Any]:
+                       time_budget: str = "",
+                       progress: Callable[[str], None] | None = None,
+                       cancel: Callable[[], bool] | None = None,
+                       ) -> dict[str, Any]:
         parsed = _parse_seeds(seeds)
         if not parsed:
             raise ToolError("campaign needs at least one seed")
@@ -1088,4 +1126,5 @@ def register(registry: Any) -> None:
         runner = CampaignRunner(
             graph, _production_sources(context),
             max_steps=steps, max_entities=max_ent, time_budget=budget)
-        return runner.run(parsed, source_label="osint_campaign")
+        return runner.run(parsed, source_label="osint_campaign",
+                          progress=progress, cancel=cancel)

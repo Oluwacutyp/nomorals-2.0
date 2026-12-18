@@ -21,7 +21,7 @@ import os
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ._core import (
     MotionStudioError,
@@ -164,13 +164,21 @@ def assemble(timeline: list[dict[str, Any] | Segment],
              audio_duck: bool = False,
              size: tuple[int, int] | None = None,
              fps: float | None = None,
-             grade_preset: str = "") -> str:
+             grade_preset: str = "",
+             progress_cb: Callable[[int, int], None] | None = None,
+             cancel_cb: Callable[[], bool] | None = None) -> str:
     """Assemble a timeline into one video. Returns the output path.
 
     ``audio`` is mixed under the full cut (``audio_duck`` ducks it under
     any segment audio — currently a straight mix; ducking hooks into
     :func:`media_edit.videos.ducking` when segments carry audio).
     ``grade_preset`` applies a motion-studio grade to the final cut.
+
+    ``progress_cb`` (slice 37) fires per joined segment;
+    ``cancel_cb`` is polled between joins — a stop raises
+    ``MotionStudioError`` naming how many segments were joined and
+    that no file was written (assemble is atomic: there is no
+    partial video to hand back).
     """
     if not timeline:
         raise MotionStudioError("empty timeline — nothing to assemble")
@@ -184,9 +192,19 @@ def assemble(timeline: list[dict[str, Any] | Segment],
              for s in segments]
 
     joined = clips[0]
-    for seg, nxt in zip(segments[1:], clips[1:]):
+    total_joins = max(0, len(clips) - 1)
+    for n, (seg, nxt) in enumerate(zip(segments[1:], clips[1:])):
+        if cancel_cb is not None and cancel_cb():
+            raise MotionStudioError(
+                f"assemble cancelled ({n}/{total_joins} segments joined "
+                f"— no file written)")
         joined = _join_two(joined, nxt, seg.transition,
                            seg.transition_duration, tmp)
+        if progress_cb is not None:
+            try:
+                progress_cb(n + 1, total_joins)
+            except Exception:  # noqa: BLE001 - progress never breaks a render
+                pass
 
     final = joined
     if audio:

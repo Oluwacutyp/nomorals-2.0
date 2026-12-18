@@ -338,6 +338,14 @@ class RuntimeBuildMixin:
         agent = EvolutionAgent(self.context)
         if verb == "audit":
             started = time.time()
+            # (slice 37) the audit runs as a background chat job; the
+            # job sees the stage and stops before the scan on cancel.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — evolve audit not started."
+            note("evolve: auditing the codebase…")
             report = agent.audit()
             lines = [f"🔬 audit ({time.time() - started:.1f}s): {report['summary']}"]
             for f in report["findings"][:10]:
@@ -349,6 +357,14 @@ class RuntimeBuildMixin:
         if verb == "research" and len(parts) >= 2:
             topic = " ".join(parts[1:])
             started = time.time()
+            # (slice 37) the research pass runs as a background chat
+            # job; the job sees the stage and stops before it.
+            from ...core.jobs import job_hooks
+
+            note, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — evolve research not started."
+            note(f"evolve: researching {topic[:60]}…")
             outcome = self.context.tools.call("evolve_research", topic=topic)
             if not outcome.ok:
                 return f"research failed: {getattr(outcome.error, 'message', outcome.error)}"

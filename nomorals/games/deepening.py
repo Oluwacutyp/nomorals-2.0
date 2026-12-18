@@ -39,8 +39,8 @@ __all__ = [
     "jackpot_pot", "jackpot_add", "jackpot_pay",
     "daily_streak", "liar_of_week", "rivalry_record", "duel_rating",
     "weekly_boss_kills", "submitted_pool", "save_submission",
-    "pledges_for", "pledge_done", "season_pass_tiers",
-    "hunt_chain_info",
+    "pledges_for", "pledge_done", "office_holders", "season_pass_tiers",
+    "hunt_chain_info", "clicker_load", "clicker_save",
 ]
 
 
@@ -169,6 +169,21 @@ def ensure_deepening_tables(db: Any) -> None:
         "pledge TEXT NOT NULL DEFAULT '', "
         "season_id TEXT NOT NULL DEFAULT '', "
         "done INTEGER NOT NULL DEFAULT 0, "
+        "created_at REAL NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS game_clicker ("
+        "player_key TEXT NOT NULL, group_id TEXT NOT NULL, "
+        "bank INTEGER NOT NULL DEFAULT 0, "
+        "taps INTEGER NOT NULL DEFAULT 0, "
+        "upgrades TEXT NOT NULL DEFAULT '{}', "
+        "prestige INTEGER NOT NULL DEFAULT 0, "
+        "last_seen REAL NOT NULL DEFAULT 0, "
+        "PRIMARY KEY (player_key, group_id))",
+        "CREATE TABLE IF NOT EXISTS political_offices ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "group_id TEXT NOT NULL, office TEXT NOT NULL DEFAULT '', "
+        "holder_key TEXT NOT NULL DEFAULT '', "
+        "holder_name TEXT NOT NULL DEFAULT '', "
+        "season_id TEXT NOT NULL DEFAULT '', "
         "created_at REAL NOT NULL)",
     )
     for stmt in stmts:
@@ -452,6 +467,34 @@ def pledge_done(db: Any, pledge_id: int) -> dict[str, Any]:
         return {}
 
 
+def office_holders(db: Any, group_id: str,
+                   season_id: str = "") -> list[dict[str, Any]]:
+    """The political office holders for a group (this season when
+    given) — the latest holder per office wins."""
+    ensure_deepening_tables(db)
+    try:
+        if season_id:
+            rows = db.query(
+                "SELECT office, holder_key, holder_name "
+                "FROM political_offices WHERE group_id = ? "
+                "AND season_id = ? ORDER BY id ASC",
+                (str(group_id or ""), season_id))
+        else:
+            rows = db.query(
+                "SELECT office, holder_key, holder_name "
+                "FROM political_offices WHERE group_id = ? ORDER BY id ASC",
+                (str(group_id or ""),))
+        latest: dict[str, dict[str, Any]] = {}
+        for r in (rows or []):
+            latest[str(r.get("office") or "")] = {
+                "office": str(r.get("office") or ""),
+                "holder_key": str(r.get("holder_key") or ""),
+                "holder_name": str(r.get("holder_name") or "")}
+        return [latest[k] for k in sorted(latest)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 # ── season pass ────────────────────────────────────────────────────────────
 
 #: season-pass tiers: (points, free-track reward, gem-track reward).
@@ -520,6 +563,85 @@ def hunt_chain_info(db: Any, player_key: str,
     nxt = next((r for r in HUNT_CHAIN_RUNGS if r[0] > chain), None)
     return {"chain": chain, "next_rung": nxt,
             "boss_day": chain >= 7 and chain % 7 == 0}
+
+
+# ── clicker persistence ──────────────────────────────────────────────────
+
+def clicker_load(db: Any, group_id: str,
+                 player_key: str) -> dict[str, Any] | None:
+    """The saved clicker for a player in a chat (bank, taps,
+    upgrades, prestige, last_seen) — None when never played. The
+    game restores it at the next table and accrues the idle income
+    earned since ``last_seen``."""
+    try:
+        ensure_deepening_tables(db)
+        row = _q1(db, "SELECT bank, taps, upgrades, prestige, "
+                       "last_seen FROM game_clicker "
+                       "WHERE player_key = ? AND group_id = ?",
+                  (str(player_key or ""), str(group_id or "")))
+        if not row:
+            return None
+        try:
+            upgrades = json.loads(str(row.get("upgrades") or "{}"))
+        except Exception:  # noqa: BLE001 - a bad blob is no upgrades
+            upgrades = {}
+        return {"bank": int(row.get("bank") or 0),
+                "taps": int(row.get("taps") or 0),
+                "upgrades": upgrades if isinstance(upgrades, dict) else {},
+                "prestige": int(row.get("prestige") or 0),
+                "last_seen": float(row.get("last_seen") or 0)}
+    except Exception:  # noqa: BLE001 - persistence never sinks a game
+        return None
+
+
+def clicker_save(db: Any, group_id: str, player_key: str,
+                 data: dict[str, Any]) -> None:
+    """Persist one player's clicker. Never raises."""
+    try:
+        ensure_deepening_tables(db)
+        db.execute(
+            "INSERT INTO game_clicker (player_key, group_id, bank, "
+            "taps, upgrades, prestige, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (player_key, group_id) DO UPDATE SET "
+            "bank = excluded.bank, taps = excluded.taps, "
+            "upgrades = excluded.upgrades, "
+            "prestige = excluded.prestige, "
+            "last_seen = excluded.last_seen",
+            (str(player_key or ""), str(group_id or ""),
+             max(0, int(data.get("bank") or 0)),
+             max(0, int(data.get("taps") or 0)),
+             json.dumps(dict(data.get("upgrades") or {})),
+             max(0, int(data.get("prestige") or 0)),
+             float(data.get("last_seen") or time.time())))
+    except Exception:  # noqa: BLE001 - persistence never sinks a game
+        pass
+
+
+def _record_clicker(db: Any, group_id: str, game: str,
+                    state: dict[str, Any], players: list) -> None:
+    """Fold a finished clicker table into the persistent store.
+
+    The bank is saved as the game left it: the settle's coin_payout
+    zeroes the bank as it pays it into the wallet, so a cashed-out
+    table saves an empty bank — never paid twice — while upgrades,
+    prestige and tap counts carry on to the next table. A table
+    that closed without a settle (idle expiry) saves the bank whole.
+    """
+    if game != "clicker":
+        return
+    for p in players:
+        if getattr(p, "is_ai", False):
+            continue
+        key = str(getattr(p, "key", "") or "")
+        if not key:
+            continue
+        clicker_save(db, group_id, key, {
+            "bank": int((state.get("bank") or {}).get(key, 0)),
+            "taps": int((state.get("taps") or {}).get(key, 0)),
+            "upgrades": dict((state.get("upgrades") or {}).get(key, {})),
+            "prestige": int((state.get("prestige") or {}).get(key, 0)),
+            "last_seen": time.time()})
 
 
 # ── the finish hook ────────────────────────────────────────────────────────
@@ -879,6 +1001,38 @@ def _record_pledges(db: Any, group_id: str, state: dict[str, Any],
             pass
 
 
+def _record_offices(db: Any, group_id: str, state: dict[str, Any],
+                    lines: list[str]) -> None:
+    """Persist a finished political game's office holders — the
+    sheriff / treasurer / mayor the table just elected stand as the
+    group's office holders until the next political game."""
+    offices = state.get("offices") or []
+    if not isinstance(offices, list):
+        return
+    try:
+        from .game_quests import season_id_for
+        season = season_id_for()
+    except Exception:  # noqa: BLE001
+        season = ""
+    for rec in offices:
+        if not isinstance(rec, dict):
+            continue
+        office = str(rec.get("office") or "").strip()
+        holder = str(rec.get("holder_name") or "").strip()
+        if not office or not holder:
+            continue
+        try:
+            db.execute(
+                "INSERT INTO political_offices "
+                "(group_id, office, holder_key, holder_name, season_id, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (str(group_id or ""), office,
+                 str(rec.get("holder_key") or ""), holder, season,
+                 time.time()))
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def record_deepening_finish(db: Any, store: Any, room: Any,
                             game_name: str, winner: Any) -> list[str]:
     """Fold one finished game into the slice-15 persistence.
@@ -925,6 +1079,8 @@ def record_deepening_finish(db: Any, store: Any, room: Any,
         _record_boss_week(db, group_id, game, state, boss_won, lines)
         _record_submissions(db, group_id, state, lines)
         _record_pledges(db, group_id, state, lines)
+        _record_offices(db, group_id, state, lines)
+        _record_clicker(db, group_id, game, state, players)
         return lines
     except Exception:  # noqa: BLE001 - deepenings never sink a finish
         return lines

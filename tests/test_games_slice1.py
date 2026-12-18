@@ -140,9 +140,12 @@ class ScavengerProofTests(unittest.TestCase):
                       ["a photo of a cat"]["proof"])
 
     def test_media_proof_accepted_without_text(self):
+        # Slice 41: a photo find needs the photo itself — the attachment
+        # id is what makes this media proof, not descriptive text.
         hunt = self._hunt()
         ok, msg = hunt.submit("Ana", "a local proverb",
-                              proof="", proof_kind="photo")
+                              proof="", proof_kind="photo",
+                              photo_file_id="tg-photo-1")
         self.assertTrue(ok, msg)
 
     def test_runtime_found_parses_proof_after_item(self):
@@ -477,7 +480,7 @@ class GameQuestTests(_EngineCase):
 class BingoTests(_EngineCase):
     def test_bingo_is_registered_and_listed(self):
         self.assertIn("bingo", self.engine.games)
-        self.assertIn("48 total", self.engine.list_games())
+        self.assertIn("51 total", self.engine.list_games())
         self.assertIn("bingo", GAME_COMMANDS)
 
     def test_bingo_buttons_and_draw(self):

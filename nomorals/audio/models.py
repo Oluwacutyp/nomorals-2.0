@@ -88,8 +88,30 @@ def control_models(tail: str = "", *, context=None) -> str:
             return "\n".join(lines)
         if verb in ("install", "force", "repair") or verb in mp.ALL_IDS or verb == "all":
             names = rest if verb in ("install", "force", "repair") else args
+            # Inside a background chat job (slice 36) the install
+            # reports each backend and honours the job's cancel flag
+            # — provision_models already takes both; the chat path
+            # never wired them, so an install was opaque and
+            # unstoppable. Outside a job both stay None: the CLI and
+            # the synchronous paths behave exactly as before.
+            progress = cancel = None
+            try:
+                from ..core.jobs import current_job, report_progress
+
+                _job = current_job()
+                if _job is not None:
+                    def _progress(name, rep):
+                        report_progress(
+                            f"models: {name} — "
+                            f"{(rep or {}).get('status', '')}")
+
+                    progress = _progress
+                    cancel = lambda: bool(_job.cancel_requested)
+            except Exception:  # noqa: BLE001 - progress never breaks install
+                progress = cancel = None
             result = mp.provision_models(names or None, force=force,
-                                         repair=verb == "repair", context=context)
+                                         repair=verb == "repair", context=context,
+                                         progress=progress, cancel=cancel)
             return mp.models_report_text(result)
         return _usage(mp) + f"\nunknown: {verb}"
     except Exception as exc:  # noqa: BLE001

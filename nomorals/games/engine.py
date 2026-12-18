@@ -613,12 +613,13 @@ class GameEngine:
         from .games.ambitious import AMBITIOUS_GAMES
         from .games.wild import WILD_GAMES
         from .games.arcade import ARCADE_GAMES
+        from .games.cards import CARDS_GAMES
         from .games.casino import CASINO_GAMES
         from .games.inbox import INBOX_GAMES
         from .games.puzzles import PUZZLE_GAMES
         from .games.pvp import PVP_GAMES
         for game in (*EASY_GAMES, *MEDIUM_GAMES, *AMBITIOUS_GAMES,
-                     *WILD_GAMES, *ARCADE_GAMES, *CASINO_GAMES,
+                     *WILD_GAMES, *ARCADE_GAMES, *CARDS_GAMES, *CASINO_GAMES,
                      *INBOX_GAMES, *PUZZLE_GAMES, *PVP_GAMES):
             self.games[game.name] = game
         # invented games join the roster at boot (A1): a design saved
@@ -2800,6 +2801,18 @@ class GameEngine:
         settle_aborted = False
         if extra:
             msgs.append(extra)
+        # election policies: a live double_xp / coin_rush / bounty /
+        # quest_boost in this chat bends the settle below. Read once
+        # per finish, fail-soft to no-ops (no store, no policy).
+        policy_dials: dict[str, Any] = {
+            "xp": 1.0, "coins": 1.0, "quest": 1.0,
+            "shop_sale": 0.0, "bounty": False}
+        try:
+            from .tournaments_seasons import policy_multipliers_for_chat
+            policy_dials = policy_multipliers_for_chat(
+                self.context, room.chat_key)
+        except Exception:  # noqa: BLE001
+            _log.debug("election policy read failed", exc_info=True)
         if game is not None:
             try:
                 msgs.append(game.final_message(room, self._mind))
@@ -3006,6 +3019,19 @@ class GameEngine:
                         except Exception:  # noqa: BLE001
                             _log.debug("season coin mult failed",
                                        exc_info=True)
+                        # election policy: a live coin_rush multiplies
+                        # the payout, and a live bounty pays arena /
+                        # duel winners a bonus on top.
+                        _coin_mult = float(policy_dials.get("coins")
+                                          or 1.0)
+                        if _coin_mult > 1.0 and coins > 0:
+                            coins = int(round(coins * _coin_mult))
+                            coin_why += (f" + election coin rush "
+                                         f"×{_coin_mult:g}")
+                        if policy_dials.get("bounty") and won is True \
+                                and room.game in ("arena", "duel"):
+                            coins += 25
+                            coin_why += " + bounty +25"
                         # boosters: coin charm is consumed on use
                         try:
                             prof_items = self.store.get_for(p).items
@@ -3242,6 +3268,16 @@ class GameEngine:
                         except Exception:  # noqa: BLE001
                             _log.debug("season xp mult failed",
                                        exc_info=True)
+                        # election policy: a live double_xp in this
+                        # chat doubles the XP — the holder's power,
+                        # paid here, not just promised.
+                        _xp_mult = float(policy_dials.get("xp") or 1.0)
+                        if _xp_mult > 1.0 and amount > 0:
+                            amount = int(round(amount * _xp_mult))
+                            msgs.append(
+                                f"🏛️ election policy: double XP "
+                                f"×{_xp_mult:g} — the group's double_xp "
+                                f"is live.")
                         # daily hunt: the first arena win of the day
                         # pays double XP
                         if room.game == "arena" and won is True:
@@ -3528,7 +3564,9 @@ class GameEngine:
                         continue
                     for line in record_game_finish(
                             self.db, self.store, room.chat_key,
-                            room.game, p, won_p, score_p):
+                            room.game, p, won_p, score_p,
+                            quest_coin_mult=float(
+                                policy_dials.get("quest") or 1.0)):
                         msgs.append(line)
             except Exception:  # noqa: BLE001
                 _log.debug("game quest record failed", exc_info=True)
@@ -3656,6 +3694,20 @@ class GameEngine:
                 rematch_mem = (room.game, humans, room.kind)
         return ([settle] if settle else []), rematch_mem, fair_mem
 
+    def _resolve_tournament_predictions(self, t: Any,
+                                        match: dict) -> list[str]:
+        """Resolve the spectator book for one recorded tournament
+        match (slice 40). Fail-soft: a prediction failure never
+        sinks the match result or the pot payout."""
+        try:
+            from .tournament_predictions import book_for, resolve_match
+            book = book_for(t)
+            return resolve_match(book, self.store, "spine", t, match)
+        except Exception:  # noqa: BLE001
+            _log.debug("tournament prediction resolve failed",
+                       exc_info=True)
+            return []
+
     def _tournament_lines(self, room: Room,
                           winner_label: str) -> list[str]:
         """Record this finish into its tournament(s) (A4).
@@ -3707,6 +3759,9 @@ class GameEngine:
             res = MatchResult(game=room.game, players=list(humans),
                               winner=winner, room_id=room.id)
             lines.extend(t.record_match(res))
+            if t.matches:
+                lines.extend(
+                    self._resolve_tournament_predictions(t, t.matches[-1]))
             if t.status == "finished" and t.pot and t.winner:
                 try:
                     paid = t.pay_pot(self.store)
@@ -3995,6 +4050,9 @@ class GameEngine:
                 _log.debug("tournament record failed", exc_info=True)
                 continue
             msgs.extend(lines)
+            if t.matches:
+                msgs.extend(
+                    self._resolve_tournament_predictions(t, t.matches[-1]))
             if t.status == "finished" and t.winner:
                 try:
                     paid = t.pay_pot(self.store)
@@ -4727,6 +4785,7 @@ class GameEngine:
         from .games.ambitious import AMBITIOUS_GAMES
         from .games.wild import WILD_GAMES
         from .games.arcade import ARCADE_GAMES
+        from .games.cards import CARDS_GAMES
         from .games.casino import CASINO_GAMES
         from .games.inbox import INBOX_GAMES
         from .games.puzzles import PUZZLE_GAMES
@@ -4736,6 +4795,7 @@ class GameEngine:
                   ("ambitious", AMBITIOUS_GAMES),
                   ("wild", WILD_GAMES),
                   ("arcade", ARCADE_GAMES),
+                  ("cards", CARDS_GAMES),
                   ("casino", CASINO_GAMES),
                   ("puzzles", PUZZLE_GAMES),
                   ("pvp — head-to-head combat, /pvp to challenge",
@@ -4765,14 +4825,29 @@ class GameEngine:
             lines.append("  — invented —")
             for name in sorted(invented):
                 g = self.games[name]
+                promoted = ""
+                try:
+                    from .invent import load_designs as _load_designs
+                    for _d in _load_designs():
+                        if _d.get("name") == name and _d.get("promoted"):
+                            promoted = " 🏆 jam winner"
+                            break
+                except Exception:  # noqa: BLE001 - no designs is not an error
+                    pass
                 lines.append(f"  /game {g.name:<18} "
-                             f"{getattr(g, 'title', g.name)} (invented)")
+                             f"{getattr(g, 'title', g.name)} (invented){promoted}")
         lines.append("  /game leaderboard [game]   the rankings")
         lines.append("  /game profile [name]       your full character sheet")
         lines.append("  /game stats [name]         a player's record")
         lines.append("  /game shop                 spend your coins")
         lines.append("  /game market               the market game — "
                      "10 rounds of buy low, sell high")
+        lines.append("  /game jam                  invent a game, vote, "
+                     "play-test, promote the winner")
+        lines.append("  /game league math|film     seasonal leagues — "
+                     "fixtures, standings, prizes")
+        lines.append("  /game tournament predict <id> <player> <stake> — "
+                     "spectate the bracket, stake on a winner")
         lines.append("  /game quit                 leave the table")
         return "\n".join(lines)
 

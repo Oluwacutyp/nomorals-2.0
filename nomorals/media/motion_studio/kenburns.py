@@ -15,7 +15,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 try:
     import numpy as np
@@ -197,8 +197,15 @@ def kenburns(image: str | os.PathLike, out: str | os.PathLike | None = None,
              ease: str = "smooth", size: tuple[int, int] | None = None,
              fps: float | None = None, grain: bool = True,
              vignette: bool = True, letterbox: bool = False,
-             seed: int = 7, crf: int | None = None) -> str:
-    """Animate a still image with an eased camera move. Returns output path."""
+             seed: int = 7, crf: int | None = None,
+             progress_cb: Callable[[int, int], None] | None = None,
+             cancel_cb: Callable[[], bool] | None = None) -> str:
+    """Animate a still image with an eased camera move. Returns output path.
+
+    ``progress_cb`` / ``cancel_cb`` (slice 37) ride through to the
+    frame pipe — a stop raises ``MotionStudioError("render cancelled
+    (N frames in)")`` instead of rendering on.
+    """
     defaults = profile_defaults()
     size = size or defaults["size"]
     fps = fps or float(defaults["fps"])
@@ -227,7 +234,8 @@ def kenburns(image: str | os.PathLike, out: str | os.PathLike | None = None,
     out_path = Path(out) if out else new_render_path("kenburns")
     render_sequence(n, size[0], size[1], fps, out_path, _frame,
                     crf=crf or int(defaults["crf"]),
-                    preset=str(defaults["preset"]))
+                    preset=str(defaults["preset"]),
+                    progress_cb=progress_cb, cancel_cb=cancel_cb)
     record_ledger({"kind": "kenburns", "path": str(out_path),
                    "move": move, "duration": duration})
     return str(out_path)

@@ -843,10 +843,23 @@ class RuntimeIntelMixin:
                 return "usage: /osint campaign <phone|email|username|domain|ip>…"
             chat = self._ref_from_key(chat_key)
             started = time.time()
+            # (slice 37) the campaign is a BFS walk with per-step hooks
+            # on CampaignRunner — but the chat handler reaches it through
+            # the tool-call boundary, which cannot carry callables, so
+            # the job sees start/done here and stops the walk before it
+            # starts on cancel; per-step notes serve direct callers.
+            from ...core.jobs import job_hooks
+
+            report, cancelled = job_hooks()
+            if cancelled():
+                return "🛑 stopped — campaign not started."
+            report(f"osint: campaign starting from {seeds[:60]}…")
             outcome = self.context.tools.call("osint_campaign", seeds=seeds)
             if not outcome.ok:
                 return f"campaign failed: {getattr(outcome.error, 'message', outcome.error)}"
             v = outcome.value
+            report(f"osint: campaign done — {v['steps']} investigations, "
+                   f"{v['entities_investigated']} entities")
             lines = [f"🕸️ campaign: {v['steps']} investigations, "
                      f"{v['entities_investigated']} entities, "
                      f"{time.time() - started:.0f}s — {v['stopped']}"]

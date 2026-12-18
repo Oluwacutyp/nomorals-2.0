@@ -949,10 +949,10 @@ class StandaloneWiringTests(_EngineCase):
             self.assertTrue(all(q["id"].startswith(game) for q in qs),
                             game)
 
-    def test_game_modes_honest_for_48_games(self):
+    def test_game_modes_honest_for_51_games(self):
         modes = {name: game_modes(game)
                  for name, game in self.engine.games.items()}
-        self.assertEqual(len(modes), 48)
+        self.assertEqual(len(modes), 51)
         self.assertTrue(modes["sudoku"]["daily"])
         self.assertTrue(modes["party"]["variants"])
         self.assertIn("predict", modes)

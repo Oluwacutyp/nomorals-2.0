@@ -30,10 +30,46 @@ def test_temp_mail_providers_registered():
     assert "mailtm" in PROVIDERS
     assert "1secmail" in PROVIDERS
     assert "guerrillamail" in PROVIDERS
-    # Cascade order is mail.tm first (see temp_mail.CODE comment and the
-    # /tempmail help text) — this assertion previously pinned the stale
-    # pre-mail.tm order and failed on a clean tree.
-    assert CASCADE_PROVIDERS[0] == "mailtm"
+    # Cascade order is the owner's own domain first, then the public
+    # providers (temp_mail module docstring, the CASCADE_PROVIDERS
+    # comment and the /tempmail help text all agree: "own domain →
+    # mail.tm → 1secmail → guerrilla"). The own domain is first
+    # because it is not a known disposable, so signup systems don't
+    # blocklist it; mail.tm is the primary PUBLIC provider. An
+    # earlier assertion pinned "mailtm" first and failed on a clean
+    # tree because the code never said that — the test was wrong,
+    # not the cascade.
+    assert CASCADE_PROVIDERS == ["owndomain", "mailtm", "1secmail",
+                                 "guerrillamail"]
+    assert CASCADE_PROVIDERS[1] == "mailtm"
+
+
+def test_temp_mail_cascade_skips_unconfigured_own_domain():
+    # owndomain's probe() is False when NM_TEMPMAIL_DOMAIN is unset,
+    # so the cascade skips it silently and the first usable provider
+    # is mail.tm — the order above costs nothing unconfigured.
+    import nomorals.accounts.temp_mail as tm
+    from unittest import mock
+
+    seen: list[str] = []
+
+    def _fake_get(name):
+        seen.append(name)
+        if name == "owndomain":
+            return mock.Mock(probe=lambda: False)
+        if name == "mailtm":
+            provider = mock.Mock()
+            provider.probe.return_value = True
+            provider.grab_address.return_value = tm.TempAddress(
+                address="inbox@mail.tm", provider="mailtm")
+            return provider
+        raise AssertionError(f"cascade should not reach {name}")
+
+    with mock.patch.object(tm, "get_provider", side_effect=_fake_get):
+        addr = tm.grab_address_cascade()
+    assert addr.provider == "mailtm"
+    assert addr.address == "inbox@mail.tm"
+    assert seen == ["owndomain", "mailtm"]
 
 
 def test_mail_message_code_extraction():

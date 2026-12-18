@@ -91,6 +91,13 @@ def _handled_kinds(body: str) -> set[str]:
     # parentheses: `if kind in ("massreact", "pollvote", "chfollow"):`
     for m in re.finditer(r"if kind in \(([^)]+)\)", body):
         kinds.update(re.findall(r'"([^"]+)"', m.group(1)))
+    # Pre-parse interception: kinds routed before parse_control by a
+    # regex on the raw text (``/cognition``, ``/agency``,
+    # ``/autonomy``, ``/braineval`` — the full tail must reach the
+    # handler, so they never go through the ``kind ==`` branches).
+    # The interception lives in the same method body this scans.
+    for m in re.finditer(r"\^/\(([^)]+)\)\\b", body):
+        kinds.update(k for k in m.group(1).split("|") if k)
     return kinds
 
 

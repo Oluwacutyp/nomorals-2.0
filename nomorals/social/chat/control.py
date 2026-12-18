@@ -139,8 +139,14 @@ GAME_COMMANDS = (
     "2048", "snake", "connect4", "battleship",
     # arcade (§3C.5 laser-asteroids)
     "laser",
+    # arcade (slice 39): clicker / idle
+    "clicker",
     # casino (wave 98)
     "blackjack", "roulette", "slots",
+    # cards (slice 39): UNO
+    "uno",
+    # easy (slice 39): guess-the-song (+ its natural-language alias)
+    "guesssong", "namethetune",
     # inbox (wave F2): async, one message per turn, no clock
     "gomoku", "reversi", "checkers",
     # puzzles (gamesbooks-1.0)
@@ -169,6 +175,7 @@ GAME_COMMANDS = (
 #: ("duel") instead of erroring on an unknown game.
 GAME_ALIASES: dict[str, str] = {
     "quizduel": "duel",
+    "namethetune": "guesssong",
 }
 
 #: The GAME_COMMANDS kinds that :meth:`PartnerRuntime.handle_control`
@@ -191,8 +198,9 @@ GAME_START_COMMANDS: frozenset[str] = frozenset(
 #: may run on the public Telegram bot. Owner-only commands stay hidden
 #: from the menu AND denied by :func:`caller_may_run`.
 #:
-#: ⚠️  TENTATIVE — the 44 game commands below are a RECONSTRUCTION
-#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 7 + arcade 5 +
+#: ⚠️  TENTATIVE — the 48 game commands below are a RECONSTRUCTION
+#: (easy 8 + G1 3 + medium 7 + ambitious 3 + wild 8 incl. bingo +
+#: arcade 6 incl. clicker + cards 1 (uno) + party 1 (guesssong) +
 #: casino 3 + inbox 3 + puzzles 3 + pvp 2), NOT the confirmed
 #: BotFather list. Verify against the list already set in BotFather
 #: and trim this constant to match — it is one line to trim.
@@ -216,6 +224,12 @@ PUBLIC_GAME_COMMANDS: tuple[str, ...] = (
     "bingo",
     # arcade, wave 97 (5)
     "2048", "snake", "connect4", "battleship", "laser",
+    # arcade, slice 39 (1)
+    "clicker",
+    # cards, slice 39 (1)
+    "uno",
+    # easy, slice 39 (1)
+    "guesssong",
     # casino (3)
     "blackjack", "roulette", "slots",
     # inbox (3)
@@ -602,6 +616,9 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "gomoku": (0, 0), "reversi": (0, 0), "checkers": (0, 0),
     # puzzles (gamesbooks-1.0)
     "sudoku": (0, 0), "anagram": (0, 0), "cryptogram": (0, 0),
+    # cards + arcade + party (slice 39): UNO, clicker/idle, name-that-tune
+    "uno": (0, 1), "clicker": (0, 0), "guesssong": (0, 1),
+    "namethetune": (0, 1),  # alias of /guesssong — see GAME_ALIASES
     # wave 87: the Core Mind — manual override over natural-language routing
     "mind": (0, None),       # /mind [status|clear|<goal>] — the core mind
     "news": (0, 2),          # /news [run|briefing|status|target]
@@ -1128,6 +1145,7 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "engage": (0, None),      # /engage [list] | show <n> | reply <n> | ignore <n> | done <n> — replies & comments on his posts, read back and triaged (owner-only)
     "cases": (0, None),       # /cases [list] | <n> | verify <n> | ack <n> — outcome cases for forgotten work, with their evidence trails (owner-only)
     "runs": (0, None),        # /runs [list] | <n> | stop <n> [reason] | coverage — the live-work ticket board: execution tickets (delegations, missions, jobs, browser/media runs) + healing tickets (incidents, cases, antibodies); stops route through the one cancellation facade and mint a receipt (owner-only)
+    "jobs": (0, 2),          # /jobs | <id> | cancel <id> | collect <id> | all — the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run here behind one ack; status, cancel and result collection per job, owned by the chat that started it (owner-only)
     "craft": (0, None),       # /craft [board] | coverage | intake <goal> | run <goal> | status <field> — the craft cooperative board: capability levels derived from records at read (never assigned, never a stored token), pack states, open items, absences named in words; intake is a read-only plan preview — the composer's plan + the shipped consequential rule's verdicts in the seam's own words, opening nothing and running nothing; run composes the same plan, creates a real mission, and opens its contracts through the delegation seam onto that mission, which the mission runner then executes; status reads one field's claim: live pack, temporary grant (expiry + benchmark citation), or unmade with the reason (owner-only)
     "webgame": (0, None),    # /webgame [status] | target <handle> | amount <n> | slots <n> | maxslots <n> | cap <n> | start | stop | provision — autonomous web-game farming (Lagos Life default): mint accounts through a browser, qualify them, gift the bonus to the target handle; slots have no hard cap, maxslots/cap are ceilings with 0 = unlimited (owner-only; /game stays the social games engine)
     "worldmodel": (0, None),  # /worldmodel [topic] — the world model board: provenance-tagged, versioned facts about codebase, runtime and work state, fed at the plan seam as work settles; stale facts labelled, absent areas never rendered as claims (owner-only)
@@ -1374,7 +1392,7 @@ _HELP_TEXT = "\n".join(
         "  /backup status | list | run [local] | drill | verify [local] | key [show]  both backup systems labelled: coordinator = encrypted offsite generations, local = snapshots; key generates the vault backup key (shown once, keep the offline copy)",
         "  /storage [check [full]|vacuum|optimize|migrations|backups|prune]  storage dashboard: DB/WAL/freelist, migrations, both backups, blobs, disk (owner-only)",
         "  — expansion —",
-        "  /game [list|<name>|quit]                48 games (DM + group): /game list",
+        "  /game [list|<name>|quit]                51 games (DM + group): /game list",
         "  /hangman /mafia /rpg /trivia /spy /wordchain /duel\n"
         "   /king /story /case /world /escape /political /auction\n"
         "   /shop /wyrr /two_truths /numberguess   start any of the 45 (every chat)",
@@ -1942,7 +1960,7 @@ _MENU_SECTION_ORDER: list[tuple[str, str]] = [
     ("media system — music · playback · video · podcast", "media"),
     ("search & research", "search"),
     ("wisdom keeper — corpus · history · practice", "wisdom"),
-    ("games — 45, DM + group, start them directly", "games"),
+    ("games — 48, DM + group, start them directly", "games"),
     ("memory & thinking", "memory"),
     ("building for real — code & missions", "build"),
     ("tools & automation", "tools"),
@@ -2607,14 +2625,22 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/registry [dashboard|audit|routine|explain <tool>|simulate <tool> [routine] [scoped|allowlist|token|confirm|unlimited]|least <tool>]",
              "example": "/registry   ·   /registry explain __snapshot_prune_tick__   ·   /registry simulate __snapshot_prune_tick__ routine",
              "related": "/doctor /schedule /control"},
-    "mylist": {"what": "your personal song list — per user, unlimited, even when saved from a group: bare /mylist shows it; shuffle plays a no-repeat deck; play/preview/similar act on entries; remove drops one.",
-             "usage": "/mylist [shuffle|play|preview|similar|remove <n>]",
-             "example": "/mylist   ·   /mylist shuffle",
-             "related": "/save /play"},
-    "save": {"what": "reply to any song message with /save to add it to your personal list (preview first, unless you add now).",
-             "usage": "/save [now]  (as a reply to a song)",
-             "example": "/save   ·   /save now",
-             "related": "/mylist /play"},
+    "cognition": {"what": "Devon inspecting her own learning: failure clusters, calibrated confidence, abstention, self-improvement proposals — bare /cognition is the overview; failures, calibration, thresholds, trajectories, thinking <id>, abstention, lessons, proposals [approve <n>], weakness approve <id>. Owner-only.",
+                  "usage": "/cognition [overview|failures|calibration|thresholds|trajectories|thinking <id>|abstention|lessons|proposals [approve <n>]|weakness approve <id>]",
+                  "example": "/cognition failures",
+                  "related": "/agency /autonomy /braineval /proposals"},
+    "agency": {"what": "autonomy-that-acts: the initiative backlog, live views, composition readiness — /agency status shows what's running, waiting and queued, initiatives lists the active work, views shows now / last 24h / agenda, shift runs one agency worker shift now (background by default; knob agency_shift_mode = background|sync). Owner-only.",
+               "usage": "/agency [status|initiatives|views|shift]",
+               "example": "/agency status",
+               "related": "/autonomy /cognition"},
+    "autonomy": {"what": "the cognitive loop dial + heartbeat status: /autonomy status shows on/off and the loop interval, tick runs one loop tick now, on/off persists the dial for the next boot — turning it on also registers the cognitive, golden, health and braineval jobs. Owner-only.",
+                 "usage": "/autonomy [status|tick|on|off]",
+                 "example": "/autonomy status",
+                 "related": "/agency /cognition"},
+    "braineval": {"what": "brain capability evaluation feeding the improvement loop: status shows the run state, last renders the latest run, compare diffs two runs, run starts an evaluation (background by default; knob braineval_chat_run_mode = background|sync, rung knob braineval_rung, default chain). Owner-only.",
+                  "usage": "/braineval [status|last|compare|run [rung]]",
+                  "example": "/braineval status",
+                  "related": "/cognition /autonomy"},
     "core": {"what": "config truth — what configuration is in effect and why: bare /core (or truth) lists every non-default key with its winning source (default, profile, toml, .env, env, override, stored kv override); /core explain <dotted.key> shows the winner and every shadowed layer under it; /core env classifies env keys mapped/direct/empty/ignored; /core audit validates settings, ignored env keys, and the CLI/chat command inventory. Secrets masked. Read-only. Owner-only.",
              "usage": "/core [truth|explain <dotted.key>|env|audit]",
              "example": "/core   ·   /core explain llm.provider   ·   /core audit",
@@ -3068,12 +3094,13 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "identity": {"what": "the profile bank for signups: your name/email/phone stored once, used by account creation flows.",
               "usage": "/identity [show|set <name|email|phone> <value>|clear]",
               "example": "/identity set name Death", "related": "/trial"},
-    "game": {"what": "the social game engine — 48 games across DM, group and "
+    "game": {"what": "the social game engine — 51 games across DM, group and "
                      "channel, with a shared economy, items and leaderboards. "
                      "Works for every participant in every chat; in a group a "
                      "new player is seated the moment they speak.",
              "usage": "/game [list|<name>|quit|join|leaderboard [game]|stats "
-                      "[name]|balance|shop [buy <item>]]",
+                      "[name]|balance|shop [buy <item>]|jam|league|tournament "
+                      "[create|join|start|result|predict]]",
              "example": "/game trivia  ·  /game mafia (group)  ·  "
                         "/game leaderboard",
              "related": ""},
@@ -3088,7 +3115,8 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                       "/math join <code> · "
                       "/math duel_answer <answer> · /math set · "
                       "/math teach <explanation> · "
-                      "/math upvote · /math balance",
+                      "/math upvote · /math balance · "
+                      "/math league [new|join|begin|fixtures|answer|settle|standings|close]",
              "example": "/math  ·  /math answer 42  ·  /math duel @ada",
              "related": "/game · /duel"},
     "npc": {"what": "the living cast — NPCs with personality, memory, mood "
@@ -3932,14 +3960,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
                  "usage": "/tutor [guide me] <topic> | /tutor answer <text> | /tutor hint | /tutor status | /tutor stop",
                  "example": "/tutor guide me fractions",
                  "related": "/review"},
-    "tour": {"what": "smoke-test every command with safe read-only probes — finds broken commands without running anything destructive. /tour <command> deep-probes one.",
-             "usage": "/tour | /tour <command>",
+    "tour": {"what": "smoke-test every command with safe read-only probes — finds broken commands without running anything destructive. /tour <command> deep-probes one. Bare /tour runs in the background behind one ack (long verbs never block the reply) and the report lands in the chat when it's done — /jobs for status, /jobs cancel to stop it, --sync to run it inline instead.",
+             "usage": "/tour | /tour <command> | /tour --sync",
              "example": "/tour research",
-             "related": "/help /status /redteam /heal"},
-    "heal": {"what": "self-healing loop — finds broken commands (tour), diagnoses them (error doctor), auto-fixes safe patterns (unbound-variable init, dead-method rescue), verifies, and reports. Each fix is git-committed for reversibility.",
-             "usage": "/heal | /heal --dry | /heal <command>",
+             "related": "/help /status /redteam /heal /jobs"},
+    "heal": {"what": "self-healing loop — finds broken commands (tour), diagnoses them (error doctor), auto-fixes safe patterns (unbound-variable init, dead-method rescue), verifies, and reports. Each fix is git-committed for reversibility. Bare /heal runs in the background behind one ack (long verbs never block the reply) and the report lands in the chat when it's done — /jobs for status, /jobs cancel to stop it, --sync to run it inline instead.",
+             "usage": "/heal | /heal --dry | /heal <command> | /heal --sync",
              "example": "/heal --dry",
-             "related": "/tour /help"},
+             "related": "/tour /help /jobs"},
     "errors": {"what": "error ledger + learned-fix knowledge base, human-readable: health snapshot, newest incidents, top failures and groups, error budgets (freeze/warn), and ack/resolve on error groups. Owner-only.",
              "usage": "/errors | /errors list [subsystem] [n] | /errors top [n] | /errors budgets | /errors ack <fingerprint-prefix> | /errors resolve <fingerprint-prefix>",
              "example": "/errors top",
@@ -4266,6 +4294,10 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
              "usage": "/runs [list] | <n> | stop <n> [reason] | coverage",
              "example": "/runs stop 2",
              "related": "/cases /mission /delegate"},
+    "jobs": {"what": "the background chat-job board: long verbs (/tour, /heal, /models install, /dj …) run in the background behind one ack and their results land in the chat when done — /jobs lists them with status, elapsed time and progress, /jobs <id> shows one job's detail, /jobs cancel <id> asks the worker to stop at its next checkpoint, /jobs collect <id> shows a finished job's result here. Jobs belong to the chat that started them. Owner only.",
+             "usage": "/jobs | /jobs all | /jobs <id> | /jobs cancel <id> | /jobs collect <id>",
+             "example": "/jobs cancel job-abc123",
+             "related": "/tour /heal /models /runs"},
     "craft": {"what": ("the craft cooperative board: every domain Devon works in, with the capability level its own records earn — levels are derived at read from packs, delegation contracts and delivery receipts, never assigned and never read from a stored token, so the board moves only when the underlying work moves. Each domain shows the facts that earn its level, its packs and their states, its open items, and whatever is absent, named in words — a domain known only to the taxonomy reads greenfield, not as a quiet zero. Coverage is the full measured detail behind the board. Intake composes the plan the team composer assembles for a goal — its steps, the role contract behind each step, the shipped consequential rule's verdict per step in the seam's own words, the governing pack's recorded failure modes, coverage gaps and contract budgets — as a read-only preview: it opens no contract, settles nothing and runs nothing, and execution stays with the surfaces that run work. Status reads one field's capability claim from its records: a live pack carries it; a temporary competence grant carries it until its recorded expiry, on the strength of the benchmark it cites; anything else is unmade, with the reason named. Run composes the plan and opens its contracts through the delegation seam onto a real mission, which the mission runner then executes — contracts opened, steps run by the runner, not by the chat handler."),
               "usage": "/craft [board] | coverage | intake <goal> | status <field> | run <goal>",
               "example": "/craft run ship the weekly digest",
@@ -4309,9 +4341,9 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
             "usage": "/provision [service] | /provision login <service> <username>",
             "example": "/provision hf",
             "related": "/connectors /browser watch"},
-    "models": {"what": "unified provisioning registry: every missing model/backend/binary (brain GGUFs, ffmpeg, embeddings, voice, image, house, fonts, kaggle). Bare/install installs all missing; plan is dry-run; verify smoke-tests; purge removes bytes; update reports drift. Owner only.", "usage": "/models [install|status|plan|verify|force|repair|purge|update|learners] [name...]",
+    "models": {"what": "unified provisioning registry: every missing model/backend/binary (brain GGUFs, ffmpeg, embeddings, voice, image, house, fonts, kaggle). Bare/install installs all missing; plan is dry-run; verify smoke-tests; purge removes bytes; update reports drift. Installs run in the background behind one ack (long verbs never block the reply) and report per backend as they land — /jobs for status, /jobs cancel to stop at the next backend, --sync to install inline instead. Owner only.", "usage": "/models [install|status|plan|verify|force|repair|purge|update|learners] [name...] [--sync]",
             "example": "/models",
-            "related": "/character provision /dj desk provision /provision"},
+            "related": "/character provision /dj desk provision /provision /jobs"},
     "mcp": {"what": "the MCP client: call tools on external MCP servers — Context7 (library docs), GitHub (repos/issues/PRs), Playwright (browser control), Serena (semantic code search), Graphify (code graph), Blender (live Blender session), since-cutoff (stale Python APIs), bestax (Bulma component docs), Upload-Post (social publishing), Human Pages (hire real humans), Sato Hub (onchain-agent index + preflight), Ceki (real residential browsers) — through the same tool path as her own tools. Servers are opt-in in config (mcp.enabled + mcp.servers.<name>.enabled); nothing connects until enabled. Owner only.",
             "usage": "/mcp | /mcp list | /mcp tools [server] | /mcp call <server> <tool> [json-args] | /mcp resources <server> | /mcp read <server> <uri> | /mcp prompts <server> | /mcp enable|disable|connect|ping <server> | /mcp close [server] | /mcp server",
             "example": "/mcp tools context7",
@@ -5696,13 +5728,14 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
     "dj": {"what": "Radio DJ: builds a Devon FM show from today's trending charts "
                    "plus your own generated tracks — DJ voice breaks, chart "
                    "shoutouts, crossfades and filter-sweep transitions, one WAV. "
+                   "A bare show, /dj mix and /dj long render in the background behind one ack (long verbs never block the reply) and the show lands in the chat when it's done — /jobs for status, /jobs cancel to stop it, --sync to render inline instead. "
                    "/dj desk is the playable desk: two decks with beat grids, "
                    "hot cues, pads, loops, EQ, FX, jog, key lock, crates, "
                    "waveforms and recording — /dj desk fetch <song> loads a "
                    "real track, /dj desk live plays a set through it.",
-            "usage": "/dj [trending|<genre>] · /dj desk [fetch|live|eq|fx|fader|keylock|jog|crate|wave|record|provision]",
+            "usage": "/dj [trending|<genre>] [--sync] · /dj mix|long <genre|songs…> · /dj desk [fetch|live|eq|fx|fader|keylock|jog|crate|wave|record|provision]",
             "example": "/dj uk-drill",
-            "related": "/music · /play · /podcast"},
+            "related": "/music · /play · /podcast /jobs"},
     "mix": {"what": "Shareable DJ mixes: build a mix from the play queue, "
                     "edit the tracklist and the energy arc, render it as "
                     "one continuous WAV and send it to any chat as audio "
@@ -5814,18 +5847,18 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                            "benchmark", "redteam", "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion", "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "iddocs", "focus", "assets", "legacy", "family", "show", "life", "prefs", "profile", "presence", "publicface", "characters"]),
     ("money & spending", ["spend", "budget", "spending", "mandate",
                           "balances", "fx", "goal", "goals", "careers", "recruit", "ticket", "triage", "ideas", "insights", "subscriptions", "recurring", "trade", "import", "alert"]),
-    ("games — 45, DM + group, start them directly",
+    ("games — 48, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
       "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
       "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "market",
       "duel", "quizduel", "case", "world", "escape", "political",
-      "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
+      "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle", "bingo",
       "2048", "snake", "connect4", "battleship",
       "blackjack", "roulette", "slots", "miniapp", "gtrip", "predict",
       "gomoku", "reversi", "checkers", "20q", "rps", "digits",
       "sudoku", "anagram", "cryptogram", "math", "npc", "dm", "charagent",
-      "pvp", "raid", "laser"]),
+      "pvp", "raid", "laser", "uno", "clicker", "guesssong", "namethetune"]),
     ("voice & vision", ["tts", "speak", "stt", "voice", "look", "image", "lens",
                         "vision", "voices", "clonevoice", "sing",
                         "translate", "tl", "sentence"]),
@@ -5840,7 +5873,7 @@ _HELP_GROUPS: list[tuple[str, list[str]]] = [
                             "macro", "file", "files", "publish", "notify", "proactive", "mission",
                             "bet", "desk", "markets", "pattern", "apk", "re", "pump", "finance", "weather", "tz", "map", "email", "gmail", "mail", "inbox", "routine", "home", "store", "shop", "track", "untrack", "trip", "travelclient", "contract", "legal", "research", "contracts", "regwatch", "uprofile", "vnote", "match", "cgroup", "challenge", "room", "scamcheck", "passport", "truecost", "value", "valuepick", "watch", "send", "leads", "guardrails", "competitor", "cost", "panel",
                            "exness", "stripe", "content", "drafts", "day",
-                           "calendar", "repurpose", "engage", "cases", "runs", "craft", "glossary", "read", "env",
+                           "calendar", "repurpose", "engage", "cases", "runs", "jobs", "craft", "glossary", "read", "env",
                            "tempmail", "checkmail", "vnumber", "checksms",
                            "browser", "takeover", "paper", "backup"]),
     ("platform control", ["start", "stop", "profile", "chatmode", "style",
@@ -6012,6 +6045,10 @@ _GAME_HELP: dict[str, str] = {
     "rps": "rock paper scissors — best of five vs the house.",
     "digits": "digit memory — repeat the digits back, they grow every round.",
     "laser": "laser asteroids — fly the ship, blast the rocks, big ones split in two.",
+    "uno": "uno — match colour or number, stack draw cards, shout UNO on your last card. /uno [stack|fast]",
+    "clicker": "clicker — tap to earn, buy upgrades, idle income keeps ticking, prestige for a permanent boost.",
+    "guesssong": "name that tune — guess the song and artist from the clues, fastest fingers score most. /guesssong [quick|long]",
+    "namethetune": "name that tune — alias of /guesssong.",
 }
 def _wrap_commands(kinds: list[str], width: int = 64) -> list[str]:
     """Wrap ``/cmd`` tokens so a catalog line never runs long in chat.
@@ -6162,18 +6199,18 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
      ["remember", "recall", "forget", "memories", "think", "benchmark", "redteam",
       "review", "representations", "tutor", "learn", "ekiti", "course", "health", "train", "form", "film", "graph", "route", "eta", "congestion",
       "immune", "impossible", "scene", "board", "photo", "extensions", "wiki", "filmcraft", "effect", "artist", "people", "commitments", "decisions", "planning", "iddocs", "focus", "assets", "legacy", "family", "household", "show", "life", "prefs", "presence", "publicface", "agency", "autonomy", "braineval", "cognition", "characters"]),
-    ("games — 45, DM + group, start them directly",
+    ("games — 48, DM + group, start them directly",
      ["game", "inventory", "equip", "unequip", "repair", "level",
       "skill", "title", "stats", "daily", "mastery", "gift",
       "wordchain", "hangman", "numberguess", "two_truths", "wyrr",
       "spy", "auction", "trivia", "mafia", "king", "story", "rpg", "market",
       "duel", "quizduel", "case", "world", "escape", "political",
-      "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle",
+      "poker", "ttt", "bulls", "craps", "memory", "mines", "wordle", "bingo",
       "2048", "snake", "connect4", "battleship",
       "blackjack", "roulette", "slots", "miniapp", "gtrip", "predict",
       "gomoku", "reversi", "checkers", "20q", "rps", "digits",
       "sudoku", "anagram", "cryptogram", "math", "npc", "dm", "charagent",
-      "pvp", "raid", "laser"]),
+      "pvp", "raid", "laser", "uno", "clicker", "guesssong", "namethetune"]),
     ("voice & vision",
      ["tts", "speak", "stt", "voice", "look", "image", "lens",
       "vision", "voices", "clonevoice", "sing", "translate", "tl",
@@ -6185,7 +6222,7 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "connectors", "connect", "keys", "provision", "models", "mcp", "control", "a2a", "llmguard", "prompt",
       "pair", "owner", "sudo", "massreact", "pollvote", "chfollow", "obroadcast", "relay", "notion", "gcal",
       "trello", "exness", "stripe", "sec", "security", "av", "guardrails", "content", "drafts", "day", "calendar", "repurpose",
-      "engage", "cases", "runs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
+      "engage", "cases", "runs", "jobs", "craft", "webgame", "worldmodel", "glossary", "read", "tempmail",
       "checkmail", "vnumber", "checksms", "browser", "webnav", "takeover", "paper", "backup", "env", "mesh",
       "hubserver", "native", "offline", "devonos", "powerplan", "sysprofile", "datasci", "integrations", "trigger", "sync", "location", "travel"]),
     ("platform control — updates & restarts",
@@ -6248,7 +6285,7 @@ _GROUP_EMOJI = {
     "media system — music · playback · video · podcast": "🎬",
     "anime — lookup · schedules · pictures": "🎌",
     "memory & thinking": "🧠",
-    "games — 45, DM + group, start them directly": "🎮",
+    "games — 48, DM + group, start them directly": "🎮",
     "voice & vision": "🎙️",
     "tools & automation": "⚙️",
     "platform control — updates & restarts": "🔄",
@@ -6287,8 +6324,8 @@ _LIST_GROUP_ALIASES = {
     "music": "media system — music · playback · video · podcast",
     "audio": "media system — music · playback · video · podcast",
     "wisdom": "wisdom keeper — corpus · history · practice",
-    "games": "games — 45, DM + group, start them directly",
-    "predict": "games — 45, DM + group, start them directly",
+    "games": "games — 48, DM + group, start them directly",
+    "predict": "games — 48, DM + group, start them directly",
     "discovery": "discovery",
 }
 
@@ -6320,8 +6357,10 @@ LIST_ONELINERS: dict[str, str] = {
     "pack": "experience packs — 26 journeys as living cards: /pack lists them, /pack open <id> launches one, /pack act <id> <verb> drives it",
     "doctor": "system health: registry + config + stores + adapters + providers",
     "registry": "tool registry + policy: dashboard | audit | explain <tool> | simulate <tool> routine | least <tool>",
-    "mylist": "your personal song list: shuffle | play | preview | similar | remove",
-    "save": "reply to a song to save it to your personal list",
+    "cognition": "her own learning, inspected: failures | calibration | thresholds | trajectories | thinking | abstention | lessons | proposals",
+    "agency": "autonomy-that-acts: status | initiatives | views | shift",
+    "autonomy": "cognitive loop dial + heartbeat: status | tick | on | off",
+    "braineval": "brain capability evaluation: status | last | compare | run",
     "core": "config truth: truth | explain <key> | env | audit — what is in effect and why",
     "context": "context assembly: budget | preview | waste | cache | compact",
     "organs": "organ catalogue: list | find <keyword> | verify — wired/dormant/partial status",
@@ -6583,7 +6622,7 @@ LIST_ONELINERS: dict[str, str] = {
     "party": "group parties: /party new <title> | start | request | vote | trivia | wall | end (+ quick)",
     "ajo": "rotating savings circles: /ajo new <amount> <name> | join | pay | payout | balance",
     "panel": "persistent live-data panels: track fitness, finance, … and ask questions",
-    "game": "the social game engine — 48 games, DM + group + channel, with economy and leaderboards",
+    "game": "the social game engine — 51 games, DM + group + channel, with economy and leaderboards",
     "math": "math class — adaptive maths problems, duels, streaks, leaderboard",
     "skill": "learnable battle skills — martial arts for the arena (/skill learn <name>, /skill combos)",
     "title": "earnable titles — flair with battle buffs (/title set <name>)",
@@ -6674,6 +6713,7 @@ LIST_ONELINERS: dict[str, str] = {
     "engage": "replies & comments on your posts, read back and triaged: what needs you, reply drafts through /drafts",
     "cases": "outcome cases for forgotten work — evidence trails, re-checks, acknowledgements",
     "runs": "the live-work ticket board: delegations, missions, jobs, browser/media runs + healing tickets — full detail, field coverage, receipted stops",
+    "jobs": "background chat jobs: long verbs run here behind one ack — status, cancel, collect the result",
     "craft": "the craft cooperative board: capability levels derived from records, pack states, open items — coverage detail, read-only intake previews, per-field claim status, and run to open contracts onto a mission",
     "webgame": "autonomous web-game farming (Lagos Life): mint, qualify and gift the bonus to a target handle — status, start/stop, slots with no hard cap",
     "worldmodel": "the world model board: versioned facts with provenance (observed / inferred / proposed / unverified), fed as work settles — stale facts labelled, empty areas never claimed",
@@ -6818,7 +6858,6 @@ LIST_ONELINERS: dict[str, str] = {
     "legacy": "digital will (owner-only, sealed): /legacy create <owner> | <executor> [| contact | backup] | beneficiary <name> | asset <label> | instruction <text> | witness <name> | seal <text> | reveal | show | reset yes",
     "family": "family mode — the private household: /family list | add <person_id> <name> [| role | locale] | revoke <person_id> | role <person_id> <role> | item <person_id> <kind> <title> [| body | shared|private] | items <person_id> | show <person_id> <item_id> | share <person_id> <item_id> | delete <person_id> <item_id> | audit [n] | check <role> <text> | policy (owner-only)",
     "household": "household — shared commitments/calendar/assets: /household status | commitments | calendar | assets | add … | done <id> | audit (owner-only)",
-    "show": "shows — podcast/radio programmes: /show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> (owner-only)",
     "show": "shows — podcast/radio programmes: /show list | create <title> [| schedule | voices,comma | bed_track] | show <id> | episode <show_id> <title> [| kind:text | ...] | episodes <show_id> | rss <episode_id> | publish <episode_id> | delete <show_id> | remove <episode_id> | tick (owner-only)",
     "characters": "character bank (owner-only): /characters list | cast <purpose> [topic] | talk <name> <message> | direct <name> <role> <brief> | scene <name,name> <title> | podcast <topic> [guests...] | arc <name> | create <name> <description> | failures | learned <name>",
     "stream": "live event stream (owner-only): /stream status | dashboard | events [n] | watch [n] [topic]",

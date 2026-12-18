@@ -33,7 +33,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .errors import BackupError, DiskFullError
@@ -260,7 +260,10 @@ class BackupCoordinator:
             )
         return load_backup_key(self.vault)
 
-    def run_backup(self, *, label: str = "", prune: bool = True) -> dict[str, Any]:
+    def run_backup(self, *, label: str = "", prune: bool = True,
+                   progress: Callable[[str], None] | None = None,
+                   cancel: Callable[[], bool] | None = None,
+                   ) -> dict[str, Any]:
         """Run one full generation. Returns the result dict; never silent.
 
         The encryption key is checked FIRST, before the snapshot: a
@@ -269,12 +272,42 @@ class BackupCoordinator:
         expensive half of the work every morning and failed anyway).
         A missing key is a setup state, not a snapshot failure — fail
         fast, before any work, with the key error naming the fix.
+
+        ``progress`` (slice 37) gets a note at each stage (snapshot →
+        protect → manifest → ship → prune); ``cancel`` is polled
+        between stages — a stop returns the partial result with
+        ``cancelled: True`` and ``stopped_after`` naming the stage.
+        A generation stopped after the snapshot exists on disk without
+        a manifest — the result says so, and the next run (or prune)
+        cleans it up; nothing is ever reported as shipped that was not.
         """
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a backup
+                    pass
+
+        def _stop_requested() -> bool:
+            try:
+                return bool(cancel is not None and cancel())
+            except Exception:  # noqa: BLE001 - a broken cancel check never stops a backup
+                return False
+
         # Fail fast on the precondition: no key, no snapshot.
         key = self._key()
+        _note("backup: taking the snapshot…")
         snapshot = take_snapshot(self.root, self.work_dir, label=label)
         backup_id = snapshot.backup_id
+        if _stop_requested():
+            return {"backup_id": backup_id, "cancelled": True,
+                    "stopped_after": "snapshot",
+                    "reason": "stopped after the snapshot — the "
+                              "generation exists on disk without a "
+                              "manifest; re-run /backup run to finish it",
+                    "shipped": False, "queued": False}
         try:
+            _note("backup: encrypting the snapshot…")
             out_dir = Path(self.work_dir) / backup_id / "protected"
             protected = protect_snapshot(snapshot, out_dir, key)
             manifest = build_manifest(
@@ -295,12 +328,20 @@ class BackupCoordinator:
                 "shipped": False, "queued": False,
                 "manifest_pushed": False,
             }
+            if _stop_requested():
+                result["cancelled"] = True
+                result["stopped_after"] = "manifest"
+                result["reason"] = ("stopped after the manifest — the "
+                                    "generation is sealed on disk but not "
+                                    "shipped; re-run /backup run to ship it")
+                return result
             # The sealed WhatsApp session copy rides this generation:
             # refreshed in place every run, reported only when one
             # was actually written. A skip never fails the run.
             result["whatsapp_session"] = self._backup_whatsapp_session()
             # Drain the outbox first: older generations ship before newer.
             if self.connector is not None:
+                _note("backup: shipping (outbox first, then this generation)…")
                 outbox = Outbox(Path(self.work_dir) / "outbox")
                 for queued in outbox.pending():
                     try:
@@ -323,6 +364,7 @@ class BackupCoordinator:
                                "reason": "no GitHub connector — queued"})
             if self.s3_store is not None and not result.get("queued"):
                 try:
+                    _note("backup: copying to the blob store…")
                     result["s3"] = ship_to_blob_store(
                         self.s3_store, blob_files
                     )
@@ -330,6 +372,14 @@ class BackupCoordinator:
                     _log.warning("S3 4th copy failed for %s: %s", backup_id, exc)
                     result["s3_error"] = str(exc)[:300]
             if prune:
+                if _stop_requested():
+                    result["cancelled"] = True
+                    result["stopped_after"] = "ship"
+                    result["reason"] = ("stopped after shipping — the "
+                                        "generation is shipped; only the "
+                                        "retention prune was skipped")
+                    return result
+                _note("backup: pruning old generations…")
                 self._prune_local()
             report_backup_result(self.notifier, result)
             clear_backup_failure_streak(self.work_dir)
@@ -424,10 +474,26 @@ class BackupCoordinator:
                            keep_monthly=self.keep_monthly)
         return pruned
 
-    def run_drill(self, *, backup_id: str = "") -> Any:
-        """Monthly restore drill over the latest (or named) generation."""
+    def run_drill(self, *, backup_id: str = "",
+                  progress: Callable[[str], None] | None = None,
+                  cancel: Callable[[], bool] | None = None) -> Any:
+        """Monthly restore drill over the latest (or named) generation.
+
+        ``progress`` (slice 37) gets a note per stage; ``cancel`` is
+        polled before the drill itself runs — a stop raises
+        :class:`BackupError` naming that nothing was verified, so the
+        caller never reports a drill that did not run. The drill is
+        one verification pass and cannot be stopped mid-file.
+        """
         from .protect import load_backup_key as _load_key
         from .verify import run_monthly_drill
+
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a drill
+                    pass
 
         work = Path(self.work_dir)
         candidates = sorted(
@@ -440,6 +506,11 @@ class BackupCoordinator:
         if not candidates:
             raise BackupError("no local generations to drill — nothing to verify")
         target = candidates[0]
+        _note(f"backup: drilling {target.name} — decrypting + restoring…")
+        if cancel is not None and cancel():
+            raise BackupError(
+                f"restore drill for {target.name} stopped before it "
+                f"started — nothing was verified")
         key = _load_key(self.vault) if self.vault is not None else self._key()
         blobs = target / "protected"
         return run_monthly_drill(

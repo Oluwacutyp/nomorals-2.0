@@ -29,7 +29,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..core.errors import ToolError
 from ..core.policy import Capability
@@ -303,7 +303,9 @@ class MediaHub:
             style: str = "pop", platform: str = "", seed: int | None = None,
             play: bool = True, send_transcript: bool | None = None,
             send_to: tuple[str, str] = ("", ""),
-            max_results: int = 5) -> dict[str, Any]:
+            max_results: int = 5,
+            progress: Callable[[str], None] | None = None,
+            cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
         """Compose-or-find → (download → transcribe) → queue → play.
 
         mode:
@@ -314,15 +316,37 @@ class MediaHub:
             — by default (send_transcript=None) — deliver the transcript
             file to your newest live chat on any connected platform
             (send_transcript=False keeps it local)
+
+        ``progress`` (slice 37) gets a note at each stage; ``cancel``
+        is polled between stages — a stop returns the partial result
+        with ``cancelled: True`` and ``stopped_after`` naming the
+        stage reached, so the caller can report what actually
+        happened instead of a complete-looking result.
         """
         mode = (mode or "song").strip().lower()
         want = topic or query
         if not want.strip():
             raise ToolError("media_hub.run needs topic= (song) or query= "
                             "(video/podcast)")
+
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a run
+                    pass
+
+        def _stopped(out: dict[str, Any], stage: str) -> dict[str, Any]:
+            out["cancelled"] = True
+            out["stopped_after"] = stage
+            return out
+
         if mode == "song":
+            _note(f"hub: composing a {style} song on '{want[:40]}'…")
             song = self.make_song(want, style=style, seed=seed)
             out: dict[str, Any] = {"mode": "song", "song": song.to_dict()}
+            if cancel is not None and cancel():
+                return _stopped(out, "compose")
             target = song.midi_path
             if target and play:
                 try:
@@ -335,6 +359,7 @@ class MediaHub:
                                    "reason": "no MIDI file was produced"}
             return out
         if mode in ("video", "podcast"):
+            _note(f"hub: searching for '{(query or want)[:60]}'…")
             found = self.find_video(query or want, max_results=max_results,
                                     platform=platform)
             results = found.get("results") or []
@@ -343,15 +368,21 @@ class MediaHub:
                         "error": "no video results — pipeline stopped"}
             pick = results[0]
             out = {"mode": mode, "pick": pick, "found_count": found.get("count")}
+            if cancel is not None and cancel():
+                return _stopped(out, "search")
+            _note(f"hub: downloading "
+                  f"'{(pick.get('title') or pick.get('url') or '')[:50]}'…")
             dl = self.download_media(pick["url"],
                                      audio_only=(mode == "podcast"))
             out["download"] = dl
             path = dl.get("path", "")
+            if cancel is not None and cancel():
+                return _stopped(out, "download")
             if mode == "podcast":
-                out.update(self._podcast_transcribe(path, query or want,
-                                                    send_transcript=
-                                                    send_transcript,
-                                                    send_to=send_to))
+                out.update(self._podcast_transcribe(
+                    path, query or want,
+                    send_transcript=send_transcript,
+                    send_to=send_to, progress=progress, cancel=cancel))
                 return out
             if path and play:
                 try:
@@ -402,21 +433,45 @@ class MediaHub:
     def podcast(self, query: str, *, platform: str = "",
                 max_results: int = 5, send_transcript: bool | None = None,
                 send_to: tuple[str, str] = ("", ""),
-                play: bool = False) -> dict[str, Any]:
+                play: bool = False,
+                progress: Callable[[str], None] | None = None,
+                cancel: Callable[[], bool] | None = None) -> dict[str, Any]:
         return self.run("podcast", query=query, platform=platform,
                         max_results=max_results,
                         send_transcript=send_transcript, send_to=send_to,
-                        play=play)
+                        play=play, progress=progress, cancel=cancel)
 
     def _podcast_transcribe(self, audio_path: str, title: str, *,
                             send_transcript: bool | None = None,
                             send_to: tuple[str, str] = ("", ""),
+                            progress: Callable[[str], None] | None = None,
+                            cancel: Callable[[], bool] | None = None,
                             ) -> dict[str, Any]:
+        """Transcribe → summarize/chapters → save → (auto-)send.
+
+        ``progress``/``cancel`` (slice 37) are the hub-run hooks: a
+        stop between stages returns the partial result with
+        ``cancelled: True`` and ``stopped_after`` naming the stage.
+        """
         out: dict[str, Any] = {"transcript": None, "chapters": [],
                                "summary": "", "transcript_path": ""}
         if not audio_path:
             out["error"] = "no audio file to transcribe"
             return out
+
+        def _note(note: str) -> None:
+            if progress is not None:
+                try:
+                    progress(note)
+                except Exception:  # noqa: BLE001 - progress never breaks a run
+                    pass
+
+        def _stopped(stage: str) -> dict[str, Any]:
+            out["cancelled"] = True
+            out["stopped_after"] = stage
+            return out
+
+        _note("hub: transcribing the audio…")
         try:
             from ..tools.audio import stt as _stt
 
@@ -448,8 +503,11 @@ class MediaHub:
         if not text:
             out["note"] = "transcript came back empty"
             return out
+        if cancel is not None and cancel():
+            return _stopped("transcribe")
 
         # save transcript + chapters
+        _note("hub: summarizing into chapters…")
         try:
             from ..tools.filesystem import safe_path
             import re
@@ -475,10 +533,13 @@ class MediaHub:
             out["summary"] = summary
         except Exception as exc:  # noqa: BLE001
             out["save_error"] = str(exc)
+        if cancel is not None and cancel():
+            return _stopped("save")
         # deliver: explicit ask, or AUTO — newest live chat on any
         # connected platform (the default once a platform is online)
         want_send = send_transcript is not False
         if want_send and out.get("transcript_path"):
+            _note("hub: sending the transcript…")
             gateway = getattr(self.context, "gateway", None)
             plat, chat = send_to
             if not plat:

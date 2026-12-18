@@ -22,6 +22,16 @@ match; the bracket advances and the champion is crowned by
 Stakes: a tournament (or single match) can carry a coin pot. Each player
 antes the same amount from their PlayerStore coins; the winner takes the
 pot. All coin movement goes through the store — no shadow balances.
+
+Slice 40: stakes can also be in **gems** (``stake_currency="gems"``,
+through the gem ledger — which needs the store's db, so a db-less
+store refuses a gem stake honestly instead of collecting nothing).
+Antes are tracked (``antes_collected``): cancelling a tournament
+refunds every collected ante in full through
+:meth:`Tournament.refund_antes` / :func:`cancel_tournament` — a
+cancelled tournament never keeps a player's stake. Spectator
+predictions live in ``tournament_predictions.py`` and resolve off
+each recorded match.
 """
 from __future__ import annotations
 
@@ -39,14 +49,20 @@ _log = get_logger(__name__)
 __all__ = [
     "Tournament", "MatchResult", "tournament_dir",
     "new_tournament", "load_tournament", "list_tournaments",
+    "delete_tournament", "cancel_tournament",
     # formats + tiebreaks
     "swiss_pairings", "round_robin_schedule", "elimination_bracket",
     "buchholz", "sonneborn_berger", "tiebreak_standings",
     "render_tiebreak_standings", "TOURNAMENT_FORMATS",
+    "STAKE_CURRENCIES",
 ]
 
 #: Supported tournament formats.
 TOURNAMENT_FORMATS = ("points", "swiss", "elimination", "round_robin")
+
+#: Currencies a stake can be in. Coins move through the player
+#: store; gems through the gem ledger (needs the store's db).
+STAKE_CURRENCIES = ("coins", "gems")
 
 WIN_PTS, DRAW_PTS = 3, 1
 
@@ -77,6 +93,8 @@ class Tournament:
     points: dict[str, int] = field(default_factory=dict)
     matches: list[dict] = field(default_factory=list)
     stake: int = 0                         # coin ante per player (0 = free)
+    stake_currency: str = "coins"          # coins | gems
+    antes_collected: bool = False          # True once collect_antes took the stakes
     pot: int = 0
     status: str = "signup"                 # signup | open | running | finished
     winner: str | None = None
@@ -95,14 +113,26 @@ class Tournament:
         # dict-valued fields on legacy files that lack the key.
         defaults: dict[str, Any] = {
             "current_round": 1, "points": {}, "matches": [],
-            "stake": 0, "pot": 0, "status": "signup", "winner": None,
+            "stake": 0, "stake_currency": "coins",
+            "antes_collected": False, "pot": 0, "status": "signup",
+            "winner": None,
             "format": "points", "created_at": 0.0, "group_id": "",
             "members": {},
         }
         return cls(**{k: d.get(k, defaults.get(k)) for k in (
             "id", "name", "games", "players", "rounds", "current_round",
-            "points", "matches", "stake", "pot", "status", "winner",
+            "points", "matches", "stake", "stake_currency",
+            "antes_collected", "pot", "status", "winner",
             "format", "created_at", "group_id", "members")})
+
+    def stake_symbol(self) -> str:
+        return "💎" if self.stake_currency == "gems" else "🪙"
+
+    def stake_text(self) -> str:
+        if not self.stake:
+            return ""
+        return (f"stake: {self.stake_symbol()} {self.stake} each "
+                f"(pot {self.stake_symbol()} {self.pot_amount()})")
 
     def join(self, name: str, member_id: str = "") -> tuple[bool, str]:
         """Signup: one seat per name, signup phase only."""
@@ -161,7 +191,7 @@ class Tournament:
             lines.append("standings: " +
                          " · ".join(f"{n} {p}" for n, p in board))
         if self.stake:
-            lines.append(f"stake: 🪙 {self.stake} each (pot 🪙 {self.pot})")
+            lines.append(self.stake_text())
         if self.status == "finished" and self.winner:
             lines.append(f"🏆 champion: {self.winner}")
         return "\n".join(lines)
@@ -245,7 +275,8 @@ class Tournament:
         board = sorted(self.points.items(), key=lambda kv: -kv[1])
         msgs.append("📊 " + " · ".join(f"{n} {p}" for n, p in board))
         if self.pot_amount() and self.winner:
-            msgs.append(f"{self.winner} takes the 🪙 {self.pot_amount()} pot")
+            msgs.append(f"{self.winner} takes the "
+                        f"{self.stake_symbol()} {self.pot_amount()} pot")
         self.save()
         return msgs
 
@@ -265,7 +296,7 @@ class Tournament:
                 [[str(i + 1), n, str(p)] for i, (n, p) in enumerate(board)],
                 aligns=["right", "left", "right"]))
         if self.stake:
-            lines.append(f"stake: 🪙 {self.stake} each (pot 🪙 {self.pot})")
+            lines.append(self.stake_text())
         return "\n".join(lines)
 
     def _sb_history(self) -> list[tuple[str, str | None, float | None]]:
@@ -318,10 +349,39 @@ class Tournament:
         kept in step by join/leave): a tournament is created with
         an empty roster, so a pot computed at creation is always 0
         — the old code collected everyone's ante into a 0 pot and
-        the winner was paid nothing."""
+        the winner was paid nothing.
+
+        Gem stakes move through the gem ledger (``store.db``); a
+        db-less store refuses them honestly — a gem ante that
+        cannot be collected is a failed start, never a free seat.
+        On success ``antes_collected`` flips, so a later cancel
+        knows exactly what to refund.
+        """
         problems: list[str] = []
         if not self.stake:
             return problems
+        if self.stake_currency == "gems":
+            db = getattr(store, "db", None)
+            if db is None:
+                return ["gem stakes need the database — "
+                        "start this tournament with coins instead"]
+            from .economy import gem_balance, spend_gems
+            for key in self.players:
+                p = _player_for_key(key, platform)
+                if gem_balance(db, p.key) < self.stake:
+                    problems.append(
+                        f"{key} has 💎 {gem_balance(db, p.key)}, "
+                        f"needs 💎 {self.stake}")
+            if problems:
+                return problems
+            self.pot = self.stake * len(self.players)
+            for key in self.players:
+                p = _player_for_key(key, platform)
+                spend_gems(db, p.key, self.stake,
+                           f"tournament:{self.id}")
+            self.antes_collected = True
+            self.save()
+            return []
         for key in self.players:
             p = _player_for_key(key, platform)
             prof = store.get_for(p)
@@ -334,8 +394,42 @@ class Tournament:
             p = _player_for_key(key, platform)
             store.record_outcome(p, won=None, game="tournament",
                                  coins=-self.stake)
+        self.antes_collected = True
         self.save()
         return []
+
+    def refund_antes(self, store: Any, platform: str = "spine") -> list[str]:
+        """Refund every collected ante in full. Only meaningful
+        once antes were collected and the tournament hasn't paid
+        out (a finished tournament's pot already belongs to its
+        champion). Returns the refund lines (empty = nothing was
+        owed)."""
+        if not self.antes_collected or not self.pot:
+            return []
+        if self.status == "finished":
+            return []
+        msgs: list[str] = []
+        if self.stake_currency == "gems":
+            db = getattr(store, "db", None)
+            if db is None:
+                return ["⚠️ gem antes couldn't be refunded — "
+                        "no database to pay them from"]
+            from .economy import grant_gems
+            for key in self.players:
+                p = _player_for_key(key, platform)
+                grant_gems(db, p.key, self.stake,
+                           f"tournament-refund:{self.id}")
+                msgs.append(f"↩️ {key} refunded 💎 {self.stake}")
+        else:
+            for key in self.players:
+                p = _player_for_key(key, platform)
+                store.record_outcome(p, won=None, game="tournament",
+                                     coins=self.stake)
+                msgs.append(f"↩️ {key} refunded 🪙 {self.stake}")
+        self.pot = 0
+        self.antes_collected = False
+        self.save()
+        return msgs
 
     def pay_pot(self, store: Any, platform: str = "spine") -> str:
         """Award the pot to the tournament winner."""
@@ -346,6 +440,13 @@ class Tournament:
         # platform:sender key — from_sender(platform, winner) would
         # pay a phantom spine:telegram:... profile.
         p = _player_for_key(self.winner, platform)
+        if self.stake_currency == "gems":
+            db = getattr(store, "db", None)
+            if db is None:
+                return ""
+            from .economy import grant_gems
+            grant_gems(db, p.key, pot, f"tournament:{self.id}")
+            return f"{self.winner} banks 💎 {pot}"
         store.record_outcome(p, won=True, game="tournament", coins=pot)
         return f"{self.winner} banks 🪙 {pot}"
 
@@ -369,12 +470,15 @@ def _player_for_key(key: str, platform: str = "spine") -> Any:
 def new_tournament(name: str, games: list[str], players: list[str],
                    rounds: int = 3, stake: int = 0,
                    format: str = "points",
-                   group_id: str = "") -> Tournament:
+                   group_id: str = "",
+                   stake_currency: str = "coins") -> Tournament:
     tid = f"t{int(time.time())}{random.randint(100, 999)}"
     fmt = format if format in TOURNAMENT_FORMATS else "points"
+    cur = stake_currency if stake_currency in STAKE_CURRENCIES else "coins"
     t = Tournament(
         id=tid, name=name, games=games, players=list(players),
         rounds=max(1, rounds), stake=max(0, stake),
+        stake_currency=cur,
         pot=max(0, stake) * len(players),
         points={p: 0 for p in players},
         format=fmt,
@@ -413,6 +517,31 @@ def delete_tournament(tid: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def cancel_tournament(tid: str, store: Any = None,
+                      platform: str = "spine") -> tuple[bool, list[str]]:
+    """Cancel a tournament honestly: refund every collected ante
+    (and leave prediction refunds to the caller — the book refunds
+    through ``tournament_predictions.refund_open``), then delete
+    the file. A finished tournament cannot be cancelled — its pot
+    already belongs to the champion. Returns (ok, messages)."""
+    t = load_tournament(tid)
+    if t is None:
+        return False, [f"no tournament {tid!r}"]
+    if t.status == "finished":
+        return False, [f"can't cancel — **{t.name}** already finished "
+                       f"(champion: {t.winner})"]
+    msgs: list[str] = []
+    if store is not None:
+        try:
+            msgs.extend(t.refund_antes(store, platform))
+        except Exception as exc:  # noqa: BLE001 - the refund is reported, the cancel still goes through
+            msgs.append(f"⚠️ ante refund failed: {exc}")
+    if delete_tournament(t.id):
+        msgs.insert(0, f"🏟️ **{t.name}** cancelled — signups closed.")
+        return True, msgs
+    return False, ["couldn't cancel that tournament."]
 
 
 def list_tournaments(*, active_only: bool = True,

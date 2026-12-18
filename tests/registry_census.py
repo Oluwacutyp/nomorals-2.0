@@ -79,10 +79,13 @@ NEEDS_BRAIN_CENSUS = 83
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.
 #: 781 after feat/phone-osint added /phone (2026-12-16).
-CONTROL_COMMAND_CENSUS = 781
+#: 786 after slices 36-39 added /jobs (slice 36) and
+#: uno/clicker/guesssong/namethetune (slice 39), re-derived live.
+CONTROL_COMMAND_CENSUS = 786
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
-PUBLIC_COMMAND_CENSUS = 337
+#: 340 after slices 36-39 (337 after phone-osint).
+PUBLIC_COMMAND_CENSUS = 340
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

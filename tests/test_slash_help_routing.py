@@ -16,6 +16,7 @@ the static help catalog, never a fallback phrase.
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from typing import Any
@@ -47,6 +48,7 @@ class FakeAdapter(ChatAdapter):
         super().__init__(media_dir="/tmp/nm-test-media")
         self.name = name
         self.sent: list[str] = []
+        self.edits: list[tuple[str, str]] = []
         self._handler = None
 
     def run(self, handler) -> None:
@@ -57,6 +59,27 @@ class FakeAdapter(ChatAdapter):
         self.sent.append(text)
         return SendResult(ok=True, platform=self.name,
                           message_id=f"m{len(self.sent)}")
+
+    def edit_message(self, chat: ChatRef, message_id: str, text: str,
+                     *, origin_command: str = "",
+                     buttons: Any = None,
+                     parse_mode: str = "") -> dict[str, Any] | None:
+        # The real Telegram adapter's edit verb, modelled in place:
+        # the funnel's working message (⏳) is EDITED into the final
+        # answer, not followed by a second message — so an edit
+        # replaces the recorded send at its message id and the chat
+        # still holds exactly one visible message.
+        if not message_id.startswith("m"):
+            return None
+        try:
+            idx = int(message_id[1:]) - 1
+        except ValueError:
+            return None
+        if idx < 0 or idx >= len(self.sent):
+            return None
+        self.sent[idx] = text
+        self.edits.append((message_id, text))
+        return {"ok": True, "message_id": message_id}
 
 
 def _make_runtime(platform: str):
@@ -89,6 +112,15 @@ def _owner_msg(platform: str, text: str) -> ChatMessage:
         sender_id=OWNER_ID,
         meta={},
     )
+
+
+def _menu_total(reply: str) -> int:
+    """The menu's "total commands: <circled digits>" as an int."""
+    circled = {"⓪": "0",
+               **{chr(0x2776 + i): str(i + 1) for i in range(9)}}
+    match = re.search(r"total commands: ([⓪❶❷❸❹❺❻❼❽❾]+)", reply)
+    assert match, f"no total in menu reply: {reply[:200]!r}"
+    return int("".join(circled[ch] for ch in match.group(1)))
 
 
 class BareOwnerIdTest(unittest.TestCase):
@@ -140,9 +172,16 @@ class HelpRoutingTest(unittest.TestCase):
         # to pin the full catalog on telegram-bot; that was the defect
         # the owner reported.) Routing is unchanged: static reply, the
         # brain never sees the command.
+        #
+        # Slice 38: bare /help on a buttons+edit surface opens the
+        # live menu home (2026-11-07 paging law), so the public/full
+        # distinction is now the menu's mode line + its command total,
+        # not the "public catalog"/"full catalog" card copy the old
+        # catalog overview carried.
         reply = self._help_reply("telegram-bot")
-        self.assertNotIn("full catalog", reply)
-        self.assertIn("public catalog", reply)
+        self.assertIn("Devon — command menu", reply)
+        self.assertIn("mode: public", reply)
+        self.assertNotIn("owner-gated", reply)
         for kind in ("/update", "/exness", "/tempmail"):
             self.assertNotIn(kind, reply)
         for phrase in FALLBACK_PHRASES:
@@ -150,9 +189,22 @@ class HelpRoutingTest(unittest.TestCase):
 
     def test_help_on_personal_bot(self) -> None:
         reply = self._help_reply("telegram-personal")
-        self.assertIn("full catalog", reply)
+        self.assertIn("Devon — command menu", reply)
+        self.assertIn("mode: owner-gated", reply)
+        self.assertNotIn("mode: public", reply)
         for phrase in FALLBACK_PHRASES:
             self.assertNotIn(phrase, reply)
+
+    def test_public_menu_is_smaller_than_full_menu(self) -> None:
+        # The mode line is not just a label: the public menu lists
+        # fewer commands than the full one (owner-only commands are
+        # not advertised on the gated bot). Totals ride the menu as
+        # circled digits — decode them, don't pin the counts.
+        bot_reply = self._help_reply("telegram-bot")
+        self.tearDown()
+        personal_reply = self._help_reply("telegram-personal")
+        self.assertLess(_menu_total(bot_reply),
+                        _menu_total(personal_reply))
 
     def test_help_on_userbot(self) -> None:
         reply = self._help_reply("telegram")

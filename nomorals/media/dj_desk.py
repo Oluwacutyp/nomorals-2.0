@@ -2039,7 +2039,14 @@ def madmom_available(venv_python: str | None = None) -> tuple[bool, str]:
         if proc.returncode == 0 and proc.stdout.strip():
             return True, (f"madmom {proc.stdout.strip()} "
                          f"(venv {py})")
-        return False, (f"madmom not installed at {py} — run "
+        # Name the actual cause, not just the repair step: a bare or
+        # half-provisioned venv fails the import probe with its own
+        # traceback (a venv with only pip in it reports "No module
+        # named 'numpy'"), and the owner needs to see which piece is
+        # missing before running the provision.
+        cause = (proc.stderr or "").strip().splitlines()
+        detail = f" — {cause[-1].strip()}" if cause else ""
+        return False, (f"madmom not installed at {py}{detail} — run "
                        f"/dj desk provision, or provision_madmom()")
     except Exception as exc:  # noqa: BLE001
         return False, f"madmom check failed at {py}: {exc}"
@@ -2063,9 +2070,16 @@ def madmom_beat_track(path: str,
         proc = subprocess.run([py, "-", path], input=_MADMOM_DRIVER,
                               capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
+            # The named wall, whatever the venv rung failed on: a
+            # bare or half-provisioned venv (no numpy/madmom yet)
+            # fails here with the venv's own traceback, but the
+            # function's contract is one wall — "madmom beat
+            # tracking failed" — with the cause kept inside it, so
+            # callers (and the failure ledger) see one failure,
+            # not a leaked subprocess detail.
             raise RuntimeError(
-                f"madmom venv run failed ({py}): "
-                f"{(proc.stderr or '')[-300:]}")
+                f"madmom beat tracking failed: madmom venv run "
+                f"failed ({py}): {(proc.stderr or '')[-300:]}")
         return [float(b) for b in json.loads(proc.stdout.strip())]
     except RuntimeError:
         raise
