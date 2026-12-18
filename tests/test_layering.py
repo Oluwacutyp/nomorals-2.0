@@ -1377,6 +1377,31 @@ MODULE_PINS: dict[str, int] = {
     # mechanically impossible too: they read agents.morning_briefing
     # (L5) themselves, so a low leaf would strand the same leg.
     "nomorals.tools.shows": 5,
+    # tools/travel is the same shape: the ``travel`` brain tool is a
+    # surface over the L5 travel organ — the unified control
+    # (travel/control.py: control_travel over watchers, trips, visa,
+    # airports, white-label clients and group trips; tools/travel.py:52
+    # imports it and dispatches every action through it). Pin rule:
+    # max_imported 5 (the :52 leg; everything else is core.errors,
+    # L1) <= 5 <= min_importer — it has NO production static importer
+    # at all (the registry loads it dynamically by dotted name,
+    # registry.py:3526 "travel"); the ``nm travel`` CLI reaches the
+    # organ directly (cmdline/commands/travel.py:54 imports
+    # travel.control, L7) and never imports the tool. The pin also
+    # repairs travel.control's own pin rule: this module was its only
+    # static importer below L5 (the others are agents/partner/
+    # runtime_memory at L5 and the L7 CLI). The chain-down
+    # alternatives fail mechanically (slice 138): travel.control ->
+    # L4 gives 6 -> 18 (+13, the control strands its 13 L5 organ
+    # legs), the extended chain with the travel package -> L4 gives
+    # 6 -> 7 (+2, watchers strands connectors.registry and
+    # agents.notifier), the pair gives 6 -> 18 (+13), and the whole
+    # tools package -> L5 gives 6 -> 92 (+87) — see
+    # docs/CAPS_SWEEP_SLICE138.md. Moving control_travel down is
+    # mechanically impossible too: it is the organ's front door, and
+    # a low leaf would strand the same 13 legs. The sibling surface
+    # tools/flight_track already pins L5 over the same organ.
+    "nomorals.tools.travel": 5,
     # tools/scheduling is Devon's scheduling body-tool surface over
     # the L5 canonical agent scheduler (plus its tick tools) — same
     # shape as tools/autonomy; registry loads it dynamically.
@@ -4744,6 +4769,127 @@ class TestLayering(unittest.TestCase):
         self.assertIn(
             '"shows",  # podcast/radio shows — composer + store + '
             "scheduler (shows organ, not the media show)",
+            registry_src)
+
+    def test_tools_travel_composition_pin(self) -> None:
+        """The travel tool is an L5 composition surface (slice 138).
+
+        ``tools/travel.py`` is the travel brain tool over the L5
+        travel organ — its :52 leg imports control_travel, the
+        unified control over watchers, trips, visa, airports,
+        white-label clients and group trips, and every action
+        dispatches through it — so it pins at L5, the T1.6
+        agent-composition shape (tools/autonomy, tools/shows slice
+        137, tools/flight_track — the sibling surface over the same
+        organ), and travel.control itself stays L5. The pin removes
+        exactly the 1 travel line from the violation list (6 -> 5)
+        and adds none. The composition still exists: the module
+        still statically imports nomorals.travel.control, and the
+        :52 leg still runs: on a tmp home the tool reports status,
+        answers a visa query, lists trips (none yet), adds a watcher
+        and lists it, reports the airport table, and an unknown
+        action fails honestly with ToolError; the registry seam still
+        attaches the tool. The tool has NO production static importer
+        — so 5 <= 5 <= (none) satisfies the pin rule — and the
+        registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.travel"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.travel.control"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.travel"), 5)
+        # The module still composes the travel organ: it statically
+        # imports nomorals.travel.control (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/travel.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.travel.control", targets)
+        # The :52 leg still runs: drive the actions on a tmp home.
+        import tempfile
+        from pathlib import Path as _Path
+
+        from nomorals.core.errors import ToolError
+        from nomorals.tools import travel as travel_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            paths = {
+                "watchers": str(tmp_path / "w.db"),
+                "trips": str(tmp_path / "t.db"),
+                "clients": str(tmp_path / "c.db"),
+            }
+            # The consumed control itself runs on the same home.
+            from nomorals.travel.control import control_travel
+
+            self.assertIn("price watchers",
+                          control_travel("", paths=paths))
+            # The registry seam still attaches the tool, and the
+            # attached tool answers through it.
+            class _FakeRegistry:
+                """Minimal register decorator, like the real one."""
+
+                def __init__(self) -> None:
+                    self.tools: dict[str, object] = {}
+
+                def register(self, name, description="",
+                             **kwargs):
+                    def deco(fn):
+                        self.tools[name] = fn
+                        return fn
+                    return deco
+
+            registry = _FakeRegistry()
+            travel_tool.register(registry)
+            self.assertIn("travel", registry.tools)
+            travel_fn = registry.tools["travel"]
+            status = travel_fn(action="status", **paths)
+            self.assertIn("price watchers: 0 active of 0", status)
+            self.assertIn("trips: 0", status)
+            self.assertIn("white-label clients: 0", status)
+            self.assertIn("9053 IATA codes", status)
+            visa = travel_fn(action="visa", origin="NG",
+                             destination="GH", passport="NG", **paths)
+            self.assertIn("NG → GH", visa)
+            self.assertIn("visa_free", visa)
+            trip_list = travel_fn(action="trip", sub="list", **paths)
+            self.assertIn("no trips yet", trip_list)
+            added = travel_fn(action="watch", sub="add", origin="LOS",
+                              destination="LHR", date="2027-01-15",
+                              threshold_pct="5", **paths)
+            self.assertIn("watching LOS→LHR 2027-01-15", added)
+            watches = travel_fn(action="watch", sub="watches", **paths)
+            self.assertIn("LOS→LHR 2027-01-15", watches)
+            airports = travel_fn(action="airports", **paths)
+            self.assertIn("airport table: 9053 IATA codes", airports)
+            # An unknown action fails honestly, never silently.
+            with self.assertRaises(ToolError) as caught:
+                travel_fn(action="bogus", **paths)
+            self.assertIn("unknown travel action 'bogus'",
+                          str(caught.exception))
+        # The tool has NO production static importer — so
+        # 5 <= 5 <= (none) satisfies the pin rule.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.travel":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.travel" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            '"travel",  # price watchers, itineraries, visa, '
+            "airports, clients",
             registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
