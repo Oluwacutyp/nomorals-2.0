@@ -7,13 +7,13 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from ..core.paths import nm_home
 from .character import Character
 from .failures import record_failure
 
 
 def default_character_dir() -> Path:
-    base = os.environ.get("NOMORALS_DATA_DIR") or str(
-        __import__("nomorals.core.paths", fromlist=["nm_home"]).nm_home())
+    base = os.environ.get("NOMORALS_DATA_DIR") or str(nm_home())
     return Path(base) / "characters"
 
 

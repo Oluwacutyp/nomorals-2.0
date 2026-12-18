@@ -864,10 +864,12 @@ def _probe_connector(context: Any, source: str) -> dict[str, Any]:
         return {"source": source, "status": "not probed",
                 "error": f"vault unavailable: {exc}"}
     try:
-        from importlib import import_module
+        # Static import (slice 141): the registry is a same-layer
+        # (L5) peer of this L5-pinned tool module, and it imports
+        # only accounts/vault + core + its own base — no cycle.
+        from ..connectors.registry import create_connector
 
-        registry = import_module("nomorals.connectors.registry")
-        conn = registry.create_connector(source, vault)
+        conn = create_connector(source, vault)
         status = conn.status()
         connected = bool(getattr(status, "connected", False))
         return {"source": source,

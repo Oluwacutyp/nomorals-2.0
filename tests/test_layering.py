@@ -1951,6 +1951,24 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # 2026-12-09 measurement, unrecorded until the scan ran again.
     ("nomorals/agents/partner/runtime_reach.py",
      "nomorals.connectors.registry"),
+    # Slice 141: identity/service.py loads the unified scheduler by
+    # dotted name because identity is L1 and scheduler is L4 — a
+    # static import would invert the layers (the test's own
+    # functions prove it: module_layer 1 < layer_of_dotted 4), and
+    # there is no other route to the job: the scheduler offers no
+    # job factory (no new_job/build_job/make_job/create_job), and
+    # duck-typing the job is out because jobs persist through
+    # dataclasses.asdict (UnifiedJob.to_dict) — only a real
+    # UnifiedJob survives. The dynamic contract is the same one
+    # the tool registry uses.
+    ("nomorals/identity/service.py",
+     "nomorals.scheduler.unified_scheduler"),
+    # Slice 141: visuals/standalone.py probes each sibling module's
+    # importability and reports per-module ok/error — the dynamic
+    # import IS the probe; a static import would raise instead of
+    # reporting a broken sibling. Same shape as the media/__init__
+    # ".{...}" pair above.
+    ("nomorals/visuals/standalone.py", ".{...}"),
 })
 
 

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from ..core.profile import detect_profile
 
 _log = get_logger(__name__)
@@ -193,7 +194,7 @@ def install_soundfont(*, dest_dir: str = "",
     from urllib.request import urlretrieve
 
     target_dir = Path(dest_dir).expanduser() if dest_dir else (
-        __import__("nomorals.core.paths", fromlist=["nm_path"]).nm_path("soundfonts"))
+        nm_path("soundfonts"))
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / SOUNDFONT["file"]
     if target.is_file():

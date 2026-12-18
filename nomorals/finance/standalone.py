@@ -296,14 +296,37 @@ def _backends_section(context: Any) -> dict[str, Any]:
         rail_status: dict[str, Any] = {}
         for rail in rails:
             try:
-                import importlib
+                # Static per-rail import (slice 141): the rail set is
+                # fixed, so each connector class is named directly
+                # instead of discovered by dir() pattern-matching.
+                # A per-rail import failure still reports per-rail
+                # instead of failing the whole status read.
+                if rail == "mono":
+                    from ..connectors.mono import MonoConnector
 
-                module = importlib.import_module(
-                    f"..connectors.{rail}", __package__)
-                cls = next(
-                    getattr(module, name) for name in dir(module)
-                    if name.endswith("Connector")
-                    and name.lower().startswith(rail))
+                    cls = MonoConnector
+                elif rail == "binance":
+                    from ..connectors.binance import BinanceConnector
+
+                    cls = BinanceConnector
+                elif rail == "coinbase":
+                    from ..connectors.coinbase import CoinbaseConnector
+
+                    cls = CoinbaseConnector
+                elif rail == "exness":
+                    from ..connectors.exness import ExnessConnector
+
+                    cls = ExnessConnector
+                elif rail == "wise":
+                    from ..connectors.wise import WiseConnector
+
+                    cls = WiseConnector
+                elif rail == "paystack":
+                    from ..connectors.paystack import PaystackConnector
+
+                    cls = PaystackConnector
+                else:  # pragma: no cover - rails tuple is fixed above
+                    raise ImportError(f"unknown money rail {rail!r}")
                 st = cls(vault=vault).status()
                 rail_status[rail] = {
                     "configured": bool(getattr(st, "connected", False)),
