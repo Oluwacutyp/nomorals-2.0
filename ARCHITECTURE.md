@@ -31,7 +31,7 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 107 packages, 108 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 107 packages, 123 `MODULE_PINS`,
 23 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 
@@ -71,7 +71,7 @@ this diagram is a rendering of it, not a second source of truth).
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 108 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 123 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 21 pairs) each carry
@@ -260,7 +260,7 @@ No-morals-ai/
 │   │   ├── runtime.py     the 554-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
-│   │   │                  command from the live code; 83 of 1087 tools need
+│   │   │                  command from the live code; 83 of 1086 tools need
 │   │   │                  the brain; no pasted table, derivation only
 │   │   ├── tool_loop.py   the tool loop (bounded listing; media turns carry
 │   │   │                  media_notes as the goal when there is no text)
@@ -612,7 +612,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 83 of 1087 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 83 of 1086 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |
