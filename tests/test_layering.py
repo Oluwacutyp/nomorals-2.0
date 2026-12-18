@@ -1060,6 +1060,38 @@ MODULE_PINS: dict[str, int] = {
     # exactly the line this pin removes; once pinned, scheduling
     # has no static importer below L5.
     "nomorals.tools.commitments_standalone": 5,
+    # Slice 133: tools/health_standalone is the health brain tool —
+    # "Devon's health organ for the brain" (its own docstring) — over
+    # the L5 health organ's service: every one of its 24 actions runs
+    # the same health_action control chat (health/service.py:198)
+    # over the owner-scoped timeline, and its description is built
+    # from the service's ACTIONS (health/service.py:31). The service
+    # names it as one of its three declared surfaces ("Surfaces
+    # sharing this layer: ... brain:
+    # nomorals.tools.health_standalone (the `health` tool)",
+    # health/service.py:9-15) beside chat (/health) and the CLI
+    # (nm health), which both import the service directly. Same
+    # shape as tools/codews (slice 131) and
+    # tools/commitments_standalone (slice 132): a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5
+    # (health.service :22; core.policy L1 otherwise); it has NO
+    # production static importer at all — the tools registry loads
+    # it dynamically by dotted name (registry.py:3656
+    # "health_standalone") — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 1 health_standalone line and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s133/simulate_all.py,
+    # scenario A: 11 -> 10). The health service itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (11 -> 35 at L4, +25, scenario B — it strands its ten L5
+    # health/* legs; the extended chain still adds 6, 11 -> 16,
+    # scenario C — see docs/CAPS_SWEEP_SLICE133.md). The pin also
+    # repairs health/service's own pin rule: its minimum static
+    # importer was this module at L4, so 5 <= 5 <= 4 failed on
+    # exactly the line this pin removes; once pinned, the service
+    # has no static importer below L5.
+    "nomorals.tools.health_standalone": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -4024,6 +4056,106 @@ class TestLayering(unittest.TestCase):
         self.assertIn('"commitments_standalone",  # obligation layer '
                       '— ledger + household composition (census #20)',
                       registry_src)
+
+    def test_tools_health_standalone_composition_pin(self) -> None:
+        """The health tool is an L5 composition surface (slice 133).
+
+        ``tools/health_standalone.py`` is the health brain tool over
+        the L5 health organ's service: every one of its 24 actions
+        runs the same health_action control chat, and its description
+        is built from the service's ACTIONS — so it pins at L5, the
+        T1.6 agent-composition shape (tools/codews, slice 131;
+        tools/commitments_standalone, slice 132), and the health
+        service itself stays L5. The pin removes exactly the 1
+        health_standalone line from the violation list (11 -> 10)
+        and adds none. The composition still exists: the module
+        still statically imports health.service, and the :22 leg
+        still runs: the tool registers on a registry and answers
+        caps/log through health_action (the same drive as
+        tests/test_health_standalone.py's
+        test_brain_tool_registers_and_runs), and an unknown action
+        fails honestly with the full ACTIONS set. The tool has no
+        production static importer at all — so 5 <= 5 <= (no
+        importer) satisfies the pin rule — and the registry loads
+        it dynamically by dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.health_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.health.service"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.health"), 5)
+        # The module still composes the organ: it statically imports
+        # the health service (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "tools/health_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.health.service", targets)
+        # The :22 leg still runs, through the same drive as
+        # tests/test_health_standalone.py's
+        # test_brain_tool_registers_and_runs — with NM_HEALTH_DB
+        # pointed at a scratch DB so the log leg never touches
+        # the real ~/.nomorals/health/timeline.db.
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from nomorals.health.service import ACTIONS
+        from nomorals.tools import health_standalone
+        from nomorals.tools.registry import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                "os.environ",
+                {"NM_HEALTH_DB": str(Path(tmp) / "health.db")}):
+            reg = ToolRegistry(SimpleNamespace(),
+                               default_grant_mode="all")
+            health_standalone.register(reg)
+            self.assertIsNotNone(reg.get("health"))
+            out = reg.call("health", actor="test", action="caps")
+            self.assertTrue(out.ok, out.error)
+            self.assertEqual(out.value["action"], "caps")
+            out = reg.call("health", actor="test", action="log",
+                           text="slept badly")
+            self.assertTrue(out.ok)
+            self.assertTrue(out.value["ok"])
+            # Unknown action fails honestly — the registry maps
+            # the tool's ok=False dict to out.ok False, and the
+            # ACTIONS leg of the :22 import surfaces directly
+            # through health_action (the same drive as
+            # tests/test_health_standalone.py's
+            # test_service_unknown_action_honest).
+            out = reg.call("health", actor="test",
+                           action="diagnose-me")
+            self.assertFalse(out.ok)
+            from nomorals.health.service import health_action
+            bad = health_action("diagnose-me")
+            self.assertFalse(bad["ok"])
+            self.assertEqual(set(bad["data"]["actions"]),
+                             set(ACTIONS))
+        # The tool has NO production static importer at all; the
+        # registry loads it dynamically by dotted name, never by
+        # static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.health_standalone":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.health_standalone" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"health_standalone",  # health organ brain '
+                      'tool (census #15)', registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
