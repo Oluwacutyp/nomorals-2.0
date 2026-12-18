@@ -4892,6 +4892,62 @@ class TestLayering(unittest.TestCase):
             "airports, clients",
             registry_src)
 
+    def test_cognition_surface_ticks_registered_not_imported(self) -> None:
+        """The cognition surface dispatches to its L5 organs through
+        the tick registry, not imports (slice 139).
+
+        ``cognition/surfaces.py`` (L3) used to import the four L5
+        organs directly — ``agents.upgrade_queue``,
+        ``autonomy.weakness``, ``missions.golden`` (twice) and
+        ``agents.improvement`` — the last 5 upward-import
+        violations (5 -> 0). The organs now push into the surface:
+        boot registers them (scripts/run_chat_bot.py), the L5 chat
+        runtime and the L7 CLI inject them per call, and the
+        registry serves the two paths with no higher-layer caller
+        (the brain-tool closure, the failure loop's autonomous
+        handoff). The surface still dispatches the same five ticks
+        — it statically imports none of the four organs — and the
+        layering scan finds no violation from it: with this test
+        the file takes ``test_no_upward_imports`` to green for the
+        first time since slice 103 unmasked the debt (81 -> 0).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.cognition.surfaces"),
+                         3)
+        path = PACKAGE_ROOT / "cognition/surfaces.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for organ in ("nomorals.agents.upgrade_queue",
+                      "nomorals.autonomy.weakness",
+                      "nomorals.missions.golden",
+                      "nomorals.agents.improvement"):
+            self.assertNotIn(organ, targets)
+        # The registry is the seam: the five tick names exist, and
+        # the L5 organs are wired in by the callers that own them.
+        from nomorals.cognition.surfaces import (
+            COGNITION_TICK_NAMES,
+            registered_cognition_ticks,
+        )
+
+        self.assertEqual(COGNITION_TICK_NAMES, (
+            "upgrade_queue", "weakness_approve", "golden_run",
+            "mission_health", "braineval_feed"))
+        self.assertEqual(registered_cognition_ticks(), {})
+        # The boot script registers all five (fail-open per tick);
+        # the runtime and the CLI inject them per call.
+        boot = (PACKAGE_ROOT.parent / "scripts/run_chat_bot.py"
+                ).read_text(encoding="utf-8")
+        for name in COGNITION_TICK_NAMES:
+            self.assertIn(f'"{name}"', boot)
+        runtime = (PACKAGE_ROOT / "agents/partner/runtime_cognition.py"
+                   ).read_text(encoding="utf-8")
+        self.assertIn("_cognition_ticks_for(verb)", runtime)
+        cli = (PACKAGE_ROOT / "cmdline/commands/cognition.py"
+               ).read_text(encoding="utf-8")
+        self.assertIn("_cognition_ticks_for(action)", cli)
+
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
         import datetime

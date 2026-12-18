@@ -31,6 +31,24 @@ def ctx(tmp_path, monkeypatch):
     return context
 
 
+@pytest.fixture()
+def _clean_ticks():
+    """Snapshot + restore the cognition tick registry (slice 139):
+    registration is process-global, so a test that wires a tick
+    must not leak it into the unwired-path tests."""
+    from nomorals.cognition.surfaces import (
+        register_cognition_tick,
+        registered_cognition_ticks,
+        unregister_cognition_tick,
+    )
+    before = registered_cognition_ticks()
+    yield
+    for name in registered_cognition_ticks():
+        unregister_cognition_tick(name)
+    for name, fn in before.items():
+        register_cognition_tick(name, fn)
+
+
 def test_cognition_tool_actions_seeded(ctx):
     from nomorals.cognition.surfaces import cognition_action
     for action in ("overview", "failures", "calibration", "thresholds",
@@ -72,8 +90,12 @@ def test_cognition_tool_registers(ctx):
     assert out["ok"] and out["data"]["triage"]
 
 
-def test_proposal_approve_flow(ctx):
-    from nomorals.cognition.surfaces import cognition_action
+def test_proposal_approve_flow(ctx, _clean_ticks):
+    # Slice 139: the upgrade-queue tick is registered at boot in
+    # production; the test wires the real organ the same way.
+    from nomorals.agents.upgrade_queue import UpgradeQueue
+    from nomorals.cognition.surfaces import cognition_action, register_cognition_tick
+    register_cognition_tick("upgrade_queue", UpgradeQueue)
     proposals = cognition_action("proposals", context=ctx)
     assert proposals["data"]["proposals"]
     assert proposals["data"]["proposals"][0]["sandbox_passed"]
@@ -399,3 +421,241 @@ def test_parser_registers_cognition_agency():
     assert args.action == "failures"
     args = parser.parse_args(["agency", "views"])
     assert args.action == "views"
+
+
+def test_cognition_tick_registry_validation(_clean_ticks):
+    """Slice 139: the registry rejects unknown names and
+    non-callables, and register/unregister round-trip."""
+    from nomorals.cognition.surfaces import (
+        COGNITION_TICK_NAMES,
+        cognition_tick,
+        register_cognition_tick,
+        registered_cognition_ticks,
+        unregister_cognition_tick,
+    )
+
+    assert COGNITION_TICK_NAMES == (
+        "upgrade_queue", "weakness_approve", "golden_run",
+        "mission_health", "braineval_feed")
+    assert registered_cognition_ticks() == {}
+    with pytest.raises(ValueError, match="unknown cognition tick"):
+        register_cognition_tick("nope", lambda: None)
+    with pytest.raises(TypeError, match="not callable"):
+        register_cognition_tick("golden_run", "not-a-callable")
+
+    def stub(*args, **kwargs):
+        return {"ok": True}
+
+    assert register_cognition_tick("golden_run", stub) is None
+    assert cognition_tick("golden_run") is stub
+    assert registered_cognition_ticks() == {"golden_run": stub}
+
+    def stub2(*args, **kwargs):
+        return {"ok": False}
+
+    assert register_cognition_tick("golden_run", stub2) is stub
+    assert cognition_tick("golden_run") is stub2
+    assert unregister_cognition_tick("golden_run") is stub2
+    assert cognition_tick("golden_run") is None
+    assert unregister_cognition_tick("golden_run") is None
+
+
+def test_cognition_ticks_registered_and_unwired(ctx, _clean_ticks):
+    """Slice 139: the five L5 ticks reach the L3 engine through the
+    registry (boot wiring) or per-call injection — and an unwired
+    tick reports honestly instead of faking a run."""
+    from nomorals.cognition.surfaces import _hand_off_fix, cognition_action, register_cognition_tick
+
+    seen: dict[str, object] = {}
+    calls: dict[str, int] = {"golden": 0}
+
+    class StubQueue:
+        def __init__(self, context):
+            seen["queue_context"] = context
+
+        def propose(self, **kw):
+            seen["propose_kw"] = kw
+            return "stub-ticket-1"
+
+    def stub_weakness(db, weakness_id, *, context=None):
+        seen["weakness"] = (db, weakness_id, context)
+        return {"ok": True, "text": "stub weakness approved"}
+
+    def stub_golden(*, context=None, db=None, settings=None):
+        calls["golden"] += 1
+        seen["golden"] = (context, db, settings)
+        return {"ok": True, "text": "stub golden ran"}
+
+    def stub_health(*, context=None, db=None, settings=None):
+        seen["health"] = (context, db, settings)
+        return {"ok": True, "text": "stub health ok"}
+
+    def stub_feed(*, context=None, settings=None):
+        seen["feed"] = (context, settings)
+        return {"ok": True, "text": "stub feed ok"}
+
+    # Unwired first: every tick reports honestly, nothing is faked.
+    for action in ("weakness_approve", "golden_run", "mission_health",
+                   "braineval_feed"):
+        result = cognition_action(action, context=ctx, weakness_id="w1")
+        assert not result["ok"], (action, result)
+        assert "not wired" in result["error"], result
+        assert "regressed" not in result.get("data", {})
+    handoff = _hand_off_fix(ctx, {"fix_kind": "fix", "task_kind": "chat",
+                                  "error_signature": "TimeoutError",
+                                  "cluster_key": "chat::TimeoutError",
+                                  "count": 1})
+    assert handoff["handed_off"] is False
+    assert "not wired" in handoff["reason"]
+
+    # Registered: the stubs run and their results flow through.
+    register_cognition_tick("upgrade_queue", StubQueue)
+    register_cognition_tick("weakness_approve", stub_weakness)
+    register_cognition_tick("golden_run", stub_golden)
+    register_cognition_tick("mission_health", stub_health)
+    register_cognition_tick("braineval_feed", stub_feed)
+
+    out = cognition_action("weakness_approve", context=ctx,
+                           weakness_id="w1")
+    assert out["ok"] and out["text"] == "stub weakness approved"
+    assert seen["weakness"][1] == "w1"
+    assert seen["weakness"][2] is ctx
+    out = cognition_action("golden_run", context=ctx)
+    assert out["ok"] and out["text"] == "stub golden ran"
+    assert seen["golden"][0] is ctx
+    out = cognition_action("mission_health", context=ctx)
+    assert out["ok"] and out["text"] == "stub health ok"
+    out = cognition_action("braineval_feed", context=ctx)
+    assert out["ok"] and out["text"] == "stub feed ok"
+
+    # The registered queue hands the approved fix off.
+    approved = cognition_action("proposal_approve", context=ctx, index=1)
+    assert approved["ok"], approved
+    assert approved["handed_off"]
+    assert approved["upgrade_ticket"] == "stub-ticket-1"
+    assert seen["queue_context"] is ctx
+    assert seen["propose_kw"]["source"] == "failure_loop"
+
+    # Per-call ticks beat the registry: a different stub runs and
+    # the registered one is not called again.
+    def stub_golden2(*, context=None, db=None, settings=None):
+        return {"ok": True, "text": "override golden"}
+
+    out = cognition_action("golden_run", context=ctx,
+                           ticks={"golden_run": stub_golden2})
+    assert out["text"] == "override golden"
+    assert calls["golden"] == 1
+
+
+def test_runtime_cognition_injects_ticks(ctx, monkeypatch):
+    """Slice 139: the L5 runtime passes the tick organs into the L3
+    engine (the slice-112 frame= shape) — the chat path works at
+    both runtime construction sites with no boot dependency."""
+    import nomorals.agents.improvement as improvement_mod
+    import nomorals.agents.upgrade_queue as queue_mod
+    from nomorals.agents.partner.runtime_cognition import RuntimeCognitionMixin
+    from nomorals.autonomy import weakness as weakness_mod
+    from nomorals.missions import golden as golden_mod
+
+    seen: dict[str, object] = {}
+
+    def stub_weakness(db, weakness_id, *, context=None):
+        seen["weakness"] = weakness_id
+        return {"ok": True, "text": "stub weakness via runtime"}
+
+    def stub_golden(*, context=None, db=None, settings=None):
+        seen["golden"] = True
+        return {"ok": True, "text": "stub golden via runtime"}
+
+    def stub_health(*, context=None, db=None, settings=None):
+        seen["health"] = True
+        return {"ok": True, "text": "stub health via runtime"}
+
+    def stub_feed(*, context=None, settings=None):
+        seen["feed"] = True
+        return {"ok": True, "text": "stub feed via runtime"}
+
+    class StubQueue:
+        def __init__(self, context):
+            pass
+
+        def propose(self, **kw):
+            return "stub-ticket-runtime"
+
+    monkeypatch.setattr(weakness_mod, "weakness_approve", stub_weakness)
+    monkeypatch.setattr(golden_mod, "run_golden_suite", stub_golden)
+    monkeypatch.setattr(golden_mod, "mission_health_tick", stub_health)
+    monkeypatch.setattr(improvement_mod, "braineval_feed_tick", stub_feed)
+    monkeypatch.setattr(queue_mod, "UpgradeQueue", StubQueue)
+
+    class FakeRuntime(RuntimeCognitionMixin):
+        context = ctx
+        _scheduler = None
+        _agency = None
+
+    rt = FakeRuntime()
+    reply = rt._control_cognition("weakness approve w1")
+    assert "stub weakness via runtime" in reply
+    assert seen["weakness"] == "w1"
+    reply = rt._control_cognition("golden_run")
+    assert "stub golden via runtime" in reply
+    reply = rt._control_cognition("mission_health")
+    assert "stub health via runtime" in reply
+    reply = rt._control_cognition("braineval_feed")
+    assert "stub feed via runtime" in reply
+    reply = rt._control_cognition("proposals approve 1")
+    assert "stub-ticket-runtime" in reply
+
+
+def test_cli_cognition_injects_ticks(ctx, monkeypatch, capsys):
+    """Slice 139: ``nm cognition`` passes the tick organs into the
+    L3 engine — the CLI process wires its own ticks."""
+    import argparse
+
+    import nomorals.agents.upgrade_queue as queue_mod
+    from nomorals.cmdline.commands.cognition import _cmd_cognition
+    from nomorals.missions import golden as golden_mod
+
+    def stub_golden(*, context=None, db=None, settings=None):
+        return {"ok": True, "text": "stub golden via cli"}
+
+    class StubQueue:
+        def __init__(self, context):
+            pass
+
+        def propose(self, **kw):
+            return "stub-ticket-cli"
+
+    monkeypatch.setattr(golden_mod, "run_golden_suite", stub_golden)
+    monkeypatch.setattr(queue_mod, "UpgradeQueue", StubQueue)
+
+    args = argparse.Namespace(action="golden_run", limit="",
+                              task_kind="", candidates="",
+                              approve="", json=False)
+    assert _cmd_cognition(args, ctx) == 0
+    assert "stub golden via cli" in capsys.readouterr().out
+
+    args = argparse.Namespace(action="proposals", limit="",
+                              task_kind="", candidates="",
+                              approve="1", json=False)
+    assert _cmd_cognition(args, ctx) == 0
+    assert "stub-ticket-cli" in capsys.readouterr().out
+
+
+def test_failure_loop_autonomous_handoff_unwired_is_noted(
+        ctx, monkeypatch, _clean_ticks):
+    """Slice 139: the autonomous handoff through an unwired registry
+    is recorded on the KB — a dropped tick is visible, never
+    silent."""
+    from nomorals.cognition.failure_kb import FailureKB
+    from nomorals.cognition.failure_loop import run_failure_loop_once
+
+    monkeypatch.setenv("NM_FAILURE_LOOP_APPLY_MODE", "autonomous")
+    out = run_failure_loop_once(ctx.db, context=ctx)
+    assert out["mode"] == "autonomous"
+    assert out["proposals"] and out["proposals"][0]["applied"] is True
+    clusters = FailureKB(db=ctx.db).triage(limit=50)
+    notes = [n.get("note_text", "")
+             for c in clusters for n in c.get("notes", [])]
+    assert any("handoff failed" in n and "not wired" in n
+               for n in notes), notes

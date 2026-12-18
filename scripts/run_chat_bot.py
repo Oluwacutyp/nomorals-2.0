@@ -578,6 +578,38 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - unwired audit is honest
                 log.debug("CLI command inventory unavailable for "
                           "/core audit", exc_info=True)
+            # Cognition L5 ticks (slice 139): the L3 cognition
+            # surface dispatches to these organs through its tick
+            # registry — the organs push in here at boot instead of
+            # the surface importing them. Best-effort per tick, so
+            # one failed import unwires only that tick (the engine
+            # reports an unwired tick honestly) and never breaks the
+            # boot. This wires the paths with no higher-layer caller
+            # to inject from: the brain-tool ``cognition`` closure
+            # and the failure loop's autonomous handoff (the chat
+            # and CLI paths inject per call instead).
+            import importlib
+
+            from nomorals.cognition.surfaces import register_cognition_tick
+            for _tick_name, _tick_module, _tick_attr in (
+                    ("upgrade_queue", "nomorals.agents.upgrade_queue",
+                     "UpgradeQueue"),
+                    ("weakness_approve", "nomorals.autonomy.weakness",
+                     "weakness_approve"),
+                    ("golden_run", "nomorals.missions.golden",
+                     "run_golden_suite"),
+                    ("mission_health", "nomorals.missions.golden",
+                     "mission_health_tick"),
+                    ("braineval_feed", "nomorals.agents.improvement",
+                     "braineval_feed_tick")):
+                try:
+                    _tick_module_obj = importlib.import_module(
+                        _tick_module)
+                    register_cognition_tick(
+                        _tick_name, getattr(_tick_module_obj, _tick_attr))
+                except Exception:  # noqa: BLE001 - unwired tick is honest
+                    log.debug("cognition tick %s unavailable at boot",
+                              _tick_name, exc_info=True)
             runtime = PartnerRuntime(context, session_bridge=bridge,
                                      cli_commands=cli_commands)
             started = runtime.start()

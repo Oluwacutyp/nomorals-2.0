@@ -528,7 +528,17 @@ def run_failure_loop_once(db: Any, *, limit: int = 10,
                         f"mode=autonomous: {proposal['suggested_fix']}")
                 if context is not None:
                     from .surfaces import _hand_off_fix
-                    _hand_off_fix(context, verdict)
+                    # Slice 139: the handoff runs through the boot
+                    # tick registry — a tick that is not wired (or a
+                    # failed propose) must be visible, never silently
+                    # dropped: record it on the KB next to the
+                    # approval note. A handed-off fix needs no note —
+                    # the upgrade ticket itself is the record.
+                    handoff = _hand_off_fix(context, verdict)
+                    if not handoff.get("handed_off"):
+                        kb.note(proposal["cluster_key"],
+                                "failure-loop handoff failed: "
+                                f"{handoff.get('reason', 'unknown')}")
         proposals.append({
             "cluster_key": proposal["cluster_key"],
             "task_kind": proposal["task_kind"],

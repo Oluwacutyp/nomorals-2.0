@@ -36,6 +36,68 @@ def _render(title: str, body: str, commands: list[str]) -> str:
         return f"╭─ {title} ─────\n{text}\n╰──────────────────"
 
 
+# Slice 139: the L5 tick providers for one cognition verb, injected
+# into the L3 engine (the slice-112 ``frame=`` shape) — this L5
+# runtime owns the organs, so it passes them down instead of the
+# engine importing them. Only the verb that needs a tick pays its
+# import; a tick whose import fails stays unwired and the engine
+# reports that honestly instead of crashing chat. Verbs that need
+# no tick get ``None`` (the engine then consults the boot registry).
+_COGNITION_TICK_VERBS = (
+    "weakness_approve", "golden_run", "mission_health",
+    "braineval_feed", "proposal_approve",
+)
+
+
+def _cognition_ticks_for(verb: str) -> dict[str, Any] | None:
+    """L5 tick providers for one ``/cognition`` verb (slice 139).
+
+    The twin of the helper in ``cmdline/commands/cognition.py`` —
+    the CLI is the other direct caller that injects instead of
+    relying on the boot registry.
+    """
+    if verb not in _COGNITION_TICK_VERBS:
+        return None
+    ticks: dict[str, Any] = {}
+    if verb == "weakness_approve":
+        try:
+            from ...autonomy.weakness import weakness_approve
+
+            ticks["weakness_approve"] = weakness_approve
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            _log.debug("weakness_approve tick unavailable",
+                       exc_info=True)
+    elif verb == "golden_run":
+        try:
+            from ...missions.golden import run_golden_suite
+
+            ticks["golden_run"] = run_golden_suite
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            _log.debug("golden_run tick unavailable", exc_info=True)
+    elif verb == "mission_health":
+        try:
+            from ...missions.golden import mission_health_tick
+
+            ticks["mission_health"] = mission_health_tick
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            _log.debug("mission_health tick unavailable", exc_info=True)
+    elif verb == "braineval_feed":
+        try:
+            from ..improvement import braineval_feed_tick
+
+            ticks["braineval_feed"] = braineval_feed_tick
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            _log.debug("braineval_feed tick unavailable", exc_info=True)
+    elif verb == "proposal_approve":
+        try:
+            from ..upgrade_queue import UpgradeQueue
+
+            ticks["upgrade_queue"] = UpgradeQueue
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            _log.debug("upgrade_queue tick unavailable", exc_info=True)
+    return ticks
+
+
 class RuntimeCognitionMixin:
     """RuntimeCognitionMixin for :class:`PartnerRuntime`."""
 
@@ -73,7 +135,12 @@ class RuntimeCognitionMixin:
             kw["task_kind"] = rest[0]
             if len(rest) > 1:
                 kw["candidates"] = rest[1]
-        result = cognition_action(verb, context=self.context, **kw)
+        # Slice 139: the L5 tick organs are injected (see
+        # _cognition_ticks_for above) — the L3 engine never imports
+        # them, and the chat path works at both runtime construction
+        # sites (bot + voice) with no boot dependency.
+        result = cognition_action(verb, context=self.context,
+                                  ticks=_cognition_ticks_for(verb), **kw)
         return render_cognition_reply(result, frame=frame_panel)
 
     # ── /agency ───────────────────────────────────────────────────────

@@ -16,7 +16,11 @@ Design notes:
 """
 
 from .failure_kb import FailureKB
-from .surfaces import cognition_action, render_cognition_reply
+from .surfaces import (
+    cognition_action,
+    register_cognition_tick,
+    render_cognition_reply,
+)
 from .trajectories import (
     TrajectoryStore,
     cluster_key_for,
@@ -30,6 +34,7 @@ __all__ = [
     "TrajectoryStore",
     "FailureKB",
     "cognition_action",
+    "register_cognition_tick",
     "render_cognition_reply",
     "normalize_error",
     "cluster_key_for",
