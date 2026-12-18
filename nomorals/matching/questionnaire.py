@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from math import sqrt
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -126,7 +127,30 @@ class DealBreaker:
             return True
 
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/matching/questionnaire.db")
+def _default_db_path() -> str:
+    """Default questionnaire DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/matching/questionnaire.db`` regardless of
+    ``NM_HOME`` (slice 164: a default ``Questionnaire()`` — and the
+    ``/match`` chat drive, which constructs it bare — read/wrote the
+    real home even in an isolated-home drive). The default stays
+    owner-independent: ``owner`` only scopes rows inside the one
+    shared file. A test that reassigns ``_DEFAULT_DB`` still wins:
+    the reassignment lands in the module globals and is read here
+    first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("matching", "questionnaire.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: The store's own DDL — the native path executes it and the seam
 #: mapping is derived from it, so the two can never drift. The
@@ -174,7 +198,7 @@ class Questionnaire:
         self._db = None
         self._port = None
         try:
-            path = db_path or _DEFAULT_DB
+            path = db_path or _default_db_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             from ..storage.sidecars import sidecar_port
 
