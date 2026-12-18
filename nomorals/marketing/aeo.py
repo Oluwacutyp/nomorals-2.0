@@ -30,6 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 from .failures import record_failure
 
@@ -674,9 +675,11 @@ def cross_check(mention: Mention, verifier: str, verifier_caller) -> bool:
 
 def _default_db() -> str:
     try:
-        base = os.path.expanduser("~/.nomorals/marketing")
+        # Resolved lazily through the home seam (slice 163): the old
+        # expanduser("~/.nomorals/...") ignored NM_HOME on every call.
+        base = nm_path("marketing")
         os.makedirs(base, exist_ok=True)
-        return os.path.join(base, "aeo.db")
+        return str(base / "aeo.db")
     except Exception as exc:  # noqa: BLE001
         record_failure("aeo._default_db", exc)
         return ":memory:"

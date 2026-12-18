@@ -29,6 +29,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from ..core.paths import nm_path
 from .failures import record_failure
 
 _log = logging.getLogger("nomorals.marketing.briefs")
@@ -473,8 +474,10 @@ class BriefStore:
         try:
             import os
 
-            path = db_path or os.path.expanduser(
-                "~/.nomorals/marketing/briefs.db")
+            # Default resolved lazily through the home seam (slice
+            # 163): the old expanduser("~/.nomorals/...") ignored
+            # NM_HOME on every construction.
+            path = db_path or str(nm_path("marketing", "briefs.db"))
             if path != ":memory:":
                 os.makedirs(os.path.dirname(path), exist_ok=True)
             from ..storage.sidecars import sidecar_port

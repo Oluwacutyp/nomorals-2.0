@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
@@ -224,3 +225,40 @@ class TestChat(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_default_db_honours_nm_home(monkeypatch, tmp_path):
+    """Slice 163: the default competitor DB honours NM_HOME.
+
+    Before the fix ``_DEFAULT_DB`` was frozen at import time to
+    ``~/.nomorals/marketing/competitor.db`` regardless of ``NM_HOME``,
+    so a default ``CompetitorStore()`` read/wrote the real home even
+    in an isolated-home drive. The default now resolves lazily
+    through the home seam at construction time, so a home set after
+    import is still honoured, an explicit ``db_path`` still wins,
+    and the location is unchanged when ``NM_HOME`` is unset.
+    """
+    import nomorals.marketing.competitor as competitor_mod
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — the resolved default must
+    # follow the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = competitor_mod._DEFAULT_DB
+    assert default == str(nm_path("marketing", "competitor.db"))
+    assert default == str(home / "marketing" / "competitor.db")
+    store = CompetitorStore()
+    assert store.track("rivalbrand", "instagram") is True
+    assert [t["account"] for t in store.list_tracked()] == ["rivalbrand"]
+    assert (home / "marketing" / "competitor.db").is_file()
+    # An explicit db_path still wins over the default.
+    explicit = tmp_path / "explicit" / "e.db"
+    CompetitorStore(db_path=str(explicit))
+    assert explicit.is_file()
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    default = competitor_mod._DEFAULT_DB
+    assert default == str(nm_path("marketing", "competitor.db"))
+    assert default.endswith(
+        os.path.join(".nomorals", "marketing", "competitor.db"))
