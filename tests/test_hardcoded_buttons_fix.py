@@ -110,18 +110,35 @@ def _give_coins(stub, player, amount=100000):
 
 
 class S1MechanismTests(unittest.TestCase):
-    """The kind handler (S1): no declared actions → no strip."""
+    """The kind handler (S1): no declared actions → no *rematch*
+    strip — the family navigation answers instead.
 
-    def test_no_actions_is_none(self):
+    SUPERSEDED (slice 48): these pins were written when a game
+    payload declaring no actions earned no keyboard at all. The
+    wide-buttons ship (d200cac, 2026-12-11) answers that case
+    with the game family's own navigation (Games / Leaderboard /
+    Home) — "a game-kind output never ships buttonless", pinned
+    by test_contextual_buttons_live
+    .test_game_family_fallback_never_ships_buttonless. The S1
+    rule that survives is narrower: no REMATCH strip is ever
+    minted for a payload that declares no actions — the family
+    strip below carries no rematch.
+    """
+
+    def test_no_actions_gets_family_nav(self):
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "profile"},
             text="Alice — level 1")
-        self.assertIsNone(kb)
+        self.assertEqual(kb, [[("🎮 Games", "game list"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("🏠 Home", "menu")]])
 
-    def test_no_payload_is_none(self):
+    def test_no_payload_gets_family_nav(self):
         kb = adaptive_buttons_for(output_kind="game", payload=None,
                                   text="Alice — level 1")
-        self.assertIsNone(kb)
+        self.assertEqual(kb, [[("🎮 Games", "game list"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("🏠 Home", "menu")]])
 
     def test_declared_actions_render(self):
         kb = adaptive_buttons_for(
@@ -129,15 +146,24 @@ class S1MechanismTests(unittest.TestCase):
             payload={"actions": [("⚔️ Cast in Arena", "game arena"),
                                  ("🥋 My skills", "skill")]},
             text="learned!")
+        # Declared actions render, plus the Home row the shared
+        # style layer appends to every kind strip.
         self.assertEqual(kb, [[("⚔️ Cast in Arena", "game arena"),
-                               ("🥋 My skills", "skill")]])
+                               ("🥋 My skills", "skill")],
+                              [("🏠 Home", "menu")]])
 
-    def test_declared_all_over_budget_is_none(self):
+    def test_declared_all_over_budget_gets_family_nav(self):
         kb = adaptive_buttons_for(
             output_kind="game",
             payload={"actions": [("Too long", "x" * 60)]},
             text="learned!")
-        self.assertIsNone(kb)
+        # All declared actions over budget: the kind handler
+        # returns None (never a truncated query) and the
+        # dispatcher answers with the family navigation — never a
+        # rematch strip for a message that is not a fight.
+        self.assertEqual(kb, [[("🎮 Games", "game list"),
+                               ("🏆 Leaderboard", "game leaderboard")],
+                              [("🏠 Home", "menu")]])
 
     def test_kind_none_falls_through_to_settle_pattern(self):
         # A game reply that declares nothing falls through to the
@@ -146,6 +172,7 @@ class S1MechanismTests(unittest.TestCase):
         # (game-UX ship, the arena final carries a Profile button)
         # and Analysis (analysis-chart ship, from:final backs to
         # the game menu). The Rematch / Leaderboard pair is intact.
+        # The shared style layer also appends the Home row.
         kb = adaptive_buttons_for(
             output_kind="game", payload={"game": "trivia"},
             text=_settle_text("trivia"))
@@ -153,7 +180,8 @@ class S1MechanismTests(unittest.TestCase):
                                ("🏆 Leaderboard", "game leaderboard")],
                               [("👤 Profile", "game profile"),
                                ("📊 Analysis",
-                                "game analysis from:final")]])
+                                "game analysis from:final")],
+                              [("🏠 Home", "menu")]])
 
 
 class S2MechanismTests(unittest.TestCase):

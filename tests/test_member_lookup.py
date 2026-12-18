@@ -271,6 +271,18 @@ class _LookupRuntimeTests(unittest.TestCase):
         assert "ada → ada_ng" in out  # username history
         assert "Ada → Ada N." in out  # display-name history
 
+    def test_dossier_phone_row_keeps_whole_provision_command(self):
+        # Slice 75: the Phone row used to backtick only
+        # "/lookup provision" and leave "telegramdb" outside
+        # the span. The dossier card HTML-escapes its rows, so
+        # assert on the unescaped text, as the enriched-rows
+        # test does.
+        import html
+
+        out = html.unescape(self._lookup("5478650254", "7"))
+        assert "`/lookup provision telegramdb`" in out
+        assert "`/lookup provision` telegramdb" not in out
+
     def test_dossier_by_username(self):
         out = self._lookup("5478650254", "@ada_ng")
         assert "ada_ng" in out

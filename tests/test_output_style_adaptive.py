@@ -101,21 +101,43 @@ class TestAdaptiveButtons(unittest.TestCase):
         self.assertIsNone(adaptive_buttons_for(output_kind="search",
                                                payload={}))
 
-    def test_game_without_declared_actions_gets_none(self):
+    def test_game_without_declared_actions_gets_family_nav(self):
         # Hardcoded-buttons S1+S2 fix: a game payload that declares
-        # no actions earns NO keyboard from the kind handler — the
-        # old Rematch {game} / Next / Leaderboard fallback stamped
-        # "Rematch skill" on a skill learn and "Rematch profile"
-        # on a profile. The rematch naming now lives in the settle
-        # pattern (see test_text_game_result_via_patterns, and the
-        # named-game cases in test_hardcoded_buttons_fix).
+        # no actions earns NO *rematch* keyboard from the kind
+        # handler — the old Rematch {game} / Next / Leaderboard
+        # fallback stamped "Rematch skill" on a skill learn and
+        # "Rematch profile" on a profile. The rematch naming now
+        # lives in the settle pattern (see
+        # test_text_game_result_via_patterns, and the named-game
+        # cases in test_hardcoded_buttons_fix).
+        #
+        # SUPERSEDED (slice 48): the kind handler's None no longer
+        # means "no keyboard at all". The wide-buttons ship
+        # (d200cac, 2026-12-11) answers a game-kind output that
+        # declares no actions and matches no content pattern with
+        # the game FAMILY's own navigation — Games / Leaderboard /
+        # Home — pinned by
+        # test_contextual_buttons_live.test_game_family_fallback_never_ships_buttonless
+        # ("a game-kind output never ships buttonless"). The
+        # family strip is the game family's own views, not a
+        # rematch stamped on the wrong thing, so this test now
+        # pins the family navigation instead of None.
         from nomorals.social.chat.adaptive_buttons import adaptive_buttons_for
 
-        self.assertIsNone(adaptive_buttons_for(output_kind="game",
-                                               payload={"game": "trivia"}))
-        self.assertIsNone(adaptive_buttons_for(
+        kb = adaptive_buttons_for(output_kind="game",
+                                  payload={"game": "trivia"})
+        self.assertEqual(
+            kb,
+            [[("🎮 Games", "game list"),
+              ("🏆 Leaderboard", "game leaderboard")],
+             [("🏠 Home", "menu")]])
+        self._all_callbacks_valid(kb)
+        self.assertEqual(adaptive_buttons_for(
             output_kind="game", payload={"game": "trivia"},
-            text="Alice — level 1"))
+            text="Alice — level 1"),
+            [[("🎮 Games", "game list"),
+              ("🏆 Leaderboard", "game leaderboard")],
+             [("🏠 Home", "menu")]])
 
     def test_command_result_gets_no_retry_strip(self):
         # Lane 4 (button audit F1): the retry-only origin fallback is
@@ -195,7 +217,10 @@ class TestRenderedOutputs(unittest.TestCase):
         rt.context = ctx
         rt._ref_from_key = MagicMock(return_value=MagicMock(platform="telegram"))
         rt._send_long_checked = MagicMock(
-            side_effect=lambda _p, _c, text: text)
+            # Format sweep phase 3: _tool_reply passes title= /
+            # frame_title= now — the mock must accept them, as the
+            # real _send_long_checked does.
+            side_effect=lambda _p, _c, text, **_kw: text)
         out = rt._tool_reply("probe", "telegram:1")
         # Canonical presentation dialect (F7): title-cased keys, the
         # values inline — and still never a raw JSON blob.
@@ -219,6 +244,14 @@ class TestNotifierAdaptiveButtons(unittest.TestCase):
         n.gateway = gateway
         n.settings = MagicMock()
         n.settings.partner.owner_chats = "telegram-bot:123"
+        # Destination validation (2026-12-06): a push target is
+        # refused unless its chat id IS one of the owner's own user
+        # ids. The fixture's target is the owner's own DM
+        # (telegram-bot:123), so seed his own user id — without it
+        # the MagicMock auto-creates owner_sender_ids as a mock
+        # whose str() becomes a bogus owner id and every push is
+        # refused as a third-person target.
+        n.settings.partner.owner_sender_ids = "123"
         return n
 
     def test_scheduled_push_gets_adaptive_buttons(self):
@@ -250,7 +283,7 @@ class TestNotifierAdaptiveButtons(unittest.TestCase):
         self.assertEqual(flat["🔁 Re-run"],
                          "schedule run memory-consolidation")
 
-    def test_push_without_kind_gets_explicit_no_buttons(self):
+    def test_push_without_kind_gets_family_buttons(self):
         from unittest.mock import MagicMock
 
         sent = {}
@@ -267,9 +300,20 @@ class TestNotifierAdaptiveButtons(unittest.TestCase):
 
         n = self._notifier(Gw())
         n._deliver("briefing", "🔔 Morning briefing", "news here")
-        # Explicit [] — the adapter must NOT derive buttons from the
-        # last inbound command for a push.
-        self.assertEqual(sent.get("buttons"), [])
+        # SUPERSEDED (slice 48): a push with no explicit
+        # output_kind no longer ships explicit []. The kind map
+        # (notifier._KIND_OUTPUT_KINDS) gives a briefing push its
+        # own kind's strip even when the publisher passed no
+        # output_kind — "a bare kind used to mean explicitly
+        # buttonless (owner report 2026-12-07)". With no date/id
+        # the briefing handler falls back to the family's
+        # News/Digest + Home. The intent that survives: the
+        # buttons come from the PUSH itself (its kind), never
+        # from the last inbound command.
+        self.assertEqual(sent.get("buttons"),
+                         [[("🗞 News", "news"),
+                           ("📋 Digest", "digest")],
+                          [("🏠 Home", "menu")]])
 
     def test_redelivery_derives_job_from_title(self):
         from unittest.mock import MagicMock
@@ -328,11 +372,23 @@ class TestAdapterNoStaleButtons(unittest.TestCase):
     def test_command_result_gets_no_filler_strip(self):
         # Lane 4 (button audit F1): through the real adapter, a
         # command result whose text matches no content pattern ships
-        # NO keyboard — the bare "🔁 Retry" re-running the origin
-        # command was filler and the derivation that minted it is
-        # deleted. (Before the harness repair in _adapter() above
-        # this test failed on the base for an unrelated reason: the
-        # hand-built mock's send never reached the API at all.)
+        # NO *filler* keyboard — the bare "🔁 Retry" re-running the
+        # origin command was filler and the derivation that minted
+        # it is deleted. (Before the harness repair in _adapter()
+        # above this test failed on the base for an unrelated
+        # reason: the hand-built mock's send never reached the API
+        # at all.)
+        #
+        # SUPERSEDED (slice 48): "no keyboard" is no longer the
+        # contract. The owner rule (2026-12-07, "buttons
+        # everywhere") answers every command origin with the
+        # command's OWN next actions via content_buttons_for —
+        # the origin's bare-runnable usage verbs + related
+        # commands + Home — pinned by
+        # test_buttons_every_surface.test_every_command_origin_earns_a_strip.
+        # For /game trivia that is Game List / Game Quit / Game
+        # Join / List / Help / Home: every button a real routable
+        # command, none of them a bare Retry of the origin.
         a = self._adapter()
         a._last_command["1"] = "/game trivia"
         a._last_inbound_was_command["1"] = True
@@ -340,7 +396,13 @@ class TestAdapterNoStaleButtons(unittest.TestCase):
         self.assertTrue(result.ok)  # the send really happened
         params = a._api.last_params
         self.assertIn("chat_id", params)
-        self.assertNotIn("reply_markup", params)
+        self.assertIn("reply_markup", params)
+        rows = params["reply_markup"]["inline_keyboard"]
+        datas = [c["callback_data"].split("|")[0]
+                 for row in rows for c in row]
+        self.assertEqual(datas, ["game list", "game quit",
+                                 "game join", "list", "help", "menu"])
+        self.assertNotIn("game trivia", datas)  # no bare origin re-run
 
     def test_scheduled_push_text_with_stale_command_gets_no_buttons(self):
         # The exact screenshot regression: a scheduled

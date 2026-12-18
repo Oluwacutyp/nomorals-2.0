@@ -249,14 +249,36 @@ def test_surface_created_routine_job_failures_still_surface():
 
 # ── (c) list/show rendering ──────────────────────────────────────────
 
+def _list_lines(text):
+    """Job-name -> line for the rendered schedule list.
+
+    Slice 43: the list render is box-framed now ("│  [on ] name —
+    ..."), and the chat reply is an ActionableMessage whose text
+    carries the render — so strip the frame prefix and any
+    padding before matching the job-line shape. (The frame is
+    "│ " — two chars — so after the strip the line carries one
+    leading space, not two: strip() unifies framed and unframed
+    shapes.) The routine marker is what the tests pin.
+    """
+    lines = {}
+    for ln in text.splitlines():
+        body = ln[2:] if ln.startswith("│ ") else ln
+        body = body.strip()
+        if not body.startswith("["):
+            continue
+        lines[body.split("] ", 1)[-1].split(" — ")[0]] = body
+    return lines
+
+
 def test_chat_list_marks_routine_only():
     sched = _sched(_ctx())
     chat = _chat(sched)
     chat.control("add marked every 1h tool echo routine")
     chat.control("add unmarked every 1h tool echo")
     listing = chat.control("list")
-    lines = {ln.split("] ", 1)[-1].split(" — ")[0]: ln
-             for ln in listing.splitlines() if ln.startswith("  [")}
+    # The list reply is an ActionableMessage (buttons); its text
+    # is the render the marker lives in.
+    lines = _list_lines(getattr(listing, "text", listing))
     assert "routine" in lines["marked"]
     assert "routine" not in lines["unmarked"]
 
@@ -269,8 +291,7 @@ def test_cli_list_marks_routine_only():
           "message", "hi"], ctx)
     rc, out, _ = _cli(["schedule", "list"], ctx)
     assert rc == 0
-    lines = {ln.split("] ", 1)[-1].split(" — ")[0]: ln
-             for ln in out.splitlines() if ln.startswith("  [")}
+    lines = _list_lines(out)
     assert "routine" in lines["climarked"]
     assert "routine" not in lines["cliunmarked"]
 

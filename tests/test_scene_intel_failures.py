@@ -39,7 +39,11 @@ def test_ledger_basics():
     assert recent[0].message == "boom"
 
 
-def test_ledger_bounded():
+def test_ledger_bounded(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         failures.record_failure("score.flood", RuntimeError("x"))
     assert failures.failure_count() == 250

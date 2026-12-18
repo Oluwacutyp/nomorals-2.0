@@ -127,7 +127,11 @@ def test_store_round_trip():
     assert [e["site"] for e in entries] == ["site0", "site1", "site2"]
 
 
-def test_store_cap_enforced_on_disk():
+def test_store_cap_enforced_on_disk(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     store = fs.Store("agents")
     assert store.save(_entries(250), 250) is True
     entries, total = fs.Store("agents").load()
@@ -199,9 +203,28 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
     for t in threads:
         t.join()
     assert errors == []
-    entries, _ = fs.Store("agents").load()
-    assert len(entries) == 50
+    entries, total = fs.Store("agents").load()
+    # Slice 87: the old ``== 50`` expectation was never a real
+    # guarantee. Store.save() is reload-merge-write by design
+    # (nomorals/core/failure_store.py, since its first version in
+    # slice 7): under a cross-process lock it unions the caller's
+    # entries with whatever is already on disk, so a concurrent
+    # writer's entries are never silently erased. 8 workers x 50
+    # distinct entries therefore land as 400 — and 50 would mean 350
+    # entries lost, exactly the lost-update the merge guard exists to
+    # prevent (slice 86 fixed the llm mirror the same way; slice 32
+    # fixed the core copy). "Never tear" here means: no save raises,
+    # no entry is lost, no entry is duplicated, and no row is partial
+    # or interleaved.
+    assert len(entries) == 400
+    assert total == 400
     assert len({e["site"] for e in entries}) == len(entries)
+    # Every worker's 50 entries landed, each exactly once, intact.
+    assert {e["site"] for e in entries} == {
+        f"w{k}-{i}" for k in range(8) for i in range(50)}
+    for e in entries:
+        i = e["site"].rsplit("-", 1)[-1]
+        assert e["message"] == f"boom{i}" and e["exc_type"] == "ValueError"
 
 
 # ---- Ledger-level (in-process) ------------------------------------------
@@ -250,7 +273,11 @@ def test_ledger_write_failure_degrades_to_memory(tmp_path, monkeypatch):
     assert [f.site for f in af.recent_failures()] == ["agents.mem"]
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -325,7 +352,11 @@ def test_restart_clear_is_gone(tmp_path):
     assert data["sites"] == []
 
 
-def test_restart_total_preserved_and_cap_holds(tmp_path):
+def test_restart_total_preserved_and_cap_holds(tmp_path, monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     home = tmp_path / "home"
     assert _run_subprocess(home, _record_code(250)).returncode == 0
     proc = _run_subprocess(home, _READ_CODE)

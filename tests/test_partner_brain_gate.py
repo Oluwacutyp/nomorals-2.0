@@ -55,6 +55,7 @@ from nomorals.social.chat.base import (
     ChatRef,
     SendResult,
 )
+from nomorals.social.chat.design import surface_name as _platform_name
 from nomorals.social.chat.gateway import ChatGateway
 
 #: Context homes in this module each carry a fully migrated
@@ -482,7 +483,12 @@ class PlatformsNoteTests(unittest.TestCase):
 
     def test_no_note_while_brain_healthy(self) -> None:
         reply = self._platforms()
-        self.assertIn("whatsapp:", reply)
+        # Platform names render in the surface's own font (owner
+        # correction, 2026-12-06 — per-surface fonts, never plain
+        # ASCII), so the line is located by the rendered name, not
+        # the plain spelling; the assertion itself is unchanged.
+        self.assertIn(f"{_platform_name('platforms', 'whatsapp')}:",
+                      reply)
         self.assertNotIn("observe-only", reply)
 
     def test_note_on_personal_line_only_while_episode_open(self) -> None:
@@ -490,9 +496,11 @@ class PlatformsNoteTests(unittest.TestCase):
                                       chat_key="whatsapp:room1")
         reply = self._platforms()
         wa_line = next(line for line in reply.splitlines()
-                       if "whatsapp:" in line)
+                       if f"{_platform_name('platforms', 'whatsapp')}:"
+                       in line)
         bot_line = next(line for line in reply.splitlines()
-                        if "telegram-bot:" in line)
+                        if f"{_platform_name('platforms', 'telegram-bot')}:"
+                        in line)
         self.assertIn("observe-only (brain unavailable)", wa_line)
         self.assertNotIn("observe-only", bot_line)
         # Control replies keep working during the episode — this

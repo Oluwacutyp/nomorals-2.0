@@ -34,6 +34,11 @@ LAYERS: dict[str, int] = {
     # (same layer) and family.locales (unmapped/shared); first
     # consumer is community (L4) rendering group messages.
     "i18n": 3,
+    # training/ is the training organ (collect/curate/train/evaluate/
+    # promote): the data engines stay L3; the run-composition modules
+    # (brain_tools, run_plan) are pinned L5 (slice 113) — they drive
+    # the L5 self-improvement pipeline by design, and the tools
+    # surface over them (tools.trainruns) is pinned with them.
     "training": 3,
     "cognition": 3,
     "ta": 3,
@@ -130,7 +135,7 @@ LAYERS: dict[str, int] = {
     # search/ is the Wave L1 universal federated search (one query across
     # memory/wisdom/books/docs/code/timeline): an L5 organ beside books and
     # wisdom. It reaches only downward — the timeline adapter takes an
-    # injected os.Timeline (L6) rather than importing it.
+    # injected os.Timeline (pinned L2, slice 114) rather than importing it.
     "search": 5,
     "integrations": 5,
     # connectors: service adapters (GitHub first; finance/cards/proxies/
@@ -277,7 +282,12 @@ LAYERS: dict[str, int] = {
     "console": 5,
     # os is the control plane (may import L1-L6; imported by L7 entry points
     # cli/api; LOWER layers must NEVER import os — integration is via
-    # callbacks/events, never upward imports).
+    # callbacks/events, never upward imports). Three os/ modules are
+    # pinned below L6 in MODULE_PINS (slice 114) and the pins, not the
+    # package layer, govern them: timeline (L2, a persistence store),
+    # resources (L5, the sampler the power organ wraps) and its
+    # failure ledger (L1); snapshots/update/launcher/verifiers are
+    # pinned L5 as application services (see below).
     "os": 6,
     # system_profile/ is the live host-profile assembly (detected kind
     # from core.profile + GPU/AV + resource sampling + battery/thermal
@@ -318,8 +328,14 @@ LAYERS: dict[str, int] = {
     # assets/ is a data-only organ (library.json). L2.
     "assets": 2,
     # commitments/ is a data-only organ (library.json + ledger). L2.
+    # Its service module composes the L3 planning engine (the ledger
+    # is projected into the world graph) and is pinned there (slice
+    # 111); the ledger stays L2.
     "commitments": 2,
     # decisions/ is a data-only organ (library.json + journal). L2.
+    # Its service module runs what-if comparisons through the L3
+    # planning engine and is pinned there (slice 111); the journal
+    # and RFC store stay L2.
     "decisions": 2,
     # family/ is a data-only organ (library.json + registry). L2.
     "family": 2,
@@ -361,7 +377,9 @@ LAYERS: dict[str, int] = {
     "offline": 4,
     # people/ is a data-only organ (library.json). L2.
     "people": 2,
-    # preferences/ is a data-only organ (library.json). L2.
+    # preferences/ is a data-only organ (library.json). L2. Its
+    # service module learns from the L3 cognition representation
+    # ledger and is pinned there (slice 111); the store stays L2.
     "preferences": 2,
     # publicface/ is a data-only organ (imported by shows, L2). L2.
     "publicface": 2,
@@ -417,7 +435,10 @@ MODULE_PINS: dict[str, int] = {
     # tier0_rollback only and is itself imported by nomorals/__init__
     # (layer 0), so both sit at SHARED_LAYER (0) — anything higher
     # would make __init__ -> organs_bus an upward import.
-    "nomorals.organs": 1,            # leaf event bus (imports nothing)
+    "nomorals.organs": 1,            # leaf event bus (imports only the
+    # L1 knob leaf, autonomy.knobs — slice 110: the "imports nothing"
+    # fact was stale since the 2026-12-12 agents-cognition merge wired
+    # configure_organ_bus to knob_str; the L1 layer itself stands)
     # Entry-point modules that are also libraries (TOP_LEVEL_LAYER
     # keeps them at 7 as entry points; the pin is the level importers
     # see, measured from what they actually import):
@@ -432,6 +453,21 @@ MODULE_PINS: dict[str, int] = {
     # agency.failures imports core only, but lives in the L5 agency
     # package; its true layer is 1 (imported by the L3/L4 pins above).
     "nomorals.agency.failures": 1,
+    # Slice 110: autonomy.knobs is a stdlib-only leaf (70 lines: os +
+    # typing; knob/knob_int/knob_float/knob_str/settings_of) living in
+    # the L5 autonomy package — the package layer is too coarse a unit
+    # for it, the same shape as agents.kg / agency.failures /
+    # scheduler.recurrence / research.costs. Its importers span L1
+    # (organs) to L5, so L1 is the unique layer satisfying
+    # max_imported (0) <= 1 <= min_importer (1, organs). Pinning it
+    # here resolves the organs.py:133 and agency/sourcehealth.py:385
+    # contradictions: both imports are genuine (configure_organ_bus
+    # binds mode/path from settings; SourceHealth reads its three
+    # threshold knobs, 0 = unlimited) and no lower-layer knob accessor
+    # exists in core to re-point them to. The resolver was created
+    # with the imports in the 2026-12-12 agents-cognition merge; the
+    # organs and sourcehealth pins (2026-12-10) predate it.
+    "nomorals.autonomy.knobs": 1,
     "nomorals.museum_failures": 1,   # leaf (core only)
     "nomorals.version": 1,           # leaf (imports nothing)
     "nomorals.compat": 1,            # leaf (imports nothing)
@@ -532,9 +568,56 @@ MODULE_PINS: dict[str, int] = {
     # importer (storage, L2).
     "nomorals.scheduler.ensure": 2,
     # Low-level adapters inside higher-level packages.
-    "nomorals.integrations.voice_integration": 1,
     "nomorals.integrations.sentinel_bridge": 2,  # vendored-sentinel bridge
     "nomorals.integrations.market_data": 2,     # keyless market-data plumbing (imports only core)
+    # Slice 112: the L3 -> L4 group. Three leaves that happen to live
+    # in L4 packages, plus the provisioning primitive that depends on
+    # two of them. Each pin states a verifiable fact about the
+    # module's own imports (see docs/CAPS_SWEEP_SLICE112.md); the
+    # full scan with these pins applied removes exactly the 4
+    # L3 -> L4 lines and adds zero new violations (simulated before
+    # editing, ~/workspace/cap-sweep-scratch/s112/simulate.py).
+    # commerce.logistics is a stdlib-only offline-tariff leaf
+    # (Address / rate_quote / eta / tracking over an offline table —
+    # planning numbers, never a live quote); its only static
+    # importers are planning.service (L3) and commerce.commands
+    # (L4), so L3 is the pin-rule layer (max_imported 0 <= 3 <=
+    # min_importer 3). Resolves planning/service.py:242.
+    "nomorals.commerce.logistics": 3,
+    # browser.limits is a stdlib-only knob registry (os + typing) —
+    # the same shape as autonomy.knobs (slice 110, L1). Its
+    # importers are all L4 browser modules, so 1 <= 1 <= 4 holds.
+    "nomorals.browser.limits": 1,
+    # browser.failures is a failure ledger importing only core
+    # (core.failure_store + core.limits) and the L1 limits leaf
+    # above — the same shape as agency.failures (pinned L1). Its
+    # own docstring states the design ("safe to import from any
+    # browser layer — no organ is imported here"); the limits pin
+    # above is what makes that true again (the docstring predates
+    # the browser.limits import at failures.py:104). Importers all L4.
+    "nomorals.browser.failures": 1,
+    # browser.provision is the browser engine's self-provisioning
+    # primitive (Playwright install, launch guard, supervised
+    # launch worker — the yt-dlp pattern): it imports only core
+    # (logging_setup, profiles) and the L1 failure ledger above,
+    # and its lowest importers are the L3 security modules
+    # (replay, session_forge) that use it as infrastructure, so L3
+    # is the pin-rule layer (max_imported 1 <= 3 <= min_importer 3).
+    # Resolves security/replay.py:191 and security/session_forge.py:129.
+    "nomorals.browser.provision": 3,
+    # Slice 110: voice_integration is NOT a low-level adapter — it is
+    # the 728-line voice-message service composing the L4 STT/TTS
+    # engines (Whisper CLI/API/Google STT; edge-tts/gtts/pyttsx3/
+    # ElevenLabs TTS) plus Telegram voice send/receive and voice
+    # commands. Its only intra-project imports are core (L1) and
+    # voice.stt (L4), and its only static importers are voice/bridge
+    # (L4) and integrations/__init__ (L5) — L4 is the unique layer
+    # satisfying max_imported (4) <= L <= min_importer (4). The L1
+    # pin (2026-12-08) predates the WhisperAPIBackend import
+    # (2026-12-12, connectors-standalone merge); the import is
+    # deliberate canonical-backend wiring with honest errors, so the
+    # pin is the wrong side and is corrected here. The import stays.
+    "nomorals.integrations.voice_integration": 4,
     # T1.6 re-pin 4 -> 5 (pass #96, flagged): the L4 pin never satisfied
     # the pin rule (max_imported <= L <= min_importer_layer) — the
     # engine's cross-site matcher composes integrations.naija_deals
@@ -770,6 +853,79 @@ MODULE_PINS: dict[str, int] = {
     # (L5) honest without inventing violations in their importers.
     "nomorals.agency.sourcehealth": 3,
     "nomorals.agency.adequacy": 4,
+    # Slice 111: the service modules of the three L2 data-only organs
+    # are services, not data — each composes an L3 engine by design,
+    # so the package layer (L2) is too coarse a unit for them, the
+    # same shape as finance's agent-facing modules pinned L5 above.
+    # The ledgers/stores stay L2; only the service module is pinned.
+    # commitments/service.py projects the ledger into the planning
+    # world graph (sync_graph via planning.commitment_sync +
+    # planning.graph) — max_imported 3; its static importers are
+    # tools/commitments_standalone (L4), agents/partner/runtime_reach
+    # (L5) and cmdline (L7), so 3 <= 3 <= 4 satisfies the pin rule.
+    # No L2 module imports the service (reviews/focus/goals/planning
+    # import the ledger, not the service), so nothing below L3 gains
+    # a new violation from the pin.
+    "nomorals.commitments.service": 3,
+    # decisions/service.py runs the what-if comparison through
+    # planning.counterfactual against the live WorldGraph — same
+    # max_imported 3, same importer floor
+    # (tools/decisions_standalone L4, runtime_reach L5, cmdline L7).
+    # Its journal/RFC importers (focus, reviews) import the journal,
+    # not the service.
+    "nomorals.decisions.service": 3,
+    # preferences/service.py learns from the cognition representation
+    # ledger (learn() via cognition.representation._ledger_for) —
+    # max_imported 3; static importers tools/preferences_standalone
+    # (L4) and cmdline (L7), so 3 <= 3 <= 4. The other preferences
+    # consumers (music, search, sync) import the reader/store, not
+    # the service. learn() already takes entries as a parameter, but
+    # the live-ledger default (entries=None) is documented behaviour
+    # used by the CLI and the tool surface, so inverting it would be
+    # a behaviour change, not a fix — the pin is the honest side.
+    "nomorals.preferences.service": 3,
+    # Slice 111: planning.counterfactual is a stdlib-only simulation
+    # leaf (logging + dataclasses + typing; zero nomorals imports —
+    # the graph it simulates is a duck-typed `graph: Any` argument,
+    # never imported) living in the L3 planning package — the same
+    # shape as scheduler.recurrence / autonomy.knobs (slice 110).
+    # Its static importers are decisions.service (L2 at base, L3
+    # once pinned above), planning.service (L3) and cmdline (L7), so
+    # L2 satisfies max_imported (0) <= 2 <= min_importer (2 at base,
+    # 3 with the service pin). Pinning it here resolves
+    # decisions/service.py:217,232 on the target side; the WorldGraph
+    # lines still need the service pin above.
+    "nomorals.planning.counterfactual": 2,
+    # Slice 113: the training-run composition chain. brain_tools and
+    # run_plan are not data engines — each composes the L5
+    # self-improvement pipeline by design (brain_tools' own docstring:
+    # "composing the existing pieces — run_plan, TrainingRegistry and
+    # SelfImprovementJob"), so the package layer (L3) is too coarse a
+    # unit for them, the same shape as finance's agent-facing modules
+    # pinned L5 above and the slice-111 service pins. The training
+    # data engines (registry, dataset, backends, policy, collect,
+    # preprocess, conditioning) stay L3; only the two composition
+    # modules are pinned. tools.trainruns is the thin re-export of
+    # brain_tools.register that the tools registry loads dynamically
+    # by name (registry.py lists "trainruns" as a string; it has no
+    # static importers) — a tool surface over the L5 composition, the
+    # T1.6 shape (tools.deals etc.), pinned with what it composes.
+    # brain_tools.py: max_imported 5 (self_improvement :126,
+    # agents.cognition :152, run_plan :54 once pinned); its only
+    # static importer is tools.trainruns (L4 at base, L5 once pinned),
+    # so 5 <= 5 <= 5 satisfies the pin rule. run_plan.py: max_imported
+    # 5 (self_improvement :235 — the no-dataset branch of plan_run
+    # reads the retraining policy from SelfImprovementJob.status());
+    # static importers brain_tools (L3 at base, L5 once pinned) and
+    # cmdline.commands.train (L7), so 5 <= 5 <= 5. trainruns.py:
+    # max_imported 5 (brain_tools :16 once pinned); no static
+    # importers, so the rule holds trivially. The full scan with
+    # these pins applied removes exactly the 3 training lines and
+    # adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s113/simulate.py: 64 -> 61).
+    "nomorals.training.brain_tools": 5,
+    "nomorals.training.run_plan": 5,
+    "nomorals.tools.trainruns": 5,
     # ── Fix-17: agency composition modules + os application services.
     # agency/ is otherwise L0 (SHARED) — the agency layer must not
     # import organs — but these three modules ARE the composition
@@ -812,6 +968,41 @@ MODULE_PINS: dict[str, int] = {
     # (the pre-update gates, audit R2-38); the agent tool surface
     # reaches it dynamically (importlib, unscanned). L5.
     "nomorals.os.verifiers": 5,
+    # Slice 114: three more os/ modules pinned below L6, each stating
+    # a verifiable fact about its own imports (see
+    # docs/CAPS_SWEEP_SLICE114.md). The full scan with these pins
+    # applied removes exactly the power/jobs.py:204 and
+    # tools/stream.py:98 lines and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s114/simulate.py: 61 -> 59).
+    # os.timeline is a persistence store (the SQLite event log over
+    # the core EventBus, via the storage.sidecars seam) — its only
+    # nomorals import is storage.sidecars (L2, lazy in
+    # Timeline.__init__), so L2 is its true dependency level, the
+    # scheduler.ensure shape (max_imported 2, pinned 2). Its static
+    # importers are the stream tool (L4), the timeline/stream/search/
+    # mission CLIs and the API server (all L7), so 2 <= 2 <= 4
+    # satisfies the pin rule. The search timeline adapter keeps
+    # taking its Timeline injected; the pin only states the store's
+    # level. Resolves tools/stream.py:98.
+    "nomorals.os.timeline": 2,
+    # os.resources_failures is a failure ledger importing only core
+    # (core.failure_store + core.limits) — the same shape as
+    # agency.failures / browser.failures (both pinned L1). Its only
+    # static importer is os.resources below. (Its docstring's
+    # "Stdlib only" claim was stale — it imports core — and is
+    # corrected with this pin.)
+    "nomorals.os.resources_failures": 1,
+    # os.resources is the live resource sampler (CPU/mem/cgroup/
+    # battery/thermal over stdlib + core.limits + the L1 failure
+    # ledger above): after the failures pin its max_imported is 1,
+    # and its lowest importer is the power organ (L5) that wraps it
+    # as its sampler, so L5 is the pin-rule layer (max_imported 1
+    # <= 5 <= min_importer 5, power.jobs) — the browser.provision
+    # shape (slice 112): infrastructure pinned at the layer of its
+    # lowest importer. The other importers are the power/trigger/
+    # voice CLIs (L7). Resolves power/jobs.py:204.
+    "nomorals.os.resources": 5,
 }
 
 #: Grandfathered upward imports.  Each entry is an (importer, target) dotted

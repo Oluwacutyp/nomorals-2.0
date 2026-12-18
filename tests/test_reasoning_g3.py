@@ -113,6 +113,13 @@ class _RaiseProvider(LLMProvider):
 
 def _failing_router():
     router = LLMRouter()
+    # The router's budget gate (budget_mode='required', H-15) blocks
+    # spendable dispatches until a daily budget is set — without one
+    # the providers below are never tried and the plan_error names the
+    # budget instead of the failed providers. A budget lets the
+    # dispatch reach the failing providers, which is what this test
+    # exercises.
+    router.set_daily_budget(10.0)
     router.add(_FailProvider("hf_serverless", "ModelError: 503"), primary=True)
     router.add(_RaiseProvider("groq"))
     return router

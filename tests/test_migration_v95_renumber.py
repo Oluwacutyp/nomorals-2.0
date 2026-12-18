@@ -19,7 +19,11 @@ from pathlib import Path
 
 from nomorals.core.errors import MigrationError
 from nomorals.storage.db import Database
-from nomorals.storage.migrations import MIGRATIONS, latest_version
+from nomorals.storage.migrations import (
+    LATEST_MIGRATION_VERSION,
+    MIGRATIONS,
+    latest_version,
+)
 from nomorals.storage.schema import MigrationRunner
 
 _TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
@@ -71,7 +75,10 @@ class TestV95Renumber(_FileDbTest):
         self.assertEqual(versions, sorted(set(versions)))
         self.assertEqual(_V95.name, "media_queue_chat_id")
         self.assertEqual(_V96.name, "scheduler_engine_root")
-        self.assertEqual(latest_version(), 96)
+        # Slice 54: the 96 literal becomes the shared constant
+        # (LATEST_MIGRATION_VERSION, derived from the migration list
+        # itself) so the next migration cannot stale this file.
+        self.assertEqual(latest_version(), LATEST_MIGRATION_VERSION)
 
     def test_scheduler_v95_row_renumbers_and_media_v95_applies(self) -> None:
         db = self._scheduler_v95_db()

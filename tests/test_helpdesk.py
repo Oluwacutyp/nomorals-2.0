@@ -68,6 +68,32 @@ def test_search_unlimited_and_empty():
     assert len(hits) > 8  # no hard cap when caller asks
 
 
+def test_docs_rebuild_after_registry_patch():
+    """The doc cache must not outlive a patched registry.
+
+    The tour test (test_chat_jobs.TourCancelTest) patches
+    control.CONTROL_COMMANDS to 20 fake kinds while _tour_all
+    probes them; a search during the patch builds the docs from
+    the stub, and the cache used to keep those 20 fake docs for
+    the rest of the process — every later helpdesk search saw
+    nothing (16 failures when test_helpdesk ran after
+    test_chat_jobs). The docs rebuild whenever the source
+    tables change, so the full catalog is searchable again the
+    moment the patch is gone.
+    """
+    from unittest import mock
+
+    from nomorals.social.chat import control
+
+    assert helpdesk.search_commands("song", limit=None)
+    small = {f"cmd{i}": (0, 0) for i in range(20)}
+    with mock.patch.object(control, "CONTROL_COMMANDS", small):
+        assert len(helpdesk.command_docs()) == 20
+        assert helpdesk.search_commands("song", limit=None) == []
+    assert len(helpdesk.command_docs()) > 100
+    assert helpdesk.search_commands("song", limit=None)
+
+
 # ── public safety ───────────────────────────────────────────────
 
 def test_public_only_never_leaks_owner_commands():

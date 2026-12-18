@@ -252,6 +252,8 @@ class HelpMenuTests(unittest.TestCase):
         self.assertIn("<i>𝗣𝗼𝘄𝗲𝗿𝗲𝗱 𝗯𝘆 𝗽𝗲𝗮𝗰𝗲𝘁𝗵𝗲𝗳𝗶𝗿𝘀𝘁</i>", out)
 
     def test_help_menu_coverage_matches_help_text(self):
+        import re
+
         from nomorals.social.chat.control import (
             CONTROL_COMMANDS,
             WHATSAPP_UNSUPPORTED_KINDS,
@@ -259,7 +261,22 @@ class HelpMenuTests(unittest.TestCase):
             help_text,
         )
         menu = help_menu("whatsapp")
-        missing = [k for k in CONTROL_COMMANDS if f"/{k}" not in menu and f"/{k}" in help_text()]
+        text = help_text()
+
+        def _present(rendered: str, kind: str) -> bool:
+            # Exact command token, not a substring: "/mute" is a
+            # prefix of "/mutechat", "/tag" of "/tagall" and
+            # "/unmute" of "/unmutechat" — all real supported
+            # commands on this surface — so a plain `in` check
+            # reports the unsupported kinds present when they are
+            # not. A command token ends where a command character
+            # stops (the menu also repeats commands inside
+            # descriptions, e.g. "/mutechat [chat name]").
+            return re.search(
+                rf"/{re.escape(kind)}(?![a-z0-9_-])", rendered) is not None
+
+        missing = [k for k in CONTROL_COMMANDS
+                   if not _present(menu, k) and _present(text, k)]
         # Coverage is total EXCEPT the kinds WhatsApp cannot
         # execute at all (owner ruling 2026-11-04 — no
         # per-person mute on WhatsApp): those are absent from

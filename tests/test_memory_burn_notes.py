@@ -318,7 +318,18 @@ class TickTests(unittest.TestCase):
         self.assertEqual({"tool": BURN_NOTE_TOOL, "args": {}},
                          first["payload"])
         second = ensure_burn_note_job(sched)
-        self.assertIs(second, first)
+        # ensure_job promises a status dict, not the stored object
+        # (canonical scheduler builds a fresh dict per call; the duck
+        # path returns a copy on create) — idempotence is same job +
+        # 'unchanged' status, not identity. See slice 59. (This fake's
+        # add() assigns no id, so — like the docstring's "when known"
+        # — id equality is asserted where the fake provides one, and
+        # name/spec/payload + one stored job here.)
+        self.assertEqual(second["status"], "unchanged")
+        self.assertEqual(first["name"], second["name"])
+        self.assertEqual(first["spec"], second["spec"])
+        self.assertEqual(first["payload"], second["payload"])
+        self.assertEqual(len(sched.jobs), 1)
 
     def test_tick_sweeps_expired(self):
         with tempfile.TemporaryDirectory() as home:

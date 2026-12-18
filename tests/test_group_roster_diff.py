@@ -562,7 +562,13 @@ class TickTests(unittest.TestCase):
         sched = _Sched()
         first = rd.ensure_group_roster_diff_job(sched)
         second = rd.ensure_group_roster_diff_job(sched)
-        self.assertIs(first, second)
+        # The first call returns the add() receipt (a dict copy); the
+        # second returns the existing job object — same job, two
+        # shapes, so compare the identity fields (the sibling
+        # test_group_backup.py documents this; assertIs can never
+        # hold across the two shapes).
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["name"], rd.ROSTER_DIFF_JOB)
         self.assertEqual(len(sched.jobs), 1)
         # A stale spec is replaced, not duplicated.
         sched.jobs[0]["spec"] = "every 2h"
@@ -613,6 +619,17 @@ class GrammarTests(unittest.TestCase):
         out = self.mixin._control_gsettings(
             "roster daily hour x", _msg())
         self.assertIn("hour is a number", out)
+
+    def test_grammar_unknown_word_keeps_whole_roster_command(self):
+        # Slice 75: the "I didn't follow" error used to backtick
+        # only "/gsettings roster off|daily|weekly" and leave
+        # "[hour N]" outside the span.
+        out = _text(self.mixin._control_gsettings(
+            "roster daily bogus", _msg()))
+        self.assertIn(
+            "`/gsettings roster off|daily|weekly [hour N]`", out)
+        self.assertNotIn(
+            "`/gsettings roster off|daily|weekly` [hour N]", out)
 
     def test_grammar_status(self):
         out = self.mixin._control_gsettings("roster status",

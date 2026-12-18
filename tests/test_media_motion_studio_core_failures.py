@@ -56,7 +56,11 @@ def test_round_trip():
     assert led.failure_count() == 1
 
 
-def test_store_cap_250_to_200_total_preserved():
+def test_store_cap_250_to_200_total_preserved(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     st = _store("cap-probe")
     rows = [{"ts": float(i), "site": f"s{i}", "exc_type": "E",
              "message": "m"} for i in range(250)]
@@ -68,7 +72,11 @@ def test_store_cap_250_to_200_total_preserved():
     assert entries[-1]["site"] == "s249"
 
 
-def test_ledger_cap_250_200_total_preserved():
+def test_ledger_cap_250_200_total_preserved(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         led.record_failure(f"motion_studio.bulk{i}", RuntimeError("x"))
     assert len(led.recent_failures(500)) == 200

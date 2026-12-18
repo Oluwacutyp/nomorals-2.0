@@ -53,7 +53,11 @@ def test_ledger_record_and_format():
     assert "ValueError:" not in out
 
 
-def test_ledger_bounded():
+def test_ledger_bounded(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("tool_loop.test", ValueError("x"))
     assert failure_count() == 250

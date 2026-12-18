@@ -540,6 +540,41 @@ def test_whisperx_inventory_detail_names_token(monkeypatch):
     assert "pyannote" in row["detail"]
 
 
+def test_replaced_detector_is_consulted_not_stale_cache():
+    """_cached_detect keys by the detector itself, never id().
+
+    A detector patched in, cached, then replaced by a new
+    function object must be consulted again: id() is unique only
+    among live objects, and a freed lambda's id is reused by the
+    next lambda of the same size. The full file used to fail
+    test_whisperx_inventory_detail_names_token deterministically:
+    an earlier test's ``lambda: False`` died, the inventory
+    test's ``lambda: True`` reused its id, and the stale cached
+    False answered without the new detector ever running.
+    Direct assignment (not monkeypatch — its undo stack keeps
+    the old lambdas alive and hides the reuse) with no
+    allocation between the free and the next patch reproduces
+    the reuse every time on the old key.
+    """
+    mp = _modelsprov()
+    original = mp._detect_whisperx
+    try:
+        for i in range(5):
+            mp._invalidate_detect_cache("whisperx")
+            mp._detect_whisperx = lambda: False  # noqa: E731
+            assert mp._cached_detect("whisperx") is False
+            # Free the False lambda, then patch True with no
+            # allocation in between: the new lambda reuses the
+            # dead one's id, so an id-keyed cache serves the
+            # stale False without ever calling it.
+            mp._detect_whisperx = original
+            mp._detect_whisperx = lambda: True  # noqa: E731
+            assert mp._cached_detect("whisperx") is True, i
+    finally:
+        mp._detect_whisperx = original
+        mp._invalidate_detect_cache("whisperx")
+
+
 def test_librosa_warm_failure_reports_failed(monkeypatch):
     mp = _modelsprov()
     monkeypatch.setattr(mp, "_measure_box", lambda: dict(BIG_BOX))

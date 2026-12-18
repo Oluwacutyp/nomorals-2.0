@@ -63,7 +63,11 @@ def test_ledger_empty_state():
     assert format_failures() == "no recorded resource failures"
 
 
-def test_ledger_bound_keeps_newest():
+def test_ledger_bound_keeps_newest(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         record_failure(f"site.{i}", RuntimeError(f"err {i}"))
     assert failure_count() == 250

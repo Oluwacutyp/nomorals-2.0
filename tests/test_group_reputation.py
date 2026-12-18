@@ -391,6 +391,34 @@ def test_join_warning_admins_mode_is_log_only(tmp_path):
     assert warned and warned[-1]["mode"] == "admins"
 
 
+def test_join_warning_no_button_note_keeps_whole_commands(tmp_path,
+                                                          monkeypatch):
+    # Slice 75: on a no-button platform the note used to backtick
+    # only "/repclear" and "/repdismiss" and leave the id outside
+    # each span, so copying pasted an incomplete command.
+    # The branch only runs when buttons_from_spec returns [] —
+    # it always returns a row for a non-empty spec, so the stub
+    # stands in for the no-button platform the branch was
+    # written for.
+    rt, surface, _adapter = _rig(tmp_path)
+    record = _confirm_flag(surface, user_id="777", username="loud",
+                           name="Loud")
+    monkeypatch.setattr(
+        "nomorals.social.chat.expression.buttons_from_spec",
+        lambda *a, **k: [])
+    msg = _Msg(chat=_Chat(key=A, platform="whatsapp"),
+               sender_id="777")
+    rt._reputation_join_hook(surface, A, msg, user_id="777",
+                             username="loud", name="Loud")
+    texts = _texts(rt)
+    assert texts, "the warning card was sent"
+    note = texts[-1]
+    assert "<code>/repclear 777</code>" in note
+    assert f"<code>/repdismiss {record['id']}</code>" in note
+    assert "</code> 777" not in note
+    assert f"</code> {record['id']}" not in note
+
+
 def test_join_warning_restricted_mode_and_clear(tmp_path):
     rt, surface, adapter = _rig(tmp_path)
     _confirm_flag(surface)

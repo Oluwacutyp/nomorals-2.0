@@ -279,6 +279,41 @@ def test_poll_handlers_end_to_end(tmp_path):
     assert "memory book" in out
 
 
+def test_poll_empty_list_keeps_whole_command_in_one_span(tmp_path):
+    # Slice 75: the empty-list line used to backtick only "/poll"
+    # and leave "<question> | <option> | <option>" outside the
+    # span, so copying it pasted an incomplete command.
+    adapter = _Adapter(statuses={"99": "administrator"})
+    rt = _Runtime(tmp_path, adapter)
+    surface = rt._group_surface_obj
+    surface.store.group(KEY)
+    out = rt._control_poll("", _Msg(sender_id="7", ts=DAY))
+    text = getattr(out, "text", out)
+    assert "`/poll <question> | <option> | <option>`" in text
+    assert "`/poll` <question>" not in text
+
+
+def test_poll_treasury_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the treasury-grant usage line used to backtick
+    # only "/poll treasury grant @member" and leave
+    # "500 [reason]" outside the span — twice, in the short-tail
+    # branch and in the no-amount branch.
+    adapter = _Adapter(statuses={"99": "administrator"})
+    rt = _Runtime(tmp_path, adapter)
+    surface = rt._group_surface_obj
+    surface.store.group(KEY)
+    _msg(surface, "7", "hello group", DAY)
+    admin = _Msg(sender_id="99", ts=DAY)
+    out = rt._control_poll("treasury", admin)
+    text = getattr(out, "text", out)
+    assert "`/poll treasury grant @member 500 [reason]`" in text
+    assert "`/poll treasury grant @member` 500" not in text
+    out = rt._control_poll("treasury grant @member reason", admin)
+    text = getattr(out, "text", out)
+    assert "`/poll treasury grant @member 500 [reason]`" in text
+    assert "`/poll treasury grant @member` 500" not in text
+
+
 # ── silent hours: hold + digest ──────────────────────────────────
 
 

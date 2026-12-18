@@ -63,7 +63,11 @@ def test_ledger_basics_and_format():
     assert "PoliteFetch.allowed: ValueError: boom" in format_failures()
 
 
-def test_ledger_bound_and_unprintable():
+def test_ledger_bound_and_unprintable(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     class _BadStr(Exception):
         def __str__(self):
             raise RuntimeError("nope")

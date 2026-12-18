@@ -81,7 +81,11 @@ def test_ledger_records_and_renders():
     assert "boom" in format_failures()
 
 
-def test_ledger_bound_and_unprintable():
+def test_ledger_bound_and_unprintable(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("test.site", ValueError("x"))
     assert failure_count() == 250

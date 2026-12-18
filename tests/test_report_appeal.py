@@ -226,6 +226,21 @@ def test_decide_report_dismiss_closes(tmp_path):
     assert surface.report_count_for(TG_KEY, "555") == 0
 
 
+def test_report_review_verbs_keep_whole_command(tmp_path):
+    # Slice 75: the review-verbs line used to backtick only
+    # "/report <id>" and leave "warn|mute|ban|dismiss" outside
+    # the span.
+    mixin, surface, _adapter = _rig(tmp_path)
+    report = surface.file_report(
+        TG_KEY, user_id="555", label="@spammy", by="member9",
+        by_label="Member", reason="hiring spam",
+        evidence_text="free money!!!", message_id="31337")
+    assert report["id"] == "rp-0001"
+    out = _text(mixin._control_report("rp-0001 bogus", _msg()))
+    assert "`/report <id> warn|mute|ban|dismiss`" in out
+    assert "`/report <id>` warn" not in out
+
+
 def test_decide_report_rejects_bad_action_and_closed(tmp_path):
     _mixin, surface, _adapter = _rig(tmp_path)
     surface.file_report(TG_KEY, user_id="555", label="@spammy",

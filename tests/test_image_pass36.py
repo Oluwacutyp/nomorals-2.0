@@ -33,6 +33,8 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from nomorals.core.policy import CapabilitySet
+
 
 # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -76,8 +78,17 @@ def _vision_registry(tmp_path: Path):
     from nomorals.tools.registry import ToolRegistry
 
     settings = SimpleNamespace(workspace_dir=str(tmp_path))
+    # Slice 80: the fixture context must carry the capabilities the
+    # tools under test legitimately need. The registry's default-grant
+    # mode is "context": a context with no ``capabilities`` resolves
+    # to CapabilitySet.none() and every capability-bearing call is
+    # denied ("actor 'system' lacks ..."). Production's owner context
+    # (AgentContext, nomorals/agents/context.py) defaults to
+    # CapabilitySet.all(), so the fixture mirrors that grant instead
+    # of modelling a bare, deny-closed registry.
     context = SimpleNamespace(router=_StubRouter(), settings=settings,
-                              extras={})
+                              extras={},
+                              capabilities=CapabilitySet.all())
     reg = ToolRegistry()
     reg.context = context
     vision_tools.register(reg)
@@ -133,7 +144,11 @@ def test_control_look_end_to_end(tmp_path):
     runtime = object.__new__(RuntimeVoiceMixin)
     runtime.context = context
     runtime._ref_from_key = lambda key: SimpleNamespace(platform="test")
-    runtime._send_long_checked = lambda platform, chat, text: text
+    # The real _send_long_checked (runtime.py) takes keyword-only
+    # title/frame_title — the /look seam passes title="look",
+    # frame_title="look" (runtime_voice.py:403-405) — so the stub
+    # must accept **kwargs or the seam dies with a TypeError here.
+    runtime._send_long_checked = lambda platform, chat, text, **kwargs: text
 
     reply = runtime._control_look("shot.png", chat_key="chat:1")
     assert "vision failed" not in reply
@@ -230,7 +245,11 @@ def test_tool_generate_writes_into_out_dir(tmp_path, monkeypatch):
         return _fake_studio_pipeline(real_studio(), captured)
 
     monkeypatch.setattr(studio_mod, "Studio", factory)
-    context = SimpleNamespace(workspace=str(tmp_path))
+    # Slice 80: owner grant — see _vision_registry above. Without it
+    # the image_generate call is denied ("actor 'system' lacks
+    # 'fs.write'") by the registry's "context" default-grant mode.
+    context = SimpleNamespace(workspace=str(tmp_path),
+                              capabilities=CapabilitySet.all())
     from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
 
@@ -265,7 +284,9 @@ def test_outpaint_direction_reaches_studio(tmp_path, monkeypatch):
     Image.new("RGB", (40, 20), (1, 2, 3)).save(src)
     context = SimpleNamespace(
         workspace=str(tmp_path),
-        settings=SimpleNamespace(workspace_dir=str(tmp_path)))
+        settings=SimpleNamespace(workspace_dir=str(tmp_path)),
+        # Slice 80: owner grant — see _vision_registry above.
+        capabilities=CapabilitySet.all())
 
     from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
@@ -289,7 +310,11 @@ def test_outpaint_unknown_direction_rejected(tmp_path, monkeypatch):
     Image.new("RGB", (10, 10)).save(src)
     context = SimpleNamespace(
         workspace=str(tmp_path),
-        settings=SimpleNamespace(workspace_dir=str(tmp_path)))
+        settings=SimpleNamespace(workspace_dir=str(tmp_path)),
+        # Slice 80: owner grant — see _vision_registry above. Without
+        # it this test passed for the wrong reason (the call was denied
+        # at the policy gate before direction validation ever ran).
+        capabilities=CapabilitySet.all())
     from nomorals.tools.registry import ToolRegistry
     from nomorals.tools import media_gen
 

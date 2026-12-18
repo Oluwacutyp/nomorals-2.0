@@ -273,7 +273,10 @@ def test_converted_wisdom_ask_status_fallback_and_records():
             return SimpleNamespace(synthesis="SYN", passages=[])
 
     inst = object.__new__(RuntimeWisdomMixin)
-    inst._send_long_checked = lambda platform, chat, text: text
+    # The real _send_long_checked (runtime.py) takes keyword-only
+    # title/frame_title — the ask seam passes title="wisdom",
+    # frame_title="wisdom" — so the stub must accept **kwargs.
+    inst._send_long_checked = lambda platform, chat, text, **kwargs: text
     out = inst._control_wisdom_ask(_Keeper(), "when was the earth created?",
                                    SimpleNamespace(platform="telegram"))
     assert "SYN" in out

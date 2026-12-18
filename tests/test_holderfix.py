@@ -25,19 +25,26 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from nomorals.core.errors import StorageError
 from nomorals.storage.db import Database, _WriteJob
 
 
-def _mem_db() -> Database:
-    return Database(":memory:")
+def _mem_db(**kwargs) -> Database:
+    return Database(":memory:", **kwargs)
 
 
 class BaseExceptionRollbackTests(unittest.TestCase):
     def test_keyboard_interrupt_in_transaction_rolls_back(self):
-        db = _mem_db()
+        # The 0.5s write-lock bound is a constructor kwarg, not a live
+        # global: _WRITE_LOCK_TIMEOUT_S is read once, as the Database()
+        # default, and transaction() waits on the instance attribute —
+        # patching the module constant after the db exists is a no-op
+        # (slice 52). The bound is a backstop here: no contention is
+        # expected once the wedge is cleared, but if the rollback ever
+        # regresses the begin fails fast at 0.5s instead of hanging
+        # the test for the default 30s.
+        db = _mem_db(write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -66,15 +73,13 @@ class BaseExceptionRollbackTests(unittest.TestCase):
         # promptly instead of timing out on the wedge. (Reads on a
         # :memory: database route through the actor, so the read below
         # would itself hang on a wedged base — keep it under the
-        # patched timeout too.)
-        with mock.patch(
-                "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
-            with db.transaction():
-                db.execute("INSERT INTO t VALUES (2)")
-            self.assertEqual(db.query("SELECT a FROM t"), [{"a": 2}])
+        # 0.5s bound too.)
+        with db.transaction():
+            db.execute("INSERT INTO t VALUES (2)")
+        self.assertEqual(db.query("SELECT a FROM t"), [{"a": 2}])
 
     def test_keyboard_interrupt_in_nested_transaction_rolls_back_to_savepoint(self):
-        db = _mem_db()
+        db = _mem_db(write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -92,9 +97,7 @@ class BaseExceptionRollbackTests(unittest.TestCase):
         state = db.lock_state()
         self.assertIsNone(state["write_lock_holder"])
         self.assertEqual(state["open_transactions"], 0)
-        with mock.patch(
-                "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
-            self.assertEqual(db.query("SELECT a FROM t"), [{"a": 1}])
+        self.assertEqual(db.query("SELECT a FROM t"), [{"a": 1}])
 
     def test_keyboard_interrupt_in_readonly_direct_transaction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,14 +117,14 @@ class BaseExceptionRollbackTests(unittest.TestCase):
 
 
 class DeadOwnerReapTests(unittest.TestCase):
-    def _dead_owner_db(self) -> Database:
+    def _dead_owner_db(self, **kwargs) -> Database:
         """A db whose writer holds an open transaction owned by a dead thread.
 
         Real machinery throughout: a real thread issues a real manual
         BEGIN and then exits without COMMIT/ROLLBACK.
         """
 
-        db = _mem_db()
+        db = _mem_db(**kwargs)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
         entered = threading.Event()
@@ -143,21 +146,34 @@ class DeadOwnerReapTests(unittest.TestCase):
         return db
 
     def test_dead_owner_transaction_is_reaped(self):
-        db = self._dead_owner_db()
+        # write_lock_timeout_s=0.5 is a constructor kwarg (see the
+        # note on test_keyboard_interrupt_in_transaction_rolls_back):
+        # the dead-owner reap happens on arrival, so the bound is a
+        # backstop — but a live one now, so if the reap ever regresses
+        # this execute fails at 0.5s naming the dead holder instead of
+        # succeeding after the default 30s wait.
+        db = self._dead_owner_db(write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         # The next write from another thread succeeds promptly: the
         # agents reap the dead owner instead of deferring to the 30s
         # timeout. On the unfixed code this raises StorageError.
-        with mock.patch(
-                "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
-            db.execute("INSERT INTO t VALUES (1)")
+        db.execute("INSERT INTO t VALUES (1)")
         self.assertEqual(db.query("SELECT a FROM t"), [{"a": 1}])
         state = db.lock_state()
         self.assertIsNone(state["write_lock_holder"])
         self.assertEqual(state["open_transactions"], 0)
 
     def test_live_owner_transaction_is_not_reaped(self):
-        db = _mem_db()
+        # The write-lock bound is a constructor kwarg, not a live
+        # global: _WRITE_LOCK_TIMEOUT_S is read once, as the Database()
+        # default, and transaction() waits on the instance attribute.
+        # Patching the module constant after the db exists is a no-op
+        # (slice 52) — the begin then waited the default 30s, and the
+        # idle-with-waiter reaper (1s bound, 5s poll) rolled the live
+        # holder back first, so the begin succeeded instead of failing
+        # fast. The 0.5s bound goes in here, so the begin fails at
+        # 0.5s naming the holder, before the first reaper poll.
+        db = _mem_db(write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -178,9 +194,7 @@ class DeadOwnerReapTests(unittest.TestCase):
             # A live owner is never rolled back by the reaper: the
             # write times out naming the holder, and the transaction
             # is still open afterwards.
-            with mock.patch(
-                    "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5), \
-                    self.assertRaises(StorageError) as cm, db.transaction():
+            with self.assertRaises(StorageError) as cm, db.transaction():
                 pass
             self.assertIn("holderfix-live-owner", str(cm.exception))
             state = db.lock_state()
@@ -195,7 +209,11 @@ class DeadOwnerReapTests(unittest.TestCase):
         self.assertIsNone(db.lock_state()["write_lock_holder"])
 
     def test_dead_owner_pending_victim_drains(self):
-        db = _mem_db()
+        # write_lock_timeout_s=5.0 is a constructor kwarg (see the
+        # note on test_keyboard_interrupt_in_transaction_rolls_back):
+        # the victim's wait is bounded at 5s now, so if the drain ever
+        # regresses the victim fails at 5s instead of the default 30s.
+        db = _mem_db(write_lock_timeout_s=5.0)
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -235,15 +253,13 @@ class DeadOwnerReapTests(unittest.TestCase):
         # victim drains.
         v = threading.Thread(target=victim, name="holderfix-victim",
                              daemon=True)
-        with mock.patch(
-                "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 5.0):
-            v.start()
-            time.sleep(0.3)  # let the victim's job reach the space
-            release.set()
-            t.join(timeout=10)
-            self.assertFalse(t.is_alive())
-            db.execute("INSERT INTO t VALUES (2)")
-            self.assertTrue(victim_done.wait(10))
+        v.start()
+        time.sleep(0.3)  # let the victim's job reach the space
+        release.set()
+        t.join(timeout=10)
+        self.assertFalse(t.is_alive())
+        db.execute("INSERT INTO t VALUES (2)")
+        self.assertTrue(victim_done.wait(10))
         self.assertIsNone(victim_error["exc"])
         self.assertEqual(
             [row["a"] for row in db.query("SELECT a FROM t ORDER BY a")],
@@ -286,20 +302,22 @@ class WatchdogReapTests(unittest.TestCase):
     ``chat-telegram``, was alive and still dispatching inbound 2800s
     in, so no liveness check could ever have freed it.
 
-    The watchdog constants are patched small here (1.0s / 0.2s) the
-    same way the dbstall suite patches ``_WRITE_LOCK_TIMEOUT_S``: both
-    are read at call time, so the patch shortens the wait.
+    The watchdog bounds are constructor kwargs here (1.0s / 0.2s),
+    NOT patches of the module constants: ``_STALE_TXN_REAP_S`` /
+    ``_WATCHDOG_POLL_S`` are read once, as ``Database()`` defaults,
+    and the reaper/watchdog read the instance attributes
+    (``stale_txn_reap_s`` / ``watchdog_poll_s``) — patching the module
+    constants after the db exists is a no-op, so the patched form of
+    these tests never reaped anything inside the test window (slice
+    52; the old docstring's "both are read at call time" was wrong).
     """
 
-    def _patch_watchdog(self):
-        return mock.patch.multiple(
-            "nomorals.storage.db",
-            _STALE_TXN_REAP_S=1.0,
-            _WATCHDOG_POLL_S=0.2,
-        )
+    def _watchdog_db(self) -> Database:
+        return Database(":memory:", stale_txn_reap_s=1.0,
+                        watchdog_poll_s=0.2)
 
     def test_live_stale_transaction_is_reaped_by_watchdog(self):
-        db = _mem_db()
+        db = self._watchdog_db()
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -311,7 +329,7 @@ class WatchdogReapTests(unittest.TestCase):
                 with db.transaction():
                     db.execute("INSERT INTO t VALUES (1)")
                     entered.set()
-                    time.sleep(3.0)  # past the patched 1s deadline
+                    time.sleep(3.0)  # past the 1s deadline
                     try:
                         db.execute("INSERT INTO t VALUES (2)")
                     except StorageError as exc:
@@ -322,12 +340,11 @@ class WatchdogReapTests(unittest.TestCase):
             except BaseException as exc:  # noqa: BLE001 - outcome asserted
                 outcome.append(f"UNEXPECTED {exc!r}")
 
-        with self._patch_watchdog():
-            t = threading.Thread(target=holder, name="holderfix-watchdog",
-                                 daemon=True)
-            t.start()
-            self.assertTrue(entered.wait(10))
-            t.join(timeout=10)
+        t = threading.Thread(target=holder, name="holderfix-watchdog",
+                             daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(10))
+        t.join(timeout=10)
         self.assertFalse(t.is_alive())
         # Two loud failures, both naming the watchdog: the next routed
         # call inside the body, and the transaction() exit (the owner
@@ -347,7 +364,7 @@ class WatchdogReapTests(unittest.TestCase):
         self.assertIsNone(db.lock_state()["write_lock_holder"])
 
     def test_watchdog_rollback_is_loud_at_transaction_exit(self):
-        db = _mem_db()
+        db = self._watchdog_db()
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
@@ -359,19 +376,18 @@ class WatchdogReapTests(unittest.TestCase):
                 with db.transaction():
                     db.execute("INSERT INTO t VALUES (1)")
                     entered.set()
-                    # Past the patched 1s deadline, and NO further
+                    # Past the 1s deadline, and NO further
                     # routed calls: the only loud failure available is
                     # the transaction() exit check.
                     time.sleep(3.0)
             except BaseException as exc:  # noqa: BLE001 - outcome asserted
                 outcome.append(str(exc))
 
-        with self._patch_watchdog():
-            t = threading.Thread(target=holder, name="holderfix-watchdog-exit",
-                                 daemon=True)
-            t.start()
-            self.assertTrue(entered.wait(10))
-            t.join(timeout=10)
+        t = threading.Thread(target=holder, name="holderfix-watchdog-exit",
+                             daemon=True)
+        t.start()
+        self.assertTrue(entered.wait(10))
+        t.join(timeout=10)
         self.assertFalse(t.is_alive())
         self.assertEqual(len(outcome), 1, f"outcome was {outcome}")
         self.assertIn("rolled back by the stale-transaction watchdog",
@@ -380,13 +396,13 @@ class WatchdogReapTests(unittest.TestCase):
         self.assertEqual(db.query("SELECT COUNT(*) c FROM t")[0]["c"], 0)
 
     def test_short_transaction_is_not_reaped(self):
-        db = _mem_db()
+        db = self._watchdog_db()
         self.addCleanup(db.close)
         with db.transaction():
             db.execute("CREATE TABLE t (a INTEGER)")
-        with self._patch_watchdog(), db.transaction():
+        with db.transaction():
             db.execute("INSERT INTO t VALUES (1)")
-            time.sleep(0.3)  # inside the patched 1s deadline
+            time.sleep(0.3)  # inside the 1s deadline
         self.assertEqual(db.query("SELECT a FROM t"), [{"a": 1}])
         self.assertIsNone(db.lock_state()["write_lock_holder"])
 

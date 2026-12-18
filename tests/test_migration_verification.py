@@ -20,7 +20,11 @@ from pathlib import Path
 
 from nomorals.core.errors import MigrationError
 from nomorals.storage.db import Database
-from nomorals.storage.migrations import MIGRATIONS, latest_version
+from nomorals.storage.migrations import (
+    LATEST_MIGRATION_VERSION,
+    MIGRATIONS,
+    latest_version,
+)
 from nomorals.storage.schema import Migration, MigrationRunner
 
 _TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
@@ -98,6 +102,34 @@ class TestHealthyMigrateVerifies(_FileDbTest):
         again = db.migrate()
         self.assertEqual(again.applied, [])
         self.assertEqual(again.version, latest_version())
+
+
+class TestLatestMigrationConstant(unittest.TestCase):
+    """Slice 54: LATEST_MIGRATION_VERSION tracks the migration list.
+
+    The constant is derived from MIGRATIONS itself, not a second
+    hand-maintained number — so these tests prove it by construction
+    (recomputed from the list, plus contiguity), rather than by
+    comparing it against another literal that would go stale the
+    same way the old 88 / 90 / 91 / 96 pins did.
+    """
+
+    def test_constant_equals_latest_version(self) -> None:
+        self.assertEqual(LATEST_MIGRATION_VERSION, latest_version())
+
+    def test_constant_is_max_of_the_migration_list(self) -> None:
+        self.assertEqual(
+            LATEST_MIGRATION_VERSION,
+            max(m.version for m in MIGRATIONS),
+        )
+
+    def test_versions_are_contiguous_1_to_latest(self) -> None:
+        versions = [m.version for m in MIGRATIONS if not m.repeatable]
+        self.assertEqual(
+            versions, list(range(1, LATEST_MIGRATION_VERSION + 1))
+        )
+        # Contiguity means the max is also the count.
+        self.assertEqual(len(MIGRATIONS), LATEST_MIGRATION_VERSION)
 
 
 class TestSwallowedCommitFailsLoudly(_FileDbTest):

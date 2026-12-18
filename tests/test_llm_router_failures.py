@@ -129,6 +129,18 @@ def test_store_save_home_resolution_failure_never_raises_and_counts(monkeypatch)
 
 
 def test_store_concurrent_saves_never_raise_and_never_tear():
+    # Slice 86: the old ``== 50`` expectation was never a real
+    # guarantee. Store.save() is reload-merge-write by design
+    # (nomorals/core/failure_store.py, since its first version in
+    # slice 7): under a cross-process lock it unions the caller's
+    # entries with whatever is already on disk, so a concurrent
+    # writer's entries are never silently erased. 8 workers x 50
+    # distinct entries therefore land as 400 — and 50 would mean 350
+    # entries lost, exactly the lost-update the merge guard exists to
+    # prevent. The sibling ledger test below pins the same 8x50 shape
+    # as 400 total. "Never tear" here means: no save raises, no entry
+    # is lost, no entry is duplicated, and no row is partial or
+    # interleaved.
     store = fs.Store("llm")
     errors = []
 
@@ -144,9 +156,16 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
     for t in threads:
         t.join()
     assert errors == []
-    entries, _ = fs.Store("llm").load()
-    assert len(entries) == 50
+    entries, total = fs.Store("llm").load()
+    assert len(entries) == 400
+    assert total == 400
     assert len({e["site"] for e in entries}) == len(entries)
+    # Every worker's 50 entries landed, each exactly once, intact.
+    assert {e["site"] for e in entries} == {
+        f"w{k}-{i}" for k in range(8) for i in range(50)}
+    for e in entries:
+        i = e["site"].rsplit("-", 1)[-1]
+        assert e["message"] == f"boom{i}" and e["exc_type"] == "ValueError"
 
 
 # ---- Ledger-level (in-process) ------------------------------------------
@@ -427,7 +446,19 @@ def test_pin_budget_warning_emit():
 
 def _failing_router(bus):
     r = LLMRouter(bus=bus)
-    stub = SimpleNamespace(name="stub", model_id="m", capabilities={"chat"})
+    # Slice 85: zero-cost by construction — a scripted in-memory stub,
+    # no network, spends nothing, exactly like MockProvider
+    # (nomorals/llm/providers/mock.py, ``zero_cost = True``). The
+    # router's H-15 budget gate (budget_mode="required", the default)
+    # blocks dispatches to spendable providers until a daily budget is
+    # set, exempting only zero-cost chains (nomorals/llm/router.py,
+    # _budget_block/_budget_filter). Without this the stub was treated
+    # as spendable and _dispatch came back as a typed budget error
+    # before the provider callable was ever invoked — the
+    # test_pin_brain_down_emit failure fixed here (same root cause as
+    # slices 82/83/84 stubs).
+    stub = SimpleNamespace(name="stub", model_id="m", capabilities={"chat"},
+                           zero_cost=True)
     r._providers = [stub]
     r._by_name = {"stub": stub}
     r._health = {"stub": ProviderHealth(name="stub")}

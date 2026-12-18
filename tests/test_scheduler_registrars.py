@@ -162,6 +162,106 @@ def test_duck_ensure_job_on_fake_scheduler():
     assert c["id"] != a["id"]  # no update_job on fake: remove+add
 
 
+def test_ensure_job_contract_is_equality_not_identity():
+    """Slice 59: ``ensure_job`` promises a status dict, not the stored
+    object.  The canonical scheduler builds a fresh dict literal on
+    every return path (created/unchanged/updated) and the duck path
+    returns a copy on create, so ``first is second`` can never hold —
+    and no production caller relies on it (callers read
+    ``job.get("status")`` / ``job.get("id")`` only).  Idempotence is
+    same id + ``created`` -> ``unchanged`` + one stored job, on both
+    paths.  Deliberately no ``assertIs`` anywhere in this file."""
+    # Canonical path: real Scheduler over a temp DB.
+    sched, _, _ = _sched()
+    first = sched.ensure_job("contract job", "every 5m", "tool",
+                             {"tool": "t", "args": {}}, routine=True)
+    second = sched.ensure_job("contract job", "every 300s", "tool",
+                              {"tool": "t", "args": {}}, routine=True)
+    assert first["status"] == "created"
+    assert second["status"] == "unchanged"
+    assert second["id"] == first["id"]
+    assert second["name"] == first["name"]
+    assert len(_by_name(sched, "contract job")) == 1
+
+    # Duck path: fake scheduler, same contract.
+    class Fake:
+        def __init__(self):
+            self.jobs = []
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **kw):
+            job = {"id": f"j{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload,
+                   **kw}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, ref):
+            self.jobs = [j for j in self.jobs if j["id"] != ref]
+
+    fake = Fake()
+    a = ensure_job(fake, "duck contract", "every 5m", "tool",
+                   {"tool": "t"}, routine=True)
+    b = ensure_job(fake, "duck contract", "every 300s", "tool",
+                   {"tool": "t"}, routine=True)
+    assert a["status"] == "created"
+    assert b["status"] == "unchanged"
+    assert b["id"] == a["id"]
+    assert b["name"] == a["name"]
+    assert len(fake.jobs) == 1
+
+
+def test_duck_ensure_job_unchanged_returns_copy_not_stored_row():
+    """Slice 66: the duck-path unchanged branch used to return the
+    scheduler's stored row itself, stamping ``status`` /
+    ``already_scheduled`` into storage and letting any caller mutate
+    the row through the returned dict.  The create branch always
+    returned ``dict(job)``; the unchanged branch must do the same:
+    the stored row keeps no status keys, mutating the return leaves
+    the row alone, and the return still carries the right status."""
+    class Fake:
+        def __init__(self):
+            self.jobs = []
+
+        def list_jobs(self):
+            return list(self.jobs)
+
+        def add(self, name, spec, kind, payload, **kw):
+            job = {"id": f"j{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind, "payload": payload,
+                   **kw}
+            self.jobs.append(job)
+            return job
+
+        def remove(self, ref):
+            self.jobs = [j for j in self.jobs if j["id"] != ref]
+
+    fake = Fake()
+    a = ensure_job(fake, "duck copy", "every 5m", "tool",
+                   {"tool": "t"}, routine=True)
+    assert a["status"] == "created"
+    assert "status" not in fake.jobs[0]
+    assert "already_scheduled" not in fake.jobs[0]
+    a["probe"] = True
+    assert "probe" not in fake.jobs[0]
+
+    b = ensure_job(fake, "duck copy", "every 300s", "tool",
+                   {"tool": "t"}, routine=True)
+    assert b["status"] == "unchanged"
+    assert b["already_scheduled"] is True
+    assert b["id"] == a["id"] and b["name"] == a["name"]
+    assert b is not fake.jobs[0]
+    assert "status" not in fake.jobs[0]
+    assert "already_scheduled" not in fake.jobs[0]
+    b["probe"] = True
+    assert "probe" not in fake.jobs[0]
+    # The stored row is exactly what add() stored, plus nothing.
+    assert set(fake.jobs[0]) == {"id", "name", "spec", "kind",
+                                 "payload", "routine"}
+
+
 def test_duck_ensure_job_remove_failure_still_adds_new():
     """Broken delete path on a duck scheduler: stale row stays, the
     reconciled spec still lands (pre-ensure_job registrar behaviour)."""
@@ -224,8 +324,17 @@ DEAD = [
      "__portfolio_check_tick__"),
     ("nomorals.legal.regulatory", "regulatory watch",
      "__regulatory_check_tick__"),
-    ("nomorals.marketing.guardrails", "guardrails daily",
-     "__guardrails_tick__"),
+    ("nomorals.marketing.guardrails", "marketing guardrails daily",
+     "__marketing_guardrails_tick__"),
+    # Slice 43: the names above are the marketing/jobs.py
+    # consolidation ("the single boot call"): guardrails' own
+    # module constants still say "guardrails daily" /
+    # "__guardrails_tick__" (used by nothing — slice 43 also
+    # removed the scheduling.py __guardrails_tick__ copy, which
+    # ran run_guardrails_once, a handler no job ever fired), but
+    # ensure_schedule delegates to jobs.ensure_guardrails_job,
+    # which registers the "marketing ..." job and tick. The entry
+    # must name what ensure_schedule actually registers.
     ("nomorals.travel.watchers", "price watch",
      "__price_watch_tick__"),
     ("nomorals.triggers.saved_search", "saved search",
@@ -249,6 +358,7 @@ def test_dead_registrars_register_canonical(mod_name, job_name, tool):
 
 
 def test_tick_tools_registered():
+    from nomorals.tools import autonomy
     from nomorals.tools.scheduling import register
 
     registered = {}
@@ -256,18 +366,80 @@ def test_tick_tools_registered():
     class Registry:
         context = SimpleNamespace(extras={})
 
-        def register(self, name, **kw):
+        def register(self, name, fn=None, **kw):
             registered[name] = kw
 
             def deco(fn):
+                registered[name]["fn"] = fn
+                return fn
+            if fn is not None:
                 registered[name]["fn"] = fn
                 return fn
             return deco
 
     register(Registry())
     for _, _, tool in DEAD:
+        if tool == "__price_watch_tick__":
+            # Slice 42: the price-watch tick does NOT live in
+            # scheduling — it lives in tools/autonomy.py beside
+            # __flight_track_tick__ (the tick the travel watchers'
+            # ensure_schedule names). Registering it here too was
+            # a duplicate: autonomy registers first, so this copy
+            # was dropped with a warning on every boot.
+            continue
+        if tool == "__marketing_guardrails_tick__":
+            # Slice 43: same shape as the price-watch tick — the
+            # guardrails tick does NOT live in scheduling, it lives
+            # in marketing/tools.py beside the marketing organ (the
+            # tick the marketing jobs' ensure_schedule names).
+            # scheduling's own __guardrails_tick__ copy ran
+            # run_guardrails_once, which no job ever fired, and
+            # was removed as the orphan duplicate.
+            continue
         assert tool in registered
     assert "__evergreen_tick__" in registered
+    assert "__price_watch_tick__" not in registered
+    assert "__guardrails_tick__" not in registered
+    assert "__marketing_guardrails_tick__" not in registered
+
+    autonomy_registered = {}
+
+    class AutonomyRegistry(Registry):
+        def register(self, name, fn=None, **kw):
+            autonomy_registered[name] = kw
+
+            def deco(fn):
+                autonomy_registered[name]["fn"] = fn
+                return fn
+            if fn is not None:
+                autonomy_registered[name]["fn"] = fn
+                return fn
+            return deco
+
+    autonomy.register(AutonomyRegistry())
+    assert "__price_watch_tick__" in autonomy_registered
+    assert autonomy_registered["__price_watch_tick__"]["fn"] is not None
+
+    from nomorals.marketing import tools as marketing_tools
+
+    marketing_registered = {}
+
+    class MarketingRegistry(Registry):
+        def register(self, name, fn=None, **kw):
+            marketing_registered[name] = kw
+
+            def deco(fn):
+                marketing_registered[name]["fn"] = fn
+                return fn
+            if fn is not None:
+                marketing_registered[name]["fn"] = fn
+                return fn
+            return deco
+
+    marketing_tools.register(MarketingRegistry())
+    assert "__marketing_guardrails_tick__" in marketing_registered
+    assert marketing_registered["__marketing_guardrails_tick__"][
+        "fn"] is not None
 
 
 def test_install_twins_delegate_canonical():

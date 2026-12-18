@@ -127,13 +127,32 @@ def test_outer_chat_catch_recorded():
     assert "competitor.control_competitor" in _sites()
 
 
-def test_ledger_bounded_and_counted():
+def test_ledger_bounded_and_counted(monkeypatch):
+    # Slice 43: the 200 bound is a KNOB now, not the default —
+    # slice 7 made the ledger unlimited by default ("no silent
+    # drop"), and the user rule keeps it that way. The bound
+    # still works when the owner sets it: cap at 200, record 250,
+    # keep the newest 200 while the total counter still counts
+    # all 250.
+    monkeypatch.setenv("NM_MARKETING_FAILURE_LEDGER", "200")
     for i in range(250):
         record_failure(f"test.site{i}", ValueError(f"v{i}"))
     assert len(recent_failures(1000)) == 200
     assert failure_count() == 250
     newest = recent_failures(1)[0]
     assert newest.site == "test.site249"
+
+
+def test_ledger_unlimited_by_default():
+    # Slice 43: with the knob unset the ledger drops nothing —
+    # the 250 records are all retained (the old test pinned the
+    # pre-slice-7 200 cap as the default; the default is now
+    # unlimited).
+    for i in range(250):
+        record_failure(f"test.site{i}", ValueError(f"v{i}"))
+    assert len(recent_failures(1000)) == 250
+    assert failure_count() == 250
+    assert recent_failures(1)[0].site == "test.site249"
 
 
 def test_chat_failures_renders_and_empty_state():

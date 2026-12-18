@@ -9,7 +9,10 @@ no matter what ceiling was configured. These tests pin the fixed semantics:
 
 * no ceiling configured  -> role preset passes through unchanged (backward compat)
 * non-empty ceiling      -> role grant is narrowed to ``preset ∩ ceiling``
-* owner (wildcard preset) -> full power, never narrowed by a ceiling
+* owner                   -> full *enumerated* power (M-9, audit 2026-12-09):
+  no ``"*"`` wildcard, so under a ceiling it is narrowed to
+  ``preset ∩ ceiling`` like every role, and a future capability outside
+  ``Capability.ALL`` is not granted until it is added and re-audited
 * unknown role           -> KeyError
 """
 
@@ -61,9 +64,10 @@ class TestGrantForRole(unittest.TestCase):
         ceiling = CapabilitySet.of(Capability.FS_READ)
         policy = Policy(default_grant=ceiling)
         for role in ROLE_PRESETS:
+            # M-9 (audit 2026-12-09): no role carries "*", so the ceiling
+            # narrows every role including owner; owner's narrowing is
+            # pinned separately in test_owner_role_is_pinned_full_power.
             grant = policy.grant_for_role(role)
-            if "*" in CapabilitySet.role(role).patterns:
-                continue  # owner: pinned full power, checked separately
             self.assertFalse(
                 grant.grants(Capability.EXEC_SHELL),
                 f"role {role!r} escaped the ceiling",
@@ -75,18 +79,44 @@ class TestGrantForRole(unittest.TestCase):
         grant = policy.grant_for_role("coding")
         self.assertEqual(grant.patterns, CapabilitySet.role("coding").patterns)
 
-    # (c) the owner role must keep full power even under a narrow ceiling.
+    # (c) the owner role holds full enumerated power — but M-9, not a wildcard.
+    # Audit 2026-12-09 (commit 73e1daf) deliberately removed "*" from the
+    # owner preset: ROLE_PRESETS["owner"] is tuple(Capability.ALL), enumerated
+    # explicitly, so a future extension capability is NOT granted until it is
+    # added to Capability.ALL and re-audited (nomorals/core/policy.py:
+    # ROLE_PRESETS comment and Policy.grant_for_role docstring). The old
+    # wildcard special case that returned the owner preset unchanged under
+    # any ceiling is gone with the wildcard itself. This test pins the M-9
+    # contract, corroborated by
+    # tests/test_audit_fix_policy.py::TestRolePresetsEnumerated::
+    # test_owner_and_orchestrator_have_no_wildcard. The pre-M-9 expectation
+    # ("*" in the preset, never narrowed, future capabilities granted) was
+    # never a live guarantee after that audit fix — the H3 test predates it
+    # and was never updated — so this re-pins rather than weakens: every
+    # old assertion is replaced by the contract's own assertion.
     def test_owner_role_is_pinned_full_power(self) -> None:
         self.assertIn("owner", ROLE_PRESETS)
-        self.assertIn("*", CapabilitySet.role("owner").patterns)
+        # M-9: enumerated, no wildcard.
+        self.assertNotIn("*", CapabilitySet.role("owner").patterns)
+        self.assertEqual(
+            set(CapabilitySet.role("owner").patterns), set(Capability.ALL)
+        )
+        # With no ceiling the owner still grants every known capability.
+        grant = Policy().grant_for_role("owner")
+        for cap in Capability.ALL:
+            self.assertTrue(grant.grants(cap), f"owner lost {cap!r}")
+        # Under a tight ceiling the owner is narrowed like every other
+        # role: the ceiling is a real ceiling (grant_for_role docstring).
         policy = Policy(
             default_grant=CapabilitySet.of(Capability.FS_READ)  # tight ceiling
         )
         grant = policy.grant_for_role("owner")
-        for cap in Capability.ALL:
-            self.assertTrue(grant.grants(cap), f"owner lost {cap!r}")
-        # Wildcard covers extension capabilities not in Capability.ALL too.
-        self.assertTrue(grant.grants("future.new.capability"))
+        self.assertTrue(grant.grants(Capability.FS_READ))
+        self.assertFalse(grant.grants(Capability.EXEC_SHELL))
+        self.assertFalse(grant.grants(Capability.SYS_SHUTDOWN))
+        # A future capability outside Capability.ALL is NOT granted until
+        # it is added and re-audited.
+        self.assertFalse(grant.grants("future.new.capability"))
 
     def test_owner_full_power_without_ceiling(self) -> None:
         grant = Policy().grant_for_role("owner")
@@ -191,6 +221,24 @@ class TestPermissionGradient(unittest.TestCase):
         self.assertEqual(d.gradient, GRADIENT_PROPOSE)
 
     # -- explicit override ----------------------------------------------------
+    # Slice 94: H-24 (audit 2026-12-09, commit 73e1daf) rewrote what an
+    # "explicit override" means — a bare True never bypasses the
+    # confirmation gate (Policy.check docstring,
+    # Policy._validate_explicit_override, and
+    # tests/test_audit_fix_policy.py::TestExplicitOverride::
+    # test_bare_true_refused_in_structured_mode). The H3 version of
+    # this test predates that fix (last changed e6a9545, 2026-12-08;
+    # 73e1daf never touched this file) and pinned the removed
+    # semantics. The bypass still exists — it just needs the structured
+    # form: an ExplicitOverride minted from a real operator turn,
+    # args-digest-bound for a confirmable capability. This test pins
+    # the H-24 contract both ways, the way slice 43 re-pinned the
+    # sibling test_explicit_override_still_bypasses_ordinary_actions
+    # (tests/test_argument_bound_policy.py): the old expectation was
+    # never a live guarantee after the audit fix, so this re-pins
+    # rather than weakens — every old assertion is replaced by the
+    # contract's own assertion, and the bypass itself is still pinned
+    # (structured form, allowed, act_silent).
     def test_explicit_override_bypasses_confirmation_gate(self) -> None:
         # social.dm is confirmable: normally needs a token.
         plain = self.gradient.policy.check(
@@ -198,10 +246,28 @@ class TestPermissionGradient(unittest.TestCase):
         )
         self.assertFalse(plain.allowed)
         self.assertTrue(plain.needs_confirmation)
-        d = self.gradient.check(
+        # Bare True is refused (H-24): the gate still stands, and the
+        # decision must not claim an override happened — it is denied
+        # at the honest act_with_approval level, not stamped silent.
+        bare = self.gradient.check(
             Capability.SOCIAL_DM, actor="agent-1", grant=self.owner, explicit_override=True
         )
-        self.assertTrue(d.allowed)
+        self.assertFalse(bare.allowed)
+        self.assertTrue(bare.needs_confirmation)
+        self.assertFalse(bare.explicit_override)
+        self.assertIn("structured", bare.reason)
+        self.assertEqual(bare.gradient, GRADIENT_ACT_WITH_APPROVAL)
+        # The structured override minted from the operator's own words,
+        # bound to the exact arguments, genuinely bypasses the gate.
+        digest = "dm-abc"
+        override = self.gradient.policy.mint_explicit_override(
+            "Yes, do it", capability=Capability.SOCIAL_DM, args_digest=digest
+        )
+        d = self.gradient.check(
+            Capability.SOCIAL_DM, actor="agent-1", grant=self.owner,
+            explicit_override=override, context={"args_digest": digest},
+        )
+        self.assertTrue(d.allowed, d.reason)
         self.assertTrue(d.explicit_override)
         self.assertEqual(d.gradient, GRADIENT_ACT_SILENT)
 
