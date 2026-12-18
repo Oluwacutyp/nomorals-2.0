@@ -14,6 +14,7 @@ import ast
 import subprocess
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "nomorals"
 
@@ -2157,6 +2158,141 @@ def layer_of_dotted(dotted: str) -> int:
     return LAYERS[head]
 
 
+class _ModuleFacts(NamedTuple):
+    """One file's layering facts, computed once per process.
+
+    Slice 143: the layering file used to parse the same 3,280-file
+    tree ~13 times per run — once in each of the three scan functions
+    (``scan_layering`` / ``scan_missing_imports`` /
+    ``scan_dynamic_imports``), once in ``test_every_module_parses``,
+    once in ``test_public_api_is_declared``, once in
+    ``test_core_has_no_intra_project_imports`` (core subset), and
+    once inside each of eight pin tests' "who statically imports
+    this module" loops — each full-tree pass ~20 s of parse plus
+    ~10 s of walk, so the ~13 passes are nearly the whole file
+    runtime (baselines: 413 s / 351 s). Every scan reads the same
+    facts from the same files, so they are computed once here and shared.
+
+    Only the *derived* facts are cached, never the ``ast`` trees:
+    holding all 3,280 trees costs ~2.7 GB RSS (measured, slice 143
+    profile) on a tree that is 73 MB of source; the derived facts
+    (import targets, dynamic targets, ``__all__`` names) are a few
+    tens of MB. The tree is parsed, mined, and dropped per file.
+    """
+
+    imports: tuple[tuple[str, int], ...]
+    dynamic: frozenset[str]
+    all_names: tuple[str, ...] | None
+
+
+#: Per-file facts cache, keyed on (path, mtime_ns, size). Files do
+#: not change mid-run; the key re-parses any file that does, so a
+#: mid-run edit can never serve stale facts to a later scan.
+_FACTS_CACHE: dict[tuple[str, int, int], _ModuleFacts] = {}
+
+
+def _dynamic_import_targets(tree: ast.AST) -> frozenset[str]:
+    """Dynamic ``importlib.import_module`` / ``__import__`` targets in
+    one tree. The exact rule ``scan_dynamic_imports`` used before
+    slice 143 (literal strings verbatim, f-strings with ``{...}`` for
+    interpolated parts, only targets naming ``nomorals`` or starting
+    with ``"."``), factored out so the scan and the cache agree."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_import = False
+        if isinstance(func, ast.Attribute) and func.attr == "import_module" or isinstance(func, ast.Name) and func.id in ("import_module", "__import__"):
+            is_import = True
+        if not is_import or not node.args:
+            continue
+        arg = node.args[0]
+        target: str | None = None
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            target = arg.value
+        elif isinstance(arg, ast.JoinedStr):
+            parts = []
+            for value in arg.values:
+                if isinstance(value, ast.Constant):
+                    parts.append(str(value.value))
+                else:
+                    parts.append("{...}")
+            target = "".join(parts)
+        if target and ("nomorals" in target or target.startswith(".")):
+            found.add(target)
+    return frozenset(found)
+
+
+def _declared_all(tree: ast.AST) -> tuple[str, ...] | None:
+    """Top-level ``__all__`` names declared in one tree, or None.
+
+    The exact rule ``test_public_api_is_declared`` used before slice
+    143: the last top-level ``__all__`` assignment whose value is a
+    list/tuple of string constants wins; a non-list/tuple value
+    leaves the previous declaration standing."""
+    declared: list[str] | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "__all__":
+                    if isinstance(node.value, (ast.List, ast.Tuple)):
+                        declared = [
+                            e.value
+                            for e in node.value.elts
+                            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                        ]
+    return tuple(declared) if declared is not None else None
+
+
+def _module_facts(path: Path) -> _ModuleFacts:
+    """Layering facts for one file, parsed once and shared.
+
+    Raises exactly what a direct ``ast.parse`` of the file raises
+    (``SyntaxError`` / ``UnicodeDecodeError`` / ``OSError``) — the
+    callers that used to catch those around the parse catch them
+    around this call instead, and the callers that used to let them
+    propagate still do. A failed parse is never cached.
+    """
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    facts = _FACTS_CACHE.get(key)
+    if facts is None:
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        module_parts = tuple(
+            path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
+        facts = _ModuleFacts(
+            imports=tuple(imported_nomorals(tree, module_parts)),
+            dynamic=_dynamic_import_targets(tree),
+            all_names=_declared_all(tree),
+        )
+        _FACTS_CACHE[key] = facts
+    return facts
+
+
+def _static_importers(dotted: str) -> list[str]:
+    """Dotted names of modules that statically import ``dotted``.
+
+    Slice 143: the eight pin tests that used to answer this with
+    their own full-tree parse-and-walk loop (one ~26 s pass each)
+    now read the shared per-file facts. Same walk
+    (``iter_modules(include_untracked=True)``, same order, the
+    module itself skipped), same answer.
+    """
+    found: list[str] = []
+    for path in iter_modules(include_untracked=True):
+        rel = path.relative_to(PACKAGE_ROOT)
+        module_parts = tuple(rel.with_suffix("").parts)
+        odotted = "nomorals." + ".".join(module_parts)
+        if odotted == dotted:
+            continue
+        targets = {t for t, _ in _module_facts(path).imports}
+        if dotted in targets:
+            found.append(odotted)
+    return found
+
+
 def scan_missing_imports() -> set[tuple[str, str]]:
     """All static imports of ``nomorals.*`` modules that do not exist
     in the tree, as (importer, target) pairs. ``layer_of_dotted``
@@ -2168,11 +2304,10 @@ def scan_missing_imports() -> set[tuple[str, str]]:
         module_parts = tuple(rel.with_suffix("").parts)
         importer = "nomorals." + ".".join(module_parts)
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"),
-                             filename=str(path))
+            imports = _module_facts(path).imports
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
-        for target, _lineno in imported_nomorals(tree, module_parts):
+        for target, _lineno in imports:
             try:
                 layer_of_dotted(target)
             except ValueError as exc:
@@ -2196,33 +2331,11 @@ def scan_dynamic_imports() -> set[tuple[str, str]]:
         if rel in DYNAMIC_IMPORT_LOADERS:
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"),
-                             filename=str(path))
+            targets = _module_facts(path).dynamic
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            is_import = False
-            if isinstance(func, ast.Attribute) and func.attr == "import_module" or isinstance(func, ast.Name) and func.id in ("import_module", "__import__"):
-                is_import = True
-            if not is_import or not node.args:
-                continue
-            arg = node.args[0]
-            target: str | None = None
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                target = arg.value
-            elif isinstance(arg, ast.JoinedStr):
-                parts = []
-                for value in arg.values:
-                    if isinstance(value, ast.Constant):
-                        parts.append(str(value.value))
-                    else:
-                        parts.append("{...}")
-                target = "".join(parts)
-            if target and ("nomorals" in target or target.startswith(".")):
-                found.add((rel, target))
+        for target in targets:
+            found.add((rel, target))
     return found
 
 
@@ -2251,9 +2364,7 @@ def scan_layering() -> tuple[list[str], list[str],
         module_parts = tuple(rel.with_suffix("").parts)
         importer = "nomorals." + ".".join(module_parts)
         scanned.add(importer)
-        tree = ast.parse(path.read_text(encoding="utf-8"),
-                         filename=str(path))
-        for target, lineno in imported_nomorals(tree, module_parts):
+        for target, lineno in _module_facts(path).imports:
             try:
                 target_layer = layer_of_dotted(target)
             except ValueError:
@@ -2282,7 +2393,38 @@ class TestLayering(unittest.TestCase):
         self.assertGreater(len(modules), 10, "package appears to be missing modules")
         for path in modules:
             with self.subTest(module=str(path.relative_to(PACKAGE_ROOT))):
-                ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                # Slice 143: _module_facts parses the file (raising
+                # exactly as ast.parse would on a broken one) and
+                # shares the result with the scans below — the parse
+                # still happens in-process for every module, once.
+                _module_facts(path)
+
+    def test_scan_facts_are_shared_across_scans(self) -> None:
+        """The full-tree scan is computed once per file, not once per scan (slice 143).
+
+        ``_module_facts`` caches one file's layering facts (static
+        imports, dynamic imports, ``__all__``) per process; every
+        scan and every pin test's importer loop reads the same cached
+        record. If a future refactor drops the sharing, this test
+        fails instead of the file silently going back to ~400 s: the
+        three scans run over the same cached record (identity, not
+        just equality), and that record matches a fresh parse of the
+        same file.
+        """
+        path = iter_modules()[0]
+        first = _module_facts(path)
+        scan_dynamic_imports()
+        scan_missing_imports()
+        scan_layering()
+        self.assertIs(_module_facts(path), first)
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        self.assertEqual(first.imports,
+                         tuple(imported_nomorals(tree, parts)))
+        self.assertEqual(first.dynamic, _dynamic_import_targets(tree))
+        self.assertEqual(first.all_names, _declared_all(tree))
 
     def test_no_upward_imports(self) -> None:
         violations, _known, seen_pairs, scanned = scan_layering()
@@ -4061,18 +4203,7 @@ class TestLayering(unittest.TestCase):
         # No production module statically imports the tool at all:
         # the registry loads it dynamically by dotted name, and the
         # `nm repo` CLI imports the codews organ directly.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.codews":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.codews" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.codews")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4208,18 +4339,7 @@ class TestLayering(unittest.TestCase):
         # The tool's only production static importer is the L7 CLI
         # (lazy inside _cmd_commitments); the registry loads it
         # dynamically by dotted name, never by static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.commitments_standalone":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.commitments_standalone" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.commitments_standalone")
         self.assertEqual(importers,
                          ["nomorals.cmdline.commands.commitments"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
@@ -4310,18 +4430,7 @@ class TestLayering(unittest.TestCase):
         # The tool has NO production static importer at all; the
         # registry loads it dynamically by dotted name, never by
         # static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.health_standalone":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.health_standalone" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.health_standalone")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4409,18 +4518,7 @@ class TestLayering(unittest.TestCase):
         # The tool has NO production static importer at all; the
         # registry loads it dynamically by dotted name, never by
         # static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.integrations":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.integrations" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.integrations")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4517,18 +4615,7 @@ class TestLayering(unittest.TestCase):
         # satisfies the pin rule. audio/models.py:28 and
         # cmdline/commands/models.py:420 import `nomorals.tools`,
         # the package, not this module.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.models_provision":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.models_provision" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.models_provision")
         self.assertEqual(sorted(importers), [
             "nomorals.agents.partner.runtime",
             "nomorals.cmdline.commands.av"])
@@ -4639,18 +4726,7 @@ class TestLayering(unittest.TestCase):
         # partner runtime's hardware-mesh surface (/offline chat) —
         # so 5 <= 5 <= 5 satisfies the pin rule. The `nm offline`
         # CLI imports the host directly, never the tool.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.offline":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.offline" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.offline")
         self.assertEqual(sorted(importers), [
             "nomorals.agents.partner.runtime_hardware_mesh"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
@@ -4769,18 +4845,7 @@ class TestLayering(unittest.TestCase):
             self.assertIn("Morning Pulse", via_registry)
         # The tool's only production static importer is the L7
         # ``nm shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.shows":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.shows" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.shows")
         self.assertEqual(importers, ["nomorals.cmdline.commands.shows"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4890,18 +4955,7 @@ class TestLayering(unittest.TestCase):
                           str(caught.exception))
         # The tool has NO production static importer — so
         # 5 <= 5 <= (none) satisfies the pin rule.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.travel":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.travel" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.travel")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -5055,9 +5109,7 @@ class TestLayering(unittest.TestCase):
         for path in iter_modules():
             if core_root not in path.parents:
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            module_parts = tuple(path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
-            for target, lineno in imported_nomorals(tree, module_parts):
+            for target, lineno in _module_facts(path).imports:
                 if not target.startswith("nomorals.core") and target != "nomorals":
                     offenders.append(f"{path.name}:{lineno} -> {target}")
         self.assertEqual(offenders, [], "core imports outside core:\n  " + "\n  ".join(offenders))
@@ -5066,18 +5118,11 @@ class TestLayering(unittest.TestCase):
         """Every module that defines __all__ must actually export those names."""
         for path in iter_modules():
             source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=str(path))
-            declared: list[str] | None = None
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id == "__all__":
-                            if isinstance(node.value, (ast.List, ast.Tuple)):
-                                declared = [
-                                    e.value
-                                    for e in node.value.elts
-                                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
-                                ]
+            # Slice 143: the __all__ declaration comes from the
+            # shared per-file facts (same extraction as below used
+            # to do inline); the source text itself is still read
+            # here, for the substring check.
+            declared = _module_facts(path).all_names
             if declared is None:
                 continue
             with self.subTest(module=path.name):
