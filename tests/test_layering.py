@@ -1092,6 +1092,39 @@ MODULE_PINS: dict[str, int] = {
     # exactly the line this pin removes; once pinned, the service
     # has no static importer below L5.
     "nomorals.tools.health_standalone": 5,
+    # Slice 134: tools/integrations is the integrations brain tool —
+    # "Devon's own handle on the integrations package" (its own
+    # docstring) — over the L5 integrations organ: its two tools
+    # (integration_list / integration_status) both run _sections(),
+    # which delegates every section to integrations.expose (the one
+    # canonical descriptor layer, tools/integrations.py:27) — the
+    # email/calendar/smart-home descriptors over the organ's
+    # backends, plus the honest static sections (twin/shopping/
+    # routines/voice/market/payments). Same shape as
+    # tools/health_standalone (slice 133) and tools/codews (slice
+    # 131): a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (the :27 expose leg; core.logging_setup L1
+    # otherwise); it has NO production static importer at all —
+    # the tools registry loads it dynamically by dotted name
+    # (registry.py:3558 "integrations") — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this
+    # pin applied removes exactly the 1 integrations line and
+    # adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s134/simulate_all.py,
+    # scenario A: 10 -> 9). The expose submodule itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (10 -> 20 at L4, +10, scenario B — it strands its ten L5
+    # integrations/* legs; and it does not even remove the :27
+    # line, which the scan attributes to the integrations
+    # package, not to expose — see
+    # docs/CAPS_SWEEP_SLICE134.md). Re-layering the whole
+    # integrations package at L4 also fails mechanically (10 ->
+    # 14, +5, scenario C). The pin also repairs the integrations
+    # package's own pin rule: its minimum static importer was
+    # this module at L4, so 5 <= 5 <= 4 failed on exactly the
+    # line this pin removes; once pinned, the package has no
+    # static importer below L5.
+    "nomorals.tools.integrations": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -4156,6 +4189,105 @@ class TestLayering(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('"health_standalone",  # health organ brain '
                       'tool (census #15)', registry_src)
+
+    def test_tools_integrations_composition_pin(self) -> None:
+        """The integrations tool is an L5 composition surface (slice 134).
+
+        ``tools/integrations.py`` is the integrations brain tool over
+        the L5 integrations organ: its two tools
+        (integration_list / integration_status) both run _sections(),
+        which delegates every live section to integrations.expose
+        (the one canonical descriptor layer) — so it pins at L5, the
+        T1.6 agent-composition shape (tools/codews, slice 131;
+        tools/health_standalone, slice 133), and the expose
+        submodule itself stays L5. The pin removes exactly the 1
+        integrations line from the violation list (10 -> 9) and
+        adds none. The composition still exists: the module still
+        statically imports nomorals.integrations, and the :27 leg
+        still runs: the tool registers on a registry and answers
+        the index plus the email section through expose (the same
+        drive as tests/test_connectors_standalone.py's
+        test_integration_list_and_status), and an unknown section
+        fails honestly. The tool has no production static importer
+        at all — so 5 <= 5 <= (no importer) satisfies the pin
+        rule — and the registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.integrations"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.integrations"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.integrations.expose"), 5)
+        # The module still composes the organ: it statically imports
+        # nomorals.integrations (the pin re-layers the composer, it
+        # does not remove the composition). The scan attributes the
+        # ``from ..integrations import expose`` leg to the package,
+        # not to the submodule — which is why pinning expose down
+        # (scenario B) does not even remove the line.
+        path = PACKAGE_ROOT / "tools/integrations.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.integrations", targets)
+        # The :27 leg still runs, through the same drive as
+        # tests/test_connectors_standalone.py's
+        # test_integration_list_and_status.
+        from types import SimpleNamespace
+
+        from nomorals.core.policy import CapabilitySet
+        from nomorals.tools import integrations
+        from nomorals.tools.registry import ToolRegistry
+
+        reg = ToolRegistry()
+        integrations.register(reg)
+        self.assertIsNotNone(reg.get("integration_list"))
+        self.assertIsNotNone(reg.get("integration_status"))
+        out = reg.call("integration_list",
+                       context=SimpleNamespace(),
+                       capabilities=CapabilitySet.all())
+        self.assertTrue(out.ok, out.error)
+        ids = {s["id"] for s in out.value["integrations"]}
+        self.assertEqual(ids, {"email", "calendar", "smarthome",
+                               "twin", "shopping", "routines", "voice",
+                               "market", "payments"})
+        out = reg.call("integration_status",
+                       context=SimpleNamespace(), integration="email",
+                       capabilities=CapabilitySet.all())
+        self.assertTrue(out.ok, out.error)
+        names = {b["name"] for b in
+                 out.value["integration"]["backends"]}
+        self.assertEqual(names, {"gmail_api", "imap"})
+        # Unknown section fails honestly — the registry surfaces
+        # the tool's {\"ok\": False} as a failed outcome naming
+        # the section.
+        out = reg.call("integration_status",
+                       context=SimpleNamespace(), integration="nope",
+                       capabilities=CapabilitySet.all())
+        self.assertFalse(out.ok)
+        self.assertIn("unknown integration", str(out.error))
+        # The tool has NO production static importer at all; the
+        # registry loads it dynamically by dotted name, never by
+        # static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.integrations":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.integrations" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"integrations",  # integrations index + honest '
+                      'backend state', registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
