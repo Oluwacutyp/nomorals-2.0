@@ -52,8 +52,8 @@ shape and now treat 0 as unlimited. The unsloth eval keeps its
 scored\", which is what an empty eval set already meant); the
 flux hash tokenizer's ``ids[:0]`` trap is fixed the same way.
 
-Registry: 925 -> 959 caps (unlimited 224 -> 225, protective
-269 -> 275, areas 69 -> 81).
+Registry: 920 -> 954 caps (unlimited 223 -> 224, protective
+268 -> 274, areas 69 -> 81).
 """
 
 from __future__ import annotations
@@ -176,12 +176,12 @@ SLICE32_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 BOUND_SPECS = tuple(s for s in SLICE32_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 152, "agents": 136, "social": 61, "core": 42,
+    "media": 152, "agents": 137, "social": 61, "core": 42,
     "tools": 44, "books": 33, "craftlibs": 32, "browser": 30,
-    "games": 29, "trigger": 26, "security": 16, "connectors": 16,
+    "games": 36, "trigger": 26, "security": 16, "connectors": 16,
     "voice": 16, "finance": 15, "studio": 15, "research": 14,
     "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
-    "maps": 11, "context": 11, "documents": 10, "codews": 10,
+    "maps": 11, "context": 11, "documents": 11, "codews": 10,
     "audio": 10, "memory": 10, "health": 9, "skill": 9,
     "scheduler": 8, "marketing": 8, "property": 7, "arena": 7,
     "search": 7, "workspace": 8, "train": 6, "community": 7,
@@ -200,23 +200,40 @@ EXPECTED_AREAS = {
     "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
     "decisions": 1, "focus": 1, "planning": 4, "people": 2,
     "identity": 1, "life": 1, "family": 2, "household": 2,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice32():
-    """925 -> 959: +1 media, +2 accounts, +1 agents, +2 music_sources,
+    """920 -> 954: +1 media, +2 accounts, +1 agents, +2 music_sources,
     +1 native, +1 research, +1 scheduler, +1 triage, +2 training,
     +1 wisdom, +2 cmdline, +1 console, +6 travel, +1 relay, +5 voice,
-    +1 skill, +1 arena, +2 impossible, +2 learn. Unlimited 224 ->
-    225 (analytics operator cap defaults to 0); protective 269 ->
-    275 (T5 tokens, temp-mail body/message bytes, radio sample
-    bytes, biometric denials, learn gametes)."""
+    +1 skill, +1 arena, +2 impossible, +2 learn. Unlimited 223 ->
+    224 (analytics operator cap defaults to 0); protective 268 ->
+    274 (T5 tokens, temp-mail body/message bytes, radio sample
+    bytes, biometric denials, learn gametes)
+    Re-pinned slice 89: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective 284 on the rebased tree.
+    Rebase onto main 7b6a339: re-derived live as 1015 / 265 / 284
+    (games 36, agents 137) — the pre-89 live totals on this chain
+    are 1007 / 262 / 284, so +8 count (+7 surfaced caps +1
+    phone-osint cap, NM_AGENTS_PHONE_PRESENCE_LIMIT, default 0)
+    and +3 unlimited (+2 surfaced +1 phone-osint).
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

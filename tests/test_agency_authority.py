@@ -93,14 +93,155 @@ def test_explicit_override_obeys_deny():
 
 
 def test_explicit_submit_with_grant_allowed():
+    # H-24 (audit fix 73e1daf, 2026-12-10): a bare ``explicit=True``
+    # never bypasses the confirmation gate — the bypass is a structured
+    # ``ExplicitOverride`` minted from the operator's own words.
+    # ``gig.submit`` is NOT confirmable (it is not in
+    # ``Capability.CONFIRMABLE``), so the refusal carries
+    # ``needs_confirmation=False``: there is no confirmation gate
+    # standing here, the override claim itself is refused before any
+    # gate (``Policy.check`` validates the claim first; a failed claim
+    # is a denial, not a fall-through). Re-pinned slice 95 — the same
+    # staleness slice 94 fixed for ``social.dm``.
     policy = Policy()
     policy.allow("gig.submit")
     auth = AgencyAuthority(gradient=PermissionGradient(policy),
                            grant=CapabilitySet.of("gig.submit"),
                            explicit_submit_ids=frozenset({"g1"}))
+    # Bare True: refused, exactly as H-24 requires.
     decision = auth.may_submit("g1", explicit=True)
+    assert decision.allowed is False
+    assert decision.explicit_override is False
+    assert decision.needs_confirmation is False
+    assert "structured" in decision.reason
+    # The gradient is the honest capability level (allow rule ->
+    # act_silent), not a bypass claim: the decision is denied and
+    # claims no override.
+    assert decision.gradient == "act_silent"
+    # Structured override minted from the operator's words: the bypass
+    # that still exists. Non-confirmable, so no args_digest binding is
+    # required; the context matches what may_submit passes
+    # ({"gig_id": "g1"}). Pinned at the gradient, as slice 94 did —
+    # may_submit itself takes only the bool, so the structured form
+    # goes through the layer it delegates to (see Leftovers in the
+    # slice doc for the adapters follow-up).
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="gig.submit")
+    bypass = auth.gradient.check(
+        "gig.submit", actor="agency", grant=CapabilitySet.of("gig.submit"),
+        explicit_override=override, context={"gig_id": "g1"})
+    assert bypass.allowed is True
+    assert bypass.explicit_override is True
+    assert bypass.gradient == "act_silent"
+
+
+def test_may_submit_structured_override_allowed_through_adapter():
+    # Slice 96: the H-24 bypass CAN be expressed through may_submit
+    # itself now — pass an ExplicitOverride minted from the operator's
+    # words as ``override=``. The override is the credential (minted
+    # from a real operator turn, single-use, capability-matched by the
+    # policy), so the trial-pattern per-gig list — a scoping device
+    # for the weak bool go-ahead — does not gate it: "g1" is
+    # deliberately NOT in explicit_submit_ids here.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"))
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="gig.submit")
+    decision = auth.may_submit("g1", override=override)
     assert decision.allowed is True
     assert decision.explicit_override is True
+    assert decision.gradient == "act_silent"
+    # Single-use holds through the adapter: the same override cannot
+    # be spent twice.
+    again = auth.may_submit("g1", override=override)
+    assert again.allowed is False
+    assert again.explicit_override is False
+    assert "already used" in again.reason
+
+
+def test_may_submit_bool_callers_unchanged():
+    # Slice 96: the new ``override`` parameter defaults to None, and
+    # the bool path keeps its exact H-24 meaning — existing callers
+    # passing only the bool behave exactly as before.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"),
+                           explicit_submit_ids=frozenset({"g1"}))
+    # Plain call and explicit override=None agree (no allow-rule
+    # difference: the plain path is allowed here, per slice 95).
+    plain = auth.may_submit("g1")
+    assert plain.allowed is True
+    assert auth.may_submit("g1", override=None).allowed is True
+    # Bare True is still refused (H-24), exactly as slice 95 pinned.
+    bare = auth.may_submit("g1", explicit=True)
+    assert bare.allowed is False
+    assert bare.explicit_override is False
+    assert "structured" in bare.reason
+    # And the trial-pattern gate on the bool is unchanged: explicit
+    # for a gig NOT in explicit_submit_ids is denied at the adapter,
+    # before the policy is even consulted.
+    assert auth.may_submit("g2", explicit=True).allowed is False
+    assert "no explicit go-ahead" in \
+        auth.may_submit("g2", explicit=True).reason
+
+
+def test_may_dm_bare_true_still_refused():
+    # Slice 96: may_dm's docstring used to claim explicit=True
+    # bypasses the confirmation gate. Under H-24 it is refused by the
+    # policy — the same pin slice 94 made at the gradient layer, now
+    # at the adapter layer. Setup mirrors slice 94: owner grant, no
+    # allow rule, so the plain check is denied with needs_confirmation.
+    auth = AgencyAuthority(gradient=PermissionGradient(Policy()),
+                           grant=CapabilitySet.all())
+    bare = auth.may_dm(explicit=True)
+    assert bare.allowed is False
+    assert bare.needs_confirmation is True
+    assert bare.explicit_override is False
+    assert "structured" in bare.reason
+    assert bare.gradient == "act_with_approval"
+
+
+def test_may_dm_structured_override_allowed_through_adapter():
+    # Slice 96: the H-24 bypass through may_dm — a structured
+    # override minted from the operator's words, args-digest-bound
+    # because social.dm is confirmable. The adapter passes the
+    # override's own args_digest as the call context, so the policy
+    # can match the exact arguments approved (the same context slice
+    # 94 passed at the gradient layer).
+    policy = Policy()
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.all())
+    override = policy.mint_explicit_override(
+        "Yes, do it", capability="social.dm", args_digest="dm-abc")
+    decision = auth.may_dm(override=override)
+    assert decision.allowed is True
+    assert decision.explicit_override is True
+    assert decision.gradient == "act_silent"
+    # The structured override wins over the bare bool when both are
+    # given: the bool alone would be refused, the override allows.
+    override2 = policy.mint_explicit_override(
+        "Yes, do it", capability="social.dm", args_digest="dm-abc")
+    both = auth.may_dm(explicit=True, override=override2)
+    assert both.allowed is True
+    assert both.explicit_override is True
+
+
+def test_may_dm_unbound_override_refused():
+    # Slice 96: a structured override that is NOT args-digest-bound
+    # cannot bypass a confirmable capability — the policy refuses it,
+    # and the adapter passes that refusal through honestly.
+    policy = Policy()
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.all())
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="social.dm")
+    decision = auth.may_dm(override=override)
+    assert decision.allowed is False
+    assert decision.explicit_override is False
+    assert "args_digest" in decision.reason
 
 
 def test_decisions_are_audit_verifiable():

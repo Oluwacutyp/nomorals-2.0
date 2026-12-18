@@ -34,8 +34,11 @@ contract yet — each probed live at its enforcement point here):
   (100) vs the no-settings fallback (1024) both survive, the
   fallback only applying with no settings object at all.
 
-Registry: 999 -> 1002 caps (unlimited 257 -> 258, protective
-280 -> 282, areas 96 -> 96). Agents area +2 (delegation, news),
+Registry: 994 -> 997 caps (unlimited 256 -> 257, protective
+279 -> 281, areas 96 -> 96). Agents area +2 (delegation, news),
+
+Slice 90 re-pin: 999 -> 1008 caps, unlimited 257 -> 262,
+protective 283 unchanged; areas 96 -> 97 (new chat-jobs area).
 social +1 (chat media).
 
 Autoscale tick (workspace/workspace.py:autoscale_tick): slice 30
@@ -86,12 +89,12 @@ SLICE34_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 BOUND_SPECS = tuple(s for s in SLICE34_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 152, "agents": 136, "social": 61, "core": 42,
+    "media": 152, "agents": 137, "social": 61, "core": 42,
     "tools": 44, "books": 33, "craftlibs": 32, "browser": 30,
-    "games": 29, "trigger": 26, "security": 16, "connectors": 16,
+    "games": 36, "trigger": 26, "security": 16, "connectors": 16,
     "voice": 16, "finance": 15, "studio": 15, "research": 14,
     "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
-    "maps": 11, "context": 11, "documents": 10, "codews": 10,
+    "maps": 11, "context": 11, "documents": 11, "codews": 10,
     "audio": 10, "memory": 10, "health": 9, "skill": 9,
     "scheduler": 8, "marketing": 8, "workspace": 8, "property": 7,
     "arena": 7, "search": 7, "community": 7, "travel": 7,
@@ -111,21 +114,34 @@ EXPECTED_AREAS = {
     "triage": 1, "console": 1, "mesh": 1, "webgames": 1,
     "autonomy": 1, "commitments": 1, "decisions": 1, "focus": 1,
     "identity": 1, "life": 1,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice34():
-    """999 -> 1002 (+1 arena style-bonus cap merged from feat/arena-levelup = 1003, unlimited 259, games 29): +2 agents (delegation workers, news catch-up),
-    +1 social (chat media MB). Unlimited 257 -> 258 (delegation
-    workers default 0); protective 280 -> 282 (news catch-up 10,
+    """994 -> 997: +2 agents (delegation workers, news catch-up),
+    +1 social (chat media MB). Unlimited 256 -> 257 (delegation
+    workers default 0); protective 279 -> 281 (news catch-up 10,
     chat media 20.0 — finite defaults with 0 as the unlimited
-    opt-in). No new areas (96)."""
+    opt-in). No new areas (96).
+
+    Re-pinned slice 90: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective unchanged at 283. Areas 96 -> 97: chat-jobs is new (slice 36).
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

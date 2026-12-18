@@ -35,7 +35,7 @@ clip/gate sites gain a ``cap and ...`` guard; the tier chunker
 returns the whole text as one chunk at 0 (a zero range step would
 have raised); the calibration replay passes ``LIMIT -1`` at 0.
 
-Registry: 892 -> 925 caps (unlimited 224, protective 263 -> 269).
+Registry: 887 -> 920 caps (unlimited 223, protective 262 -> 268).
 """
 
 from __future__ import annotations
@@ -148,8 +148,8 @@ SLICE31_SPECS: tuple[tuple[str, str, str, int | float, bool, str], ...] = (
 EXPECTED_AREAS = {
     "media": 152, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 136,
+    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
@@ -170,24 +170,36 @@ EXPECTED_AREAS = {
     "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
     "decisions": 1, "focus": 1, "planning": 4, "people": 2,
     "identity": 1, "life": 1, "family": 2, "household": 2,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice31():
-    """892 -> 925: +2 anime, +2 archives, +1 hub, +3 partner,
+    """887 -> 920: +2 anime, +2 archives, +1 hub, +3 partner,
     +2 stream, +1 vision, +2 characters, +3 memory, +3 missions,
     +3 museum, +1 wiki, +2 goals, +2 cognition, +1 computer,
-    +1 execbox, +1 storage, +1 workspace, +2 tui. Unlimited 223 -> 224
-    (no new default-0 key in this slice; +1 from the main rebase);
-    protective 263 -> 269 (nest depth,
+    +1 execbox, +1 storage, +1 workspace, +2 tui. Unlimited stays
+    223 (no new default-0 key); protective 262 -> 268 (nest depth,
     hub rate, vision dimension, zip files, zip bytes, stage
-    failures)."""
+    failures).
+
+    Re-pinned slice 90: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective unchanged at 283.
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

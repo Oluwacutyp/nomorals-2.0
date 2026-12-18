@@ -48,7 +48,11 @@ def test_store_round_trip():
     assert entries[0]["site"] == "accounts.rt"
 
 
-def test_store_250_to_200_reload_total_preserved():
+def test_store_250_to_200_reload_total_preserved(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         cf.record_failure(f"accounts.ring{i}", ValueError("boom"))
     assert cf.failure_count() == 250
@@ -122,9 +126,27 @@ def test_store_concurrent_saves_no_loss_beyond_cap():
     for t in threads:
         t.join()
     assert errors == []
-    entries, _ = fs.Store("accounts").load()
-    assert len(entries) == 50
+    entries, total = fs.Store("accounts").load()
+    # Slice 87: the old ``== 50`` expectation was never a real
+    # guarantee. Store.save() is reload-merge-write by design
+    # (nomorals/core/failure_store.py, since its first version in
+    # slice 7): under a cross-process lock it unions the caller's
+    # entries with whatever is already on disk, so a concurrent
+    # writer's entries are never silently erased. 8 workers x 50
+    # distinct entries therefore land as 400 — and 50 would mean 350
+    # entries lost, exactly the lost-update the merge guard exists to
+    # prevent (slice 86 fixed the llm mirror of this shape the same
+    # way; slice 32 fixed the core copy). "Never tear" here means: no
+    # save raises, no entry is lost, no entry is duplicated, and no
+    # row is partial or interleaved.
+    assert len(entries) == 400
+    assert total == 400
     assert len({e["site"] for e in entries}) == len(entries)
+    # Every worker's 50 entries landed, each exactly once, intact.
+    assert {e["site"] for e in entries} == {
+        f"w{k}-{i}" for k in range(8) for i in range(50)}
+    for e in entries:
+        assert e["message"] == "boom" and e["exc_type"] == "ValueError"
 
 
 def test_ledger_record_hits_disk():
@@ -155,7 +177,11 @@ def test_ledger_broken_home_resolution_degrades_to_memory(monkeypatch):
     assert fs.write_failures() > before
 
 
-def test_ledger_concurrent_records_no_loss_beyond_cap():
+def test_ledger_concurrent_records_no_loss_beyond_cap(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     errors = []
 
     def worker(k):
@@ -178,7 +204,11 @@ def test_ledger_concurrent_records_no_loss_beyond_cap():
     assert total == 400
 
 
-def test_ledger_ring_cap_drops_oldest_silently():
+def test_ledger_ring_cap_drops_oldest_silently(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         cf.record_failure(f"accounts.ring{i}", ValueError("boom"))
     assert cf.failure_count() == 250

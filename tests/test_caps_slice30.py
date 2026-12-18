@@ -36,8 +36,8 @@ steps treat 0 as "no per-decision rate limit" instead of
 ``min(0, ...)`` / ``scale_down(0)`` (both no-ops); the slug suffix
 site guards ``base[:0 - len(suffix)]`` (which would chop the tail).
 
-Registry: 867 -> 892 caps (unlimited 219 -> 224, protective
-258 -> 263).
+Registry: 862 -> 887 caps (unlimited 218 -> 223, protective
+257 -> 262).
 """
 
 from __future__ import annotations
@@ -121,8 +121,8 @@ SLICE30_SPECS: tuple[tuple[str, str, str, int | float, bool, str], ...] = (
 EXPECTED_AREAS = {
     "media": 152, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 136,
+    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
@@ -143,19 +143,40 @@ EXPECTED_AREAS = {
     "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
     "decisions": 1, "focus": 1, "planning": 4, "people": 2,
     "identity": 1, "life": 1, "family": 2, "household": 2,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice30():
-    """867 -> 892: +7 storage, +5 immune, +5 api, +1 llm,
-    +5 workspace, +2 codews. Unlimited 219 -> 224 (api x5),
-    protective 258 -> 263 (artifacts x2, kv, db restart, vcpu)."""
+    """862 -> 887: +7 storage, +5 immune, +5 api, +1 llm,
+    +5 workspace, +2 codews. Unlimited 218 -> 223 (api x5),
+    protective 257 -> 262 (artifacts x2, kv, db restart, vcpu).
+
+    Post-30 (slice 51 re-pin, same accounting as slice 49's
+    slice-33 re-pin): 999 -> 1001 — NM_CHAT_JOB_MAX_ELAPSED_S
+    (slice 36, chat-jobs, default 0) and
+    NM_DOCUMENTS_READ_MAX_CHARS (slice 45, documents, default 0).
+    Unlimited 257 -> 260: those two plus NM_SKILL_MAX_DESCRIPTION
+    flipped finite -> 0 by slice 44 (align skill enforcement
+    defaults). Protective 284 on the rebased tree. Areas: documents 10 -> 11,
+    chat-jobs 0 -> 1.
+    Re-pinned slice 89: live registry is 1015 / 265 / 284. Slice 89
+    adds the 5 owner modules the slice-19 guard caught (chat_jobs,
+    games arcade/cards, leagues, tournaments_seasons), surfacing 7
+    previously hidden games caps (+7 games, +2 unlimited:
+    OFFLINE_HOURS and BANK_SIZE default 0). Protective 284 on the rebased tree.
+    Rebase onto main 7b6a339: re-derived live as 1015 / 265 / 284
+    (games 36, agents 137) — the pre-89 live totals on this chain
+    are 1007 / 262 / 284, so +8 count (+7 surfaced caps +1
+    phone-osint cap, NM_AGENTS_PHONE_PRESENCE_LIMIT, default 0)
+    and +3 unlimited (+2 surfaced +1 phone-osint).
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

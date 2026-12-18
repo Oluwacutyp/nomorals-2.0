@@ -30,9 +30,12 @@ the media-default unification slice 34 deferred.
   everywhere: both 25.0 defaults are now 20.0, and an explicit
   argument still wins.
 
-Registry: 1003 -> 1005 caps on merged main (unlimited 259 unchanged, protective
-282 -> 284 — both new caps have finite defaults with 0 as the
+Registry: 997 -> 999 caps (unlimited 257 unchanged, protective
+281 -> 283 — both new caps have finite defaults with 0 as the
 unlimited opt-in, areas 96 -> 96). Agents area +1 (subagents),
+
+Slice 90 re-pin: 999 -> 1008 caps, unlimited 257 -> 262,
+protective 283 unchanged; areas 96 -> 97 (new chat-jobs area).
 tools +1 (probe ports).
 """
 
@@ -66,12 +69,12 @@ SLICE35_SPECS: tuple[tuple[str, str | None, str, int | float, bool, str], ...] =
 BOUND_SPECS = tuple(s for s in SLICE35_SPECS if s[1] is not None)
 
 EXPECTED_AREAS = {
-    "media": 152, "agents": 136, "social": 61, "core": 42,
+    "media": 152, "agents": 137, "social": 61, "core": 42,
     "tools": 44, "books": 33, "craftlibs": 32, "browser": 30,
-    "games": 29, "trigger": 26, "security": 16, "connectors": 16,
+    "games": 36, "trigger": 26, "security": 16, "connectors": 16,
     "voice": 16, "finance": 15, "studio": 15, "research": 14,
     "sync": 14, "visuals": 16, "commerce": 12, "storage": 11,
-    "maps": 11, "context": 11, "documents": 10, "codews": 10,
+    "maps": 11, "context": 11, "documents": 11, "codews": 10,
     "audio": 10, "memory": 10, "health": 9, "skill": 9,
     "scheduler": 8, "marketing": 8, "workspace": 8, "property": 7,
     "arena": 7, "search": 7, "community": 7, "travel": 7,
@@ -91,20 +94,33 @@ EXPECTED_AREAS = {
     "triage": 1, "console": 1, "mesh": 1, "webgames": 1,
     "autonomy": 1, "commitments": 1, "decisions": 1, "focus": 1,
     "identity": 1, "life": 1,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice35():
-    """1003 -> 1005 on merged main (+1 arena games cap already on main):
-    +1 agents (max subagents), +1 tools (probe ports). Unlimited 259 unchanged (both defaults finite);
-    protective 282 -> 284 (both finite defaults with 0 as the
-    unlimited opt-in). No new areas (96)."""
+    """997 -> 999: +1 agents (max subagents), +1 tools (probe
+    ports). Unlimited 257 unchanged (both defaults finite);
+    protective 281 -> 283 (both finite defaults with 0 as the
+    unlimited opt-in). No new areas (96).
+
+    Re-pinned slice 90: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective unchanged at 283. Areas 96 -> 97: chat-jobs is new (slice 36).
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

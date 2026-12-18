@@ -74,7 +74,11 @@ def test_ledger_basics():
     assert recent_failures() == []
 
 
-def test_ledger_bound():
+def test_ledger_bound(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     clear_failures()
     for i in range(250):
         record_failure(f"apkforge.bound#{i}", RuntimeError(str(i)))

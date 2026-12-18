@@ -138,8 +138,13 @@ class TestPolicyAuditPersistence(unittest.TestCase):
 
     def test_verify_decision_after_ring_eviction_uses_db(self):
         db = _tmp_db(self)
-        p = _granting_policy(audit_db=db, audit_mode="db")
-        p._audit_limit = 2  # tiny ring: forces eviction of early entries
+        # Slice 43: _audit_limit is a read-only property now
+        # (explicit constructor knob audit_limit=, or the
+        # NM_CORE_POLICY_AUDIT_LIMIT env) — the old direct
+        # assignment p._audit_limit = 2 raises AttributeError.
+        # The tiny ring still forces eviction of early entries.
+        p = _granting_policy(audit_db=db, audit_mode="db",
+                             audit_limit=2)
         decisions = [p.check("social.post", actor="owner") for _ in range(5)]
         self.assertTrue(p.verify_decision(decisions[0]),
                         "evicted decision must still verify from the DB table")

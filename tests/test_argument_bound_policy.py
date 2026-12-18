@@ -202,12 +202,29 @@ class OversightGateTests(unittest.TestCase):
         self.assertFalse(decision.allowed)
 
     def test_explicit_override_still_bypasses_ordinary_actions(self) -> None:
+        # Slice 43: H-24 rewrote what "explicit override" means —
+        # a bare True never bypasses the confirmation gate (pinned
+        # in test_audit_fix_policy: bare True refused in structured
+        # mode, and in message mode without the exact operator
+        # message). The bypass that still works for an ordinary
+        # action is a structured override minted from the
+        # operator's own words, bound to the exact arguments.
         policy = self._policy()
+        digest = args_digest({"path": "notes/a.txt", "content": "x"})
+        override = policy.mint_explicit_override(
+            "Yes, do it", capability=Capability.FS_WRITE,
+            args_digest=digest)
         decision = policy.check(
+            Capability.FS_WRITE, actor="a", explicit_override=override,
+            context={"args_digest": digest})
+        self.assertTrue(decision.allowed, decision.reason)
+        # ...and the bare-True claim the old version of this test
+        # made is refused for the same ordinary action.
+        denied = policy.check(
             Capability.FS_WRITE, actor="a", explicit_override=True,
-            context={"args_digest": args_digest(
-                {"path": "notes/a.txt", "content": "x"})})
-        self.assertTrue(decision.allowed)
+            context={"args_digest": digest})
+        self.assertFalse(denied.allowed)
+        self.assertIn("structured", denied.reason)
 
 
 class RegistryOversightTests(unittest.TestCase):

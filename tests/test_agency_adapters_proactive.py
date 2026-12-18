@@ -220,14 +220,27 @@ class FakeGigs:
     def draft(self, opp):
         return {"gig_id": opp.get("id", ""), "status": "drafted"}
 
-    def submit(self, gig_id, explicit=False, authority=None):
+    def submit(self, gig_id, explicit=False, authority=None,
+               override=None):
+        # Slice 99: mirror the real GigsAdapter.submit signature —
+        # the fake must be able to carry the structured override the
+        # H-24 contract requires, instead of only the bare bool the
+        # policy refuses. No caller behaviour changes when override
+        # is None; an override with no authority is refused, never
+        # treated as a submit instruction (same as the real adapter).
         if authority is not None:
-            decision = authority.may_submit(gig_id, explicit=explicit)
+            decision = authority.may_submit(gig_id, explicit=explicit,
+                                            override=override)
             if not decision.allowed:
                 return {"gig_id": gig_id, "status": "submit_attempted",
                         "evidence": None, "reason": decision.reason,
                         "proposal_id": getattr(decision, "proposal_id", "")
                         or None}
+        elif override is not None:
+            return {"gig_id": gig_id, "status": "submit_attempted",
+                    "evidence": None,
+                    "reason": "structured override needs an authority "
+                              "to validate it — no authority given"}
         elif not explicit:
             return {"gig_id": gig_id, "status": "submit_attempted",
                     "evidence": None}
@@ -535,14 +548,25 @@ def test_gigs_submit_requires_explicit_plus_authority():
     res_no = gigs.submit("g1", explicit=True, authority=auth)
     assert res_no["status"] == "submit_attempted"
     assert gigs.submitted == []
-    # Explicit for THIS gig + policy grant for gig.submit → submitted.
+    # Slice 99 (H-24): bare explicit=True NEVER submits — not even
+    # for THIS gig with a policy grant. The old version asserted
+    # this leg submitted; that was the superseded claim. The refusal
+    # is pinned here, and the submit goes through on a structured
+    # override minted from the operator's words instead.
+    policy2 = Policy()
     auth2 = AgencyAuthority(
-        gradient=PermissionGradient(Policy()),
+        gradient=PermissionGradient(policy2),
         grant=CapabilitySet.of("gig.submit"),
         explicit_submit_ids=frozenset({"g1"}))
-    res2 = gigs.submit("g1", explicit=True, authority=auth2)
+    res_bare = gigs.submit("g1", explicit=True, authority=auth2)
+    assert res_bare["status"] == "submit_attempted"
+    assert gigs.submitted == []
+    override = policy2.mint_explicit_override(
+        "Yes, do it", capability="gig.submit")
+    res2 = gigs.submit("g1", authority=auth2, override=override)
     assert res2["status"] == "submitted"
     assert res2["evidence"]
+    assert gigs.submitted == ["g1"]
     # Explicit for this gig but NO policy grant → grants still apply.
     auth3 = AgencyAuthority(gradient=PermissionGradient(Policy()),
                             explicit_submit_ids=frozenset({"g1"}))
@@ -572,17 +596,316 @@ def test_gigs_submission_evidence_honesty_regression():
             return {"gig_id": gig_id, "status": "submitted",
                     "submission_evidence": {}}
 
+    # Slice 99 (H-24): the old version drove both legs with bare
+    # explicit=True and asserted the first submits — that claim is
+    # false since H-24; the policy refuses the bare bool, so the
+    # first leg failed AND the second leg passed for the wrong
+    # reason (refusal, not empty evidence). Both legs now mint a
+    # structured override from the operator's words, so the gate
+    # lets the call reach the applier and the evidence is what
+    # decides: real evidence submits, empty evidence does not.
+    policy = Policy()
     auth = AgencyAuthority(
-        gradient=PermissionGradient(Policy()),
+        gradient=PermissionGradient(policy),
         grant=CapabilitySet.of("gig.submit"),
         explicit_submit_ids=frozenset({"g1", "g2"}))
     good = GigsAdapter(applier=RealShapeApplier())
-    res = good.submit("g1", explicit=True, authority=auth)
+    res = good.submit("g1", authority=auth, override=policy
+                      .mint_explicit_override("Yes, do it",
+                                              capability="gig.submit"))
     assert res["status"] == "submitted"
     assert res["evidence"]["method"] == "upwork_submit"
     bad = GigsAdapter(applier=NoEvidenceApplier())
-    res2 = bad.submit("g2", explicit=True, authority=auth)
+    res2 = bad.submit("g2", authority=auth, override=policy
+                      .mint_explicit_override("Yes, do it",
+                                              capability="gig.submit"))
     assert res2["status"] == "submit_attempted"
+
+
+# ── slice 97: structured override= through send_dm / submit ──────
+# Slice 96 added ``override=`` to AgencyAuthority.may_dm/may_submit;
+# the executor entry points still took only the bool. These tests pin
+# the H-24 bypass through LeadsAdapter.send_dm / GigsAdapter.submit:
+# bare True is still refused, a minted structured override allows,
+# and existing bool-only callers behave exactly as before.
+
+_LEAD97 = {"lead_id": "L1", "name": "Ada", "platform": "whatsapp",
+           "contact": "+2341", "status": "new", "stage": "qualified"}
+
+
+def _dm_setup97():
+    sent = []
+
+    def dm_sender(platform, contact, body):
+        sent.append((platform, contact, body))
+        return True
+
+    store = FakeLeadsStore([dict(_LEAD97)])
+    adapter = LeadsAdapter(store=store, dm_sender=dm_sender)
+    return adapter, store, sent
+
+
+class _EvidenceApplier97:
+    """Applier that really submits and records every call."""
+
+    def __init__(self):
+        self.submitted = []
+
+    def submit(self, gig_id, explicit=False):
+        self.submitted.append((gig_id, explicit))
+        return {"gig_id": gig_id, "status": "submitted",
+                "submission_evidence": {"board": "upwork",
+                                        "method": "upwork_submit",
+                                        "note": "receipt #9"}}
+
+
+def test_send_dm_structured_override_allowed_through_entry_point():
+    # Slice 97: the H-24 bypass CAN be expressed through send_dm —
+    # pass an ExplicitOverride minted from the operator's words as
+    # ``override=``. Setup mirrors slice 96 (owner grant, no allow
+    # rule); the override is args-digest-bound because social.dm is
+    # confirmable.
+    policy = Policy()
+    auth = _auth(grant=CapabilitySet.all())
+    override = policy.mint_explicit_override(
+        "Yes, do it", capability="social.dm", args_digest="dm-abc")
+    adapter, store, sent = _dm_setup97()
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada, following up",
+                          authority=auth, override=override)
+    assert res["sent"] is True
+    assert sent == [("whatsapp", "+2341", "Hi Ada, following up")]
+    assert store.leads["L1"]["status"] == "dmed"
+    assert res["evidence"]["draft"] == "Hi Ada, following up"
+    # Single-use holds through the entry point: the same override
+    # cannot be spent twice.
+    again = adapter.send_dm(dict(_LEAD97), draft="Hi Ada, following up",
+                            authority=auth, override=override)
+    assert again["sent"] is False
+    assert "already used" in again["reason"]
+    assert len(sent) == 1
+
+
+def test_send_dm_bare_true_still_refused_through_entry_point():
+    # Slice 97: the stale send_dm docstring claimed explicit=True
+    # bypasses the confirmation gate. Under H-24 it is refused by
+    # the policy — the slice-94 pin, now at the executor entry point.
+    adapter, store, sent = _dm_setup97()
+    auth = _auth(grant=CapabilitySet.all())
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=auth,
+                          explicit=True)
+    assert res["sent"] is False
+    assert "structured" in res["reason"]
+    assert sent == []
+    assert store.leads["L1"]["status"] == "new"
+
+
+def test_send_dm_override_wins_over_bare_bool():
+    # Slice 97: when both are given, the structured override wins —
+    # the bool alone would be refused, the override allows.
+    policy = Policy()
+    auth = _auth(grant=CapabilitySet.all())
+    override = policy.mint_explicit_override(
+        "Yes, do it", capability="social.dm", args_digest="dm-abc")
+    adapter, store, sent = _dm_setup97()
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=auth,
+                          explicit=True, override=override)
+    assert res["sent"] is True
+    assert sent == [("whatsapp", "+2341", "Hi Ada")]
+
+
+def test_send_dm_unbound_override_refused_through_entry_point():
+    # Slice 97: an override NOT args-digest-bound cannot bypass a
+    # confirmable capability — the policy refuses it through send_dm.
+    policy = Policy()
+    auth = _auth(grant=CapabilitySet.all())
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="social.dm")
+    adapter, store, sent = _dm_setup97()
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=auth,
+                          override=override)
+    assert res["sent"] is False
+    assert "args_digest" in res["reason"]
+    assert sent == []
+
+
+def test_send_dm_override_without_authority_refused():
+    # Slice 97: an override with no authority to validate it is not
+    # a send instruction — refused, never silently sent.
+    policy = Policy()
+    override = policy.mint_explicit_override(
+        "Yes, do it", capability="social.dm", args_digest="dm-abc")
+    adapter, store, sent = _dm_setup97()
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=None,
+                          override=override)
+    assert res["sent"] is False
+    assert "authority" in res["reason"]
+    assert sent == []
+
+
+def test_send_dm_bool_callers_unchanged():
+    # Slice 97: override= defaults to None and the bool path keeps
+    # its exact H-24 meaning — existing callers passing only the bool
+    # behave exactly as before.
+    adapter, store, sent = _dm_setup97()
+    auth = _auth(grant=CapabilitySet.all())
+    # Plain call and override=None agree: the confirmable gate denies
+    # (owner grant, no allow rule) and the draft stays held.
+    plain = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=auth)
+    assert plain["sent"] is False
+    none = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=auth,
+                           override=None)
+    assert none["sent"] is False
+    assert none["reason"] == plain["reason"]
+    assert sent == []
+    # No authority at all: the existing no-gate path still sends (the
+    # caller takes responsibility) — unchanged by override=.
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada", authority=None)
+    assert res["sent"] is True
+    assert sent == [("whatsapp", "+2341", "Hi Ada")]
+
+
+def test_send_dm_old_style_authority_still_works():
+    # Slice 97: a duck-typed authority whose may_dm takes only the
+    # bool still works — the entry point falls back instead of
+    # breaking existing authorities.
+    class OldStyleAuthority:
+        def may_dm(self, draft="", explicit=False):
+            class _Decision:
+                allowed = True
+                reason = ""
+                proposal_id = ""
+            return _Decision()
+
+    adapter, store, sent = _dm_setup97()
+    res = adapter.send_dm(dict(_LEAD97), draft="Hi Ada",
+                          authority=OldStyleAuthority())
+    assert res["sent"] is True
+    assert sent == [("whatsapp", "+2341", "Hi Ada")]
+
+
+def test_submit_structured_override_allowed_through_entry_point():
+    # Slice 97: the H-24 bypass CAN be expressed through submit —
+    # pass an ExplicitOverride minted from the operator's words as
+    # ``override=``. The override is the credential (minted from a
+    # real operator turn, single-use, capability-matched by the
+    # policy), so the trial-pattern per-gig list — a scoping device
+    # for the weak bool go-ahead — does not gate it: "g1" is
+    # deliberately NOT in explicit_submit_ids here.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"))
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="gig.submit")
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    res = adapter.submit("g1", authority=auth, override=override)
+    assert res["status"] == "submitted"
+    assert res["evidence"]["method"] == "upwork_submit"
+    assert applier.submitted == [("g1", True)]
+    # Single-use holds through the entry point.
+    again = adapter.submit("g1", authority=auth, override=override)
+    assert again["status"] == "submit_attempted"
+    assert "already used" in again["reason"]
+    assert len(applier.submitted) == 1
+
+
+def test_submit_bare_true_still_refused_through_entry_point():
+    # Slice 97: bare explicit=True is still refused by the policy
+    # under H-24 even with a grant and the gig in the trial list —
+    # the slice-95 pin, now at the executor entry point.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"),
+                           explicit_submit_ids=frozenset({"g1"}))
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    res = adapter.submit("g1", explicit=True, authority=auth)
+    assert res["status"] == "submit_attempted"
+    assert "structured" in res["reason"]
+    assert applier.submitted == []
+
+
+def test_submit_override_wins_over_bare_bool():
+    # Slice 97: when both are given, the structured override wins —
+    # the bool alone would be refused, the override allows.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"))
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="gig.submit")
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    res = adapter.submit("g1", explicit=True, authority=auth,
+                         override=override)
+    assert res["status"] == "submitted"
+    assert applier.submitted == [("g1", True)]
+
+
+def test_submit_override_without_authority_refused():
+    # Slice 97: an override with no authority to validate it is not
+    # a submit instruction — refused, never silently submitted.
+    policy = Policy()
+    override = policy.mint_explicit_override("Yes, do it",
+                                             capability="gig.submit")
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    res = adapter.submit("g1", override=override)
+    assert res["status"] == "submit_attempted"
+    assert "authority" in res["reason"]
+    assert applier.submitted == []
+
+
+def test_submit_bool_callers_unchanged():
+    # Slice 97: override= defaults to None and the bool path keeps
+    # its exact H-24 meaning — existing callers passing only the bool
+    # behave exactly as before.
+    policy = Policy()
+    policy.allow("gig.submit")
+    auth = AgencyAuthority(gradient=PermissionGradient(policy),
+                           grant=CapabilitySet.of("gig.submit"),
+                           explicit_submit_ids=frozenset({"g1"}))
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    # Plain call and override=None agree (allowed here: allow rule +
+    # grant, per slice 96) — and both go through the applier.
+    plain = adapter.submit("g1", authority=auth)
+    assert plain["status"] == "submitted"
+    none = adapter.submit("g1", authority=auth, override=None)
+    assert none["status"] == "submitted"
+    assert len(applier.submitted) == 2
+    # No authority, no explicit: the trial pattern still refuses.
+    applier2 = _EvidenceApplier97()
+    adapter2 = GigsAdapter(applier=applier2)
+    res = adapter2.submit("g1")
+    assert res["status"] == "submit_attempted"
+    assert applier2.submitted == []
+    # No authority + explicit=True: the existing no-gate path still
+    # submits (the caller takes responsibility) — unchanged.
+    res2 = adapter2.submit("g1", explicit=True)
+    assert res2["status"] == "submitted"
+    assert applier2.submitted == [("g1", True)]
+
+
+def test_submit_old_style_authority_still_works():
+    # Slice 97: a duck-typed authority whose may_submit takes only
+    # the bool still works — the entry point falls back instead of
+    # breaking existing authorities.
+    class OldStyleAuthority:
+        def may_submit(self, gig_id, explicit=False):
+            class _Decision:
+                allowed = True
+                reason = ""
+                proposal_id = ""
+            return _Decision()
+
+    applier = _EvidenceApplier97()
+    adapter = GigsAdapter(applier=applier)
+    res = adapter.submit("g1", authority=OldStyleAuthority())
+    assert res["status"] == "submitted"
+    assert applier.submitted == [("g1", True)]
 
 
 def test_gigs_score_uses_injected_payout_extractor():
@@ -696,13 +1019,26 @@ def test_fire_triggers_merges_on_dedupe_key():
 
 
 def test_shift_job_idempotent_and_stale_replaced():
+    # Slice 59/104: ensure_job returns a status dict, not the stored
+    # job object — identity across calls is not promised (the duck
+    # path returns a copy on every path, slice 66), so compare by
+    # id/status, never by `is`.
     sched = FakeScheduler()
     job1 = ensure_agency_shift_job(sched)
     job2 = ensure_agency_shift_job(sched)
-    assert job1 is job2 and len(sched.jobs) == 1
+    assert job1["id"] == job2["id"]
+    assert job1["status"] == "created"
+    assert job2["status"] == "unchanged"
+    assert job2["already_scheduled"] is True
+    assert len(sched.jobs) == 1
     job3 = ensure_agency_shift_job(sched, spec="0 * * * *")
-    assert job3 is not job1 and len(sched.jobs) == 1
+    assert job3["id"] != job1["id"]
+    assert job3["status"] == "updated"
     assert job3["spec"] == "0 * * * *"
+    assert len(sched.jobs) == 1
+    # The stale row is really gone: the one stored job is the new spec.
+    assert sched.jobs[0]["id"] == job3["id"]
+    assert sched.jobs[0]["spec"] == "0 * * * *"
 
 
 def test_shift_tool_registered():

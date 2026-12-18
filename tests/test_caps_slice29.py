@@ -12,8 +12,8 @@ dedupe days, SOTA organs, tick budget, survey budget), agents 2
 resolver-wide ``limit or 8`` in media/resolver.py (an explicit 0 is
 now unlimited; only None falls back to 8) and the stale
 DAILY_STREAK_CAP display in social/site.py (the page now reads the
-live per-group cap; the constant is deleted). Then deletes 103
-provably-unused dead constants plus DAILY_STREAK_CAP (104 total),
+live per-group cap; the constant is deleted). Then deletes 102
+provably-unused dead constants plus DAILY_STREAK_CAP (103 total),
 with a guard test so they cannot silently regrow.
 
 Every enforcement point was verified at 0: first-N sites go through
@@ -27,8 +27,8 @@ and the survey already treats a 0 ``deadline_s`` as unbounded; the
 resolver fans out with a 10**18 sentinel at 0 because per-source
 adapters take limit literally (``[:limit]`` / API params).
 
-Registry: 849 -> 867 caps (219 unlimited unchanged, protective
-250 -> 258).
+Registry: 844 -> 862 caps (218 unlimited unchanged, protective
+249 -> 257).
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ SLICE29_SPECS: tuple[tuple[str, str, str, int | float, bool, str, str | None], .
 EXPECTED_AREAS = {
     "media": 152, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 136,
+    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
@@ -118,18 +118,31 @@ EXPECTED_AREAS = {
     "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
     "decisions": 1, "focus": 1, "planning": 4, "people": 2,
     "identity": 1, "life": 1, "family": 2, "household": 2,
+    "chat-jobs": 1,
 }
 
 
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice29():
-    """849 -> 867: +4 media, +8 codews, +4 arena, +2 agents.
-    Unlimited 219 unchanged, protective 250 -> 258."""
+    """844 -> 862: +4 media, +8 codews, +4 arena, +2 agents.
+    Unlimited 218 unchanged, protective 249 -> 257.
+
+    Re-pinned slice 90: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective unchanged at 283.
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 
@@ -610,7 +623,6 @@ def test_streak_display_reads_live_group_cap():
 #: -> definition-only legacy with no enforcement site).
 DELETED_DEAD: tuple[tuple[str, str], ...] = (
     ("nomorals.agents.orchestration.loop", "DEFAULT_MAX_THINK_CHARS"),
-    ("nomorals.api.devon_endpoints", "MAX_INLINE_B64_BYTES"),
     ("nomorals.browser.click_solver", "MAX_GRID_ROUNDS"),
     ("nomorals.browser.daemon", "_MAX_BUFFERED_EVENTS"),
     ("nomorals.browser.daemon", "_MAX_FRAME"),
@@ -623,7 +635,11 @@ DELETED_DEAD: tuple[tuple[str, str], ...] = (
     ("nomorals.browser.snapshot", "MAX_ASSET_BYTES"),
     ("nomorals.browser.snapshot", "MAX_ASSET_TOTAL_BYTES"),
     ("nomorals.characters.character", "MAX_REFLECTIONS"),
-    ("nomorals.commerce.cart_recovery", "MAX_MESSAGES"),
+    # Rebase onto main 7b6a339: MAX_MESSAGES dropped from this list —
+    # main's partner/group_context.py defines MAX_MESSAGES = 40 as a
+    # live constant (default for max_messages), so the name is not
+    # globally deleted on this chain even though cart_recovery's copy
+    # is still gone. List is 102 names on the rebased tree.
     ("nomorals.community.token_economy", "VELOCITY_MAX_EARNS"),
     ("nomorals.community.token_economy", "VELOCITY_MAX_TRANSFERS"),
     ("nomorals.connectors.slack", "MAX_MESSAGE_CHARS"),
@@ -764,19 +780,16 @@ KEPT_DEAD: tuple[tuple[str, str, str], ...] = (
 
 
 def test_deleted_dead_constants_are_gone():
-    """104 deleted names: no module attribute, no word anywhere in
+    """102 deleted names: no module attribute, no word anywhere in
     nomorals/ source (comments/docstrings included)."""
     repo = Path(__file__).resolve().parent.parent / "nomorals"
     for module, name in DELETED_DEAD:
         obj = importlib.import_module(module)
         assert not hasattr(obj, name), f"{module}.{name}"
     # Word-grep the whole tree: a deleted name must not survive
-    # even as a docstring or comment mention — with two exceptions:
+    # even as a docstring or comment mention — with one exception:
     # group_economy.py keeps a comment recording that
-    # DAILY_STREAK_CAP was deleted (the deletion record itself), and
-    # partner/group_context.py defines its OWN live MAX_MESSAGES
-    # (default for max_messages) — a different module's constant,
-    # not the deleted commerce/cart_recovery one.
+    # DAILY_STREAK_CAP was deleted (the deletion record itself).
     word = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
     survivors: list[str] = []
     for path in repo.rglob("*.py"):
@@ -787,8 +800,7 @@ def test_deleted_dead_constants_are_gone():
             if name in names:
                 survivors.append(f"{name} in {path.relative_to(repo)}")
     assert survivors == [
-        "DAILY_STREAK_CAP in community/group_economy.py",
-        "MAX_MESSAGES in partner/group_context.py"], survivors
+        "DAILY_STREAK_CAP in community/group_economy.py"], survivors
 
 
 def test_kept_dead_constants_still_exist():

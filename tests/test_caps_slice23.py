@@ -120,8 +120,8 @@ SLICE23_SPECS: tuple[tuple[str, str, str, int, bool], ...] = (
 EXPECTED_AREAS = {
     "media": 152, "core": 42, "books": 33, "craftlibs": 32,
     "characters": 5, "browser": 30, "connectors": 16, "studio": 15,
-    "games": 29, "finance": 15, "sync": 14, "commerce": 12,
-    "documents": 10, "health": 9, "marketing": 8, "agents": 136,
+    "games": 36, "finance": 15, "sync": 14, "commerce": 12,
+    "documents": 11, "health": 9, "marketing": 8, "agents": 137,
     "legal": 4, "hub": 4, "maps": 11, "trigger": 26,
     "security": 16, "audio": 10, "visuals": 16, "archive": 2,
     "context": 11, "novel": 4, "scheduler": 8, "voice": 16,
@@ -142,6 +142,7 @@ EXPECTED_AREAS = {
     "webgames": 1, "preferences": 3, "autonomy": 1, "commitments": 1,
     "decisions": 1, "focus": 1, "planning": 4, "people": 2,
     "identity": 1, "life": 1, "family": 2, "household": 2,
+    "chat-jobs": 1,
 }
 
 
@@ -154,11 +155,23 @@ def _module_attr(module: str, attr: str):
 # ── registry completeness ────────────────────────────────────────────
 
 def test_registry_totals_after_slice23():
-    """525 -> 566: +29 agents, +8 social (new area), +4 tools."""
+    """525 -> 566: +29 agents, +8 social (new area), +4 tools.
+
+    Re-pinned slice 90: live registry is 1015 / 265 / 284. The 999
+    pin predates slice 36 (+1 chat-jobs, NM_CHAT_JOB_MAX_ELAPSED_S,
+    default 0), slice 44 (NM_SKILL_MAX_DESCRIPTION flipped finite
+    -> 0, +1 unlimited, no count change) and slice 45 (+1
+    documents, NM_DOCUMENTS_READ_MAX_CHARS, default 0); slice 89
+    adds the 5 owner modules the slice-19 guard caught
+    (chat_jobs, games arcade/cards, leagues,
+    tournaments_seasons), surfacing 7 previously hidden games
+    caps (+7 games, +2 unlimited: OFFLINE_HOURS and BANK_SIZE
+    default 0). Protective unchanged at 283.
+    """
     data = caps_data()
     assert data["unavailable"] == []
-    assert data["count"] == 1005
-    assert data["unlimited_count"] == 259
+    assert data["count"] == 1015
+    assert data["unlimited_count"] == 265
     assert data["protective_count"] == 284
     assert Counter(e["area"] for e in data["caps"]) == Counter(EXPECTED_AREAS)
 

@@ -8,10 +8,10 @@ walker regression cannot silently flip a kind back to STANDALONE.
 What it pins (from the live registry + live chain map, never from a
 stale copy):
 
-* The kind census — every one of the 433 rows in
+* The kind census — every one of the 435 rows in
   ``tests/fixtures/braindispatch/census_kinds_v4.csv`` (the v3
   census with the pulse row corrected to NEEDS-BRAIN — see
-  :class:`PulseCorrectionTests`): 391 matched, and the mismatch
+  :class:`PulseCorrectionTests`): 393 matched, and the mismatch
   set is EXACTLY the 42 named misses in :data:`PINNED_MISSES`.
   A new mismatch — or a missing old one — fails. The counts alone
   would not catch a fix and a break cancelling out; the set does.
@@ -33,7 +33,7 @@ expectation and asserts the check reports exactly that mismatch.
 Cost: one registry build per process (shared module-level, warm
 via the F3 disk cache in CI — see ``.github/workflows/shared-ci.yml``,
 "Restore needs-brain derivation cache"); the classification reuses
-the process-wide walker cache, so the 418 rows cost the one build.
+the process-wide walker cache, so the 435 rows cost the one build.
 """
 # mypy: ignore-errors
 
@@ -84,8 +84,18 @@ MODE_TO_CLASS = {
 #: reclaim via GameEngine.reclaim → _finish → _drain_dm_feed →
 #: GameMaster.narrate → _ask_narration → the constructor-injected
 #: narration/dm suggest callbacks → brain_for(...).chat(...)).
-GAME_NEEDS_BRAIN = {"accept", "invite", "move", "pvp", "quit",
-                    "quiz", "reclaim", "relay", "resign", "table"}
+#: Slice-43 adjudication: league and jam join on the same evidence —
+#: measured live with _fn_model_backed, both reach the brain through
+#: the engine construction: _control_jam → _game_engine →
+#: _game_table_sink → _game_suggest (direct brain_for(...).chat(...));
+#: _control_league → _control_film_league → _game_engine → the same
+#: chain (and register_with_engine's model-backed closure). The math
+#: leg of league (_control_math) is standalone on its own, but the
+#: census classifies per verb and the film leg reaches the brain, so
+#: the verb is NEEDS-BRAIN — the same granularity as move/quiz.
+GAME_NEEDS_BRAIN = {"accept", "invite", "jam", "league", "move", "pvp",
+                    "quit", "quiz", "reclaim", "relay", "resign",
+                    "table"}
 GAME_NAMES = ("trivia", "hangman", "slots")
 UNKNOWN_VERB = "not_a_real_verb_xyz"
 HUB_NEEDS_BRAIN = {"song"}
@@ -187,7 +197,7 @@ _CENSUS_ROWS: list[tuple[str, str, str]] | None = None
 
 def _census_rows(registry: ToolRegistry
                  ) -> list[tuple[str, str, str]]:
-    """All 418 (label, want, got) rows from the live derivation.
+    """All 435 (label, want, got) rows from the live derivation.
 
     Same shape as ~/workspace/braindispatch4-verify/
     reproduce_census.py: plain kinds via classify_command, the two
@@ -267,9 +277,14 @@ def _router(*providers: str) -> SimpleNamespace:
 class CensusReproductionTests(unittest.TestCase):
     def test_kind_census_reproduces(self):
         rows = _census_rows(_shared_registry())
-        self.assertEqual(len(rows), 433)
+        # Slice 43 re-pin: slice 40 added the game/league and
+        # game/jam verbs, so 433 -> 435 rows; both derive
+        # NEEDS-BRAIN through the engine construction (see the
+        # GAME_NEEDS_BRAIN adjudication above), so 391 -> 393
+        # matched and the miss set is unchanged.
+        self.assertEqual(len(rows), 435)
         matched, misses = _compare(rows)
-        self.assertEqual(matched, 391)
+        self.assertEqual(matched, 393)
         self.assertEqual(set(misses), set(PINNED_MISSES))
 
     def test_job_census_reproduces(self):
@@ -284,15 +299,18 @@ class CensusReproductionTests(unittest.TestCase):
     def test_registry_counts_hold(self):
         reg = _shared_registry()
         self.assertEqual(len(reg._tools), TOOL_CENSUS)
-        # voice_status is EXCLUDED, not counted: its derivation raises
-        # ImportError on a machine without torch (TorchMoji frontend)
-        # — a pre-existing environment error, known since slice 12
-        # ("measured live with the voice_status derivation error
-        # excluded"). The exclusion is explicit so a NEW derivation
-        # error still fails loudly instead of hiding in the count.
-        excluded = {"voice_status"}
+        # Slice 42: NO exclusion. voice_status used to raise
+        # ImportError on a machine without torch (TorchMoji
+        # frontend), so slice 18 counted every tool except it.
+        # The walker now degrades instead of raising (an
+        # attribute whose access raises is unresolvable, and a
+        # derivation that still raises degrades to a deferred
+        # False), so voice_status derives False like any other
+        # status tool and all 1069 tools are counted. A NEW
+        # derivation failure still fails loudly through the
+        # pinned count below.
         counted = sum(1 for n in reg._tools
-                      if n not in excluded and reg.derived_needs_brain(n))
+                      if reg.derived_needs_brain(n))
         self.assertEqual(counted, NEEDS_BRAIN_CENSUS)
 
     def test_tampered_expectation_is_caught(self):
@@ -304,7 +322,7 @@ class CensusReproductionTests(unittest.TestCase):
                     else (label, want, got)
                     for label, want, got in rows]
         matched, misses = _compare(tampered)
-        self.assertEqual(matched, 390)
+        self.assertEqual(matched, 392)
         self.assertEqual(set(misses),
                          set(PINNED_MISSES)
                          | {("pulse", "STANDALONE", "NEEDS-BRAIN")})

@@ -311,12 +311,23 @@ def test_unified_due_jobs_persists_decisions(tmp_path):
         UnifiedJob(job_id="j1", name="j1", kind="cron",
                    recurrence={"type": "cron", "spec": "0 * * * *"},
                    next_run=time.time() - 60)])
-    verdicts = store.due_jobs()
+    # Decisions live on the claim path: plain due_jobs() is a pure
+    # peek (scheduler merge edaa14d) — it computes verdicts on copies
+    # and makes no decision, so there is nothing to persist. The
+    # pre-merge contract this test used to pin (a bare due_jobs()
+    # persisting) no longer exists; mode="claim" is the path that
+    # decides and persists.
+    verdicts = store.due_jobs(mode="claim")
     assert len(verdicts) == 1
     on_disk = json.loads(path.read_text())
     # The persisted next_run matches the in-memory decision.
     assert on_disk["jobs"][0]["job_id"] == "j1"
     assert on_disk["jobs"][0]["next_run"] == verdicts[0]["job"].next_run
+    # H-9, across a fresh start: a new store loading the file sees
+    # the same (advanced) next_run, and nothing is due again.
+    fresh = UnifiedScheduler(store_path=path)
+    assert fresh.get_job("j1").next_run == verdicts[0]["job"].next_run
+    assert fresh.due_jobs() == []
 
 
 def test_unified_due_jobs_opt_out_does_not_persist(tmp_path):
@@ -327,7 +338,10 @@ def test_unified_due_jobs_opt_out_does_not_persist(tmp_path):
                                               kind="cron",
                                               recurrence={"type": "cron", "spec": "0 * * * *"},
                                               next_run=time.time() - 60)])
-    store.due_jobs()
+    # Opt-out is exercised on the claim path too: a bare peek never
+    # writes, so asserting no file after a peek proves nothing about
+    # the flag — only a claim that would otherwise persist does.
+    store.due_jobs(mode="claim")
     assert not path.exists()
 
 

@@ -33,6 +33,11 @@ from nomorals.core import failure_store as fs
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    # The cap these tests pin (200) is no longer the default: the caps
+    # round made the failure store unlimited by default (0) with
+    # NM_CORE_FAILURES_MAX_ENTRIES as the user-configurable knob
+    # (slice 49). Pin the knob at 200 so the cap paths are exercised.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     af.clear_failures()
     yield
     af.clear_failures()
@@ -134,7 +139,11 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
         t.join()
     assert errors == []
     entries, _ = fs.Store("agents").load()
-    assert len(entries) == 50
+    # 8 workers x 50 distinct entries merge (the store's multi-process
+    # lost-update guard merges instead of last-writer-wins), then the
+    # 200 cap keeps the newest 200 — never a torn document, never an
+    # exception, nothing lost below the cap.
+    assert len(entries) == 200
     assert len({e["site"] for e in entries}) == len(entries)
 
 
