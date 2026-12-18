@@ -246,7 +246,13 @@ class _FakeGateway:
         return SimpleNamespace(ok=True, platform=platform,
                                message_id=f"m{self._n}")
 
-    def send_file(self, platform, target, path, caption="", kind=None):
+    def send_file(self, platform, target, path, caption="", kind=None,
+                  buttons=None):
+        # ``buttons`` is a real gateway seam (the version keyboard
+        # rides the delivered song since the version-buttons pass):
+        # the fake must accept it, like the real gateway's
+        # ``send_file(..., buttons=None)`` — without it every
+        # successful fallthrough send dies here with a TypeError.
         self.files.append((platform, target, path, caption))
         return SimpleNamespace(ok=True, platform=platform,
                                message_id="f1")
@@ -310,8 +316,15 @@ class TestPicklistTiebreak(unittest.TestCase):
         self.assertEqual(mp3_score, 1.0)
         rt = _handler()
         engine = mock.Mock()
+        # The mock's landed path must name the requested track: the
+        # fallthrough verifies every arrival, and the verdict rejects
+        # a file whose tags name a different track — the old
+        # "/tmp/mobb-deep.mp3" path (the artist slug, not the song)
+        # was rejected as "mobb-deep — not armed and dangerous"
+        # before the tiebreak was ever reached.  A real mp3.pm
+        # download of this track lands with the track in the name.
         engine.download.return_value = {
-            "ok": True, "path": "/tmp/mobb-deep.mp3",
+            "ok": True, "path": "/tmp/armed-and-dangerous.mp3",
             "title": "Armed And Dangerous"}
         out, sent = rt._play_send_with_fallthrough(
             engine, _MDUNDO_ITEM, [_MP3PM_ITEM], [], _chat(),
@@ -319,7 +332,7 @@ class TestPicklistTiebreak(unittest.TestCase):
         self.assertTrue(sent, out)
         first = engine.download.call_args_list[0][0][0]
         self.assertEqual(first["kind"], "mp3pm", first)
-        self.assertIn("/tmp/mobb-deep.mp3", rt.gateway.files[0])
+        self.assertIn("/tmp/armed-and-dangerous.mp3", rt.gateway.files[0])
 
     def test_local_write_failure_does_not_condemn_kind(self):
         # The Bulldog copy fails with the screenshot's local-write
