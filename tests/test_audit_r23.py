@@ -80,6 +80,14 @@ class DoctorRouterFixTest(unittest.TestCase):
         """What ``nm setup``'s test step now does: rebuild + chat."""
         settings = Settings()
         settings.llm.provider = "mock"
+        # The mock is explicit-opt-in only: load_settings() normalizes
+        # an explicit provider=mock into allow_mock_fallback=True
+        # (core/config.py), and build_router forwards that flag to
+        # build_provider. This test builds Settings by hand, bypassing
+        # the loader, so it must set the flag itself — without it the
+        # mock never registers, the router holds only ocr, and chat
+        # fails with "no registered provider supports chat".
+        settings.llm.allow_mock_fallback = True
         settings.llm.fallback_chain = []
         bus = EventBus().start()
         try:

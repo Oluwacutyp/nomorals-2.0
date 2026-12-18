@@ -3385,26 +3385,54 @@ def open_database(path: str | os.PathLike[str], **kwargs: Any) -> tuple[Database
     # mattered). Best-effort WAL checkpoint first so sidecar content
     # folds into the main file before close removes -wal/-shm; any
     # sidecars that remain are quarantined too.
+    import uuid as _uuid
+    stamp = (time.strftime("%Y%m%d-%H%M%S")
+             + f"-{os.getpid()}-{_uuid.uuid4().hex[:8]}")
+    backup = target.with_name(f"{target.name}.corrupt-{stamp}")
+    sidecars = (target.with_name(target.name + "-wal"),
+                target.with_name(target.name + "-shm"),
+                target.with_name(target.name + "-journal"))
+    moved: list[str] = []
+    copied: set[Path] = set()
     if database is not None:
         try:
             database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except Exception:  # noqa: BLE001 - corrupt db may refuse
             pass
+        # Snapshot the sidecars BEFORE close: closing the last
+        # connection deletes -wal/-shm (SQLite removes them on a
+        # clean close), and a corrupt main file refuses the
+        # checkpoint above, so without this the sidecars the
+        # docstring promises to quarantine are already gone when
+        # the move loop runs — the junk -wal a corrupt-db test
+        # plants vanished exactly this way. Copy, not move: the
+        # handles are still open, and on Windows an open -wal
+        # cannot be renamed. A copy that fails (e.g. a held handle
+        # refusing the read) falls through to the move loop, which
+        # still tries after close.
+        import shutil as _shutil
+        for candidate in sidecars:
+            if not candidate.exists():
+                continue
+            dest = backup.parent / (candidate.name + ".corrupt-" + stamp)
+            try:
+                _shutil.copyfile(candidate, dest)
+            except OSError:
+                continue
+            copied.add(dest)
+            moved.append(str(dest))
         try:
             database.close()
         except Exception as e:  # best-effort
             record_failure('db.open_database', e)
-    import uuid as _uuid
-    stamp = (time.strftime("%Y%m%d-%H%M%S")
-             + f"-{os.getpid()}-{_uuid.uuid4().hex[:8]}")
-    backup = target.with_name(f"{target.name}.corrupt-{stamp}")
-    moved: list[str] = []
-    for candidate in (target, target.with_name(target.name + "-wal"),
-                      target.with_name(target.name + "-shm"),
-                      target.with_name(target.name + "-journal")):
+    for candidate in (target, *sidecars):
         if not candidate.exists():
             continue
         dest = backup.parent / (candidate.name + ".corrupt-" + stamp)
+        if dest in copied:
+            continue  # already snapshotted above; close may not
+            # have removed the original (e.g. -journal), but the
+            # quarantine copy already holds its bytes
         last_exc: OSError | None = None
         for attempt in range(6):  # held-handle retry (Windows)
             try:

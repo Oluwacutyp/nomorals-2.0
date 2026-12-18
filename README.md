@@ -48,7 +48,7 @@ status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
 **54,363 test functions across 2,602 test files** (measured 2026-12-19 on
-`tmp/slice155-rebase` (rebase of `feat/games-classes-improve-slice155` onto main f9d8691f); `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
+`tmp/slice156-rebase` (rebase of `feat/games-classes-improve-slice156` onto main f9d8691f); `grep -rhE '^\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -230,9 +230,9 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,328,060 non-blank, non-comment lines of Python across 6,020 files
-(1,519,100 lines in `nomorals/` across 3,381 files), with 54,363 test
-functions in 2,602 test files. Measured 2026-12-19 on `tmp/slice155-rebase` (rebase of `feat/games-classes-improve-slice155` onto main f9d8691f) with
+around. 2,328,081 non-blank, non-comment lines of Python across 6,020 files
+(1,519,120 lines in `nomorals/` across 3,381 files), with 54,363 test
+functions in 2,602 test files. Measured 2026-12-19 on `tmp/slice156-rebase` (rebase of `feat/games-classes-improve-slice156` onto main f9d8691f) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -259,7 +259,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 54,363 test functions (measured 2026-12-19 on tmp/slice155-rebase; full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 54,363 test functions (measured 2026-12-19 on tmp/slice156-rebase; full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
