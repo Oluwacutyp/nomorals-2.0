@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..scheduler.ensure import ensure_job
 from .payments import PaymentError
 from .store import CommerceStore, default_commerce_path
@@ -70,7 +71,7 @@ def _home(context: Any) -> Path:
     """The nomorals home for this context (settings, else the default)."""
     settings = getattr(context, "settings", None) if context is not None else None
     home = getattr(settings, "home", None) or getattr(
-        settings, "home_path", None) or "~/.nomorals"
+        settings, "home_path", None) or str(nm_home())
     return Path(str(home)).expanduser()
 
 

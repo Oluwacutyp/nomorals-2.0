@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home, nm_path
 from ..scheduler.ensure import ensure_job
 from . import limits
 from ..storage.db import Database
@@ -88,7 +89,27 @@ PRICE_HISTORY_JOB = "price history tick"
 #: Cron: daily price check at 07:00 — the travel-watcher idiom.
 PRICE_HISTORY_SPEC = "0 7 * * *"
 
-_DEFAULT_DB = "~/.nomorals/commerce/price_history.db"
+def _default_db_path() -> str:
+    """Default price-history DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/commerce/price_history.db`` regardless of
+    ``NM_HOME`` (slice 161: a default ``PriceHistoryStore()`` and the
+    no-context tick read/wrote the real home even in an isolated-home
+    drive). A test that reassigns ``_DEFAULT_DB`` still wins: the
+    reassignment lands in the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("commerce", "price_history.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: Marketplace coverage — seeded from her shopping sources
 #: (``integrations/naija_shopping.py`` SITES), never fixed at
@@ -789,7 +810,7 @@ class PriceHistoryStore:
         store: Any = None,
     ) -> None:
         import os
-        path = db_path or os.path.expanduser(_DEFAULT_DB)
+        path = db_path or _default_db_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self._db = None
         self._port: Any = None
@@ -1324,7 +1345,7 @@ def _resolve_home(home: Any, context: Any) -> str:
         return str(home)
     settings = getattr(context, "settings", None) if context else None
     h = getattr(settings, "home", None) if settings else None
-    return str(h or "~/.nomorals")
+    return str(h or nm_home())
 
 
 def _db_path_for(home: str) -> str:

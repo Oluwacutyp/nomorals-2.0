@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.paths import nm_home
 from . import limits
 from .payments import PROVIDERS
 from .store import CommerceStore, default_commerce_path
@@ -46,7 +47,7 @@ TOOL_ACTIONS: tuple[str, ...] = (
 
 
 def _home(home: Path | str | None) -> Path:
-    return Path(home).expanduser() if home else Path("~/.nomorals").expanduser()
+    return Path(home).expanduser() if home else nm_home()
 
 
 def _sqlite_counts(path: Path, tables: dict[str, str]) -> dict[str, Any] | None:

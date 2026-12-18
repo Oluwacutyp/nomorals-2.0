@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from . import limits
 
 _log = get_logger(__name__)
@@ -275,7 +276,7 @@ class StoreManager:
                  now: Callable[[], float] | None = None,
                  store: Any = None) -> None:
         import os
-        path = db_path or os.path.expanduser("~/.nomorals/commerce/stores.db")
+        path = db_path or str(nm_path("commerce", "stores.db"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self._db = None
         self._port = None
