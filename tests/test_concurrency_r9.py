@@ -54,8 +54,8 @@ def _msg(chat_id: str, platform: str = "tg", text: str = "hi") -> ChatMessage:
 
 
 def _wait(predicate, timeout: float = 8.0) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if predicate():
             return True
         time.sleep(0.02)

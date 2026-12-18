@@ -121,9 +121,9 @@ class ShutdownDrainTest(unittest.TestCase):
         self.runtime._track_inflight(fut)
         threading.Timer(0.4, release.set).start()
 
-        t0 = time.time()
+        t0 = time.monotonic()
         self.runtime._drain_chat_pool(timeout=5.0)
-        elapsed = time.time() - t0
+        elapsed = time.monotonic() - t0
 
         self.assertTrue(fut.done())
         self.assertGreater(elapsed, 0.3, "drain returned before the work finished")
@@ -138,9 +138,9 @@ class ShutdownDrainTest(unittest.TestCase):
         fut = self.runtime._pool.submit(release.wait)
         self.runtime._track_inflight(fut)
 
-        t0 = time.time()
+        t0 = time.monotonic()
         self.runtime._drain_chat_pool(timeout=0.5)
-        elapsed = time.time() - t0
+        elapsed = time.monotonic() - t0
 
         self.assertLess(elapsed, 5.0, "drain hung past its timeout")
         self.assertFalse(fut.done(), "stuck future unexpectedly finished")

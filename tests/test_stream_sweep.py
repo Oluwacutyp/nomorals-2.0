@@ -136,8 +136,8 @@ class FakeHandler:
 def _drain(sub: Subscription, timeout=5.0):
     """Collect everything currently queued for a subscription."""
     out = []
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         try:
             out.append(sub.get(timeout=0.05))
         except queue.Empty:
@@ -372,8 +372,8 @@ class TestEventHub(unittest.TestCase):
         try:
             self.timeline.append(_ev("live.ev", time.time() + 0.01))
             got = []
-            end = time.time() + 5.0
-            while time.time() < end and not got:
+            end = time.monotonic() + 5.0
+            while time.monotonic() < end and not got:
                 got = _drain(sub, timeout=0.2)
             self.assertEqual(len(got), 1)
             self.assertEqual(got[0][1]["topic"], "live.ev")
@@ -549,8 +549,8 @@ class TestStreamServerHttp(unittest.TestCase):
 
     def _collect(self, sock, rest, duration):
         buf = bytearray(rest)
-        end = time.time() + duration
-        while time.time() < end:
+        end = time.monotonic() + duration
+        while time.monotonic() < end:
             try:
                 chunk = sock.recv(65536)
             except socket.timeout:
@@ -641,8 +641,8 @@ class TestStreamServerHttp(unittest.TestCase):
         self.assertEqual(self.server.subscriber_count, 0)
         sock, rest = self._open_stream("/stream")
         try:
-            end = time.time() + 5
-            while self.server.subscriber_count == 0 and time.time() < end:
+            end = time.monotonic() + 5
+            while self.server.subscriber_count == 0 and time.monotonic() < end:
                 time.sleep(0.05)
             self.assertEqual(self.server.subscriber_count, 1)
         finally:

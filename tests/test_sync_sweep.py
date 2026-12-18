@@ -511,14 +511,14 @@ class AutoSyncTests(unittest.TestCase):
         auto.start()
         try:
             self.assertTrue(auto.running)
-            deadline = time.time() + 5
-            while not results and time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while not results and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(results, "initial sync never ran")
             n = len(results)
             sa.put("later", {"v": 1})  # store change -> debounced re-sync
-            deadline = time.time() + 5
-            while len(results) == n and time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while len(results) == n and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertGreater(len(results), n)
             self.assertIsNotNone(sb.get("later"))
@@ -541,8 +541,8 @@ class AutoSyncTests(unittest.TestCase):
                         on_error=errors.append)
         auto.start()
         try:
-            deadline = time.time() + 5
-            while not errors and time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while not errors and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(errors)
             stats = auto.stats()

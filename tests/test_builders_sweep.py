@@ -248,8 +248,8 @@ class RunSweepTests(unittest.TestCase):
                    restart_policy="on-failure", max_restarts=2) as handle:
             pid_before = handle.pid
             os.kill(pid_before, getattr(signal, "SIGKILL", signal.SIGTERM))
-            deadline = time.time() + 15
-            while handle.restarts == 0 and time.time() < deadline:
+            deadline = time.monotonic() + 15
+            while handle.restarts == 0 and time.monotonic() < deadline:
                 time.sleep(0.3)
             self.assertGreaterEqual(handle.restarts, 1)
             self.assertNotEqual(handle.pid, pid_before)
@@ -267,8 +267,8 @@ class RunSweepTests(unittest.TestCase):
         with serve(self.proj, startup_timeout=15, watch=True) as handle:
             run_py = self.proj / "run.py"
             run_py.write_text(run_py.read_text() + "\n# touch\n")
-            deadline = time.time() + 15
-            while handle.restarts == 0 and time.time() < deadline:
+            deadline = time.monotonic() + 15
+            while handle.restarts == 0 and time.monotonic() < deadline:
                 time.sleep(0.3)
             self.assertGreaterEqual(handle.restarts, 1)
             self.assertIn("watch", handle.last_restart_reason)

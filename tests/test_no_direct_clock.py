@@ -30,18 +30,24 @@ from pathlib import Path
 
 import pytest
 
-#: file -> direct-clock-read count. Re-pinned 2026-12-18 (slice 148)
-#: from the live scan: slice 147's conversion backlog (89 regex-
-#: mechanical wait/duration sites across 33 files) re-derived at
-#: the slice-148 base. AST verification + hand review converted
-#: 113 sites in 29 files to time.monotonic() (the regex count was
-#: 89 because 23 wait-condition companions and 6 anchor lines
-#: were filed under INLINE-TIME/REL-OFFSET, and 5 of the 89 failed
-#: verification as real-clock-coupled anchors); 12 files read 0
-#: now and leave the baseline. Pinned total 1,683/490 -> 1,570/478.
-#: The ratchet guards against FURTHER growth; the remaining pinned
-#: reads need per-site proof (see docs/CAPS_SWEEP_SLICE148.md).
-#: Shrink it by converting files to tests.frozen_clock; never grow it.
+#: file -> direct-clock-read count. Re-pinned 2026-12-18 (slice 149)
+#: from the live scan: slice 148's leftover (62 mechanical-looking
+#: sites across 35 original-baseline files) re-derived at the
+#: slice-149 base as 60 regex-mechanical sites in those 35 files
+#: (slice 148's '62' counted the 2 forbidden anchors in as well:
+#: 89 + 60 + 2 = 151 across 70 files). AST verification + hand
+#: review converted 66 sites in 22 files to time.monotonic()
+#: (64 verifier-CONVERT plus the 2 comfy_backend span lines, a
+#: verifier false positive: the span endpoints are only compared
+#: against each other); 22 regex-mechanical sites in 15 files
+#: failed verification as real-clock-coupled (seeds passed to
+#: production, anchors compared against production real-clock
+#: values, or grandfather-commented H12/H13 sites) and stay
+#: pinned. 8 files read 0 now and leave the baseline. Pinned
+#: total 1,570/478 -> 1,504/470. The ratchet guards against
+#: FURTHER growth; the remaining pinned reads need per-site proof
+#: (see docs/CAPS_SWEEP_SLICE149.md). Shrink it by converting
+#: files to tests.frozen_clock; never grow it.
 #: Re-based 2026-12-19: 10 files below exist only on the rebased
 #: tree (main-side, absent from the original chain) — grandfathered
 #: at their live counts (clicky_screen_join 2, devon_browser_patterns 2,
@@ -78,9 +84,9 @@ BASELINE: dict[str, int] = {
     "tests/test_audit_fix_agents.py": 2,
     "tests/test_audit_r15.py": 2,
     "tests/test_audit_r16.py": 2,
-    "tests/test_audit_r17.py": 4,
-    "tests/test_audit_r18.py": 6,
-    "tests/test_audit_r23.py": 4,
+    "tests/test_audit_r17.py": 2,
+    "tests/test_audit_r18.py": 4,
+    "tests/test_audit_r23.py": 2,
     "tests/test_audit_robust_latent_crashes.py": 2,
     "tests/test_autonomy.py": 3,
     "tests/test_autonomy_coordinator_failures.py": 1,
@@ -97,7 +103,6 @@ BASELINE: dict[str, int] = {
     "tests/test_batchc_recoverability.py": 1,
     "tests/test_bench_staging.py": 1,
     "tests/test_board_button_taps.py": 1,
-    "tests/test_books_sweep.py": 4,
     # Grandfathered (batch H18): 3 reads stay on the real clock.
     # (1) The pulse markers — check_pulse_catchup (morning_pulse.py)
     # suppresses only when last_ts >= due on the real clock, and the
@@ -119,7 +124,7 @@ BASELINE: dict[str, int] = {
     "tests/test_browser_standalone.py": 2,
     "tests/test_browser_takeover.py": 1,
     "tests/test_browser_user_sessions.py": 1,
-    "tests/test_builders_sweep.py": 5,
+    "tests/test_builders_sweep.py": 1,
     "tests/test_caps_slice13.py": 4,
     "tests/test_caps_slice26.py": 1,
     "tests/test_caps_slice27.py": 1,
@@ -143,7 +148,6 @@ BASELINE: dict[str, int] = {
     "tests/test_cmdsilence_owner_commands.py": 7,
     "tests/test_cognition_sweep.py": 4,
     "tests/test_cognition_trajectories.py": 2,
-    "tests/test_comfy_backend.py": 2,
     "tests/test_command_claims_durable.py": 3,
     "tests/test_commandbuttons.py": 2,
     "tests/test_community_groups.py": 9,
@@ -152,7 +156,6 @@ BASELINE: dict[str, int] = {
     "tests/test_community_sweep.py": 14,
     "tests/test_competitor.py": 1,
     "tests/test_complexity_routing.py": 2,
-    "tests/test_concurrency_r9.py": 2,
     "tests/test_connectors_exness_failures.py": 1,
     "tests/test_connectors_sweep.py": 5,
     "tests/test_console_sweep.py": 1,
@@ -473,7 +476,7 @@ BASELINE: dict[str, int] = {
     "tests/test_meta_standalone_round.py": 2,
     "tests/test_mission_replay.py": 2,
     "tests/test_mission_results.py": 1,
-    "tests/test_missions_g3.py": 8,
+    "tests/test_missions_g3.py": 6,
     "tests/test_missions_mission_failures.py": 5,
     "tests/test_missions_p9.py": 1,
     "tests/test_missions_pass54.py": 3,
@@ -534,13 +537,11 @@ BASELINE: dict[str, int] = {
     # the armed shot lands ~7 days ahead), and the wait-loop
     # deadlines (monotonic).
     "tests/test_motivation_m1.py": 1,
-    "tests/test_mqtt.py": 2,
     "tests/test_news_briefings_full.py": 3,
     "tests/test_news_pass8.py": 1,
     "tests/test_novel_reading_pass.py": 1,
     "tests/test_opportunity_hunt.py": 1,
-    "tests/test_orchestration_p9.py": 2,
-    "tests/test_os_sweep.py": 9,
+    "tests/test_os_sweep.py": 7,
     "tests/test_os_timeline.py": 2,
     "tests/test_outbox_durability.py": 2,
     "tests/test_outputs.py": 1,
@@ -637,7 +638,7 @@ BASELINE: dict[str, int] = {
     "tests/test_pass_m2_realtalk.py": 4,
     "tests/test_people_spine.py": 1,
     "tests/test_persona.py": 2,
-    "tests/test_phone_reliability.py": 10,
+    "tests/test_phone_reliability.py": 6,
     "tests/test_ping_command.py": 2,
     "tests/test_planning_p9.py": 7,
     "tests/test_planning_sweep.py": 8,
@@ -686,7 +687,7 @@ BASELINE: dict[str, int] = {
     "tests/test_pumpdesk_p1.py": 3,
     "tests/test_pumpdesk_p2.py": 1,
     "tests/test_queue_cron_parity.py": 1,
-    "tests/test_r10_startup_shutdown.py": 8,
+    "tests/test_r10_startup_shutdown.py": 6,
     "tests/test_remaining_tier2.py": 3,
     "tests/test_repetition.py": 2,
     "tests/test_replied_media_surfaces.py": 5,
@@ -721,15 +722,14 @@ BASELINE: dict[str, int] = {
     "tests/test_security_pass47.py": 2,
     "tests/test_self_improvement_v2.py": 7,
     "tests/test_shelfware_wiring.py": 1,
-    "tests/test_shutdown_drain.py": 5,
+    "tests/test_shutdown_drain.py": 1,
     "tests/test_skills_sweep.py": 3,
     "tests/test_slice16_social.py": 4,
     "tests/test_slice43_leftovers.py": 1,
     "tests/test_slugify.py": 1,
     "tests/test_small_fixes_pass4.py": 4,
-    "tests/test_snapshots.py": 2,
     "tests/test_social.py": 5,
-    "tests/test_social_adapters_deep.py": 4,
+    "tests/test_social_adapters_deep.py": 2,
     "tests/test_social_community_wiring.py": 2,
     "tests/test_social_content_pipeline_failures.py": 1,
     "tests/test_social_moderation_unified.py": 1,
@@ -740,14 +740,13 @@ BASELINE: dict[str, int] = {
     "tests/test_storage_round_a.py": 1,
     "tests/test_storage_round_b.py": 1,
     "tests/test_storage_sweep.py": 5,
-    "tests/test_stream.py": 2,
-    "tests/test_stream_sweep.py": 10,
+    "tests/test_stream_sweep.py": 2,
     "tests/test_subscriptions_cancel.py": 1,
     "tests/test_subscriptions_wiring.py": 2,
     "tests/test_surface_laws.py": 2,
     "tests/test_swarm_specialists.py": 3,
     "tests/test_sync.py": 3,
-    "tests/test_sync_sweep.py": 11,
+    "tests/test_sync_sweep.py": 5,
     "tests/test_ta_standalone.py": 1,
     "tests/test_tagging_gaps.py": 1,
     "tests/test_takeover_node.py": 2,
@@ -780,7 +779,7 @@ BASELINE: dict[str, int] = {
     "tests/test_trendops_listfix.py": 1,
     "tests/test_trendops_roadster.py": 2,
     "tests/test_trial_p9.py": 3,
-    "tests/test_triggers.py": 5,
+    "tests/test_triggers.py": 3,
     "tests/test_triggers_header.py": 3,
     "tests/test_triggers_n4.py": 2,
     "tests/test_triggers_sweep.py": 10,
@@ -812,7 +811,7 @@ BASELINE: dict[str, int] = {
     "tests/test_wa_inbound_location.py": 1,
     "tests/test_wave85_games.py": 1,
     "tests/test_wave_d_stream_e.py": 3,
-    "tests/test_wave_e_gaps.py": 7,
+    "tests/test_wave_e_gaps.py": 1,
     "tests/test_wave_f1_honesty.py": 1,
     # Grandfathered (batch H10): the FlapBridge's delivered ts must
     # be stamped on the real clock — the adapter's history reconcile
@@ -828,7 +827,6 @@ BASELINE: dict[str, int] = {
     "tests/test_wisdom_ingestor.py": 1,
     "tests/test_wisdom_pass5.py": 3,
     "tests/test_workspace_inbox_failures.py": 1,
-    "tests/test_workspace_sweep.py": 2,
     "tests/test_worldmodel_readers.py": 1,
     # Grandfathered (batch H9): the economy-page awards must be
     # stamped on the real clock — economy_health/issuance_state

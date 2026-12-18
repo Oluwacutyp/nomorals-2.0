@@ -147,8 +147,8 @@ class HealthSweepTests(unittest.TestCase):
                          interval_s=0.5, failure_threshold=1)
         m.start_background()
         try:
-            deadline = time.time() + 5
-            while time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
                 if m.last_status("ok1") and m.last_status("bad1"):
                     break
                 time.sleep(0.1)

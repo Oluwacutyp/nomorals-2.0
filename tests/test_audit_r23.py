@@ -402,11 +402,11 @@ class StreamDedupTest(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/stream?since={since}",
             headers={"Accept": "text/event-stream"})
         # stream until duration elapses, then close from our side
-        stop_at = time.time() + duration
+        stop_at = time.monotonic() + duration
         resp = urllib.request.urlopen(req, timeout=duration + 5)
         buf = b""
         try:
-            while time.time() < stop_at:
+            while time.monotonic() < stop_at:
                 try:
                     chunk = resp.read(1)
                 except Exception:

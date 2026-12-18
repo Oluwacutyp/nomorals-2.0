@@ -500,14 +500,14 @@ class TestSourcesSweep(unittest.TestCase):
     def test_fetcher_rate_limit(self):
         from nomorals.books.sources import Fetcher
         f = Fetcher(rate_limit=0.05)
-        t = time.time()
+        t = time.monotonic()
         f.polite_wait("http://example.com/1")
         f.polite_wait("http://example.com/2")
-        self.assertGreaterEqual(time.time() - t, 0.04)
+        self.assertGreaterEqual(time.monotonic() - t, 0.04)
         # different hosts don't block each other
-        t2 = time.time()
+        t2 = time.monotonic()
         f.polite_wait("http://other.com/1")
-        self.assertLess(time.time() - t2, 0.04)
+        self.assertLess(time.monotonic() - t2, 0.04)
         # UA rotation
         uas = {f._next_ua() for _ in range(8)}
         self.assertGreater(len(uas), 1)
