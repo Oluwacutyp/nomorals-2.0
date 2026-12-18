@@ -83,9 +83,25 @@ def test_registry_presence_and_owner_only():
              if set(members) & CHATOPS_COMMANDS]
     assert len(homes) == 1
     members = dict(control.LIST_GROUPS)[homes[0]]
-    assert set(members) == CHATOPS_COMMANDS
+    # Slice 43: the home holds the whole chatops set plus the three
+    # newer owner-only read commands that joined it (census §6:
+    # /account, the accounts vault read surface; /radar, the
+    # status/story briefs; /contact, the per-contact total recall)
+    # — they satisfy every property pinned above for the chatops
+    # set, but they are NOT chatops verbs: the runtime dispatches
+    # them on their own branches, so CHATOPS_COMMANDS (which the
+    # dispatch-literal test pins against the runtime) does not
+    # include them. The home's membership is still exact — nothing
+    # else may join it unnoticed.
+    assert set(members) == CHATOPS_COMMANDS | {
+        "account", "contact", "radar"}
     # owner-only through the real gate
-    for kind in CHATOPS_COMMANDS:
+    for kind in CHATOPS_COMMANDS | {"account", "contact", "radar"}:
+        assert kind in control.CONTROL_COMMANDS, kind
+        assert kind in control.COMMAND_DETAILS, kind
+        assert kind in control.LIST_ONELINERS, kind
+        assert kind not in control.PUBLIC_COMMANDS, kind
+        assert kind not in control.GAME_COMMANDS, kind
         assert control.caller_may_run(kind, is_owner=True)
         assert not control.caller_may_run(kind, is_owner=False)
 

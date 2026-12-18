@@ -497,11 +497,12 @@ class TestGroupBackupOrgan(_BackupCase):
         sched = _FakeScheduler()
         first = ensure_group_backup_job(sched)
         second = ensure_group_backup_job(sched)
-        # The first call returns the add() receipt (a dict); the
-        # second returns the existing job object — same job, two
-        # shapes, so compare the identity fields.
-        self.assertEqual(first["id"], second.id)
-        self.assertEqual(second.name, BACKUP_JOB)
+        # ensure_job returns a status dict on every path (created /
+        # unchanged / updated) — never the stored job object — so
+        # compare the identity fields, not attribute access.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["name"], BACKUP_JOB)
+        self.assertEqual(second["status"], "unchanged")
         self.assertEqual(len(sched.jobs), 1)
         self.assertIn(BACKUP_JOB, sched.jobs)
         self.assertEqual(sched.jobs[BACKUP_JOB]["tool"],
@@ -629,6 +630,65 @@ class TestGroupBackupHandleControl(_BackupCase):
     def test_schedule_bad_cadence_refused(self):
         text = _text(self._reply("/gbackup schedule g1 hourly"))
         self.assertIn("cadence", text)
+
+    def test_list_note_carries_whole_copyable_commands(self):
+        # Slice 73: the list card's note used to backtick only the
+        # command head (`` `/gbackup export` g1 ``) — copying the
+        # span pasted an incomplete command, same defect slice 51
+        # fixed in the restore preview. Each verb now carries its
+        # token (and the <id> placeholder) inside one span.
+        text = _text(self._reply("/gbackup g1"))
+        # The note is the <i>…</i> block; the "no backups" row above
+        # it still has the split shape (line 12323 — out of scope
+        # for this slice, recorded as a leftover), so the negative
+        # check is scoped to the note, not the whole card.
+        note = text.split("<i>", 1)[1].split("</i>", 1)[0]
+        self.assertIn("<code>/gbackup export g1</code>", note)
+        self.assertIn("<code>/gbackup restore g1 &lt;id&gt;</code>",
+                      note)
+        self.assertIn("<code>/gbackup delete g1 &lt;id&gt;</code>",
+                      note)
+        self.assertNotIn("</code> g1", note)
+
+    def test_empty_list_row_carries_whole_copyable_command(self):
+        # Slice 74: the "no backups on file yet" row in
+        # _gbackup_list backticked only ``/gbackup export`` and
+        # left the group token outside the span — copying it
+        # pasted an incomplete command, the third sibling of the
+        # split-cmd() defect slice 73 fixed in the list note and
+        # the schedule error. The whole command now sits in one
+        # span; the sentence's trailing period stays outside it.
+        # The check is scoped to the row itself: the card note
+        # below it already carries the whole span (slice 73), so
+        # a whole-card assertion would pass on the broken base.
+        text = _text(self._reply("/gbackup g1"))
+        row = next(line for line in text.splitlines()
+                   if "no backups on file yet" in line)
+        self.assertIn("<code>/gbackup export g1</code>", row)
+        self.assertNotIn("</code> g1", row)
+        self.assertTrue(row.endswith("makes one now."))
+
+    def test_schedule_unknown_word_shows_whole_command(self):
+        # Slice 73: the unknown-word error backticked only
+        # ``/gbackup`` and left the usage outside the span.
+        text = _text(self._reply(
+            "/gbackup schedule g1 daily frobnicate"))
+        self.assertIn("didn't follow 'frobnicate'", text)
+        self.assertIn("`/gbackup schedule g1 daily [hour N] [keep N]`",
+                      text)
+        self.assertNotIn("`/gbackup` schedule", text)
+
+    def test_help_usage_keeps_whole_schedule_command(self):
+        # Slice 75: the help card's schedule line used to backtick
+        # only "/gbackup schedule <g1> <off|daily|weekly> [hour N]"
+        # and leave "[keep N]" outside the span.
+        text = _text(self._reply("/gbackup help"))
+        self.assertIn(
+            "`/gbackup schedule <g1> <off|daily|weekly> [hour N] "
+            "[keep N]`", text)
+        self.assertNotIn(
+            "`/gbackup schedule <g1> <off|daily|weekly> [hour N]` "
+            "[keep N]", text)
 
     def test_delete_backup(self):
         from nomorals.social.chat.group_backup import create_backup

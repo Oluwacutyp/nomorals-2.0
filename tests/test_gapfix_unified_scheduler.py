@@ -117,7 +117,16 @@ def test_ensure_idempotent_same_spec():
     fake = _FakeScheduler()
     first = ensure_unified_scheduler_job(fake)
     second = ensure_unified_scheduler_job(fake)
-    assert second is first
+    # Contract (slice 59, nomorals/scheduler/ensure.py): ensure_job
+    # returns a status dict, not the stored object — identity across
+    # calls is not promised (create returns a copy, unchanged returns
+    # the stored row). Idempotence is same id, created -> unchanged,
+    # one stored job, same spec — never ``second is first``.
+    assert first["status"] == "created"
+    assert second["id"] == first["id"]
+    assert second["status"] == "unchanged"
+    assert second["spec"] == first["spec"] == "every 5m"
+    assert len(fake.jobs) == 1
     assert fake.add_calls == 1
 
 
@@ -262,13 +271,25 @@ def test_failing_tick_never_kills_run_due(tmp_path):
 def test_tick_tool_builds_stack_from_home_when_boot_never_ran(tmp_path):
     """The fallback path: no boot-built stack on the runtime, the
     tool builds a fresh stack from the same home — the mission
-    queue is a file, so the fresh stack sees the due mission and
-    fires it."""
+    queue is a file, so the fresh stack sees the due mission — and
+    the fresh stack carries the production mission handlers, so it
+    fires it. (Slice 61: the fallback used to build the stack and
+    then fire nothing, because handlers are in-memory callables —
+    the queue file alone is not enough. The mission here is a
+    production-shaped ``notify_owner`` nudge, the only handler
+    production ever schedules; a synthetic handler registered only
+    on the producer stack can never exist on the fresh stack.)"""
+    from nomorals.autonomy.missions import NOTIFY_HANDLER_NAME
     from nomorals.autonomy.wiring import build_stack
 
     producer = build_stack(tmp_path)
-    producer.scheduler.register_handler("echo", _echo)
-    mission_id = producer.schedule_mission(_due_mission())
+    mission = _due_mission()
+    mission["plan"] = [{"name": NOTIFY_HANDLER_NAME,
+                        "handler": NOTIFY_HANDLER_NAME,
+                        "kind": "commitment",
+                        "title": "Commitment due: deliver the thing",
+                        "body": "deliver the thing"}]
+    mission_id = producer.schedule_mission(mission)
 
     ctx = _scheduler_ctx(tmp_path, home=tmp_path)
     tools = _capture_tools(ctx)
@@ -277,6 +298,9 @@ def test_tick_tool_builds_stack_from_home_when_boot_never_ran(tmp_path):
     assert result["fired"] == 1
     assert build_stack(tmp_path).scheduler.get_mission(
         mission_id)["status"] == "done"
+    last = build_stack(tmp_path).why_store.why_last()
+    assert last["found"] is True
+    assert mission_id in last["what_fired"]
 
 
 def test_tick_tool_never_raises_without_stack_or_home(tmp_path):

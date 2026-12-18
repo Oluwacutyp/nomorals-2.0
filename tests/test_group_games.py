@@ -282,7 +282,12 @@ class QuizJobTests(unittest.TestCase):
         self.assertIsNone(ensure_daily_quiz_job(None))
         first = ensure_daily_quiz_job(sched)
         second = ensure_daily_quiz_job(sched)
-        self.assertIs(first, second)
+        # ensure_job promises a status dict, not the stored object:
+        # the canonical scheduler builds a fresh dict on every call
+        # and the duck path returns a copy on create, so identity can
+        # never hold. Idempotence is same id + 'unchanged' status.
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(second["status"], "unchanged")
         self.assertEqual(len(sched.jobs), 1)
         self.assertEqual(sched.jobs[0]["spec"], "every 1h")
         self.assertEqual(sched.jobs[0]["name"], "daily quiz")

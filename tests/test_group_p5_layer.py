@@ -531,6 +531,19 @@ def test_tag_command_gates(tmp_path):
     assert "emoji" in out and bot.calls == []
 
 
+def test_tag_command_no_tag_hint_keeps_whole_command(tmp_path):
+    # Slice 75: replying /tag to a member with no tag used to
+    # backtick only "/tag" and leave "Ada <words>" outside the
+    # span, so copying it pasted an incomplete command.
+    mixin, surface, _bot, _sent = _rig(tmp_path)
+    _seed_member(surface)
+    reply = {"reply_to_sender": {"id": "42", "username": "ada",
+                                 "name": "Ada"}}
+    out = mixin._control_tag("", _msg(meta=reply))
+    assert "`/tag @ada <words>`" in out
+    assert "`/tag` @ada" not in out
+
+
 def test_tag_command_unclaimed_refused(tmp_path):
     # On the userbot surface a room is claimed only by the
     # owner's designation (§33); without it the §16 tools

@@ -133,7 +133,21 @@ class ScopeAttachTests(_ScopeBase):
         nxt = _tg("what did i ask you to book?")
         gw2._on_inbound(nxt)
         scope = str(nxt.meta.get("os_session_id") or "")
-        history = brain2._history(scope, limit=50)
+        # The probe is itself a live turn: total recall ingests every
+        # inbound at the gateway choke point (gateway._on_inbound ->
+        # total_recall.ingest_message, commit 71bdbb6), so the probe is
+        # already persisted in the same messages table _history reads
+        # by the time history is read. That is the crash-safety design
+        # (_history's own docstring: the live turn "is already
+        # persisted ... but the generation paths append the live turn
+        # themselves, so it must not ALSO arrive via history"), not a
+        # restart defect — the three pre-restart rows survive intact
+        # and in order. Read history the way the generation paths do,
+        # excluding the live turn by its row id, so this assertion
+        # measures only the pre-restart entries.
+        history = brain2._history(
+            scope, limit=50,
+            exclude_id=str(nxt.meta.get("_inbound_row_id") or ""))
         self.assertEqual(
             [(h.role, h.content) for h in history],
             [("user", "remember the lisbon plan"),
@@ -314,13 +328,27 @@ class HandoffAndMigrationTests(_ScopeBase):
         self.assertEqual(self.brain._history("telegram-bot:123", limit=50), [])
 
     def test_migration_87_registered(self):
-        from nomorals.storage.migrations import MIGRATIONS, latest_version
+        from nomorals.storage.migrations import (
+            LATEST_MIGRATION_VERSION,
+            MIGRATIONS,
+            latest_version,
+        )
         # Pass-5 test-truth repair (2026-11-06): the latest_version pin
         # was stale (87) — migration 88 has since shipped, so latest is
         # 88. The subject of this test is unchanged: migration 87 stays
         # registered, exactly once, under its original name.
         # migrations.py itself is FROZEN and was not touched.
-        self.assertEqual(latest_version(), 88)
+        # Slice 54: the 88 pin went stale again — migrations 89-96
+        # have since shipped (v89 news_items_delivery_index, v90
+        # notifications_dedupe_index, v91 hashchain_columns, v92
+        # scheduler_detached_progress, v93
+        # memory_governance_tombstones_weight_audit, v94
+        # total_recall_message_index, v95 media_queue_chat_id, v96
+        # scheduler_engine_root; live latest is 96, verified by the
+        # slice-54 probe). The pin now asserts against
+        # LATEST_MIGRATION_VERSION, derived from the migration list
+        # itself, so the next migration cannot stale this file.
+        self.assertEqual(latest_version(), LATEST_MIGRATION_VERSION)
         mig = [m for m in MIGRATIONS if m.version == 87]
         self.assertEqual(len(mig), 1)
         self.assertEqual(mig[0].name, "conversation_scope_rekey")

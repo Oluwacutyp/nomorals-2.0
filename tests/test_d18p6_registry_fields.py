@@ -35,18 +35,30 @@ def _fn(x: str = "") -> str:
 
 
 def _registry() -> ToolRegistry:
+    # Slice 43: strict mode (CR-7) refuses capability-less
+    # registration, so the fixtures declare the public-tool
+    # spelling — capability="none" with read_only=True. That is
+    # the pre-strict idiom's honest equivalent (no capability
+    # requirement), and grouped_listing treats "none" as public,
+    # so the group pins below are unchanged: "gated" stays the
+    # only tool a caller with no grants cannot use.
     reg = ToolRegistry()
-    reg.register("plain", _fn, description="plain tool")
+    reg.register("plain", _fn, description="plain tool",
+                 capability="none", annotations={"read_only": True})
     reg.register("leased", _fn, description="needs the gpu",
-                 cancellation="cooperative", lease_needs=["gpu"])
+                 cancellation="cooperative", lease_needs=["gpu"],
+                 capability="none", annotations={"read_only": True})
     reg.register("declared_none", _fn, description="no leases at all",
-                 lease_needs=[])
+                 lease_needs=[], capability="none",
+                 annotations={"read_only": True})
     reg.register("gated", _fn, description="admin only",
                  capability="admin.danger", cancellation="none")
-    reg.register("sick", _fn, description="failing tool")
+    reg.register("sick", _fn, description="failing tool",
+                 capability="none", annotations={"read_only": True})
     reg._health["sick"] = ToolHealth(
         name="sick", status="down", consecutive_failures=3)
-    reg.register("tired", _fn, description="degraded tool")
+    reg.register("tired", _fn, description="degraded tool",
+                 capability="none", annotations={"read_only": True})
     reg._health["tired"] = ToolHealth(
         name="tired", status="degraded", consecutive_failures=1)
     return reg

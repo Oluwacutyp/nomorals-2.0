@@ -1,6 +1,6 @@
 """Slice 12 (census #11) — documents sweep tests.
 
-Covers: the documents cap registry (all 10 knobs, env override,
+Covers: the documents cap registry (all 11 knobs, env override,
 0 = unlimited, enforcement at the real call sites), document
 versioning (snapshot/list/diff/restore/prune), citation verification
 (matched / unmatched / uncited / malformed / no-bibliography), the
@@ -50,6 +50,7 @@ from nomorals.documents.limits import (
     max_ocr_pages,
     max_package_bytes,
     max_part_bytes,
+    max_read_chars,
     max_sheet_cells,
     max_xml_depth,
     max_xml_elements,
@@ -73,7 +74,7 @@ def _paper() -> Document:
 
 
 class TestDocumentsCapsRegistry(unittest.TestCase):
-    def test_all_ten_knobs_registered(self) -> None:
+    def test_all_eleven_knobs_registered(self) -> None:
         import nomorals.documents.limits  # noqa: F401 - populates registry
 
         keys = {spec.env_key for spec in registered_caps()
@@ -89,6 +90,7 @@ class TestDocumentsCapsRegistry(unittest.TestCase):
             "NM_DOCUMENTS_JSON_MAX_DEPTH",
             "NM_DOCUMENTS_XML_MAX_DEPTH",
             "NM_DOCUMENTS_MAX_SHEET_CELLS",
+            "NM_DOCUMENTS_READ_MAX_CHARS",
         }
         self.assertEqual(expected, keys)
 
@@ -104,6 +106,7 @@ class TestDocumentsCapsRegistry(unittest.TestCase):
         # Silent-truncation bounds default to unlimited (the fix).
         self.assertEqual(0, max_json_depth())
         self.assertEqual(0, max_xml_parse_depth())
+        self.assertEqual(0, max_read_chars())
 
     def test_env_override_and_unlimited(self) -> None:
         with unittest.mock.patch.dict(
@@ -112,6 +115,18 @@ class TestDocumentsCapsRegistry(unittest.TestCase):
                  "NM_DOCUMENTS_MAX_PACKAGE_BYTES": "0"}):
             self.assertEqual(7, max_xml_elements())
             self.assertEqual(0, max_package_bytes())
+
+    def test_read_chars_knob(self) -> None:
+        # Default is unlimited (0); the old 4,000 cut is opt-in.
+        with unittest.mock.patch.dict(
+                os.environ, {"NM_DOCUMENTS_READ_MAX_CHARS": "4000"}):
+            self.assertEqual(4000, max_read_chars())
+        with unittest.mock.patch.dict(
+                os.environ, {"NM_DOCUMENTS_READ_MAX_CHARS": "0"}):
+            self.assertEqual(0, max_read_chars())
+        with unittest.mock.patch.dict(
+                os.environ, {"NM_DOCUMENTS_READ_MAX_CHARS": "bogus"}):
+            self.assertEqual(0, max_read_chars())
 
     def test_xml_element_cap_enforced_live(self) -> None:
         from nomorals.documents import DocumentError
@@ -275,6 +290,11 @@ class TestCitationVerification(unittest.TestCase):
         self.assertEqual(["10.12/x"], report.malformed_dois)
 
     def test_footnote_style(self) -> None:
+        # Slice 45: footnote definitions are keyed entries now — the
+        # slice-12 version of this test pinned the gap (the reference
+        # was unmatched because its definition had no key). A
+        # definition under a References heading resolves exactly like
+        # one at the end of the document.
         doc = Document(format="text", title="Paper", sections=[
             Section(level=1, heading="Intro",
                     text="A claim[^note] needs a source."),
@@ -282,11 +302,121 @@ class TestCitationVerification(unittest.TestCase):
                     text="[^note]: Doe, J. A study."),
         ])
         report = verify_citations(doc)
-        # Footnote keys are extracted; the entry has no numeric/AY key,
-        # so it is unmatched — the report must say so, not pass silently.
-        self.assertFalse(report.ok)
-        self.assertEqual(["note"],
-                         [c.key for c in report.unmatched_citations])
+        self.assertTrue(report.ok)
+        self.assertEqual(100, report.score)
+        self.assertEqual([], report.unmatched_citations)
+        self.assertEqual([], report.uncited_entries)
+        self.assertEqual(["note"], [e.key for e in report.entries])
+
+    def test_footnote_definition_resolves_both_ways(self) -> None:
+        # Forward: each reference resolves to its definition, and the
+        # definition's own ``[^key]`` line is not itself a citation.
+        doc = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="A claim[^note] needs a source. "
+                         "Another claim[^1] too."),
+            Section(level=1, heading="Notes",
+                    text="[^note]: Doe, J. A study of things.\n"
+                         "[^1]: Smith, J. (2020). Another study."),
+        ])
+        report = verify_citations(doc)
+        self.assertTrue(report.ok)
+        self.assertEqual(100, report.score)
+        self.assertEqual({"note", "1"},
+                         {c.key for c in report.citations})
+        self.assertEqual({"note", "1"},
+                         {e.key for e in report.entries})
+        self.assertEqual(2, len(report.citations))
+        # Back: a definition nothing cites is reported uncited, and a
+        # reference with no definition is reported unmatched.
+        orphan = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="A claim[^note] needs a source."),
+            Section(level=1, heading="Notes",
+                    text="[^note]: Doe, J. A study.\n"
+                         "[^orphan]: Roe, J. Never cited."),
+        ])
+        orphan_report = verify_citations(orphan)
+        self.assertFalse(orphan_report.ok)
+        self.assertEqual(["orphan"],
+                         [e.key for e in orphan_report.uncited_entries])
+        self.assertEqual([], orphan_report.unmatched_citations)
+        dangling = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="A claim[^ghost] has no definition."),
+            Section(level=1, heading="Notes",
+                    text="[^note]: Doe, J. A study."),
+        ])
+        dangling_report = verify_citations(dangling)
+        self.assertFalse(dangling_report.ok)
+        self.assertEqual(["ghost"],
+                         [c.key
+                          for c in dangling_report.unmatched_citations])
+        # Keys match case-insensitively, both directions.
+        mixed = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="A claim[^Note] needs a source."),
+            Section(level=1, heading="Notes",
+                    text="[^NOTE]: Doe, J. A study."),
+        ])
+        self.assertTrue(verify_citations(mixed).ok)
+
+    def test_footnote_only_document_has_a_bibliography(self) -> None:
+        # No References section at all: the footnote definitions ARE
+        # the bibliography, so verification proceeds instead of
+        # failing with "no References".
+        doc = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="A claim[^note] needs a source."),
+            Section(level=1, heading="Notes",
+                    text="[^note]: Doe, J. A study."),
+        ])
+        report = verify_citations(doc)
+        self.assertTrue(report.ok)
+        self.assertEqual("", report.error)
+
+    def test_narrative_author_year_false_positives_dropped(self) -> None:
+        # Bare ``Name (Year)`` in ordinary prose is not a citation:
+        # a mission date, a retirement year, a product release, an
+        # event year.
+        doc = Document(format="text", title="Prose", sections=[
+            Section(level=1, heading="Body",
+                    text="The Mars (2020) mission was a triumph. "
+                         "Smith (2020) retired after forty years. "
+                         "Windows (2020) shipped in May. "
+                         "Apollo (2020) landed its crew safely."),
+            Section(level=1, heading="References",
+                    text="[1] Doe, J. A real study."),
+        ])
+        report = verify_citations(doc)
+        self.assertEqual([], report.citations)
+        self.assertEqual([], report.unmatched_citations)
+        self.assertEqual(["1"], [e.key for e in report.uncited_entries])
+
+    def test_narrative_true_citations_still_detect(self) -> None:
+        # The same shape IS a citation when it resolves to the
+        # bibliography, sits in citation context, or shares its
+        # sentence with another citation; the parenthetical form is
+        # unaffected by the narrowing.
+        doc = Document(format="text", title="Paper", sections=[
+            Section(level=1, heading="Intro",
+                    text="As shown by Smith (2020), things work. "
+                         "Smith (2020) argues the method is sound. "
+                         "According to Jones (2019), it also holds. "
+                         "See [1] and Doe (2018). Later (Brown, 2017) "
+                         "agrees."),
+            Section(level=1, heading="References",
+                    text="[1] Doe, J. A study.\n"
+                         "[2] Smith, J. (2020). Another study.\n"
+                         "[3] Jones, J. (2019). Yet another.\n"
+                         "[4] Doe, J. (2018). A fourth.\n"
+                         "[5] Brown, J. (2017). A fifth."),
+        ])
+        report = verify_citations(doc)
+        self.assertTrue(report.ok)
+        self.assertEqual({"1", "smith2020", "jones2019", "doe2018",
+                          "brown2017"},
+                         {c.key for c in report.citations})
 
     def test_expose_entry_point(self) -> None:
         report = verify_document_citations(_paper())
@@ -412,6 +542,25 @@ class TestDocumentsTool(unittest.TestCase):
                           source=str(pathlib.Path(memo).resolve()),
                           home=tmp)
             self.assertEqual(1, len(listed["versions"]))
+
+    def test_tool_read_full_text_by_default_knob_restores_cap(self) -> None:
+        tool = self._tool()
+        with tempfile.TemporaryDirectory() as tmp:
+            memo = os.path.join(tmp, "long.txt")
+            body = ("word " * 2000).strip()  # ~9,999 chars
+            pathlib.Path(memo).write_text(body)
+            read = tool(action="read", source=memo)
+            self.assertEqual(read["chars"], len(read["text"]))
+            self.assertGreater(len(read["text"]), 4000)
+            self.assertFalse(read["truncated"])
+            # Opting back into the old 4,000 cut restores it, and the
+            # reply says so.
+            with unittest.mock.patch.dict(
+                    os.environ, {"NM_DOCUMENTS_READ_MAX_CHARS": "4000"}):
+                capped = tool(action="read", source=memo)
+                self.assertEqual(4000, len(capped["text"]))
+                self.assertTrue(capped["truncated"])
+                self.assertEqual(read["chars"], capped["chars"])
 
     def test_tool_unknown_action_is_honest(self) -> None:
         tool = self._tool()

@@ -44,7 +44,10 @@ from nomorals.agents.notifier import (
     Notifier,
 )
 from nomorals.storage.db import Database
-from nomorals.storage.migrations import latest_version
+from nomorals.storage.migrations import (
+    LATEST_MIGRATION_VERSION,
+    latest_version,
+)
 
 DAY = 86400.0
 
@@ -103,7 +106,19 @@ class TestMigrationV90(unittest.TestCase):
     def test_v90_applies_and_indexes_dedupe(self) -> None:
         db = _mem_db()
         try:
-            self.assertEqual(latest_version(), 90)
+            # Slice 54: the 90 pin went stale — migrations 91-96 have
+            # since shipped (v91 hashchain_columns, v92
+            # scheduler_detached_progress, v93
+            # memory_governance_tombstones_weight_audit, v94
+            # total_recall_message_index, v95 media_queue_chat_id, v96
+            # scheduler_engine_root; live latest is 96, verified by
+            # the slice-54 probe). The pin now asserts against
+            # LATEST_MIGRATION_VERSION, derived from the migration
+            # list itself. The subject of this test is unchanged:
+            # _mem_db() runs a FULL migrate, so idx_notifications_dedupe
+            # below is v90's own index present after the whole chain
+            # applies — not just the version number.
+            self.assertEqual(latest_version(), LATEST_MIGRATION_VERSION)
             rows = db.query(
                 "SELECT name FROM sqlite_master WHERE type = 'index' "
                 "AND name = 'idx_notifications_dedupe'")

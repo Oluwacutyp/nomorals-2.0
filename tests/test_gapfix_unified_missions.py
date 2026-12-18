@@ -451,25 +451,38 @@ def test_mission_fires_once_through_tick_tool(tmp_path):
 
 def test_tick_tool_fresh_stack_skips_missing_handler_honestly(tmp_path):
     """Restart without re-registration: a fresh stack sees the durable
-    mission but has no handler — the mission stays pending/deferred
-    (never done-skipped: burning it would lose the work), nothing
-    raises into the scheduler."""
-    from nomorals.autonomy.missions import produce_commitment_missions
+    mission but has no handler for it — the mission stays
+    pending/deferred (never done-skipped: burning it would lose the
+    work), nothing raises into the scheduler.
 
+    (Slice 61: the mission here uses a handler NO stack ever
+    registers. A production ``notify_owner`` mission no longer
+    proves this — the tick tool's fallback now re-registers the
+    production handlers on its fresh stack, so a nudge mission
+    fires; see the builds-stack-from-home test in
+    test_gapfix_unified_scheduler.py.)"""
     clock = _Clock()
     producer = _stack(tmp_path, clock)
-    ledger, _, _ = _ledger_with_due(clock=clock)
-    produced = produce_commitment_missions(producer, ledger, now=clock())
-    assert len(produced) == 1
+    mission_id = producer.schedule_mission({
+        "goal": "do a thing no stack can do",
+        "plan": [{"name": "never_registered",
+                  "handler": "never_registered"}],
+        "due_at": clock() - 60})
 
     ctx = _scheduler_ctx(tmp_path, home=tmp_path)  # boot never ran
     tools = _capture_tools(ctx)
     result = tools["__unified_scheduler_tick__"]()
     assert result["ok"] is True
+    assert result["fired"] == 0
+    assert result["deferred"] == 1
     # The producer stack's in-memory copy is stale — re-read the
     # durable queue to see what the fresh stack did.
     from nomorals.autonomy.wiring import build_stack
 
-    mission = build_stack(tmp_path).scheduler.get_mission(produced[0])
+    mission = build_stack(tmp_path).scheduler.get_mission(mission_id)
     assert mission["status"] != "done"
+    assert mission["status"] == "pending"
     assert not any(r.get("status") == "done" for r in result["results"])
+    assert any(r.get("status") == "deferred"
+               and "never_registered" in (r.get("missing_handlers") or [])
+               for r in result["results"])

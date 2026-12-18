@@ -480,6 +480,18 @@ class HandlerTests(unittest.TestCase):
             "refresh", _group_msg()))
         self.assertIn("isn't switched on", out)
 
+    def test_refresh_needs_claim_keeps_whole_system_command(self):
+        # Slice 75: the unclaimed-room refusal used to backtick
+        # only "/gsettings system" and leave "output on" outside
+        # the span.
+        mixin, surface = _rig(self._tmp, _WAAdapter(),
+                              designate=False)
+        self._seed_wa(surface)
+        out = _text(mixin._control_ghealth(
+            "refresh", _group_msg()))
+        self.assertIn("`/gsettings system output on`", out)
+        self.assertNotIn("`/gsettings system` output", out)
+
     def test_board_line_for_whatsapp_group(self):
         mixin, surface = _rig(self._tmp, _WAAdapter())
         self._seed_wa(surface)

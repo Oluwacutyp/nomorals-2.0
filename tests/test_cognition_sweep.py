@@ -4,6 +4,14 @@ Covers: Wilson scoring, exception-class extraction, fingerprint rules,
 recommend()/rank() objectives, trend, export/import, cluster lifecycle,
 triage/regressed, lesson cards, representation distill/trend/
 inconsistencies/feedback-rate.
+
+record() defaults async (fire-and-forget to the DB agent); these tests
+assert the row right after recording, so the win/lose/fail helpers pin
+the sync contract with sync=True — the same contract
+tests/test_cognition_trajectories.py pins. Without it the reads race
+the write agent and the outcome depends on run order / machine load
+(slice 49: recommend_mean / recommend_wilson / rank_efficiency /
+trajectory_export_import passed or failed depending on the run).
 """
 
 import json
@@ -33,21 +41,48 @@ def fail(store, task_kind, error, n, model_id="m1", fclass=""):
     for _ in range(n):
         store.record(task_kind=task_kind, capability="general",
                      model_id=model_id, success=False, error=error,
-                     failure_class=fclass)
+                     failure_class=fclass, sync=True)
 
 
 def win(store, task_kind, model_id, n, cost=0.0, latency_s=0.0):
     for _ in range(n):
         store.record(task_kind=task_kind, capability="general",
                      model_id=model_id, success=True,
-                     cost=cost, latency_s=latency_s)
+                     cost=cost, latency_s=latency_s, sync=True)
 
 
 def lose(store, task_kind, model_id, n):
     for _ in range(n):
         store.record(task_kind=task_kind, capability="general",
                      model_id=model_id, success=False,
-                     error="Err: boom")
+                     error="Err: boom", sync=True)
+
+
+# ── record sync/async contract (slice 49 regression pin) ─────────────
+
+def test_record_sync_is_immediately_visible(tmp_path):
+    """sync=True is the read-back-immediately contract: the row is in
+    the store the moment record() returns (the async default is NOT
+    — it lands ~0.2s later via the DB agent, so tests that read back
+    without sync=True race the writer and flip with run order)."""
+    store = make_store(tmp_path)
+    store.record(task_kind="chat", capability="general", model_id="m1",
+                 success=True, sync=True)
+    assert store.slice_stats("chat", "general", model_id="m1")["n"] == 1
+
+
+def test_record_async_lands_eventually(tmp_path):
+    """The async default is fire-and-forget, not a black hole: the row
+    lands within a bounded wait."""
+    store = make_store(tmp_path)
+    store.record(task_kind="chat", capability="general", model_id="m1",
+                 success=True)
+    deadline = time.time() + 10.0
+    while time.time() < deadline:
+        if store.slice_stats("chat", "general", model_id="m1")["n"] == 1:
+            return
+        time.sleep(0.05)
+    raise AssertionError("async record never landed")
 
 
 # ── wilson ───────────────────────────────────────────────────────────────
@@ -414,7 +449,10 @@ def test_representation_export_import(tmp_path, ledger):
     assert info["actions"] == 1 and info["counterfactuals"] == 1
     ledger2 = RepresentationLedger(":memory:")
     got = ledger2.import_json(path)
-    assert got == {"actions": 1, "counterfactuals": 1}
+    # import_json also restores the audit trail the export carried:
+    # log_action + record_outcome + record_counterfactual each wrote
+    # one audit row, so the round-trip carries 3.
+    assert got == {"actions": 1, "counterfactuals": 1, "audit": 3}
     assert ledger2.quality_score("apply") == pytest.approx(
         ledger.quality_score("apply"))
     assert len(ledger2.get(r.id).counterfactuals) == 1

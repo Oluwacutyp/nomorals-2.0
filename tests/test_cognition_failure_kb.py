@@ -10,9 +10,12 @@ def make_kb(tmp_path):
 
 
 def record_failures(store, task_kind, error, n):
+    # sync=True: record() defaults async (fire-and-forget to the DB
+    # agent) and these tests read the rows back immediately — the same
+    # contract tests/test_cognition_trajectories.py pins.
     for _ in range(n):
         store.record(task_kind=task_kind, capability="general", model_id="m1",
-                     success=False, error=error)
+                     success=False, error=error, sync=True)
 
 
 def test_empty_kb_is_sane(tmp_path):

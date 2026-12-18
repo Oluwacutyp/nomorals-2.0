@@ -140,11 +140,28 @@ def test_store_concurrent_saves_never_raise_and_never_tear():
     for t in threads:
         t.join()
     assert errors == []
-    entries, _ = fs.Store("voice").load()
-    # Exactly one worker's complete snapshot (unique tmp names per save
-    # make a torn document impossible); a torn file would parse to [].
-    assert len(entries) == 50
+    entries, total = fs.Store("voice").load()
+    # Slice 87: the old ``== 50`` expectation was never a real
+    # guarantee. Store.save() is reload-merge-write by design
+    # (nomorals/core/failure_store.py, since its first version in
+    # slice 7): under a cross-process lock it unions the caller's
+    # entries with whatever is already on disk, so a concurrent
+    # writer's entries are never silently erased. 8 workers x 50
+    # distinct entries therefore land as 400 — and 50 would mean 350
+    # entries lost, exactly the lost-update the merge guard exists to
+    # prevent (slice 86 fixed the llm mirror the same way; slice 32
+    # fixed the core copy). "Never tear" here means: no save raises,
+    # no entry is lost, no entry is duplicated, and no row is partial
+    # or interleaved.
+    assert len(entries) == 400
+    assert total == 400
     assert len({e["site"] for e in entries}) == len(entries)
+    # Every worker's 50 entries landed, each exactly once, intact.
+    assert {e["site"] for e in entries} == {
+        f"w{k}-{i}" for k in range(8) for i in range(50)}
+    for e in entries:
+        i = e["site"].rsplit("-", 1)[-1]
+        assert e["message"] == f"boom{i}" and e["exc_type"] == "ValueError"
 
 
 # ---- Ledger-level (in-process) ------------------------------------------

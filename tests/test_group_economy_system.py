@@ -328,6 +328,43 @@ def test_season_rollover_crowns_and_archives(tmp_path):
     assert len(archived) >= 1
 
 
+def test_economy_gate_refusal_keeps_whole_system_command(tmp_path):
+    # Slice 75: the economy-gate refusal used to backtick only
+    # "/gsettings system" and leave "output on" outside the span.
+    # The gate fires for a WhatsApp room the bot doesn't operate
+    # in — the economy is a bot system (§33).
+    rt, surface = _rig(tmp_path)
+    wa_msg = SimpleNamespace(
+        chat=SimpleNamespace(
+            key="whatsapp:120363025000000@g.us", platform="whatsapp",
+            kind="group", title="WA"),
+        sender_id="55", sender="Bola", sender_username="bola",
+        text="", meta={}, message_id="1", ts=None)
+    out = rt._control_quests("", wa_msg)
+    text = getattr(out, "text", out)
+    assert "`/gsettings system output on`" in text
+    assert "`/gsettings system` output" not in text
+
+
+def test_quests_ready_line_keeps_whole_claim_command(tmp_path):
+    # Slice 75: the ready line used to backtick only
+    # "/quests claim" and leave the quest id outside the span
+    # (the list renders as a card, so the span is <code>).
+    # The quest window is live-clocked, so the activities are
+    # stamped with real time, not the frozen MIDDAY_TS.
+    rt, surface = _rig(tmp_path)
+    surface.handle_message(KEY, "7", username="ada", name="Ada",
+                           text="hi")
+    surface.economy.verify_member(KEY, "7")
+    for _ in range(3):
+        surface.economy.record_activity(
+            KEY, "7", "helpful_answer", now=time.time())
+    out = rt._control_quests("", _msg(sender_id="7"))
+    text = getattr(out, "text", out)
+    assert "<code>/quests claim helpful_3</code>" in text
+    assert "<code>/quests claim</code> helpful_3" not in text
+
+
 def test_monetary_policy_throttles_the_faucet(tmp_path):
     rt, surface = _rig(tmp_path)
     surface.handle_message(KEY, "55", username="bola", name="Bola",

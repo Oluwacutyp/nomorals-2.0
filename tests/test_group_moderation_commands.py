@@ -116,6 +116,15 @@ def test_non_admin_is_refused_without_adapter_calls(tmp_path):
     assert adapter.calls == []
 
 
+def test_tban_needs_length_keeps_whole_command(tmp_path):
+    # Slice 75: the needs-a-length line used to backtick only
+    # "/tban 1d @member" and leave "[reason]" outside the span.
+    mixin, surface, adapter = _rig(tmp_path)
+    out = _text(mixin._control_tban("1", _msg()))
+    assert "`/tban 1d @member [reason]`" in out
+    assert "`/tban 1d @member` [reason]" not in out
+
+
 def test_warn_ladder_mutes_at_threshold_and_resets(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     surface.handle_message(KEY, "777", username="loud", text="hi")

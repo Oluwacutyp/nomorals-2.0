@@ -319,6 +319,88 @@ def test_unban_by_fed_admin_lifts_and_fans_out(tmp_path):
         "777", KEY, fed_ids={fed_id}) is None
 
 
+# ── Slice 75: split-cmd() spans keep the whole command ────────
+
+def test_ban_not_fed_admin_hint_keeps_whole_fban(tmp_path):
+    # Slice 75: the "you're not a fed admin" line used to
+    # backtick only "/fban" and leave "fed-auto @member"
+    # outside the span.
+    mixin, surface, _adapter = _rig(tmp_path)
+    _seed_member(surface, user_id="1", username="one")
+    out = _text(mixin._control_ban("1", _msg(sender_id="admin1")))
+    assert "`/fban fed-auto @member`" in out
+    assert "`/fban` fed-auto" not in out
+
+
+def test_unban_fed_stays_hint_keeps_whole_funban(tmp_path):
+    # Slice 75: the fed-ban-stays line used to backtick only
+    # "/funban" and leave "{fed.id} @member" outside the span.
+    mixin, surface, _adapter = _rig(tmp_path)
+    fed_id = _make_fed(mixin, surface)
+    _seed_member(surface, user_id="1", username="one")
+    mixin._control_fban(f"{fed_id} 1", _msg(sender_id="admin1"))
+    out = _text(mixin._control_unban("1", _msg(sender_id="admin2")))
+    assert f"`/funban {fed_id} @member`" in out
+    assert "`/funban` fed-" not in out
+
+
+def test_newfed_created_line_keeps_whole_commands(tmp_path):
+    # Slice 75: the creation line used to backtick only
+    # "/fedjoin" and "/fedadmin" and leave the fed id and the
+    # "add @member" tail outside each span.
+    mixin, surface, _adapter = _rig(tmp_path)
+    out = _text(mixin._control_newfed("Spam Hunters", _msg()))
+    assert "`/fedjoin fed-000001`" in out
+    assert "`/fedjoin` fed-" not in out
+    assert "`/fedadmin fed-000001 add @member`" in out
+    assert "`/fedadmin` fed-" not in out
+
+
+def test_fban_no_target_keeps_whole_command(tmp_path):
+    # Slice 75: the who-prompt used to backtick only "/fban".
+    mixin, surface, _adapter = _rig(tmp_path)
+    fed_id = _make_fed(mixin, surface)
+    out = _text(mixin._control_fban(fed_id, _msg()))
+    assert f"`/fban {fed_id} @member [reason]`" in out
+    assert "`/fban` fed-" not in out
+
+
+def test_funban_no_target_keeps_whole_command(tmp_path):
+    # Slice 75: the who-prompt used to backtick only "/funban".
+    mixin, surface, _adapter = _rig(tmp_path)
+    fed_id = _make_fed(mixin, surface)
+    out = _text(mixin._control_funban(fed_id, _msg()))
+    assert f"`/funban {fed_id} @member`" in out
+    assert "`/funban` fed-" not in out
+
+
+def test_fedadmin_no_target_keeps_whole_command(tmp_path):
+    # Slice 75: the who-prompt used to backtick only "/fedadmin".
+    # "2h" looks like a duration, so the resolver finds no
+    # named target and the prompt fires.
+    mixin, surface, _adapter = _rig(tmp_path)
+    fed_id = _make_fed(mixin, surface)
+    out = _text(mixin._control_fedadmin(f"{fed_id} add 2h", _msg()))
+    assert f"`/fedadmin {fed_id} add|remove @member`" in out
+    assert "`/fedadmin` fed-" not in out
+
+
+def test_fedauto_status_keeps_whole_fedleave(tmp_path):
+    # Slice 75: the status line used to backtick only
+    # "/fedleave" and leave the fed id outside the span.
+    mixin, surface, _adapter = _rig(tmp_path)
+    mixin._is_operator = lambda message: True
+    dm = SimpleNamespace(
+        chat=SimpleNamespace(key="telegram-bot:admin1",
+                             platform="telegram-bot", kind="dm",
+                             title=""),
+        sender_id="admin1", sender="Admin", sender_username="boss",
+        text="", meta={}, reply_to="", message_id="900")
+    out = _text(mixin._control_fedauto("", dm))
+    assert "`/fedleave fed-auto`" in out
+    assert "`/fedleave` fed-" not in out
+
+
 # ── the join gate: fed bans block even with criteria off ──────
 
 def test_fed_ban_blocks_join_without_the_criterion(tmp_path):

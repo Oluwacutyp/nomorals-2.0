@@ -1057,6 +1057,159 @@ def test_runtime_conflict_commands_render(tmp_path):
     assert surface.conflict_cfg(KEY)["drops_per_day"] == 3
 
 
+# ── Slice 75: split-cmd() spans keep the whole command ────────
+
+def test_conflict_refusal_keeps_whole_gsettings_command(tmp_path):
+    # Slice 75: the refusal used to backtick only
+    # "/gsettings conflict" and leave "crime|warfare" outside.
+    rt, surface = _rig(tmp_path)
+    _seed(surface, KEY, "55", 1500)
+    out = rt._control_gang("create street X", _msg())
+    assert "`/gsettings conflict crime|warfare`" in _text(out)
+    assert "`/gsettings conflict` crime" not in _text(out)
+
+
+def test_gang_create_bad_lifestyle_keeps_whole_command(tmp_path):
+    # Slice 75: the bad-lifestyle usage used to backtick only
+    # "/gang create <lifestyle>" and leave "<name>" outside.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    out = rt._control_gang("create bogus TestGang", _msg())
+    assert "`/gang create <lifestyle> <name>`" in _text(out)
+    assert "`/gang create <lifestyle>` <name>" not in _text(out)
+
+
+def test_gang_create_lead_keeps_whole_join_command(tmp_path):
+    # Slice 75: the formed-gang lead used to backtick only
+    # "/gang" and leave "join" outside the span (card HTML).
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    out = rt._control_gang("create street TestGang", _msg())
+    assert "<code>/gang join</code>" in _text(out)
+    assert "<code>/gang</code> join" not in _text(out)
+
+
+def test_gang_list_empty_keeps_whole_create_command(tmp_path):
+    # Slice 75: the no-gangs line used to backtick only
+    # "/gang create" and leave "<lifestyle> <name>" outside.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    out = rt._control_gang("list", _msg())
+    assert "`/gang create <lifestyle> <name>`" in _text(out)
+    assert "`/gang create` <lifestyle>" not in _text(out)
+
+
+def test_gang_promote_no_target_keeps_whole_command(tmp_path):
+    # Slice 75: the promote/demote usage used to backtick only
+    # "/gang" and leave "{head} @member" outside the span.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    out = rt._control_gang("promote @nobody", _msg())
+    assert "`/gang promote @member`" in _text(out)
+    assert "`/gang` promote" not in _text(out)
+
+
+def test_gang_hq_claim_keeps_whole_build_command(tmp_path):
+    # Slice 75: the HQ-claim line used to backtick only
+    # "/gang hq" and leave "build" outside the span.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "warfare")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    out = rt._control_gang("hq claim", _msg())
+    assert "`/gang hq build`" in _text(out)
+    assert "`/gang hq` build" not in _text(out)
+
+
+def test_gang_armory_list_keeps_whole_commands(tmp_path):
+    # Slice 75: the empty-armory line used to backtick only
+    # "/gang armory store" and only "/gang", leaving "<item>"
+    # and "armory draw <item>" outside the spans.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "warfare")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    rt._control_gang("hq claim", _msg())
+    out = rt._control_gang("armory", _msg())
+    text = _text(out)
+    assert "`/gang armory store <item>`" in text
+    assert "`/gang armory store` <item>" not in text
+    assert "`/gang armory draw <item>`" in text
+    assert "`/gang` armory draw" not in text
+
+
+def test_gang_armory_grammar_keeps_whole_store_command(tmp_path):
+    # Slice 75: the armory grammar line used to backtick only
+    # "/gang armory store" and leave "<item>" outside the span.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "warfare")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    rt._control_gang("hq claim", _msg())
+    out = rt._control_gang("armory bogus", _msg())
+    assert "`/gang armory store <item>`" in _text(out)
+    assert "`/gang armory store` <item>" not in _text(out)
+
+
+def test_gang_claim_code_keeps_whole_redeem_command(tmp_path):
+    # Slice 75: the claim-code line used to backtick only
+    # "/gang redeem" and leave the code outside the span.
+    import re
+
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    out = rt._control_gang("code", _msg())
+    text = _text(out)
+    found = re.search(r"your gang claim code: `([A-Z0-9]+)`", text)
+    assert found, text
+    assert f"`/gang redeem {found.group(1)}`" in text
+    assert "`/gang redeem` " not in text
+
+
+def test_gang_redeem_bad_code_keeps_whole_code_command(tmp_path):
+    # Slice 75: the bad-code refusal used to backtick only
+    # "/gang" and leave "code" outside the span.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    out = rt._control_gang("redeem bogus", _msg())
+    assert "`/gang code`" in _text(out)
+    assert "`/gang` code" not in _text(out)
+
+
+def test_gang_bare_not_in_gang_keeps_whole_create_command(tmp_path):
+    # Slice 75: the not-in-a-gang fallthrough used to backtick
+    # only "/gang" and leave "create <lifestyle> <name>"
+    # outside the span.
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "crime")
+    _seed(surface, KEY, "55", 1500)
+    out = rt._control_gang("", _msg())
+    assert "`/gang create <lifestyle> <name>`" in _text(out)
+    assert "`/gang` create" not in _text(out)
+
+
+def test_war_peace_card_keeps_whole_declare_command(tmp_path):
+    # Slice 75: the peace card used to backtick only
+    # "/war declare" and leave "<gang>" outside the span
+    # (card HTML escapes the angle brackets).
+    rt, surface = _rig(tmp_path)
+    _mode(surface, KEY, "warfare")
+    _seed(surface, KEY, "55", 1500)
+    rt._control_gang("create street TestGang", _msg())
+    out = rt._control_war("", _msg())
+    assert "<code>/war declare &lt;gang&gt;</code>" in _text(out)
+    assert "<code>/war declare</code> &lt;gang&gt;" not in _text(out)
+
+
 def test_runtime_feed_posts_drop_and_claim_settles(tmp_path):
     rt, surface = _rig(tmp_path)
     _mode(surface, KEY, "crime")

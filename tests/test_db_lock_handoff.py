@@ -26,7 +26,6 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 from nomorals.core.errors import StorageError
 from nomorals.storage.db import Database
@@ -34,8 +33,8 @@ from nomorals.storage.db import Database
 _TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
 
 
-def _mem_db() -> Database:
-    return Database(":memory:")
+def _mem_db(**kwargs) -> Database:
+    return Database(":memory:", **kwargs)
 
 
 class _FileDbTest(unittest.TestCase):
@@ -203,7 +202,13 @@ class HolderErrorTests(unittest.TestCase):
         # The waiter must learn WHAT the holder is doing, not just
         # that a lock is held — and the error must not be retryable
         # (retrying just burns another 30s against the same holder).
-        db = _mem_db()
+        # The 0.5s bound is a constructor kwarg, not a live global:
+        # _WRITE_LOCK_TIMEOUT_S is read once, as the Database()
+        # default, and transaction() waits on the instance attribute.
+        # Patching the module constant after the db exists is a no-op
+        # (slice 52) — the begin then waited the default 30s and the
+        # test took 30.5s; with the kwarg it fails fast at 0.5s.
+        db = _mem_db(write_lock_timeout_s=0.5)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE t (a INTEGER)")
         for i in range(100):
@@ -228,9 +233,7 @@ class HolderErrorTests(unittest.TestCase):
         self.assertTrue(started.wait(10))
         time.sleep(0.5)  # let the statement get deep into its loop
         try:
-            with mock.patch(
-                    "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5), \
-                    self.assertRaises(StorageError) as cm, db.transaction():
+            with self.assertRaises(StorageError) as cm, db.transaction():
                 pass
             self.assertIn("writer-holder", str(cm.exception))
             self.assertIn("held by thread", str(cm.exception))
@@ -246,7 +249,16 @@ class HolderErrorTests(unittest.TestCase):
         # reap, so the reaper never ran. The statement watchdog must
         # interrupt it past the bound — with nobody calling
         # interrupt_thread.
-        db = _mem_db()
+        #
+        # The bounds are constructor kwargs, not live globals:
+        # _STALE_STMT_S / _WATCHDOG_POLL_S are read once, as
+        # Database() defaults, and the watchdog then reads the
+        # instance attributes (stmt_interrupt_s / watchdog_poll_s).
+        # Patching the module constants after the db exists is a
+        # no-op — the watchdog would only fire at 300s and this
+        # test gives up at 20s. So the small bounds go in here.
+        db = Database(":memory:", stmt_interrupt_s=2.0,
+                      watchdog_poll_s=0.5)
         self.addCleanup(db.close)
         db.execute("CREATE TABLE t (a INTEGER)")
         for i in range(100):
@@ -269,9 +281,7 @@ class HolderErrorTests(unittest.TestCase):
                              daemon=True)
         t.start()
         self.assertTrue(started.wait(10))
-        with mock.patch("nomorals.storage.db._STALE_STMT_S", 2.0), \
-                mock.patch("nomorals.storage.db._WATCHDOG_POLL_S", 0.5):
-            t.join(timeout=20)
+        t.join(timeout=20)
         self.assertFalse(t.is_alive())
         # Either the "interrupted" error itself, or the loud watchdog
         # rollback the poison arm raises at the transaction exit —

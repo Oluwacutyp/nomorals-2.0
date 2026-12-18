@@ -28,21 +28,28 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest import mock
 
 from nomorals.agents.scheduler import Scheduler
 from nomorals.core.errors import StorageError
 from nomorals.storage.db import Database
 
 
-def _mem_db() -> Database:
-    db = Database(":memory:")
+def _mem_db(**kwargs) -> Database:
+    db = Database(":memory:", **kwargs)
     return db
 
 
 class WriteLockBoundedTests(unittest.TestCase):
     def test_second_transaction_fails_fast_naming_holder(self):
-        db = _mem_db()
+        # The write-lock bound is a constructor kwarg, not a live
+        # global: _WRITE_LOCK_TIMEOUT_S is read once, as the Database()
+        # default, and transaction() waits on the instance attribute.
+        # Patching the module constant after the db exists is a no-op
+        # (slice 52) — the begin then waited the default 30s, and the
+        # idle-with-waiter reaper (1s bound, 5s poll) rolled the holder
+        # back first, so the begin succeeded instead of failing fast.
+        # The 0.5s bound goes in here.
+        db = _mem_db(write_lock_timeout_s=0.5)
         entered = threading.Event()
         release = threading.Event()
 
@@ -56,12 +63,10 @@ class WriteLockBoundedTests(unittest.TestCase):
         t.start()
         self.assertTrue(entered.wait(10))
         try:
-            with mock.patch(
-                    "nomorals.storage.db._WRITE_LOCK_TIMEOUT_S", 0.5):
-                t0 = time.perf_counter()
-                with self.assertRaises(StorageError) as cm, db.transaction():
-                    pass
-                waited = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            with self.assertRaises(StorageError) as cm, db.transaction():
+                pass
+            waited = time.perf_counter() - t0
             self.assertLess(waited, 10)
             self.assertIn("dbstal-holder", str(cm.exception))
             self.assertIn("held by thread", str(cm.exception))

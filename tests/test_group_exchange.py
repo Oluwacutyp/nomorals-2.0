@@ -519,6 +519,30 @@ def test_runtime_refusals_are_plain_and_specific(tmp_path):
     assert "closed this week" in str(out), out
 
 
+def test_exchange_off_refusal_keeps_whole_command(tmp_path):
+    # Slice 75: the exchange-off refusal used to backtick only
+    # "/gsettings exchange" and leave "on" outside the span.
+    engine, _db = _engine()
+    rt, surface = _rt(tmp_path, engine)
+    rt._control_gsettings("exchange off", _msg(sender_id="99"))
+    out = rt._control_exchange_convert("10", _msg())
+    text = getattr(out, "text", str(out))
+    assert "`/gsettings exchange on`" in text
+    assert "`/gsettings exchange` on" not in text
+
+
+def test_exchange_closed_refusal_keeps_whole_command(tmp_path):
+    # Slice 75: the exchange-closed refusal used to backtick only
+    # "/gsettings exchange" and leave "pool <sparks>" outside.
+    engine, _db = _engine()
+    rt, surface = _rt(tmp_path, engine)
+    rt._control_gsettings("exchange pool 0", _msg(sender_id="99"))
+    out = rt._control_exchange_convert("10", _msg())
+    text = getattr(out, "text", str(out))
+    assert "`/gsettings exchange pool <sparks>`" in text
+    assert "`/gsettings exchange` pool" not in text
+
+
 def test_gsettings_exchange_grammar(tmp_path):
     engine, _db = _engine()
     rt, surface = _rt(tmp_path, engine)

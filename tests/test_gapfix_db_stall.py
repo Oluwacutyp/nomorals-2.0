@@ -48,7 +48,10 @@ from nomorals.storage.db import (
     Database,
     remove_wal_checkpoint_job,
 )
-from nomorals.storage.migrations import latest_version
+from nomorals.storage.migrations import (
+    LATEST_MIGRATION_VERSION,
+    latest_version,
+)
 from nomorals.tools.autonomy import register as register_autonomy
 from nomorals.tools.registry import ToolRegistry
 
@@ -117,7 +120,22 @@ class TestMigrationV89(unittest.TestCase):
     def test_v89_applies_and_indexes_news_delivery(self) -> None:
         db = _mem_db()
         try:
-            self.assertEqual(latest_version(), 95)  # v95 (media_queue_chat_id) is now latest
+            # Slice 53 re-pin (was 95): v96 scheduler_engine_root is now
+            # latest — it was renumbered from 95 at the scheduler/main
+            # merge (main's media_queue_chat_id took 95 first; see
+            # migrations.py Migration(96, ...) and the dedicated
+            # test_migration_v95_renumber.py, which already pins 96).
+            # Rebase onto main 7b6a339: v97 message_index_group_context
+            # (phone-osint merge) is now latest — the literal below is
+            # gone, the shared constant tracks it.
+            # The subject of this test is unchanged: v89's
+            # idx_news_items_delivery still applies and the migrate
+            # stays idempotent.
+            # Slice 54: the 96 literal becomes the shared constant
+            # (LATEST_MIGRATION_VERSION, derived from the migration
+            # list itself) so the next migration cannot stale this
+            # file the way 88 / 90 / 91 staled the other pins.
+            self.assertEqual(latest_version(), LATEST_MIGRATION_VERSION)
             idx = {r["name"] for r in db.query("PRAGMA index_list(news_items)")}
             self.assertIn("idx_news_items_delivery", idx)
             cols = {r["name"] for r in db.query("PRAGMA table_info(news_items)")}

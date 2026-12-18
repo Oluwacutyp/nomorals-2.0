@@ -328,12 +328,26 @@ class EasyDeepeningTests(_EngineCase):
     def test_numberguess_hint_is_warm_cold_only(self):
         room = self._room("numberguess", "local:ng3")
         game = self.engine.games["numberguess"]
-        game.on_move(room, ANA, "50", self._mind())
+        game.on_move(room, ANA, "37", self._mind())
+        # The house number is a fresh entropy draw (GameMind.rng is
+        # unseeded by design, ai.py:67) — rig it so the leak check is
+        # exact. 42 appears in neither the guess-first text (its only
+        # number is the 15-point cost) nor the warm/cold hint (guess
+        # 10, window 11–100, cost 15). The old test never guessed at
+        # all — "50" was consumed as the pick — so it only ever hit
+        # the guess-first branch, whose "15" fails assertNotIn
+        # whenever the secret is 1, 5 or 15 (probe: 11/300).
+        room.state["a_secret"] = 42
+        out = game.on_move(room, ANA, "hint", self._mind())
+        text = " ".join(out)
+        self.assertIn("guess first", text.lower())
+        self.assertNotIn("42", text)
+        game.on_move(room, ANA, "10", self._mind())
         out = game.on_move(room, ANA, "hint", self._mind())
         text = " ".join(out)
         self.assertTrue("warm" in text.lower() or "cold" in text.lower(),
                         text)
-        self.assertNotIn(str(room.state["a_secret"]), text)
+        self.assertNotIn("42", text)
 
     def test_trivia_category_variants(self):
         room = self._room("trivia", "local:tr1", variant="science")

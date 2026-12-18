@@ -33,7 +33,11 @@ def _sites():
 
 # --- ledger basics -------------------------------------------------------
 
-def test_ledger_basics_and_bound():
+def test_ledger_basics_and_bound(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     assert failures.format_failures() == "no edit_engine failures recorded."
     assert failures.failure_count() == 0
     for _ in range(250):

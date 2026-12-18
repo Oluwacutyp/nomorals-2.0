@@ -290,10 +290,20 @@ class HiddenInfoTests(unittest.TestCase):
         engine, db, sent = make_engine()
         room, _ = engine.start("telegram:g2", "mafia", ADA, kind="group")
         engine.join("telegram:g2", BOLA)
+        # Mafia declares min_humans = 3 (engine.start docstring, A5):
+        # with only two humans seated the room is still a WAITING
+        # lobby — setup never runs, so no roles exist yet at all and
+        # there is nothing that could leak. The table opens (and
+        # roles are dealt) only once the third human sits down.
+        self.assertEqual(room.status, "waiting")
+        self.assertNotIn("roles", room.state)
+        self.assertNotIn("mafia", room.state)
+        engine.join("telegram:g2", CAROL)
+        self.assertEqual(room.status, "active")
         roles = room.state.get("roles") or {}
         self.assertTrue(roles)  # the rig really dealt roles
         self.assertTrue(room.state.get("mafia"))  # mafia ids in state
-        for viewer in (ADA, BOLA):
+        for viewer in (ADA, BOLA, CAROL):
             view = engine.table_view(room, viewer_key=viewer.key)
             seen = view["state"].get("roles", {})
             # a viewer sees at most their OWN entry — never another

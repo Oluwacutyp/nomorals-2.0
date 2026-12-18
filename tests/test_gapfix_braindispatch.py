@@ -370,7 +370,11 @@ class WisdomAskTests(unittest.TestCase):
         inst = object.__new__(RuntimeWisdomMixin)
         inst.context = ctx
         inst.brain = brain
-        inst._send_long_checked = lambda platform, chat, text: text
+        # The real _send_long_checked (runtime.py) takes keyword-only
+        # title/frame_title (and more) — the ask seam passes
+        # title="wisdom", frame_title="wisdom" — so the stub must
+        # accept **kwargs or the seam dies with a TypeError here.
+        inst._send_long_checked = lambda platform, chat, text, **kwargs: text
         return inst
 
     def test_no_model_gives_deterministic_part_plus_honest_note(self):
@@ -437,7 +441,9 @@ class WisdomAskTests(unittest.TestCase):
         keeper.ask = lambda query, top=5: SimpleNamespace(
             synthesis="SYN", passages=[])
         inst = object.__new__(RuntimeWisdomMixin)
-        inst._send_long_checked = lambda platform, chat, text: text
+        # Same **kwargs stub as _runtime above: the real
+        # _send_long_checked takes keyword-only title/frame_title.
+        inst._send_long_checked = lambda platform, chat, text, **kwargs: text
         out = inst._control_wisdom_ask(
             keeper, "when was the earth created?",
             SimpleNamespace(platform="telegram"))

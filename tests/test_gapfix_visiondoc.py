@@ -19,6 +19,7 @@ from PIL import Image
 
 from nomorals.agents.partner.runtime_media import RuntimeMediaMixin
 from nomorals.core.errors import ToolError
+from nomorals.core.policy import CapabilitySet
 from nomorals.llm.base import LLMResponse
 from nomorals.tools import vision as vision_mod
 from nomorals.tools import vision_document as vd
@@ -102,7 +103,15 @@ def _ctx(tmp_path, router=None):
         workspace_dir=str(tmp_path),
     )
     return SimpleNamespace(settings=settings,
-                           router=router if router is not None else FakeRouter())
+                           router=router if router is not None else FakeRouter(),
+                           # Slice 80: mirror production's owner context
+                           # (AgentContext defaults to CapabilitySet.all()).
+                           # Without this the registry's "context"
+                           # default-grant mode resolves a bare context to
+                           # CapabilitySet.none() and every
+                           # capability-bearing call is denied ("actor
+                           # 'system' lacks 'fs.write'/'model.call'").
+                           capabilities=CapabilitySet.all())
 
 
 def _registry(ctx):
@@ -423,7 +432,11 @@ def _handler_fixture(tmp_path):
         _VISION_SUBCOMMANDS=RuntimeMediaMixin._VISION_SUBCOMMANDS,
         _ref_from_key=lambda key: SimpleNamespace(platform="telegram-bot",
                                                   chat_id="123"),
-        _send_long_checked=lambda platform, chat, text: text,
+        # The real _send_long_checked (runtime.py) takes keyword-only
+        # title/frame_title — the /vision seam passes title="vision",
+        # frame_title="vision" (runtime_media.py:11744) — so the stub
+        # must accept **kwargs or the seam dies with a TypeError here.
+        _send_long_checked=lambda platform, chat, text, **kwargs: text,
     )
     msg = SimpleNamespace(media=[SimpleNamespace(kind="image",
                                                  path=str(png))])

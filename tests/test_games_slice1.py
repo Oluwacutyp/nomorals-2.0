@@ -229,7 +229,18 @@ class MoveButtonTests(_EngineCase):
         lives = dict(room.state["lives"])
         out = self.engine.move("local:s-trivia", "skip", ANA)
         self.assertTrue(any("skips" in o for o in out))
-        self.assertEqual(room.state["lives"], lives)  # no life lost
+        # slice 71: only the SKIPPER's lives are the skip's business.
+        # The old whole-table comparison also pinned the house seat,
+        # which plays its own pumped turn after the skip and fumbles
+        # it 20% of the time by design (the 80% answer handicap in
+        # TriviaRoyaleGame.ai_turn, on the entropy-seeded mind rng)
+        # — baseline: 4/12 solo runs failed with the house at 2
+        # lives while Ana stayed at 3. The skip itself never touches
+        # lives (on_move's skip branch only resets the streak and
+        # deals the next question), so the house's luck is not the
+        # skip's guarantee.
+        self.assertEqual(room.state["lives"][ANA.key],
+                         lives[ANA.key])  # no life lost
         self.assertGreaterEqual(room.state["round"], 1)
 
     def test_duel_and_king_skip_advance_without_points(self):

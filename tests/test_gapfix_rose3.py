@@ -231,11 +231,17 @@ def test_flood_mode_ban_tban_and_invalid():
 def test_flood_action_strikes_the_spine(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     _set_flood(surface, KEY, flood_action="ban")
+    # the flood ban fires the moment the window trips (message 7
+    # of 9); later messages report the sender as already banned,
+    # so the ban only appears in the burst's accumulated actions —
+    # inspecting only the last message's actions misses it.
+    seen: list[dict] = []
     for _ in range(9):
         out = surface.handle_message(KEY, "777", username="loud",
                                      text="spam spam")
+        seen.extend(out["actions"])
     assert any(a.get("kind") == "ban" and a.get("rule") == "flood"
-               for a in out["actions"])
+               for a in seen)
     member = surface.store.group(KEY)["members"]["777"]
     assert member.get("strikes"), "flood ban left no strike"
 
@@ -244,12 +250,14 @@ def test_flood_tban_executes_a_temp_record(tmp_path):
     mixin, surface, adapter = _rig(tmp_path)
     _set_flood(surface, KEY, flood_action="tban",
                flood_action_seconds=3600)
-    out = None
+    # see the strike test above: the tban fires mid-burst (message
+    # 7), not on the last message — accumulate the burst's actions.
+    seen: list[dict] = []
     for _ in range(9):
         out = surface.handle_message(KEY, "777", username="loud",
                                      text="spam spam")
-    action = next(a for a in out["actions"]
-                  if a.get("kind") == "tban")
+        seen.extend(out["actions"])
+    action = next(a for a in seen if a.get("kind") == "tban")
     msg = _msg()
     assert mixin._execute_group_action(
         surface, KEY, adapter, msg, action) is True

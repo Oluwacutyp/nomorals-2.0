@@ -104,9 +104,16 @@ class AcceptanceBatteryTests(unittest.TestCase):
         def _fn(x: str = "") -> str:
             return x
 
-        reg.register("read_notes", _fn, description="read notes")
+        # Slice 43: strict mode (CR-7) refuses capability-less
+        # registration; the fixtures use the public-tool spelling
+        # (capability="none" + read_only) so the group counts are
+        # what the test pins — read_notes available now, gpu_render
+        # in the lease group, admin_wipe rejected.
+        reg.register("read_notes", _fn, description="read notes",
+                     capability="none", annotations={"read_only": True})
         reg.register("gpu_render", _fn, description="render a scene",
-                     cancellation="cooperative", lease_needs=["gpu"])
+                     cancellation="cooperative", lease_needs=["gpu"],
+                     capability="none", annotations={"read_only": True})
         reg.register("admin_wipe", _fn, description="wipe a store",
                      capability="admin.danger", cancellation="none")
         listing = reg.grouped_listing(capabilities=CapabilitySet.none())

@@ -52,7 +52,13 @@ def _registry_with_boom(context):
     from nomorals.tools.registry import ToolRegistry
 
     reg = ToolRegistry(context=context)
-    reg.register("boom_tool", description="always fails", capability="")(_boom)
+    # CR-7 strict mode rejects an empty capability, so the boom tool
+    # declares capability='none' with read_only=True (a genuinely
+    # public tool) — the failure-ledger behaviour under test does not
+    # depend on the capability value.
+    reg.register("boom_tool", description="always fails",
+                 capability="none",
+                 annotations={"read_only": True})(_boom)
     return reg
 
 

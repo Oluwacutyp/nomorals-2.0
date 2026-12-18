@@ -690,6 +690,60 @@ def test_handlers_auction_buttons_and_bid(tmp_path):
     assert "Bid placed" in out
 
 
+# ── Slice 75: split-cmd() spans keep the whole command ────────
+
+def test_buyproperty_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/buyproperty public <district>" and leave "<tier>"
+    # outside the span.
+    rt, surface = _rig(tmp_path)
+    out = _text(rt._control_buyproperty("public downtown", _msg()))
+    assert "`/buyproperty public <district> <tier>`" in out
+    assert "`/buyproperty public <district>` <tier>" not in out
+
+
+def test_auctions_start_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/auctions start <property id>" and leave the price and
+    # hours outside the span.
+    rt, surface = _rig(tmp_path)
+    out = _text(rt._control_auctions("start", _msg()))
+    assert "`/auctions start <property id> <start price> [hours]`" \
+        in out
+    assert "`/auctions start <property id>` <start price>" not in out
+
+
+def test_auctions_empty_card_keeps_whole_start_command(tmp_path):
+    # Slice 75: the empty-auctions card used to backtick only
+    # "/auctions" and leave the start grammar outside the span
+    # (a card, so the span is <code> with escaped brackets).
+    rt, surface = _rig(tmp_path)
+    out = _text(rt._control_auctions("", _msg()))
+    assert ("<code>/auctions start &lt;property id&gt; "
+            "&lt;start price&gt; [hours]</code>" in out)
+    assert "<code>/auctions</code> start" not in out
+
+
+def test_mortgage_borrow_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/mortgage borrow <property id>" and leave "<amount>"
+    # outside the span.
+    rt, surface = _rig(tmp_path)
+    out = _text(rt._control_mortgage("borrow", _msg()))
+    assert "`/mortgage borrow <property id> <amount>`" in out
+    assert "`/mortgage borrow <property id>` <amount>" not in out
+
+
+def test_mortgage_repay_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/mortgage repay <mortgage id>" and leave "<amount>"
+    # outside the span.
+    rt, surface = _rig(tmp_path)
+    out = _text(rt._control_mortgage("repay", _msg()))
+    assert "`/mortgage repay <mortgage id> <amount>`" in out
+    assert "`/mortgage repay <mortgage id>` <amount>" not in out
+
+
 def test_handlers_gshop_premium_shelf(tmp_path):
     rt, surface = _rig(tmp_path)
     surface.estate.credit_gems(G, "55", 40, source="season",

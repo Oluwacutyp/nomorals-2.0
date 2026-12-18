@@ -179,6 +179,72 @@ def test_chat_verbs_render_copyable(ctx):
     assert "`/braineval last`" in braineval
 
 
+def test_cognition_reply_framer_is_injected(ctx, monkeypatch):
+    """Slice 112: render_cognition_reply takes its framer as a
+    parameter instead of importing the L4 chat style layer. The L3
+    engine renders plain without one; the L5 runtime passes the real
+    frame_panel down."""
+    from nomorals.agents.partner.runtime_cognition import RuntimeCognitionMixin
+    from nomorals.cognition.surfaces import render_cognition_reply
+    from nomorals.social.chat import output_style
+
+    result = {"action": "overview", "text": "hello",
+              "commands": ["/cognition failures"]}
+
+    # No framer: the plain ASCII panel, no L4 import involved.
+    plain = render_cognition_reply(result)
+    assert plain.startswith("╭─ 🧠 cognition overview")
+    assert "`/cognition failures`" in plain and "`/menu`" in plain
+    assert "│" not in plain  # no side borders without a framer
+
+    # A stub framer is used verbatim and receives (title, text, kind,
+    # platform).
+    seen = {}
+
+    def stub_frame(title, text, *, kind=None, platform=None):
+        seen.update(title=title, kind=kind, platform=platform,
+                    text=text)
+        return "STUB-FRAMED"
+
+    assert render_cognition_reply(result, frame=stub_frame) == \
+        "STUB-FRAMED"
+    assert seen["title"] == "cognition overview"
+    assert seen["kind"] == "system"
+    assert seen["platform"] is None
+    assert "`/cognition failures`" in seen["text"]
+    assert render_cognition_reply(
+        result, frame=stub_frame, platform="telegram") == "STUB-FRAMED"
+    assert seen["platform"] == "telegram"
+
+    # A raising framer falls back to the plain panel (art never
+    # breaks the reply).
+    def boom(*args, **kwargs):
+        raise RuntimeError("style exploded")
+
+    assert render_cognition_reply(result, frame=boom) == plain
+
+    # The L5 runtime passes the real framer: patch frame_panel and
+    # prove _control_cognition routes through it.
+    calls = []
+    real = output_style.frame_panel
+
+    def spy(title, text, *, kind=None, platform=None, style="rounded"):
+        calls.append((title, kind))
+        return real(title, text, kind=kind, platform=platform,
+                    style=style)
+
+    monkeypatch.setattr(output_style, "frame_panel", spy)
+
+    class FakeRuntime(RuntimeCognitionMixin):
+        context = ctx
+        _scheduler = None
+        _agency = None
+
+    reply = FakeRuntime()._control_cognition("")
+    assert calls == [("cognition overview", "system")]
+    assert "`/cognition failures`" in reply and "`/menu`" in reply
+
+
 def test_golden_and_health_job_registrars(ctx):
     from nomorals.missions.golden import (
         ensure_golden_job, ensure_mission_health_job, mission_health_tick)

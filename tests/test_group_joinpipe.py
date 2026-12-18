@@ -569,6 +569,175 @@ def test_gsettings_acceptance_raid(tmp_path):
     assert "wait for an admin's approval" in mode
 
 
+# ── Slice 75: split-cmd() spans keep the whole command ────────
+
+def test_gsettings_reputation_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings reputation" and leave the mode list outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("reputation", _msg()))
+    assert "`/gsettings reputation public|admins|restricted|off`" \
+        in out
+    assert "`/gsettings reputation` public" not in out
+
+
+def test_gsettings_conflict_usage_keeps_first_command_whole(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings conflict" and leave "off|crime|warfare"
+    # outside; the rest enumerates other conflict commands.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("conflict", _msg()))
+    assert "`/gsettings conflict off|crime|warfare`" in out
+    assert "`/gsettings conflict` off" not in out
+
+
+def test_gsettings_boards_daily_usage_keeps_first_command_whole(
+        tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings boards daily" and leave the board list
+    # outside; the rest enumerates other boards commands.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("boards daily", _msg()))
+    assert ("`/gsettings boards daily sparks|gems|messages|"
+            "contributions|gangs (or full board ids)`" in out)
+    assert "`/gsettings boards daily` sparks" not in out
+
+
+def test_gsettings_roster_usage_keeps_first_command_whole(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings roster off|daily|weekly" and leave
+    # "[hour N]" outside; the rest enumerates roster commands.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("roster", _msg()))
+    assert "`/gsettings roster off|daily|weekly [hour N]`" in out
+    assert "`/gsettings roster off|daily|weekly` [hour" not in out
+
+
+def test_gsettings_review_usage_keeps_first_command_whole(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings review" and leave the mode list outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("review", _msg()))
+    assert "`/gsettings review off|auto|assisted|manual`" in out
+    assert "`/gsettings review` off" not in out
+
+
+def test_gsettings_slowmode_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings slowmode" and leave the durations outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings("slowmode bogus", _msg()))
+    assert "`/gsettings slowmode 30s|5m|1h|off`" in out
+    assert "`/gsettings slowmode` 30s" not in out
+
+
+def test_gsettings_captcha_question_list_empty_keeps_whole_add(
+        tmp_path):
+    # Slice 75: the empty-list line used to backtick only
+    # "/gsettings captcha question add" and leave
+    # "QUESTION|ANSWER" outside the span.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "captcha question list", _msg()))
+    assert ("`/gsettings captcha question add QUESTION|ANSWER`"
+            in out)
+    assert "`/gsettings captcha question add` QUESTION" not in out
+
+
+def test_gsettings_captcha_question_add_usage_keeps_whole_command(
+        tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings captcha" and leave the rest outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "captcha question add What is 2+2?|", _msg()))
+    assert ("`/gsettings captcha question add QUESTION|ANSWER`"
+            in out)
+    assert "`/gsettings captcha` question" not in out
+
+
+def test_gsettings_captcha_question_remove_keeps_whole_list(tmp_path):
+    # Slice 75: the missing-question line used to backtick only
+    # "/gsettings" and leave "captcha question list" outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "captcha question remove 3", _msg()))
+    assert "`/gsettings captcha question list`" in out
+    assert "`/gsettings` captcha question list" not in out
+
+
+def test_gsettings_captcha_question_usage_keeps_first_command_whole(
+        tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings captcha question" and leave the add grammar
+    # outside; the rest enumerates the other subcommands.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "captcha question bogus", _msg()))
+    assert ("`/gsettings captcha question add QUESTION|ANSWER`"
+            in out)
+    assert "`/gsettings captcha question` add" not in out
+
+
+def test_gsettings_captcha_mode_usage_keeps_whole_commands(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings captcha mode" and only "/gsettings", leaving
+    # the mode list and the question-add grammar outside.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "captcha mode bogus", _msg()))
+    assert "`/gsettings captcha mode off|button|math|question`" \
+        in out
+    assert "`/gsettings captcha mode` off" not in out
+    assert "`/gsettings captcha question add Q|A`" in out
+    assert "`/gsettings` captcha question add" not in out
+
+
+def test_gsettings_acceptance_override_usage_keeps_whole_command(
+        tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings acceptance override" and leave the field list
+    # outside the span.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "acceptance override username bogus", _msg()))
+    assert ("`/gsettings acceptance override username|photo|"
+            "firstname|lastname|hygiene|banned|bots decline|"
+            "restricted|kick|default`" in out)
+    assert "`/gsettings acceptance override` username" not in out
+
+
+def test_gsettings_acceptance_whitelist_usage_keeps_whole_command(
+        tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/gsettings acceptance whitelist" and leave the add/remove
+    # grammar outside the span.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_gsettings(
+        "acceptance whitelist bogus", _msg()))
+    assert "`/gsettings acceptance whitelist add|remove @name|id`" \
+        in out
+    assert "`/gsettings acceptance whitelist` add" not in out
+
+
+def test_control_captcha_usage_keeps_whole_verify_command(tmp_path):
+    # Slice 75: the usage line used to backtick only "/captcha"
+    # and leave "verify <id>" outside the span.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_captcha("bogus", _msg()))
+    assert "`/captcha verify <id>`" in out
+    assert "`/captcha` verify" not in out
+
+
+def test_control_raidactiontime_usage_keeps_whole_command(tmp_path):
+    # Slice 75: the usage line used to backtick only
+    # "/raidactiontime" and leave "<seconds>" outside the span.
+    mixin, _surface, _adapter, _sent = _rig(tmp_path)
+    out = _plain(mixin._control_raidactiontime("", _msg()))
+    assert "`/raidactiontime <seconds>`" in out
+    assert "`/raidactiontime` <seconds>" not in out
+
+
 # ── the runtime: /joinq captcha branch ────────────────────────
 
 def test_joinq_captcha_approve_admits(tmp_path):

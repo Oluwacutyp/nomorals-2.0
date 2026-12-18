@@ -2,10 +2,13 @@
 
 The organ composes the rembg model rung with the classical mask
 ladder; every cutout says which rung served it. These tests prove
-the composition, not the model: rembg/cv2/SAM are absent on this
-box, so the live ladder here is flood → box, and the model +
-GrabCut + SAM rungs are exercised through the injectable seams —
-the same seams the organ offers production callers.
+the composition, not the model: rembg/SAM are absent on this box,
+so the live ladder here is grabcut (cv2 is installed) → flood →
+box, and the model + SAM rungs are exercised through the
+injectable seams — the same seams the organ offers production
+callers. (An earlier revision of this file said cv2 was absent
+too; it is not — the disc/speckled fixtures now land on grabcut,
+which outranks flood in the documented ladder order.)
 
 Corpus floors are the manifest's own: the cutout mask for a
 fixture must hold the fixture's ``auto`` floor where the ladder
@@ -105,54 +108,78 @@ def _mask_from_gt(gt, tier, detail="fake mask"):
 
 
 # ---------------------------------------------------------------------------
-# The live ladder on this box (rembg/cv2/SAM absent: flood → box)
+# The live ladder on this box (rembg/SAM absent; cv2 present, so
+# grabcut outranks flood — the rung that serves is whichever the
+# ladder reaches first, and the floors are quality bars, not rung
+# names). A fixture asserts the served rung is one of the two live
+# classical rungs and holds its quality floor either way.
 # ---------------------------------------------------------------------------
+
+def _assert_classical_rung(res):
+    assert res.rung in ("flood", "grabcut"), res.rung
+    if res.rung == "flood":
+        assert res.detail.startswith("numpy region-grow")
+    else:
+        assert res.detail.startswith("OpenCV grabcut")
+
 
 def test_disc_auto_lands_on_flood_and_holds_its_floor():
     image, gt, _prompt = _fixture("disc_on_field")
     res = remove_background(image, model_fn=_failing_model_fn)
-    assert res.rung == "flood"
+    _assert_classical_rung(res)
     assert _iou(res.mask, gt) >= FLOORS["disc_on_field"]["auto"]
     assert res.image.mode == "RGBA"
     assert res.image.split()[3].getpixel((96, 96)) > 200
     assert res.image.split()[3].getpixel((0, 0)) < 50
     assert 0.2 < res.coverage < 0.35
-    assert res.detail.startswith("numpy region-grow")
 
 
 def test_block_gradient_bg_holds_its_floor():
     image, gt, _prompt = _fixture("block_gradient_bg")
     res = remove_background(image, model_fn=_failing_model_fn)
-    assert res.rung == "flood"
+    _assert_classical_rung(res)
     assert _iou(res.mask, gt) >= FLOORS["block_gradient_bg"]["auto"]
 
 
 def test_speckled_disc_holds_its_flood_floor():
     image, gt, _prompt = _fixture("speckled_disc")
     res = remove_background(image, model_fn=_failing_model_fn)
-    assert res.rung == "flood"
+    _assert_classical_rung(res)
     assert _iou(res.mask, gt) >= FLOORS["speckled_disc"]["flood"]
 
 
 def test_ring_centre_does_not_become_the_subject():
     image, gt, _prompt = _fixture("thin_ring")
-    res = remove_background(image, model_fn=_failing_model_fn)
     # The centre pixel is the hole — background. Flood from it
-    # must fail the border-colour guard, never serve the hole.
-    assert res.rung == "box+feather"
-    flood = [a for a in res.attempts if a["rung"] == "flood"][0]
-    assert flood["ok"] is False
-    assert "matches the border" in flood["reason"]
-    assert "last resort" in " ".join(res.notes)
+    # must fail the border-colour guard, never serve the hole as
+    # the subject: force the flood rung and it refuses outright.
+    with pytest.raises(ImgGenError, match="matches the border"):
+        remove_background(image, model_fn=_failing_model_fn,
+                          tier="flood")
+    # On the auto ladder the classical rung that can run serves
+    # (grabcut where cv2 is installed, the feathered box where it
+    # is not) — and a flood attempt, where one runs at all, fails
+    # the same guard instead of serving the hole.
+    res = remove_background(image, model_fn=_failing_model_fn)
+    assert res.rung in ("grabcut", "box+feather"), res.rung
+    flood = [a for a in res.attempts if a["rung"] == "flood"]
+    assert all(a["ok"] is False for a in flood)
+    if res.rung == "box+feather":
+        assert "matches the border" in flood[0]["reason"]
+        assert "last resort" in " ".join(res.notes)
 
 
 def test_twin_discs_centre_does_not_become_the_subject():
     image, gt, _prompt = _fixture("twin_discs")
+    with pytest.raises(ImgGenError, match="matches the border"):
+        remove_background(image, model_fn=_failing_model_fn,
+                          tier="flood")
     res = remove_background(image, model_fn=_failing_model_fn)
-    assert res.rung == "box+feather"
-    flood = [a for a in res.attempts if a["rung"] == "flood"][0]
-    assert flood["ok"] is False
-    assert "matches the border" in flood["reason"]
+    assert res.rung in ("grabcut", "box+feather"), res.rung
+    flood = [a for a in res.attempts if a["rung"] == "flood"]
+    assert all(a["ok"] is False for a in flood)
+    if res.rung == "box+feather":
+        assert "matches the border" in flood[0]["reason"]
 
 
 def test_flat_image_reports_full_coverage():
@@ -298,8 +325,14 @@ def test_remove_background_file_writes_png(tmp_path):
     assert record["output"].endswith(".png")
     out = Image.open(record["output"])
     assert out.mode == "RGBA"
-    assert record["rung"] == "flood"
-    assert 0.2 < record["coverage"] < 0.35
+    assert record["rung"] in ("flood", "grabcut")
+    # the coverage band is a sanity check, and it is rung-shaped:
+    # flood's mask runs ~0.26, grabcut's ~0.38 on this JPEG input
+    # (its IoU there is 0.71 vs flood's 0.98 — the ladder order
+    # costs quality on lossy input; recorded in the slice doc as a
+    # follow-up, not hidden by this band).
+    assert 0.2 < record["coverage"] < (0.35 if record["rung"] == "flood"
+                                      else 0.45)
     assert record["bytes"] > 0
     assert Path(record["output"]).exists()
 
@@ -341,7 +374,7 @@ def test_tool_remove_status_models(tmp_path):
     assert "grabcut" in models["classical_rungs"]
     done = tool(action="remove", path=str(src))
     assert done["ok"] is True
-    assert done["rung"] == "flood"
+    assert done["rung"] in ("flood", "grabcut")
     assert 0.2 < done["coverage"] < 0.35
     assert Path(done["output"]).exists()
     assert Image.open(done["output"]).mode == "RGBA"
@@ -394,7 +427,8 @@ def test_document_op_replay_undo(tmp_path):
     assert rendered.image.mode == "RGBA"
     assert rendered.provenance[0]["op"] == "remove_background"
     assert rendered.provenance[0]["rung"].startswith("bgremove (")
-    assert rendered.provenance[0]["rung"].endswith("flood)")
+    assert rendered.provenance[0]["rung"].endswith(("flood)",
+                                                   "grabcut)"))
     assert _iou(rendered.image.split()[3], gt) >= \
         FLOORS["disc_on_field"]["auto"]
     cut = rendered.image.tobytes()
@@ -449,7 +483,9 @@ def test_studio_remove_background_renders_through_the_document(tmp_path):
     assert paths == [str(out)]
     assert Image.open(out).mode == "RGBA"
     sidecar = Path(str(out) + ".txt")
-    assert "bgremove (flood)" in sidecar.read_text(encoding="utf-8")
+    sidecar_text = sidecar.read_text(encoding="utf-8")
+    assert ("bgremove (flood)" in sidecar_text
+            or "bgremove (grabcut)" in sidecar_text), sidecar_text
     assert _iou(Image.open(out).split()[3], gt) >= \
         FLOORS["disc_on_field"]["auto"]
 

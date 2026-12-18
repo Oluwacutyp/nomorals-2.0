@@ -47,7 +47,11 @@ def test_ledger_basics_and_render():
     assert "contentops.pin" in rendered and "ValueError: boom" in rendered
 
 
-def test_ledger_bound_and_empty_state():
+def test_ledger_bound_and_empty_state(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     assert format_failures() == "no contentops failures recorded."
     for i in range(250):
         record_failure(f"contentops.pin#{i}", RuntimeError("x"))

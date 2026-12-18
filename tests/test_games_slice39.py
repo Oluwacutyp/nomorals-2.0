@@ -162,13 +162,18 @@ class UnoRulesTests(_EngineCase):
         return self._room("uno", chat, kind=kind, **kw)
 
     def _set_table(self, room, hands, top, color=None, pending=0,
-                   stack_kind=None):
+                   stack_kind=None, draw=None):
         s = room.state
         s["hands"] = dict(hands)
         s["discard"] = [top]
         s["color"] = color or top.split(None, 1)[0]
         s["pending"] = pending
         s["stack_kind"] = stack_kind
+        if draw is not None:
+            # slice 71: rig the draw pile too — tests whose pin
+            # depends on what the next seat draws must not inherit
+            # setup's entropy-shuffled pile (see test_skip_jumps_a_seat).
+            s["draw"] = list(draw)
         room.turn = 0
 
     def test_setup_deals_seven_and_flips_a_number(self):
@@ -234,10 +239,24 @@ class UnoRulesTests(_EngineCase):
     def test_skip_jumps_a_seat(self):
         room = self._uno_room()
         h1, h2 = room.players[1], room.players[2]
+        # slice 71: the draw pile is rigged too, not just the hands.
+        # _set_table used to leave setup's entropy-shuffled pile in
+        # place, and this test's pin — House 1 never acts — only
+        # holds when the card House 2 draws does NOT play. A drawn
+        # skip/reverse plays at once and legitimately brings House 1
+        # in: the baseline probe found seeds 6, 9, 16, 23, 54 failing
+        # exactly that way (seed 6: House 2 drew 'yellow skip',
+        # played it, House 1 played 'yellow 1'). Cards pop from the
+        # end of the pile: the first two go to Ana's forgotten-UNO
+        # penalty, the third is House 2's draw — all three
+        # unplayable against top 'red skip' (not red, not a skip,
+        # not wild), so House 2 just draws and the turn passes back.
         self._set_table(room, {ANA.key: ["red skip", "blue 3"],
                                h1.key: ["yellow 1"],
                                h2.key: ["green 2"]},
-                        "red 9")
+                        "red 9",
+                        draw=["blue 3", "green 4", "yellow 5",
+                              "blue 7", "green 8"])
         out = self.engine.move("local:uno1", "red skip", ANA)
         # the skipped seat never acts; the seat after it draws (its
         # only card doesn't match) instead.
@@ -344,6 +363,10 @@ class UnoRulesTests(_EngineCase):
                                h1.key: ["yellow 1", "red 2"],
                                h2.key: ["blue 9", "green 8"]},
                         "red 9")
+        # slice 47: the match is a race (default 500), so a 30-point
+        # hand alone no longer ends it — pin the target at the
+        # hand's own value so this hand still closes the match.
+        room.state["points_target"] = 30
         before = self.engine.store.get_for(ANA).coins
         out = self.engine.move("local:uno-win", "red 5 uno", ANA)
         self.assertTrue(room.state["done"])

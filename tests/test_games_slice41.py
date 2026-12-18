@@ -259,8 +259,11 @@ class ElectionPowersTests(_Slice41Case):
     def test_policy_dials_fail_soft_without_community_dir(self):
         engine, _db, _sent = _make_engine()
         dials = ts.policy_multipliers_for_chat(engine.context, "telegram:g1")
+        # slice 47: the dials carry the live bounty bonus too
+        # (0 with no bounty live), not just the on/off flag.
         self.assertEqual(dials, {"xp": 1.0, "coins": 1.0, "quest": 1.0,
-                                 "shop_sale": 0.0, "bounty": False})
+                                 "shop_sale": 0.0, "bounty": False,
+                                 "bounty_bonus": 0})
 
 
 # ── scavenger photo-proof ─────────────────────────────────────────────

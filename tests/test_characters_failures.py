@@ -133,7 +133,11 @@ def test_brain_say_failure_records_and_returns_devon_prefix():
 # ── ledger mechanics ──────────────────────────────────────────────────────
 
 
-def test_ledger_bounded_but_count_total():
+def test_ledger_bounded_but_count_total(monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (default 0 = unlimited, failure_store.MAX_ENTRIES = 0); pin the
+    # knob so this test exercises the capped path it means to pin.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for i in range(250):
         record_failure(f"test.site{i % 3}", ValueError(f"boom {i}"))
     assert len(recent_failures(1000)) == 200

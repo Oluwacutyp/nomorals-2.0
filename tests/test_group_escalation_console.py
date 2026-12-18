@@ -506,6 +506,19 @@ def test_console_section_render_and_escalation_change(tmp_path):
     assert surface.escalation_config(KEY).warn_limit == 5
 
 
+def test_console_cleanup_grammar_keeps_whole_rminactive(tmp_path):
+    # Slice 75: the cleanup grammar card used to backtick only
+    # "/rminactive" and leave "[days]" outside the span.
+    adapter = _Adapter(statuses={"99": "administrator"})
+    mixin, surface = _runtime(tmp_path, adapter)
+    surface.store.group(KEY)
+    mixin._control_console("", _dm_msg())
+    out = mixin._control_console("g1 cleanup", _dm_msg())
+    text = getattr(out, "text", out)
+    assert "<code>/rminactive [days]</code>" in text
+    assert "<code>/rminactive</code> [days]" not in text
+
+
 def test_console_owner_gate_holds_for_autonomy(tmp_path):
     # 99 is an admin but NOT the owner; 55 is the creator.
     adapter = _Adapter(statuses={"99": "administrator",

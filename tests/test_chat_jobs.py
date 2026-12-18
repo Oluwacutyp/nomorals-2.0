@@ -64,7 +64,7 @@ class FakeAdapter(ChatAdapter):
                           message_id=f"m{len(self.sent)}")
 
 
-def _make_runtime():
+def _make_runtime(cli_commands=None):
     tmp = tempfile.TemporaryDirectory(prefix="nm-test-chat-jobs-")
     settings = load_settings(overrides={
         "home": tmp.name,
@@ -75,7 +75,8 @@ def _make_runtime():
     context = build_context(settings, with_executor=False, with_tools=False)
     adapter = FakeAdapter("telegram")
     gateway = ChatGateway({"telegram": adapter}, db=context.db)
-    runtime = PartnerRuntime(context, gateway=gateway)
+    runtime = PartnerRuntime(context, gateway=gateway,
+                             cli_commands=cli_commands)
     return runtime, adapter, tmp
 
 
@@ -261,14 +262,26 @@ class RunnerTest(unittest.TestCase):
         return True
 
     def test_ack_immediate_result_delivered(self):
-        started = time.monotonic()
+        # Slice 76: reply-first is a STATE, not a stopwatch. The old
+        # form asserted submit() returned within 0.4s, but submit's
+        # latency is scheduling-dependent (max 167ms over 300 submits
+        # under heavy load in the slice-76 probe, against a 400ms
+        # bound) while the 0.5s job leaves only 0.1s of headroom
+        # between "returned immediately" and "ran inline". What the
+        # test actually pins is that submit returns BEFORE the job
+        # runs: the job is still running and nothing was delivered
+        # yet at return time. Had submit run the body inline, the job
+        # would be done and the result delivered already.
         ack = self.runner.submit(
             kind="tour", label="", text="/tour", chat_key="telegram:1",
             run_sync=lambda: (time.sleep(0.5), "TOUR DONE")[1],
             deliver=self._deliver)
-        assert time.monotonic() - started < 0.4
         assert "background" in ack and "job " in ack
         assert "/jobs" in ack and "cancel" in ack
+        job_id = ack.split("job ")[1].split(")")[0].strip()
+        job = self.registry.poll(job_id)
+        assert job is not None and job.status == "running"
+        assert self.delivered == []
         delivered = _wait_for(lambda: self.delivered or None, timeout=8)
         assert delivered is not None
         assert "✅ /tour finished" in delivered[0]
@@ -338,13 +351,29 @@ class InterceptorTest(unittest.TestCase):
         return "SLOW TOUR DONE"
 
     def test_long_verb_replies_immediately_and_delivers(self):
+        # Slice 76: reply-first is a STATE, not a stopwatch. The old
+        # form asserted the reply arrived within 2.0s, but the reply
+        # path runs the brain gate first, whose one-time build (live
+        # AST parse of runtime.py plus the first handler
+        # classification) costs ~0.8s unloaded and 5–8s under load —
+        # the slice-76 probe reproduced "reply blocked 10.5s" under
+        # heavy load (8 CPU hogs + 2 parallel pytest runs). What the
+        # test actually pins is that the reply does not block on the
+        # 3s tour: the ack returns while the job is still running and
+        # nothing has been delivered yet. Had the reply blocked on the
+        # tour, the job would be done and its result delivered already.
+        # (The cold-gate cost itself is warmed at runtime
+        # construction now — see brain_dispatch.warm_brain_gate — but
+        # the test must not depend on any wall-clock budget.)
         self.runtime._control_tour = self._slow_tour
-        started = time.monotonic()
         reply = self.runtime.handle_control(
             "/tour", CHAT_KEY, message=_owner_msg("/tour"))
-        elapsed = time.monotonic() - started
-        assert elapsed < 2.0, f"reply blocked {elapsed:.1f}s"
         assert "background" in reply and "job " in reply
+        job_id = reply.split("job ")[1].split(")")[0].strip()
+        job = shared_registry().poll(job_id)
+        assert job is not None and job.status == "running"
+        assert not [t for t in self.adapter.sent
+                    if "SLOW TOUR DONE" in t]
         delivered = _wait_for(
             lambda: [t for t in self.adapter.sent
                      if "SLOW TOUR DONE" in t] or None,
@@ -610,10 +639,45 @@ class JobHooksTest(unittest.TestCase):
         job = registry.submit(_probe, tool="chat:probe",
                               labels={"owner": "chat-job", "kind": "probe",
                                       "chat": "test:1"})
-        time.sleep(0.2)
+        # Slice 76: wait for the probe to START and record its
+        # pre-cancel observation instead of sleeping a fixed 0.2s.
+        # The sleep assumed the worker thread was scheduled within
+        # 0.2s of submit; under load it may not be, and a cancel
+        # landing before the probe's first cancelled() check makes
+        # seen["before"] True and fails the test for no reason.
+        # Waiting on the condition itself removes the scheduling
+        # assumption entirely; a timeout here means the job never
+        # started, which is a real failure, not a flake.
+        assert _wait_for(lambda: "before" in seen, timeout=10) is not None, (
+            "probe never started")
         assert registry.cancel(job.id) is True
         done = registry.collect(job.id, timeout=10)
         assert done is not None and done.status == "done"
         assert seen["before"] is False
         assert seen["after"] is True
         assert seen["job_cancelled"] is True
+
+
+# ── /core audit: the CLI command set is injected, not imported ──────
+# Slice 114: runtime_meta is L5 and must not import cmdline (L7), so
+# the CLI verb names arrive as PartnerRuntime(cli_commands=...),
+# injected at boot (scripts/run_chat_bot.py, nm voice). These tests
+# pin both sides of the seam through the real /core audit handler: a
+# wired runtime classifies the injected set, an unwired one says the
+# CLI side is unavailable instead of inventing it.
+
+class CoreAuditCliCommandsInjectionTest(unittest.TestCase):
+    def test_audit_without_injected_cli_commands_is_honest(self):
+        runtime, _adapter, _tmp = _make_runtime()
+        reply = runtime.handle_control(
+            "/core audit", CHAT_KEY, message=_owner_msg("/core audit"))
+        assert "CLI command set not wired" in reply
+        assert "commands: cli" not in reply
+
+    def test_audit_with_injected_cli_commands_classifies_them(self):
+        runtime, _adapter, _tmp = _make_runtime(
+            cli_commands={"core", "context", "doctor"})
+        reply = runtime.handle_control(
+            "/core audit", CHAT_KEY, message=_owner_msg("/core audit"))
+        assert "CLI command set not wired" not in reply
+        assert "commands: cli 3" in reply
