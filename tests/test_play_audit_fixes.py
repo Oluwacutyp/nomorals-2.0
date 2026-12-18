@@ -36,9 +36,31 @@ from unittest import mock
 
 import pytest
 
+from nomorals.media import download_failures as _df
 from nomorals.media.cookies import BOT_COOKIE_HELP
 from nomorals.media.picklist import PickCache, format_picklist
 from nomorals.media.resolver import ResolvedAudio, SourceResolver
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path, monkeypatch):
+    # The pick (BUG #5) reads the DURABLE per-URL failure memory
+    # (nomorals/media/download_failures.py, NM_HOME-resolved store):
+    # _play_pick refuses a pick whose URL a failure record condemns.
+    # The fixture URLs in this file are shared across the suite, and
+    # a record written by ANY earlier run (this file's fall-through
+    # tests, another file, another slice's run) lives 6h in the real
+    # ~/.nomorals store — so test_pick_failed_download_keeps_list
+    # failed alone at base whenever the store held a live record for
+    # its https://youtube.com/watch?v=xyz12345678 candidate, while
+    # passing with a clean home. Same isolation pattern as
+    # tests/test_downloader.py: each test gets its own home and a
+    # cleared memory, so no run's record can refuse the next test's
+    # pick at the door.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 # The delivered line since the version-buttons pass: the song line plus
 # the typed-fallback hint (tap below, or type).
