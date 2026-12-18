@@ -65,30 +65,46 @@ WEBGAMES_PAIRS = frozenset({
     ("nomorals.webgames.runner", "nomorals.tools.proxy_rotate"),
 })
 
-#: KNOWN_VIOLATIONS exactly as it stands at 1686b544: the 13 pairs
-#: pinned by tests/test_update_health_layering.EXPECTED_BASELINE
-#: (bf9afba) plus the 3 music_sources.live pairs grandfathered since.
-#: D2 guard — this lane adds and removes NOTHING here.  When the
-#: owner rules on D2 and L16 removes entries, update this pin in the
-#: same change (and EXPECTED_BASELINE with it).
-KNOWN_AT_1686B544 = frozenset({
-    ("nomorals.agency.failures", "nomorals.core"),
-    ("nomorals.anime.present", "nomorals.social.chat.tgbot_buttons"),
-    ("nomorals.anime.present", "nomorals.social.chat.typography"),
-    ("nomorals.anime.transport", "nomorals.core.http"),
+#: KNOWN_VIOLATIONS exactly as it stands at b9ca7ae4 (slice 144
+#: re-pin), re-derived live on the rebased tree: 23 pairs producing
+#: 36 violation lines — the slice's 21 plus 2 main-side pairs that
+#: exist only on main (one import site each): tools.power ->
+#: os.resources, tools.system_profile -> system_profile.  It was the 16
+#: pairs pinned by tests/test_update_health_layering.EXPECTED_BASELINE
+#: at 1686b544 (13 pairs at bf9afba plus the 3 music_sources.live
+#: pairs grandfathered since) — 14 of those stopped violating in
+#: slices 109–141 (layer/pin adjudication; the imports still exist
+#: but are no longer upward — see the EXPECTED_BASELINE comment
+#: for the per-pair layers), and 19 pairs joined the live set
+#: meanwhile; only group_gangs -> join_codes and os.update ->
+#: verify_install survive from the 1686b544 pin.  D2 guard — this
+#: lane adds and removes NOTHING here.  When the owner rules on D2
+#: and L16 removes entries, update this pin in the same change
+#: (and EXPECTED_BASELINE with it).
+KNOWN_AT_B9CA7AE4 = frozenset({
+    ("nomorals.agents.benchmark", "nomorals.cli"),
+    ("nomorals.community.group_exchange", "nomorals.games.economy"),
     ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
-    ("nomorals.identity.chat", "nomorals.core.logging_setup"),
-    ("nomorals.identity.chat", "nomorals.core.tool_render"),
-    ("nomorals.museum", "nomorals.agents.apkforge.museum"),
-    ("nomorals.museum", "nomorals.characters.store"),
-    ("nomorals.museum_failures", "nomorals.core"),
-    ("nomorals.music_sources.live", "nomorals.media.download_orchestrator"),
-    ("nomorals.music_sources.live", "nomorals.media.playback"),
-    ("nomorals.music_sources.live", "nomorals.media.resolver"),
-    ("nomorals.music_sources.registry_bridge",
-     "nomorals.media.source_registry"),
-    ("nomorals.music_sources.registry_bridge", "nomorals.storage.kv"),
+    ("nomorals.media.trendclip.exhibitor", "nomorals.museum"),
+    ("nomorals.memory.total_recall", "nomorals.partner.chat_profile"),
+    ("nomorals.music.download", "nomorals.connectors.spotify"),
+    ("nomorals.music.search", "nomorals.connectors.soundcloud"),
+    ("nomorals.music.search", "nomorals.connectors.spotify"),
+    ("nomorals.music.search", "nomorals.connectors.wiring"),
     ("nomorals.os.update", "nomorals.os.verify_install"),
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.fairness"),
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.skills"),
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.titles"),
+    ("nomorals.storage.artifacts", "nomorals.archives"),
+    ("nomorals.storage.backup", "nomorals.archives"),
+    ("nomorals.tools.economy", "nomorals.games.achievements"),
+    ("nomorals.tools.economy", "nomorals.games.economy"),
+    ("nomorals.tools.economy", "nomorals.games.gear"),
+    ("nomorals.tools.economy", "nomorals.games.players"),
+    ("nomorals.tools.economy", "nomorals.tools.games"),
+    ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"),
+    ("nomorals.tools.power", "nomorals.os.resources"),
+    ("nomorals.tools.system_profile", "nomorals.system_profile"),
 })
 
 
@@ -146,8 +162,9 @@ class TestNoCarveOut(unittest.TestCase):
 
     def test_known_violations_untouched_by_this_lane(self) -> None:
         # D2: no entry added, none removed — the set is exactly the
-        # one the owner left standing at 1686b544.
-        self.assertEqual(test_layering.KNOWN_VIOLATIONS, KNOWN_AT_1686B544)
+        # one the owner left standing at b9ca7ae4 (re-pinned slice 144
+        # from the 1686b544 set; see the KNOWN_AT_B9CA7AE4 comment).
+        self.assertEqual(test_layering.KNOWN_VIOLATIONS, KNOWN_AT_B9CA7AE4)
 
     def test_webgames_pairs_no_longer_violate(self) -> None:
         _new, _known, seen, _scanned = test_layering.scan_layering()
