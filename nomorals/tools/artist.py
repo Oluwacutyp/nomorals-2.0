@@ -9,6 +9,7 @@ service, no per-clip billing, no limits.
 
 Actions (all return ``{"ok": bool, ...}`` dicts, never raise):
 create / show / list / delete — scene CRUD;
+character — add a character (name=, ref_image=, lora=, pose=);
 layer — add a 2D layer (kind=image|text|shape|solid);
 pose — pose a character (name=, pose=, joints=);
 camera — place the scene camera (fov=, x=, y=, z=);
@@ -96,7 +97,8 @@ def register(registry: Any) -> None:
             "posed characters, one consistent location — then generate "
             "through Devon's own image/video rungs. action=create "
             "starts a scene (title=); action=show/list/delete manage "
-            "scenes (id=); action=layer adds a 2D layer; action=pose "
+            "scenes (id=); action=layer adds a 2D layer; action=character "
+            "adds a character (name=, ref_image=, lora=, pose=); action=pose "
             "poses a character; action=camera places the camera; "
             "action=location sets the location; action=shot adds a "
             "shot; action=stage stages a 3D item; action=compose "
@@ -145,6 +147,8 @@ def register(registry: Any) -> None:
         narrate: bool = False,
         strength: float = 0.6,
         seed: int = 0,
+        ref_image: str = "",
+        lora: str = "",
     ) -> dict[str, Any]:
         store = _store(context)
         action = (action or "list").strip().lower()
@@ -176,6 +180,27 @@ def register(registry: Any) -> None:
             if action == "status":
                 engine = _engine(context)
                 return {"ok": True, "capabilities": engine.capability_report()}
+            if action == "character":
+                scene = _get(store, id)
+                if scene is None:
+                    return _missing(id)
+                if not name:
+                    return {"ok": False,
+                            "error": "give a character name: "
+                                     "action=character name=..."}
+                char_kw: dict[str, Any] = {"x": x, "y": y}
+                if ref_image:
+                    char_kw["ref_image"] = ref_image
+                if lora:
+                    char_kw["lora"] = lora
+                if pose:
+                    char_kw["pose"] = pose
+                if scale:
+                    char_kw["scale"] = scale
+                character_obj = scene.add_character(name, **char_kw)
+                store.save(scene)
+                return {"ok": True, "id": scene.id,
+                        "character": character_obj.to_dict()}
             if action == "layer":
                 scene = _get(store, id)
                 if scene is None:
@@ -297,8 +322,8 @@ def register(registry: Any) -> None:
                 return _engine(context).video(
                     scene.id, backend=backend or "auto", narrate=narrate)
             return {"ok": False, "error": f"unknown action {action!r} — "
-                    "one of create, show, list, delete, status, layer, "
-                    "pose, camera, location, stage, shot, compose, "
+                    "one of create, show, list, delete, status, character, "
+                    "layer, pose, camera, location, stage, shot, compose, "
                     "generate, edit, cutout, upscale, video"}
         except ArtistError as exc:
             return {"ok": False, "error": str(exc)}

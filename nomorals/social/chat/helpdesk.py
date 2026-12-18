@@ -117,6 +117,36 @@ _RELATED_RE = re.compile(r"/([a-z0-9][a-z0-9_-]*)")
 _ALIAS_OF_RE = re.compile(r"alias of /([a-z0-9][a-z0-9_-]*)", re.I)
 
 _DOCS_CACHE: tuple[CommandDoc, ...] | None = None
+_DOCS_FINGERPRINT: Any = None
+
+#: Hash-embedder vectors per kind, derived from the docs above —
+#: cleared whenever the docs rebuild, so a stale vector never
+#: answers for a changed doc.
+_EMBED_CACHE: dict[str, list[float]] = {}
+
+
+def _docs_fingerprint() -> tuple:
+    """The source tables' shape, for cache validation.
+
+    Keys of every registry :func:`_build_docs` reads, plus the
+    group structure — a plugin registering a command, or a test
+    patching a table, changes the fingerprint, so the docs are
+    rebuilt instead of serving a stale snapshot.
+    """
+    from .control import (
+        COMMAND_DETAILS, CONTROL_COMMANDS, GAME_ALIASES, LIST_GROUPS,
+        LIST_ONELINERS, PUBLIC_COMMANDS, GAME_COMMANDS,
+    )
+
+    return (
+        tuple(sorted(CONTROL_COMMANDS)),
+        tuple(sorted(COMMAND_DETAILS)),
+        tuple(sorted(LIST_ONELINERS)),
+        tuple(sorted(PUBLIC_COMMANDS)),
+        tuple(sorted(GAME_COMMANDS)),
+        tuple(sorted(GAME_ALIASES)),
+        tuple((title, tuple(kinds)) for title, kinds in LIST_GROUPS),
+    )
 
 
 def _build_docs() -> tuple[CommandDoc, ...]:
@@ -167,10 +197,24 @@ def _build_docs() -> tuple[CommandDoc, ...]:
 
 
 def command_docs() -> tuple[CommandDoc, ...]:
-    """Every command doc, built once per process from the tables."""
-    global _DOCS_CACHE
-    if _DOCS_CACHE is None:
+    """Every command doc, built once per process from the tables.
+
+    Rebuilt when the source tables change: the tables are mutable
+    module-level registries — plugins register commands at runtime
+    and tests patch them — and a cache built under a patched table
+    used to outlive the patch. The tour test's 20-command stub
+    (``test_chat_jobs.TourCancelTest`` patches CONTROL_COMMANDS
+    while ``_tour_all`` probes) built the docs from 20 fake kinds
+    and every later search in the process saw only those 20
+    (16 helpdesk failures after test_chat_jobs.py). The embed
+    cache is derived from the docs, so it clears with them.
+    """
+    global _DOCS_CACHE, _DOCS_FINGERPRINT
+    fingerprint = _docs_fingerprint()
+    if _DOCS_CACHE is None or fingerprint != _DOCS_FINGERPRINT:
         _DOCS_CACHE = _build_docs()
+        _DOCS_FINGERPRINT = fingerprint
+        _EMBED_CACHE.clear()
     return _DOCS_CACHE
 
 
@@ -337,8 +381,6 @@ _FIELD_WEIGHTS = (
     ("kind", 12.0), ("aliases", 10.0), ("oneliner", 6.0),
     ("what", 3.0), ("group", 2.0), ("usage", 1.5), ("example", 1.0),
 )
-
-_EMBED_CACHE: dict[str, list[float]] = {}
 
 
 def _doc_text(doc: CommandDoc) -> str:

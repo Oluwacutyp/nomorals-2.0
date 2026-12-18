@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.policy import Capability
+from ..documents.limits import max_read_chars as _max_read_chars
 from ..documents import compare_documents as _compare_documents
 from ..documents import full_text as _full_text
 from ..documents.citations import (
@@ -96,7 +97,9 @@ def register(registry: Any) -> None:
             "prune, 0 = keep all>; contract_type=<auto|tenancy|"
             "employment|freelance|generic>; style=<full|compact|triage "
             "for contract>; home=<version store home, default "
-            "~/.nomorals>."
+            "~/.nomorals>. read returns the full text unless "
+            "NM_DOCUMENTS_READ_MAX_CHARS caps it (0 = unlimited, the "
+            "default)."
         ),
         capability=Capability.FS_WRITE,
     )
@@ -159,11 +162,16 @@ def register(registry: Any) -> None:
             raise ValueError(f"documents {action} needs source=<path>")
         if action == "read":
             doc = _read_document(path=source)
+            full = _full_text(doc)
+            cap = _max_read_chars()
+            text = full if not cap else full[:cap]
             return {"format": doc.format, "title": doc.title,
                     "author": doc.author,
                     "sections": len(doc.sections),
                     "tables": len(doc.tables),
-                    "text": _full_text(doc)[:4000],
+                    "text": text,
+                    "chars": len(full),
+                    "truncated": len(text) < len(full),
                     "reply": f"{source}: {doc.format or '?'} — "
                              f"{doc.title or '(untitled)'}, "
                              f"{len(doc.sections)} section(s), "

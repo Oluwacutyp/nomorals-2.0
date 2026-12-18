@@ -1005,6 +1005,15 @@ def ensure_schedule(scheduler: Any, *, context: Any = None,
     add = getattr(scheduler, "add", None)
     if callable(add):
         try:
+            # Slice 43: the scheduler stores the canonical spec
+            # ("cron 0 7 * * *") while WATCH_CRON is the bare cron
+            # expression ("0 7 * * *") — a plain == here never
+            # matched, so every boot removed and re-added the job
+            # under a new id (registrar churn). Compare canonically,
+            # the same equivalence the scheduler's own ensure_job
+            # uses; a genuinely different spec is still replaced.
+            from ..scheduler.ensure import specs_equivalent
+
             for job in scheduler.list_jobs() or []:
                 if isinstance(job, dict):
                     name, job_spec, job_id = (job.get("name"),
@@ -1016,7 +1025,7 @@ def ensure_schedule(scheduler: Any, *, context: Any = None,
                     job_id = getattr(job, "id", None)
                 if name != PRICE_WATCH_JOB:
                     continue
-                if job_spec == spec:
+                if specs_equivalent(job_spec, spec):
                     return True
                 with contextlib.suppress(Exception):
                     scheduler.remove(job_id)

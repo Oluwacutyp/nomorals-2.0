@@ -42,6 +42,10 @@ from typing import Any
 
 from ..core.logging_setup import get_logger
 from .extra_content import PredictionMarket
+from .store_home import (
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 from .tournaments import Tournament, _player_for_key
 
 _log = get_logger(__name__)
@@ -57,9 +61,18 @@ PREDICT_CURRENCIES = ("coins", "gems")
 
 
 def prediction_dir() -> Path:
-    p = Path(__file__).resolve().parent / "data" / "tournament_predictions"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """Where prediction books live: ``$NM_TOURNAMENT_PREDICTIONS_DIR``,
+    else a per-process temp dir under pytest, else ``$NM_HOME/games/
+    tournament_predictions`` — see ``nomorals/games/store_home.py``.
+    Never the repo tree (slice 56)."""
+    return _resolve_store_dir(
+        "NM_TOURNAMENT_PREDICTIONS_DIR", "tournament_predictions")
+
+
+def _legacy_prediction_dir() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("tournament_predictions")
 
 
 def _market_id_for(tournament_id: str, rnd: int,
@@ -126,7 +139,13 @@ class PredictionBook:
 
 
 def load_book(tournament_id: str) -> PredictionBook | None:
+    """Load a tournament's book: the live store first, the legacy
+    repo-tree file when the live store has no file for it yet."""
     p = prediction_dir() / f"{tournament_id}.json"
+    if not p.exists():
+        legacy = _legacy_prediction_dir() / f"{tournament_id}.json"
+        if legacy.exists():
+            p = legacy
     if not p.exists():
         return None
     try:
@@ -143,6 +162,11 @@ def save_book(book: PredictionBook) -> Path:
     tmp.write_text(json.dumps(book.to_dict(), indent=1, ensure_ascii=False),
                    encoding="utf-8")
     tmp.replace(p)
+    # First save of a legacy book migrates it: the live file now
+    # holds the whole book, so the repo-tree copy can go.
+    legacy = _legacy_prediction_dir() / f"{book.tournament_id}.json"
+    if legacy != p:
+        legacy.unlink(missing_ok=True)
     return p
 
 

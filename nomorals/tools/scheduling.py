@@ -312,11 +312,23 @@ def register(registry: Any) -> None:
             "receipt at data/redteam-last.json; holes publish to the "
             "owner). Scheduler-internal; Sundays 03:00; workstation only.",
             Capability.EXEC_CODE, {}, _redteam_tick)
-    # Scheduler-internal ticks for the six formerly-dead registrars
-    # (community events, legal portfolio/regulatory, marketing
-    # guardrails, travel price-watch, saved search): each run-once
-    # returns alert texts; non-empty alerts publish through the
-    # Notifier so a routine job still reaches the owner.
+    # Scheduler-internal ticks for the four formerly-dead registrars
+    # (community events, legal portfolio/regulatory, saved search)
+    # plus the evergreen repost: each run-once returns alert texts;
+    # non-empty alerts publish through the Notifier so a routine job
+    # still reaches the owner. The travel price-watch tick
+    # (__price_watch_tick__) is NOT here: it already lives in
+    # tools/autonomy.py beside __flight_track_tick__ (the tick the
+    # travel watchers' ensure_schedule names), and registering it
+    # here too was a duplicate — autonomy registers first, so this
+    # copy was dropped with a "first registration stands" warning
+    # on every boot (slice 42 removed it). The marketing guardrails
+    # tick (__guardrails_tick__) is NOT here either, for the same
+    # reason: the job fires __marketing_guardrails_tick__, which
+    # lives in marketing/tools.py beside the marketing organ (the
+    # tick the marketing jobs' ensure_schedule names) — this copy
+    # ran run_guardrails_once, which no job ever fired, and was
+    # the only reader of that handler (slice 43 removed it).
     def _tick(module: str, fn_name: str, kind: str, title: str):
         def _run() -> dict[str, Any]:
             def _go():
@@ -344,12 +356,6 @@ def register(registry: Any) -> None:
         ("__regulatory_check_tick__", "nomorals.legal.regulatory",
          "run_regulatory_check_once", "legal", "⚖️ regulatory watch",
          "Daily regulatory-change scan (fetcher seam on context)."),
-        ("__guardrails_tick__", "nomorals.marketing.guardrails",
-         "run_guardrails_once", "marketing", "🛡️ guardrails",
-         "Daily ad-guardrail evaluation over recorded metrics."),
-        ("__price_watch_tick__", "nomorals.travel.watchers",
-         "run_price_watch_once", "travel", "👀 price watch",
-         "Daily flight price-watch sweep."),
         ("__evergreen_tick__", "nomorals.social.voice",
          "run_evergreen_once", "social", "♻️ evergreen",
          "Daily evergreen-winner repost sweep."),

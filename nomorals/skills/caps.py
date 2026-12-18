@@ -19,11 +19,15 @@ assumed from the docstring (caps sweep, slice 22):
 * ROUTE_LIMIT (``filebook.py:74``): 0 = unlimited (``None``).
 
 Note on defaults: the enforcement-point defaults below are the
-ones the call sites use (``env_cap`` fallbacks). They differ
-from the ``SkillsSettings`` dataclass defaults in
-``nomorals/core/config.py`` (e.g. settings ``max_retries`` is 2,
-the manifest fallback is 10) — the call sites, not the settings
-object, are what enforce, so the call-site values are registered.
+ones the call sites use (``env_cap`` fallbacks). Slice 44
+reconciled them with the ``SkillsSettings`` dataclass defaults in
+``nomorals/core/config.py`` and the docs/PLUGINS_SKILLS.md table
+(they had disagreed since slice 22: settings said
+max_retries 2 / max_description 0 / bench_window 20 /
+route_limit 5 while the call sites enforced 10 / 200 / 500 / 3;
+the documented values are now the enforced ones, and
+tests/test_caps_slice44.py pins settings == enforcement ==
+registry for all four).
 
 Deliberately NOT here (see docs/CAPS_SWEEP_SLICE22.md):
 
@@ -42,7 +46,7 @@ from __future__ import annotations
 SKILL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
     (
         "NM_SKILL_BENCH_WINDOW",
-        500,
+        20,
         "most recent bench outcomes the verdict reads (0 = unlimited)",
         False,
     ),
@@ -54,7 +58,7 @@ SKILL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
     ),
     (
         "NM_SKILL_MAX_DESCRIPTION",
-        200,
+        0,
         "most chars in a skill description (0 = unlimited)",
         False,
     ),
@@ -72,7 +76,7 @@ SKILL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
     ),
     (
         "NM_SKILL_MAX_RETRIES",
-        10,
+        2,
         "most automatic re-runs of a failed skill step (0 = unlimited)",
         False,
     ),
@@ -84,7 +88,7 @@ SKILL_CAPS: tuple[tuple[str, int, str, bool], ...] = (
     ),
     (
         "NM_SKILL_ROUTE_LIMIT",
-        3,
+        5,
         "most skills routing offers per task (0 = unlimited)",
         False,
     ),

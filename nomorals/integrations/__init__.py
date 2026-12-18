@@ -1,8 +1,10 @@
 """Service integrations for the bot.
 
 This package provides integrations with various external services:
-- Email (Gmail, IMAP/SMTP, webmail)
-- Calendar (Google Calendar, CalDAV)
+- Email (Gmail, IMAP/SMTP) — the browser/webmail backend was
+  advertised only, never implemented (M-20: not advertised).
+- Calendar (Google Calendar) — CalDAV was advertised only, never
+  implemented (M-20: not advertised).
 - Shopping (product search, price comparison, Naija marketplaces)
 - Smart home (Home Assistant, direct device APIs, MQTT/Zigbee2MQTT)
 - Digital twin (persistent queryable model of the home)

@@ -54,6 +54,7 @@ from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.progress import observe_count as _observe_progress_count
 from ..core.style import active_theme, header, kv_lines, paint
+from .atomic_write import fsync_dir  # noqa: F401 — re-exported for backwards compatibility; canonical home is nomorals.storage.atomic_write (slice 64 merged the duplicate def that lived here)
 from .failures import record_failure
 
 
@@ -309,24 +310,6 @@ def connect_hardened(
     return conn
 
 
-def fsync_dir(path: str | os.PathLike[str]) -> None:
-    """Fsync a directory so a rename inside it survives a crash.
-
-    Best-effort: platforms that cannot open/fsync a directory (Windows)
-    simply skip — the file fsync + atomic replace still apply there.
-    """
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
     """Write ``data`` to ``path`` atomically and durably.
 
@@ -345,7 +328,7 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> Path:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, target)
-    except BaseException:
+    except BaseException:  # noqa: BLE001 — cleanup partials, then re-raise
         with suppress(OSError):
             os.unlink(tmp)
         raise

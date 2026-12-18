@@ -40,7 +40,8 @@ from typing import Any
 from ..core.errors import StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines
-from .db import Database, atomic_write_bytes, connect_hardened, fsync_dir
+from .atomic_write import fsync_dir
+from .db import Database, atomic_write_bytes, connect_hardened
 
 __all__ = ["SnapshotInfo", "SqliteReplicator"]
 

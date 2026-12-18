@@ -141,16 +141,11 @@ def load_wav_to_torch(full_path):
     return torch.FloatTensor(data.astype(np.float32)), sampling_rate
 
 
-def load_filepaths_and_text(filename, split="|"):
-    with open(filename, encoding="utf-8") as f:
-        filepaths_and_text = []
-        for line in f:
-            line_splits = line.strip().split(split)
-            if len(line_splits) < 2:
-                print(f"Warning: line {line.strip()} invalid split")
-                continue
-            filepaths_and_text.append(line_splits)
-    return filepaths_and_text
+from .data import load_filepaths_and_text  # noqa: F401  (slice 50)
+# Single implementation: this was a byte-identical copy of
+# ``nomorals.voice.vits.data.load_filepaths_and_text`` (same body,
+# zero callers — every call site uses the ``data`` home). The name
+# stays importable here so existing imports keep working.
 
 
 def get_hparams_from_dir(model_dir):

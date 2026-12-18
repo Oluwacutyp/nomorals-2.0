@@ -609,8 +609,6 @@
 # Config key read by Devon code.
 # NM_LLM_REPLAY=
 # Config key read by Devon code.
-# NM_MASTODON_TOKEN=
-# Config key read by Devon code.
 # NM_MIND_INFLIGHT_TIMEOUT=
 # Config key read by Devon code.
 # NM_MIND_MAX_INFLIGHT=

@@ -243,4 +243,14 @@ if TORCH_AVAILABLE:  # pragma: no cover - needs torch + PIL
                 arr = arr.permute(2, 0, 1) / 127.5 - 1.0  # [-1, 1]
             return arr, row["caption"]
 else:
-    ImageFolderDataset = None  # type: ignore[assignment]
+    class ImageFolderDataset:  # type: ignore[no-redef]
+        """Unavailable without torch — instantiating it raises the
+        honest :class:`ImgGenError` instead of the bare TypeError
+        a ``None`` placeholder used to produce (``'NoneType' object
+        is not callable`` named nothing about torch)."""
+
+        def __init__(self, *args, **kwargs) -> None:
+            raise ImgGenError(
+                "ImageFolderDataset needs torch: pip install torch "
+                "(training data loads as torch tensors; the manifest "
+                "helpers load_manifest / save_manifest work without it)")

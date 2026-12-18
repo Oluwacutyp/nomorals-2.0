@@ -1,6 +1,10 @@
 """Resource manager: full-signal advisory sampling of machine resources.
 
-Layer L6 of the ``nomorals.os`` control plane.  This module answers one
+Pinned L5 (slice 114) — it lives in the ``nomorals.os`` control-plane
+package, but it is the live sampler the power organ (L5) wraps: it
+imports only core (core.limits, core.platform) and the L1 failure
+ledger (os.resources_failures), so the package layer is too coarse a
+unit for it. This module answers one
 question: *is this machine under enough pressure that a mission should
 throttle itself?*  It never enforces anything — :meth:`ResourceManager.consult`
 returns an advisory dict, and it **never raises and never hard-blocks**.

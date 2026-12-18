@@ -21,8 +21,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+# Slice 114: live_kernel lives in core (L1) — the holder moved out of
+# os.kernel (L6) so this L4 tool can read the live kernel without an
+# upward import. os.kernel re-exports it; do not "fix" this back.
+from ..core.live_kernel import live_kernel
 from ..core.policy import Capability
-from ..os.kernel import live_kernel
 
 __all__ = ["register", "devon_os", "devon_os_sync"]
 

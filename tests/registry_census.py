@@ -45,7 +45,7 @@ Browser-nav surfaces lane (slice C) 2026-12-14: tools 1071 → 1072 (+ webnav, t
 Federation-ban slice 3 (``feat/games-classes-improve-slice3``): tools 1059 → 1061 (+ ``fedban``; the second +1 absorbs a stale pin — the base pin was already one behind live: base ``bf09edd`` held 765 control commands live, ``/bingo`` unlisted, against a 764 pin, and the tool pin shows the same one-stale drift), control 764 → 766 (+ ``/fedauto``), public 333 → 335, listed 764 → 765 (unlisted: ``/bingo``), dispatch branches 536 → 537 (+ ``nm fed``).
 Devon-can-invoke slice 5 (``feat/games-classes-improve-slice5``): tools 1061 → 1063 (+ ``hardware``, + ``accounts``), needs-brain 80 (unchanged — neither new tool makes a model call or invokes a needs-brain tool), control 766 → 768 (+ ``/hardware``, + ``/account``), public 335 (unchanged — both owner-only), listed 765 → 767 (unlisted: ``/bingo``), dispatch branches 537 → 539 (+ the two handler branches).
 Documents slice 12 (``feat/games-classes-improve-slice12``): tools 1063 → 1067. The +3 before this slice is pre-existing drift slices 6–11 never re-pinned (baseline ``b670042`` already holds 1066 live — name-diff vs slice 5: ``failure_status`` (slice 7, error-system unification), ``motion_studio`` + ``highlight_reel`` (slice 11)); this slice adds +1 (``documents`` — universal document engine: read/convert/summarize/compare/citations/contract/versions). Needs-brain 80 (unchanged — the new tool makes no model call; measured live with the pre-existing ``voice_status`` derivation error excluded — see the slice-12 report). Control 768 (unchanged — ``nm doc`` gains versions/citations/contract verbs inside the existing doc handler, no new dispatch branch).
-Agents/books slice 17 (``feat/games-classes-improve-slice17``): tools 1067 → 1070 (+ ``agent_roster``, ``novel_rewrite_proof``, ``novel_universe_graph``). The kind census gains one row (433) and one S->N miss (``game/pledges`` — the mayoral-pledges game verb, whose handler chain the walker derives NEEDS-BRAIN; pinned as a known miss per the file's S->N convention, not re-adjudicated). Needs-brain 80 → 81 (+ ``novel_rewrite_proof`` — the rewrite proof invokes a model-backed organ; ``agent_roster`` and ``novel_universe_graph`` derive False). Measured with the pre-existing ``voice_status`` derivation error excluded (torch/TorchMoji missing on the measuring machine; the exclusion is now explicit in ``test_registry_counts_hold``). Re-pinned by slice 18 (``feat/games-classes-improve-slice18``), which found the braindispatch gate red on the slice-17 head and moved the ratchet instead of leaving it red.
+Agents/books slice 17 (``feat/games-classes-improve-slice17``): tools 1067 → 1070 (+ ``agent_roster``, ``novel_rewrite_proof``, ``novel_universe_graph``). The kind census gains one row (433) and one S->N miss (``game/pledges`` — the mayoral-pledges game verb, whose handler chain the walker derives NEEDS-BRAIN; pinned as a known miss per the file's S->N convention, not re-adjudicated). Needs-brain 80 → 81 (+ ``novel_rewrite_proof`` — the rewrite proof invokes a model-backed organ; ``agent_roster`` and ``novel_universe_graph`` derive False). Measured with the pre-existing ``voice_status`` derivation error excluded (torch/TorchMoji missing on the measuring machine; the exclusion is now explicit in ``test_registry_counts_hold``). Re-pinned by slice 18 (``feat/games-classes-improve-slice18``), which found the braindispatch gate red on the slice-17 head and moved the ratchet instead of leaving it red. Slice 42 (feat/games-classes-improve-slice42) fixed the derivation itself — the walker degrades instead of raising — so the exclusion is gone and all tools are counted.
 Federation-ban global command (``feat/fedban-global``): tools 1086 (unchanged — the ``fedban`` brain tool gains preview/scope actions, no new tool), control 779 → 780 (+ ``/fedban``), public 337 (unchanged — owner/group-owner only), listed 779 → 780 (unlisted: ``/bingo``), dispatch branches 550 → 551 (+ ``/fedban`` kind branch), ``nm fedban`` console command added (not a dispatch branch — it is a cmdline command, not a chat kind).
 Universal-learning lane 2026-12-15: tools 1071 → 1074 (+ __learn_tick__, studio_apply_effect, studio_edit_template; music added variant/source/lyric rows, no new brain tool), packages 108 → 109 (+ nomorals/learning/), test functions 52,386 → 52,435 (+72: 22 substrate + 27 video + 23 music), test files 2,524 → 2,527.
 
@@ -68,12 +68,26 @@ from __future__ import annotations
 #: Live tool census: len(ToolRegistry().register_builtins()._tools).
 #: 1066 at six-branch merge 2026-12-13, recomputed.
 #: 1087 after feat/phone-osint added phone_lookup (2026-12-16).
-TOOL_CENSUS = 1087
+#: 1086 after slice 43 removed the orphan __guardrails_tick__
+#: (scheduling.py copy of the marketing guardrails tick — no
+#: job ever fired it; the job fires __marketing_guardrails_tick__
+#: from marketing/tools.py). The removed tick derived False, so
+#: the needs-brain count is unchanged.
+TOOL_CENSUS = 1086
 
 #: Tools whose derived needs-brain flag is set, same registry.
-#: voice_status is excluded (its derivation raises ImportError without
-#: torch — see test_registry_counts_hold); the count is the live total
-#: minus that one known error.
+#: Slice 42 fixed the voice_status derivation (it used to raise
+#: ImportError without torch, so the count excluded it): the
+#: walker now degrades instead of raising, voice_status derives
+#: Slice 42 fixed the voice_status derivation (it used to raise
+#: ImportError without torch, so the count excluded it): the
+#: walker now degrades instead of raising, voice_status derives
+#: False like any other status tool, and all 1086 tools are
+#: counted — no exclusion. Slice 43 removed __guardrails_tick__,
+#: which derived False, so the needs-brain count is unchanged.
+#: (Live verification of the pin is owed on a full machine —
+#: this cell cannot build the full registry: torch-gated
+#: modules do not import here.)
 NEEDS_BRAIN_CENSUS = 83
 
 #: Chat command catalog: len(CONTROL_COMMANDS).

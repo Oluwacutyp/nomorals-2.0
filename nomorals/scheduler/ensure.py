@@ -203,6 +203,14 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
     ``already_scheduled`` (status != created) for registrar callers
     that report that shape.  ``owned_fields`` / ``preserve_fields``
     in ``policies`` configure ownership (see USER_PRESERVED_FIELDS).
+
+    Contract note (slice 59): this returns a status *dict*, not the
+    stored job object — identity across calls is not promised.  The
+    canonical scheduler builds a fresh dict on every return path and
+    this duck path returns a copy on every path too (slice 66: the
+    unchanged branch used to return the stored row itself, stamping
+    ``status``/``already_scheduled`` into storage), so callers must
+    compare by ``id``/``status``, never by ``is``.
     """
     if scheduler is None:
         raise ValueError("ensure_job needs a scheduler")
@@ -246,9 +254,16 @@ def ensure_job(scheduler: Any, name: str, spec: str, payload_kind: str,
             updates[key] = policies[key]
     if not updates:
         if isinstance(existing, dict):
-            existing.setdefault("status", "unchanged")
-            existing["already_scheduled"] = True
-            return existing
+            # Slice 66: return a copy, never the stored row — the
+            # status stamp must not leak into storage, and no caller
+            # may mutate the row through the returned dict.  Same
+            # shape as the create branch (and as the canonical
+            # Scheduler's unchanged return: scheduled=False).
+            out = dict(existing)
+            out.setdefault("name", name)
+            out.update(status="unchanged", already_scheduled=True,
+                       scheduled=False)
+            return out
         return {"id": _job_field(existing, "id"), "name": name,
                 "status": "unchanged", "already_scheduled": True}
     update_job = getattr(scheduler, "update_job", None)

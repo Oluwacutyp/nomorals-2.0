@@ -1,4 +1,6 @@
-"""Persistent event timeline (Wave H2, L6).
+"""Persistent event timeline (Wave H2, pinned L2 — slice 114: a
+persistence store over the core EventBus via the storage.sidecars
+seam, not a control-plane primitive).
 
 Subscribes to the process :class:`~nomorals.core.events.EventBus` and
 persists every matching event into an ``event_log`` SQLite table so the

@@ -59,11 +59,18 @@ class VersionConflict(RuntimeError):
     """The file changed since the caller's expected version."""
 
 
-def fsync_dir(path: str | Path) -> None:
+def fsync_dir(path: str | os.PathLike[str]) -> None:
     """Fsync a directory so a rename inside it survives a crash.
 
     Best-effort: Windows cannot open a directory this way, and some
-    filesystems refuse — durability there rests on the file fsync.
+    filesystems refuse — durability there rests on the file fsync +
+    atomic replace. Every leg swallows OSError (open, fsync, and
+    close): a close failure must not fail a write whose payload is
+    already durable.
+
+    Canonical home (slice 64): this is the single implementation.
+    ``nomorals.storage.db`` re-exports it for backwards
+    compatibility — import from here in new code.
     """
     try:
         fd = os.open(str(path), os.O_RDONLY)
@@ -71,10 +78,11 @@ def fsync_dir(path: str | Path) -> None:
         return
     try:
         os.fsync(fd)
-    except OSError:
+    except OSError:  # noqa: BLE001 — best-effort dir fsync; the write already landed
         pass
     finally:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def file_version(path: str | Path) -> str | None:

@@ -34,6 +34,10 @@ from typing import Any
 from ..core.logging_setup import get_logger
 from ..core.text import safe_filename
 from .games.base import MultiGame, Room
+from .store_home import (
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 
 _log = get_logger(__name__)
 
@@ -56,9 +60,17 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{1,30}$")
 
 
 def invention_dir() -> Path:
-    p = Path(__file__).resolve().parent / "data" / "invented"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """Where invented designs live: ``$NM_INVENTED_DIR``, else a
+    per-process temp dir under pytest, else ``$NM_HOME/games/
+    invented`` — see ``nomorals/games/store_home.py``. Never the
+    repo tree (slice 56)."""
+    return _resolve_store_dir("NM_INVENTED_DIR", "invented")
+
+
+def _legacy_invention_dir() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("invented")
 
 
 def validate_design(design: dict[str, Any]) -> list[str]:
@@ -94,16 +106,32 @@ def save_design(design: dict[str, Any]) -> Path:
     # verbatim; only the on-disk file is made safe.
     p = invention_dir() / f"{safe_filename(design['name'], fallback='game')}.json"
     p.write_text(json.dumps(design, indent=1, ensure_ascii=False), encoding="utf-8")
+    # First save of a legacy design migrates it: the live file now
+    # holds the design, so the repo-tree copy can go.
+    legacy = _legacy_invention_dir() / p.name
+    if legacy != p:
+        legacy.unlink(missing_ok=True)
     return p
 
 
 def load_designs() -> list[dict[str, Any]]:
-    out = []
-    for p in sorted(invention_dir().glob("*.json")):
-        try:
-            out.append(json.loads(p.read_text(encoding="utf-8")))
-        except Exception as exc:  # noqa: BLE001 - one bad file can't kill the list
-            _log.warning("invent: bad design file %s: %s", p.name, exc)
+    """Every saved design: the live store first, then legacy-only
+    designs from the repo-tree location (a design saved in both
+    places is listed once, from the live file)."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for base in (invention_dir(), _legacy_invention_dir()):
+        for p in sorted(base.glob("*.json")):
+            try:
+                design = json.loads(p.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001 - one bad file can't kill the list
+                _log.warning("invent: bad design file %s: %s", p.name, exc)
+                continue
+            name = str(design.get("name", ""))
+            if name and name in seen:
+                continue
+            seen.add(name)
+            out.append(design)
     return out
 
 

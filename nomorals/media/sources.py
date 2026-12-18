@@ -170,7 +170,8 @@ class AudioSource(abc.ABC):
 
     # ── shared HTTP helper ──────────────────────────────────────────
     #: The last fetch failure on THIS instance, as (kind, url) — set
-    #: by :meth:`_get` when a fetch raises, cleared on the next fetch.
+    #: by :meth:`_get` (and by ``BoomplaySource._session_fetch``)
+    #: when a fetch raises, cleared on the next fetch.
     #: The search frameworks read it so a failed search fetch is
     #: recorded in the failure memory instead of vanishing into an
     #: empty result. Instances are short-lived (one per search call),
@@ -1051,6 +1052,7 @@ class BoomplaySource(AudioSource):
         import http.cookiejar
         import urllib.request
 
+        self._last_get_error = None
         try:
             if self._opener is None:
                 jar = http.cookiejar.CookieJar()
@@ -1075,6 +1077,12 @@ class BoomplaySource(AudioSource):
             with self._opener.open(req, timeout=_HTTP_TIMEOUT) as resp:
                 return resp.read().decode("utf-8", errors="replace")
         except Exception as exc:  # noqa: BLE001 — never raises
+            # A failed fetch is evidence, not silence: a timeout or a
+            # 403 here is why a search returns [] — record the kind
+            # on the instance (see AudioSource._get) so the search
+            # can file it in the failure memory instead of letting
+            # the empty page masquerade as "no results".
+            self._last_get_error = (classify_failure(exc), url)
             _log.info("boomplay: browser fetch failed for %s: %s",
                       url[:80], exc)
             return ""
@@ -1143,18 +1151,32 @@ class BoomplaySource(AudioSource):
             fetch = self._browser_fetch or self._session_fetch
             html = fetch(
                 f"{self._BASE}/search/music/{urllib.parse.quote(q)}")
+            if not html and self._last_get_error is not None:
+                # Empty page: a failed fetch or a genuinely empty
+                # result. Only the first is a failure — the fetch
+                # error on the instance says which, so a timeout /
+                # 403 is recorded in the failure memory (the sweep
+                # reports "failed: <kind>" from it) instead of
+                # masquerading as "no results" (see
+                # BaseScrapeSource.search).
+                kind, url = self._last_get_error
+                record_search_failure(self.name, kind, url)
             out = self._parse_song_wrap(html or "", limit)
             if out:
                 _log.info("boomplay: %d browser-backed candidates for %r",
                           len(out), q)
                 return out
         except Exception as exc:  # noqa: BLE001 — never raises
+            record_search_failure(self.name, classify_failure(exc))
             _log.info("boomplay: browser search failed for %r: %s", q, exc)
         try:
             # Plain-HTTP fallback (legacy path; usually empty for SPA).
             html = self._get(
                 f"{self._SEARCH}?q={urllib.parse.quote_plus(q)}")
             if not html:
+                if self._last_get_error is not None:
+                    kind, url = self._last_get_error
+                    record_search_failure(self.name, kind, url)
                 return []
             out = []
             # Boomplay song pages: /songs/<id>_<slug>
@@ -1181,6 +1203,7 @@ class BoomplaySource(AudioSource):
             _log.info("boomplay: %d metadata candidates for %r", len(out), q)
             return out
         except Exception as exc:  # noqa: BLE001 — never raises
+            record_search_failure(self.name, classify_failure(exc))
             _log.info("boomplay: search failed for %r: %s", q, exc)
             return []
 

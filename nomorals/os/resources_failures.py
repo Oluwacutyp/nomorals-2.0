@@ -27,7 +27,9 @@ failure, the contract is "None when unavailable" — while malformed
 content on present-but-broken input (ValueError/IndexError) now
 records, so a corrupt /proc line no longer reads as a healthy absence.
 
-Stdlib only. ``record`` itself never raises — a ledger that can crash
+Stdlib + core only (``core.failure_store`` + ``core.limits``; pinned
+L1, slice 114 — the same shape as ``agency.failures`` /
+``browser.failures``). ``record`` itself never raises — a ledger that can crash
 its callers would defeat the purpose.
 """
 

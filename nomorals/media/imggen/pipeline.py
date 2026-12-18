@@ -432,7 +432,24 @@ class NativePipeline:
         #: the noise prediction (scaled by ControlCondition.strength).
         #: Empty = no ControlNet branch (the native UNet is trained
         #: without one — see generate() for the honest behavior).
+        #: The empty dict is meaningful here, not a placeholder:
+        #: this pipeline SUPPORTS control (``controlnets_supported``
+        #: is True) and simply has none attached yet — attach one
+        #: and conditioning works. The Studio adapters for SD1.5 /
+        #: SDXL / FLUX cannot carry control at all, so their
+        #: ``controlnets`` is None, not {}: None = "control is not
+        #: supported by this pipeline", {} = "supported, none
+        #: attached". A caller must never read {} as "control is
+        #: off" without checking ``controlnets_supported`` first.
         self.controlnets: dict = {}
+
+    @property
+    def controlnets_supported(self) -> bool:
+        """True: this pipeline can carry ControlNets (see
+        :attr:`controlnets`). The Studio adapters answer False
+        and their ``controlnets`` is None — the two states are
+        deliberately different values, never both {}."""
+        return True
 
     # ------------------------------------------------------------------
     # ControlNet-style conditioning
@@ -564,6 +581,11 @@ class NativePipeline:
                    timesteps=components.get("timesteps", 1000),
                    schedule=components.get("schedule", "linear"),
                    device=components.get("device", ""))
+        # None here means the source pipeline cannot carry control
+        # at all (a Studio adapter's ``controlnets``) — not "none
+        # attached". ``or {}`` maps it to this pipeline's honest
+        # state: supported, none attached yet. An explicit {} from
+        # a native source means the same thing.
         for kind, net in (components.get("controlnets") or {}).items():
             pipe.controlnets[kind] = net
         return pipe

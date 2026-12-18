@@ -394,11 +394,14 @@ class UnifiedScheduler:
                  backfill_cap: int | None = None,
                  on_duplicate: str = "error") -> None:
         # H-9, both options (new user rule): ``persist_due_decisions``
-        # (default True) persists UnifiedScheduler decisions inside
-        # ``due_jobs()`` via ``save()``; False keeps the old pure-
-        # calculator behaviour (decisions in memory only, caller
-        # persists). The canonical executor remains the agent
-        # Scheduler (``nomorals/agents/scheduler.py``); this class is
+        # (default True) persists UnifiedScheduler decisions made by
+        # ``due_jobs(mode="claim")`` via ``save()``; False keeps the
+        # old pure-calculator behaviour (decisions in memory only,
+        # caller persists). A bare ``due_jobs()`` is a pure peek
+        # (scheduler merge edaa14d) — it makes no decision, so there
+        # is nothing for the flag to persist. The canonical executor
+        # remains the agent Scheduler
+        # (``nomorals/agents/scheduler.py``); this class is
         # the timing store + views that delegate to it via the facade.
         self.persist_due_decisions = bool(persist_due_decisions)
         #: backfill cap; 0 = unlimited. None = the registered cap

@@ -420,7 +420,10 @@ class VectorStore:
                 f'SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS mx '
                 f'FROM "{self.table}"')
             return (int(row["n"]), int(row["mx"]))
-        except Exception:
+        except Exception as exc:
+            # Fingerprint unreadable: fall back to the in-memory counts,
+            # but record the DB failure instead of silently degrading.
+            record_failure("vectors.VectorStore._table_fingerprint", exc)
             return (len(self._meta), self._max_rowid)
 
     def _load_incremental(self) -> bool:

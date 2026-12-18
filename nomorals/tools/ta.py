@@ -47,9 +47,13 @@ import os
 import time
 from typing import Any
 
+# Absolute form on purpose: sentinel_bridge is pinned L2 in
+# tests/test_layering.py, but `from ..integrations import ...` is
+# attributed to the L5 integrations package by the layering scan.
+import nomorals.integrations.sentinel_bridge as bridge
+
 from ..core.logging_setup import get_logger
 from ..core.policy import Capability
-from ..integrations import sentinel_bridge as bridge
 
 __all__ = [
     "register",
@@ -99,7 +103,10 @@ def _load_bars(context: Any, symbol: str, market: str, timeframe: str,
     """OHLCV bars via the keyless market-data layer (same source the
     FinancialExpert uses). Raises SentinelError, never raw network
     errors, so chat/CLI error mapping keeps working."""
-    from ..integrations import market_data
+    # Absolute form on purpose: market_data is pinned L2 in
+    # tests/test_layering.py; the relative form is attributed to the
+    # L5 integrations package by the layering scan.
+    import nomorals.integrations.market_data as market_data
 
     try:
         return market_data.get_ohlcv(symbol, market=market,

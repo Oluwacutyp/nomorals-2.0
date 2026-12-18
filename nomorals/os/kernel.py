@@ -28,6 +28,7 @@ import time
 from typing import Any, Callable
 
 from ..core.events import EventBus, global_bus
+from ..core.live_kernel import live_kernel, register_live_kernel
 from ..core.logging_setup import get_logger
 from .health import HealthMonitor
 from .services import ServiceRegistry
@@ -36,24 +37,11 @@ _log = get_logger(__name__)
 
 __all__ = ["OSKernel", "register_live_kernel", "live_kernel"]
 
-#: The one live kernel for this process, when the boot script has
-#: attached one (``scripts/run_chat_bot.py``). The ``devon_os`` brain
-#: tool and ``nm os`` read through here so they report the kernel that
-#: is actually supervising this process — never a fresh, unstarted one
-#: pretending to be live. ``None`` means no kernel is attached in this
-#: process, and surfaces must say so.
-_LIVE_KERNEL: OSKernel | None = None
-
-
-def register_live_kernel(kernel: OSKernel | None) -> None:
-    """Remember (or clear) the live kernel for this process."""
-    global _LIVE_KERNEL
-    _LIVE_KERNEL = kernel
-
-
-def live_kernel() -> OSKernel | None:
-    """The attached live kernel, or ``None`` when there is none."""
-    return _LIVE_KERNEL
+# Slice 114: live_kernel / register_live_kernel are defined in
+# nomorals.core.live_kernel (L1) and re-exported here so the boot
+# script and the holder test keep importing them from this module.
+# The holder is a bare process-global registry with no dependence on
+# the kernel implementation; only the holder moved, the kernel stays L6.
 
 
 class OSKernel:

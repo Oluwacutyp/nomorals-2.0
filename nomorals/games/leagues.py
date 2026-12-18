@@ -46,6 +46,11 @@ from ..core.logging_setup import get_logger
 from .math_class import (
     TIERS, TIER_TOPICS, Problem, _GENERATORS, check_answer,
 )
+from .store_home import (
+    env_override as _env_override,
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 from .tournaments import round_robin_schedule
 from .tournaments_seasons import (
     SeasonLeaderboard, SeasonPrize, season_id_for,
@@ -172,13 +177,27 @@ class QuestionBank:
 # ── persistence ─────────────────────────────────────────────────────────────
 
 def _leagues_default_root() -> Path:
-    return Path(__file__).resolve().parent / "data" / "leagues"
+    """The module default: ``$NM_LEAGUES_DIR``, else a per-process
+    temp dir under pytest, else ``$NM_HOME/games/leagues`` — see
+    ``nomorals/games/store_home.py``. Never the repo tree
+    (slice 56)."""
+    return _resolve_store_dir("NM_LEAGUES_DIR", "leagues")
+
+
+def _legacy_leagues_root() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("leagues")
 
 
 def leagues_root(context: Any = None) -> Path:
-    """The league store root: the community dir's ``leagues`` folder
-    when the runtime context carries one, else the module default —
-    the same resolution the season store uses."""
+    """The league store root: ``$NM_LEAGUES_DIR`` first, then the
+    community dir's ``leagues`` folder when the runtime context
+    carries one, else the module default — the same resolution
+    the season store uses."""
+    override = _env_override("NM_LEAGUES_DIR")
+    if override is not None:
+        return override
     settings = getattr(context, "settings", None)
     root = getattr(settings, "community_dir", None)
     if root:
@@ -202,8 +221,18 @@ class LeagueStore:
         safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
         return self.root / f"{safe}.json"
 
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
+        return _legacy_leagues_root() / f"{safe}.json"
+
     def load(self, group_id: str) -> dict[str, Any]:
+        """Load a group's leagues: the live store first, the legacy
+        repo-tree file when the live store has no file for it yet."""
         path = self._path(group_id)
+        if not path.exists():
+            legacy = self._legacy_path(group_id)
+            if legacy.exists():
+                path = legacy
         if not path.exists():
             return {"group_id": group_id, "math": None, "film": None,
                     "archive": []}
@@ -225,6 +254,11 @@ class LeagueStore:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         tmp.replace(path)
+        # First save of a legacy league migrates it: the live file
+        # now holds the whole record, so the repo-tree copy can go.
+        legacy = self._legacy_path(group_id)
+        if legacy != path:
+            legacy.unlink(missing_ok=True)
 
 
 def league_store(context: Any = None,

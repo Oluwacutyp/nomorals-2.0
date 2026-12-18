@@ -409,6 +409,24 @@ CAP_OWNER_MODULES: tuple[str, ...] = (
     "nomorals.cmdline.commands.family",
     "nomorals.household.service",
     "nomorals.planning.caps",
+    # Slice 89: the 5 register_cap call sites the slice-19 guard
+    # caught hiding from the caps view — chat-jobs (slice 36, only
+    # visible before via transitive import), clicker caps (games
+    # slice 39), math/film league caps (games slice 40), UNO +
+    # bounty caps (slice 47). Their 7 caps were invisible to
+    # `nm core caps` until listed here: registry 1001 -> 1008.
+    # Rebase: + nomorals.agents.phone_osint — main's phone-osint
+    # merge (7b6a339) registers NM_AGENTS_PHONE_PRESENCE_LIMIT
+    # (default 0, area agents) but never listed the module, so the
+    # cap was hidden from caps_data() and the slice-19 guard failed
+    # on main itself; the guard catches it on the rebased tree the
+    # same way. Registry 1014 -> 1015, unlimited 264 -> 265.
+    "nomorals.agents.partner.chat_jobs",
+    "nomorals.games.games.arcade",
+    "nomorals.games.games.cards",
+    "nomorals.games.leagues",
+    "nomorals.games.tournaments_seasons",
+    "nomorals.agents.phone_osint",
 )
 
 

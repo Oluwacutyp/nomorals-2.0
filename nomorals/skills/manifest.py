@@ -697,8 +697,8 @@ class SkillManifest:
         elif self.retries:
             rp = self.retries
             ma = rp.get("max_attempts", 3)
-            # NM_SKILL_MAX_RETRIES caps attempts (default 10; 0 = unlimited)
-            retry_cap = env_cap("NM_SKILL_MAX_RETRIES", 10)
+            # NM_SKILL_MAX_RETRIES caps attempts (default 2; 0 = unlimited)
+            retry_cap = env_cap("NM_SKILL_MAX_RETRIES", 2)
             if not isinstance(ma, int) or isinstance(ma, bool) or ma < 1 \
                     or (retry_cap is not None and ma > retry_cap):
                 bound = f"1..{retry_cap}" if retry_cap else ">= 1"
@@ -778,7 +778,7 @@ class SkillManifest:
         if not isinstance(self.short_description, str):
             errors.append(f"short_description must be a string, got "
                           f"{type(self.short_description).__name__}")
-        elif (desc_cap := env_cap("NM_SKILL_MAX_DESCRIPTION", 200)) \
+        elif (desc_cap := env_cap("NM_SKILL_MAX_DESCRIPTION", 0)) \
                 is not None and len(self.short_description) > desc_cap:
             errors.append(f"short_description must be at most {desc_cap} "
                           "chars (NM_SKILL_MAX_DESCRIPTION, 0=unlimited)")
@@ -976,7 +976,7 @@ class SkillManifest:
         # sup-skill-poison: sanitize at the install boundary.  Poisoned
         # descriptions fail the install honestly instead of being stored.
         # NM_SKILL_MAX_DESCRIPTION bounds stored descriptions (0 = unlimited)
-        _desc_cap = env_cap("NM_SKILL_MAX_DESCRIPTION", 200)
+        _desc_cap = env_cap("NM_SKILL_MAX_DESCRIPTION", 0)
         cleaned, reason = sanitize_description(
             data.get("description", "") or "",
             max_len=_desc_cap or 0)

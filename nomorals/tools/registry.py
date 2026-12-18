@@ -42,6 +42,7 @@ from ..core.logging_setup import get_logger
 from ..core.policy import CapabilitySet
 from ..core.result import Err, Ok, Outcome
 from ..storage.hashchain import append_chained
+from .lease_needs import declared_lease_needs
 from .registry_failures import record_failure
 from .typed_encoding import _decode_typed, _encode_typed
 
@@ -302,13 +303,18 @@ class ToolSpec:
     # JSON schema describing the tool's result shape (optional but
     # recommended — models use it to parse structured output).
     output_schema: dict[str, Any] = field(default_factory=dict)
-    # Result protocol (F08): "" = the return value is data, passed
-    # through untouched. "dict_ok" = the tool speaks the legacy dict
-    # protocol ({"ok": bool, "error": str, "retryable": bool}) and
-    # the registry translates it into a typed Outcome at the
-    # boundary, so a domain failure is never wrapped — or memoized —
-    # as a success. Opt-in per tool: an arbitrary dict that merely
-    # CONTAINS an "ok" field is data, never a protocol.
+    # Result protocol (F08, as amended by CR-10): a dict carrying an
+    # "ok" key speaks the legacy dict protocol BY DEFAULT ({"ok": bool,
+    # "error": str, "retryable": bool}) and the registry translates it
+    # into a typed Outcome at the boundary, so a domain failure is
+    # never wrapped — or memoized — as a success. "dict_ok" declares
+    # that explicitly; it is now redundant but kept. "raw" opts a tool
+    # out explicitly: its return value is data, passed through
+    # untouched, even if it happens to contain an "ok" field. "" (the
+    # default) is the default-on dict_ok behaviour, not raw data.
+    # OpResult returns are translated independently of this field
+    # (see _translate_result): success → Ok(value), partial →
+    # Err(tool.result_partial), failed/uncertain → typed Err.
     result_protocol: str = ""
     # Short usage examples shown to the model.
     examples: list[str] = field(default_factory=list)
@@ -560,6 +566,26 @@ def _direct_model_call_in_tree(tree: ast.AST) -> str | None:
     return _walk(tree, is_root=True)
 
 
+def _safe_getattr(obj: Any, name: str) -> Any:
+    """``getattr(obj, name, None)`` that never raises.
+
+    Slice 42: a module-level ``__getattr__`` (PEP 562) may raise
+    something other than ``AttributeError`` — e.g.
+    ``nomorals.voice.vits.moji.__getattr__("TorchMoji")`` raises
+    ``ImportError`` when torch is absent. A plain
+    ``getattr(mod, name, None)`` propagates that, so a derivation
+    that merely *looks* at a name sank the whole needs-brain walk
+    (``voice_status`` raised on every torch-less box). An attribute
+    whose access raises is unresolvable, never fatal — skip it.
+    """
+    try:
+        return getattr(obj, name, None)
+    except Exception:  # noqa: BLE001 - unresolvable, never fatal
+        _log.debug("getattr %r on %r raised; treating as absent",
+                   name, obj, exc_info=True)
+        return None
+
+
 def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
     """Names a function imports LOCALLY, resolved to live objects.
 
@@ -601,7 +627,7 @@ def _local_import_map(fn: Any, tree: ast.AST) -> dict[str, Any]:
             for alias in node.names:
                 if alias.name == "*":
                     continue
-                obj = getattr(mod, alias.name, None)
+                obj = _safe_getattr(mod, alias.name)
                 if obj is not None:
                     out[alias.asname or alias.name] = obj
         elif isinstance(node, ast.Import):
@@ -655,9 +681,12 @@ def _resolve_value(fn: Any, node: ast.AST,
     if isinstance(node, ast.Attribute):
         base = _resolve_value(fn, node.value, local_imports, self_cls)
         if isinstance(base, types.ModuleType):
-            return getattr(base, node.attr, None)
+            # Slice 42: _safe_getattr, not getattr — a lazy module
+            # __getattr__ may raise ImportError for a missing
+            # optional dependency (voice/vits/moji without torch).
+            return _safe_getattr(base, node.attr)
         if inspect.isclass(base):
-            return getattr(base, node.attr, None)
+            return _safe_getattr(base, node.attr)
         return None
     return None
 
@@ -2772,7 +2801,27 @@ def derive_tool_needs_brain(
     fn = getattr(spec, "fn", None)
     if fn is None or not callable(fn):
         return False, "no implementation", False
-    backed, ev = _fn_model_backed(fn)
+    try:
+        backed, ev = _fn_model_backed(fn)
+    except Exception as exc:  # noqa: BLE001 - derivation degrades, never raises
+        # Slice 42: a derivation must never raise on a missing
+        # optional dependency. ``voice_status`` raised ImportError
+        # without torch, and the raise aborted the whole
+        # derive-all pass (every tool after it alphabetically was
+        # left undeclared and the disk cache was never saved).
+        # The failure is logged loudly, and the verdict is
+        # DEFERRED — never stored on the spec and never written
+        # to the disk cache — so a later read re-derives once the
+        # environment changes instead of pinning a degraded False.
+        # The pinned census count stays the tripwire: a degraded
+        # verdict that flips a real needs-brain tool still fails
+        # test_registry_counts_hold.
+        _log.warning(
+            "needs-brain derivation for tool %r degraded: %s: %s",
+            spec.name, type(exc).__name__, exc)
+        return (False,
+                f"derivation degraded: {type(exc).__name__}: {exc}",
+                True)
     if backed:
         return True, ev, False
     try:
@@ -2909,9 +2958,10 @@ class OpResult:
 
     * ``success``   → ``Ok(value)``; memoizable under an
       idempotency key.
-    * ``partial``   → ``Ok(self)`` — the caller sees the degraded
-      state in the type; never memoized as a terminal success, so a
-      retry can finish the job.
+    * ``partial``   → ``Err`` with code ``tool.result_partial``
+      (CR-10: partial is NOT success) — the caller sees the degraded
+      state in the typed error; never memoized as a terminal success,
+      so a retry can finish the job.
     * ``failed``    → ``Err(ToolError)`` carrying ``retryable``.
     * ``uncertain`` → ``Err`` with code ``tool.result_uncertain`` —
       the external effect may already have happened, so the result
@@ -3211,10 +3261,32 @@ class ToolRegistry:
                 from ..core.policy import Capability as _Cap
                 if _cap not in _Cap.ALL and _cap not in self._capability_extensions:
                     self._discovered_extensions.add(_cap)
+            # Slice 42: the effective lease declaration. The
+            # adjudication table may replace the caller's None with
+            # a declared value below; the ToolSpec takes this local,
+            # never the bare parameter (see the note in the M-14
+            # block — do_register closes over it).
+            _effective_lease_needs = lease_needs
             # M-14: destructive tools should declare lease_needs.
             _destructive = _cap in {"fs.delete", "exec.shell", "exec.code", "exec.install", "db.admin", "sys.shutdown", "social.dm", "social.bulk"}
             if _destructive and lease_needs is None:
-                if self.lease_require_mode == "require":
+                # Slice 42: the adjudication table
+                # (nomorals/tools/lease_needs.py) applies first — a
+                # tool adjudicated there carries a real resource
+                # tuple or a declared-none () with its recorded
+                # reason, so it is declared, not missing. Only a
+                # tool nobody has adjudicated yet lands in the
+                # missing summary.
+                _adjudicated = declared_lease_needs(name)
+                if _adjudicated is not None:
+                    # NB: do_register closes over register()'s
+                    # lease_needs parameter — assigning to the bare
+                    # name here would shadow it and raise
+                    # UnboundLocalError on the read above — so the
+                    # effective value rides a separate local into
+                    # the ToolSpec below.
+                    _effective_lease_needs = _adjudicated
+                elif self.lease_require_mode == "require":
                     raise ValidationError(
                         f"tool {name!r}: destructive tool must declare lease_needs")
                 elif self.lease_require_mode == "warn":
@@ -3249,7 +3321,7 @@ class ToolRegistry:
                 max_result_chars=(max_result_chars if max_result_chars is not None else _default_max_result_chars()),
                 result_protocol=result_protocol,
                 cancellation=cancellation,
-                lease_needs=lease_needs,
+                lease_needs=_effective_lease_needs,
                 effects=effects,
                 needs_brain=needs_brain,
             )
@@ -4253,7 +4325,13 @@ class ToolRegistry:
                 line += " [cancellation: none]"
             if status == "down":
                 groups["known down"].append(line)
-            elif (spec.capability and capabilities is not None
+            # Slice 43: capability "none" is public — schemas(),
+            # the call gate and explain_call all exempt it, and
+            # this listing must agree, or a public tool reads as
+            # "rejected unless authority" to a caller with no
+            # grants. Only a real capability can reject here.
+            elif (spec.capability and spec.capability != "none"
+                    and capabilities is not None
                     and not capabilities.grants(spec.capability)):
                 groups["rejected unless authority"].append(line)
             elif spec.lease_needs:
@@ -4946,15 +5024,21 @@ class ToolRegistry:
 
     def _translate_result(self, spec: ToolSpec,
                           result: Any) -> Outcome[Any]:
-        """Join dispatch success and domain success (F08).
+        """Join dispatch success and domain success (F08, as amended
+        by CR-10).
 
         A tool returning an :class:`OpResult` states its domain
-        outcome in the type. A tool registered with
-        ``result_protocol="dict_ok"`` speaks the legacy dict
-        protocol; its ``{"ok": False, ...}`` becomes a typed error
-        here instead of a wrapped success. Every other value —
-        including dicts that merely contain an ``ok`` field — is
-        data and passes through untouched.
+        outcome in the type: ``success`` → ``Ok(value)``;
+        ``partial`` → ``Err`` with code ``tool.result_partial``
+        (partial is NOT success — never Ok, never memoized as a
+        terminal success); ``failed`` / ``uncertain`` → typed
+        ``Err``. A dict carrying an ``ok`` key speaks the legacy
+        dict protocol BY DEFAULT and its ``{"ok": False, ...}``
+        becomes a typed error here instead of a wrapped success;
+        ``result_protocol="dict_ok"`` declares that explicitly (now
+        redundant but kept) and ``result_protocol="raw"`` is the
+        only opt-out — only a ``raw`` tool's dict passes through
+        untouched as data.
         """
         if isinstance(result, OpResult):
             if result.status == "success":
@@ -5529,6 +5613,17 @@ class ToolRegistry:
         # into the gap and execute the same key a second time.)
         # Only a true success is terminal: failures free the key for
         # a retry, and a partial OpResult is not a finished effect.
+        # (CR-10 defence in depth: a plain partial never reaches
+        # here as Ok — _translate_result already turned it into
+        # Err(tool.result_partial), so `outcome.ok` is False and the
+        # record is skipped on that conjunct alone. This OpResult
+        # check fires only for a nested return — OpResult.success
+        # wrapping a non-success OpResult, a malformed shape no
+        # production tool returns — and keeps that nested partial
+        # from being memoized as a terminal success. Proven by the
+        # slice-102 probe: nested success(partial) re-executes on a
+        # second call instead of replaying; removing this check
+        # would memoize it. Leave it in place.)
         if outcome.ok and not (
                 isinstance(outcome.value, OpResult)
                 and outcome.value.status != "success"):

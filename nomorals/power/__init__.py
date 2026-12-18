@@ -1,8 +1,9 @@
 """Battery/thermal/degradation-aware scheduling.
 
 Layer L5. Wraps :class:`nomorals.os.resources.ResourceManager` (which does
-the actual sampling; injected, never imported — L5 must not import L6)
-and :class:`nomorals.storage.queue.WorkQueue` (which does the durable
+the actual sampling; pinned L5, slice 114, so the power organ imports
+it at the same layer — the monitor itself still takes the sampler
+injected, never imported) and :class:`nomorals.storage.queue.WorkQueue` (which does the durable
 queuing).
 
 Three power classes: ``light`` always flows; ``medium`` flows while

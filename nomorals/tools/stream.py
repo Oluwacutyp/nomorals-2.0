@@ -33,8 +33,6 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
@@ -75,8 +73,15 @@ def _grant(context: Any) -> Any:
 
 
 def _health(url: str) -> dict[str, Any] | None:
+    # Slice 43: the codebase-wide HTTP seam (core.http.http_urlopen)
+    # instead of a bare urlopen — same timeout, plus the response
+    # size cap. The stream server is loopback by default
+    # (127.0.0.1:8899), so private IPs are allowed here, as in the
+    # other loopback callers (a2a_client); the URL itself is the
+    # owner-configured stream host/port, never caller input.
+    from ..core.http import http_urlopen
+
     try:
-        from ..core.http import http_urlopen
         with http_urlopen(f"{url}/health", timeout=3,
                           allow_private_ips=True) as resp:
             payload = json.loads(resp.read().decode("utf-8"))

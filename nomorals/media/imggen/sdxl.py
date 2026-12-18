@@ -606,8 +606,30 @@ class SDXLStudioAdapter:
         return getattr(self._pipe, "quant", "none")
 
     @property
-    def controlnets(self) -> dict:
-        return {}
+    def controlnets_supported(self) -> bool:
+        """False: this adapter cannot carry ControlNets at all —
+        the SDXL pipeline has no ControlNet branch wired, and
+        attaching one is refused by name (see
+        :meth:`attach_controlnet`). Deliberately distinct from the
+        native pipeline, where the flag is True and an empty
+        ``controlnets`` means 'supported, none attached yet'."""
+        return False
+
+    @property
+    def controlnets(self) -> dict | None:
+        """None — not {}.
+
+        ``{}`` on the native pipeline means 'control is supported,
+        none attached yet'. Returning {} here used to collide with
+        that meaning: a caller reading {} could not tell 'no
+        controlnets requested' from 'this adapter cannot carry
+        controlnets at all'. None is the explicit 'control is not
+        supported by this pipeline' value; ``conditioning=None``
+        (or ``[]``) on generate still means 'no control requested'
+        and renders normally, while any real conditioning is
+        refused rather than silently ignored.
+        """
+        return None
 
     # -- generation ------------------------------------------------------
     def generate(self, prompt, cfg=None, conditioning=None) -> list:

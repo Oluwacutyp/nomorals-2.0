@@ -196,7 +196,7 @@ def run_power_tick_once(*, db: Any = None,
 def _live_monitor() -> PowerMonitor:
     """A monitor with the real sampler when one is available.
 
-    L7 callers wire the L6 ResourceManager in as the sampler (the CLI
+    L7 callers wire the ResourceManager in as the sampler (the CLI
     does the same); without it the monitor fails open, honestly, and
     says so in its status.
     """

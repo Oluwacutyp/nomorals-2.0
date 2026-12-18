@@ -24,7 +24,8 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 from ..core.errors import ConstraintViolation, NotFound, StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, kv_lines, styled_table
-from .db import Database, atomic_write_bytes, fsync_dir
+from .atomic_write import fsync_dir
+from .db import Database, atomic_write_bytes
 from .failures import record_failure
 
 __all__ = ["BlobInfo", "BlobStore"]
@@ -127,7 +128,7 @@ class BlobStore:
                 raw.flush()
                 os.fsync(raw.fileno())
             os.replace(tmp, target)
-        except BaseException:
+        except BaseException:  # noqa: BLE001 — cleanup partials, then re-raise
             Path(tmp).unlink(missing_ok=True)
             raise
         fsync_dir(target.parent)

@@ -12,11 +12,11 @@ Verified against the real modules (HEAD 7ba7b40):
 
 * Email — ``nomorals/integrations/email_integration.py``:
   ``_detect_backend`` returns only ``"gmail_api"`` or ``"imap"``
-  (``email_integration.py:326``); its docstring also names
+  (``email_integration.py:353``); its docstring also names
   ``"browser"`` but no code path ever returns it.
 * Calendar — ``nomorals/integrations/calendar_integration.py``:
   module docstring advertises CalDAV, but ``_detect_backend``
-  (``calendar_integration.py:451``) returns only ``"google_api"``
+  (``calendar_integration.py:514``) returns only ``"google_api"``
   or ``"none"``; every public method raises unless ``"google_api"``.
 * Payments — ``nomorals/integrations/payment_integration.py:468``:
   ``create_virtual_card`` is real (vault-stored).
@@ -106,14 +106,14 @@ def describe_email_backends(
             "name": "gmail_api",
             "transport": "Gmail REST API (OAuth)",
             "available": True,
-            "evidence": "nomorals/integrations/email_integration.py:326",
+            "evidence": "nomorals/integrations/email_integration.py:353",
             "note": "Returned for @gmail.com accounts with an oauth_token credential.",
         },
         {
             "name": "imap",
             "transport": "SMTP send + IMAP read",
             "available": True,
-            "evidence": "nomorals/integrations/email_integration.py:326",
+            "evidence": "nomorals/integrations/email_integration.py:353",
             "note": "Default backend for every non-Gmail-API account.",
         },
     ]
@@ -123,7 +123,7 @@ def describe_email_backends(
                 "name": "browser",
                 "transport": "webmail browser automation",
                 "available": False,
-                "evidence": "nomorals/integrations/email_integration.py:326",
+                "evidence": "nomorals/integrations/email_integration.py:353",
                 "note": "Named in _detect_backend's docstring; no code path returns it. "
                         "Do not claim webmail email works until a path exists.",
             }
@@ -148,7 +148,7 @@ def describe_calendar_backends(
             "name": "google_api",
             "transport": "Google Calendar API (OAuth)",
             "available": True,
-            "evidence": "nomorals/integrations/calendar_integration.py:451",
+            "evidence": "nomorals/integrations/calendar_integration.py:514",
             "note": "Returned for @gmail.com accounts with a google_calendar_oauth credential.",
         },
     ]

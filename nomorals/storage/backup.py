@@ -33,7 +33,8 @@ from typing import Any
 from ..core.errors import StorageError
 from ..core.logging_setup import get_logger
 from ..core.style import active_theme, header, styled_table
-from .db import Database, atomic_write_bytes, connect_hardened, fsync_dir
+from .atomic_write import fsync_dir
+from .db import Database, atomic_write_bytes, connect_hardened
 from .failures import record_failure
 
 __all__ = [
@@ -667,8 +668,10 @@ class BackupManager:
                     self.manifest_path.read_text(encoding="utf-8"))
                 if isinstance(data, list):
                     return data
-            except (json.JSONDecodeError, OSError, ValueError):
-                pass
+            except (json.JSONDecodeError, OSError, ValueError) as exc:
+                # The corrupt manifest is quarantined and rebuilt below;
+                # the failure itself is recorded, never swallowed.
+                record_failure("backup.BackupManager._recover_manifest", exc)
             stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
             quarantine = self.directory / (
                 f"{MANIFEST}.corrupt-{stamp}-{secrets.token_hex(2)}")
@@ -816,7 +819,7 @@ class BackupManager:
                     os.kill(pid, 0)
                 except ProcessLookupError:
                     reason = f"holder pid {pid} is dead"
-                except (PermissionError, OSError):
+                except (PermissionError, OSError):  # noqa: BLE001 — kill() raising means the holder is alive (or unknowable); not breaking the lock is the correct outcome
                     pass  # alive (or unknowable): do not break
         if not reason:
             return False

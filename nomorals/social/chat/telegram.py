@@ -3307,9 +3307,15 @@ class TelegramAdapter(ChatAdapter):
         """The origin command for a reply in this chat — the last
         inbound message's command, trusted only when that message
         WAS the command (the Bot API adapter's rule, mirrored
-        here)."""
-        return (self._last_command.get(chat.chat_id, "")
-                if self._last_inbound_was_command.get(chat.chat_id)
+        here). Slice 43: read the tracking dicts defensively —
+        with no inbound history recorded (a minimally-constructed
+        adapter, a verb shape that never took a turn) the honest
+        origin is "", not an AttributeError out of edit_message.
+        """
+        last_command = getattr(self, "_last_command", {}) or {}
+        was_command = getattr(self, "_last_inbound_was_command", {}) or {}
+        return (last_command.get(chat.chat_id, "")
+                if was_command.get(chat.chat_id)
                 else "")
 
     def _note_inbound_origin(self, chat_id: str, text: str) -> None:
@@ -6766,7 +6772,12 @@ def _bot_message_envelope(msg: dict[str, Any], text: str
             media = {"kind": "photo",
                      "width": biggest.get("width"),
                      "height": biggest.get("height"),
-                     "bytes": biggest.get("file_size"), "count": 1}
+                     "bytes": biggest.get("file_size"), "count": 1,
+                     # the platform handle: the hunt photo-proof
+                     # flow (and any re-fetch) needs it — a
+                     # metadata dict without the file id drops the
+                     # photo's only retrieval key.
+                     "file_id": str(biggest.get("file_id") or "")}
     for kind_key in ("video", "animation", "audio", "voice",
                      "video_note", "document"):
         value = msg.get(kind_key)
@@ -6777,7 +6788,8 @@ def _bot_message_envelope(msg: dict[str, Any], text: str
                      "seconds": value.get("duration"),
                      "bytes": value.get("file_size"),
                      "mime": str(value.get("mime_type") or ""),
-                     "count": 1}
+                     "count": 1,
+                     "file_id": str(value.get("file_id") or "")}
             fname = str(value.get("file_name") or "")
             if "." in fname:
                 media["ext"] = fname.rsplit(".", 1)[-1]
@@ -6794,7 +6806,8 @@ def _bot_message_envelope(msg: dict[str, Any], text: str
             media = {"kind": "sticker",
                      "width": sticker.get("width"),
                      "height": sticker.get("height"),
-                     "bytes": sticker.get("file_size"), "count": 1}
+                     "bytes": sticker.get("file_size"), "count": 1,
+                     "file_id": str(sticker.get("file_id") or "")}
     forward: dict[str, Any] | None = None
     sender_chat = msg.get("sender_chat") or {}
     if not isinstance(sender_chat, dict):
@@ -8812,9 +8825,14 @@ class TelegramBotAdapter(ChatAdapter):
         inbound message's command, trusted only when that message
         WAS the command (the same rule send() derives by). A chat
         reply never inherits buttons from an old command, and a
-        scheduled push never inherits any."""
-        return (self._last_command.get(chat.chat_id, "")
-                if self._last_inbound_was_command.get(chat.chat_id)
+        scheduled push never inherits any. Slice 43: read the
+        tracking dicts defensively — with no inbound history the
+        honest origin is "", not an AttributeError.
+        """
+        last_command = getattr(self, "_last_command", {}) or {}
+        was_command = getattr(self, "_last_inbound_was_command", {}) or {}
+        return (last_command.get(chat.chat_id, "")
+                if was_command.get(chat.chat_id)
                 else "")
 
     def edit_message(self, chat: ChatRef, message_id: str, text: str,

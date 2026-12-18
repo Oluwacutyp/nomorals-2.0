@@ -71,11 +71,11 @@ def promote_after_successes() -> int:
 
 def route_limit(limit: int | None = None) -> int | None:
     """Route result cap: explicit ``limit`` wins; otherwise
-    ``NM_SKILL_ROUTE_LIMIT`` (default 3; ``0`` = unlimited → None)."""
+    ``NM_SKILL_ROUTE_LIMIT`` (default 5; ``0`` = unlimited → None)."""
     if limit is not None:
         return None if int(limit) <= 0 else int(limit)
     from .manifest import env_cap
-    return env_cap("NM_SKILL_ROUTE_LIMIT", 3)
+    return env_cap("NM_SKILL_ROUTE_LIMIT", 5)
 
 
 #: Subdirectories of a library root that are machinery, not bundles.

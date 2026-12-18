@@ -1682,6 +1682,35 @@ class FLUXStudioAdapter:
             "flux has no separate scheduler object — the flow-match "
             "schedule lives on the pipeline (FlowMatchScheduler)")
 
+    @property
+    def controlnets_supported(self) -> bool:
+        """False: FLUX cannot carry ControlNets through this
+        adapter — same explicit-None contract as the SD1.5/SDXL
+        adapters (see :meth:`SDXLStudioAdapter.controlnets` in
+        sdxl.py): the native pipeline answers True with {} meaning
+        'supported, none attached yet'; this adapter answers False
+        with ``controlnets`` None meaning 'not supported at all'."""
+        return False
+
+    @property
+    def controlnets(self) -> dict | None:
+        """None — control is not supported by this adapter (see
+        :attr:`controlnets_supported`). This property used to not
+        exist at all on the FLUX adapter while the SD1.5/SDXL
+        adapters returned {} — three adapters, three different
+        answers to the same question. Now all three agree: None."""
+        return None
+
+    def attach_controlnet(self, kind, controlnet):
+        raise ImgGenError(
+            f"ControlNet attach ({kind}) is not available for FLUX "
+            "(flux) checkpoints through the Studio adapter: the "
+            "FLUX pipeline has no ControlNet branch wired; "
+            "refusing to silently accept the control input")
+
+    def attach_diffusers_controlnet(self, kind, diffusers_controlnet):
+        return self.attach_controlnet(kind, diffusers_controlnet)
+
     def generate(self, prompt, cfg=None, conditioning=None):
         cfg = cfg or PipelineConfig()
         self.last_warnings = list(

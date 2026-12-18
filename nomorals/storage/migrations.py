@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .schema import Migration
 
-__all__ = ["MIGRATIONS", "latest_version"]
+__all__ = ["LATEST_MIGRATION_VERSION", "MIGRATIONS", "latest_version"]
 
 # ── 0001: core state ───────────────────────────────────────────────────────────
 
@@ -3596,6 +3596,20 @@ MIGRATIONS: tuple[Migration, ...] = (
 )
 
 
+#: Canonical latest schema version — the single source of truth for
+#: "what is the newest migration". Derived from :data:`MIGRATIONS`
+#: itself (the max version in the list), never hand-maintained, so
+#: the next migration moves this automatically. The version pins in
+#: the migration tests assert against this constant instead of a
+#: literal — slice 54: the per-file literals (88 / 90 / 91 / 96 in
+#: test_context_pass56, test_gapfix_notif_dedupe,
+#: test_storage_persistence_d, test_gapfix_db_stall and
+#: test_migration_v95_renumber) each went stale on their own
+#: schedule. The deliberate hand-pinned ratchet for docs/census
+#: stays separate: ``tests/registry_census.py`` SCHEMA_VERSION,
+#: checked by test_audit_fix_docs / test_stale_numbers.
+LATEST_MIGRATION_VERSION = max(m.version for m in MIGRATIONS)
+
 
 def latest_version() -> int:
-    return max(m.version for m in MIGRATIONS)
+    return LATEST_MIGRATION_VERSION

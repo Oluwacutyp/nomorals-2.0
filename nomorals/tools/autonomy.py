@@ -2075,7 +2075,14 @@ def register(registry: Any) -> None:
             # ticks. When boot never ran (a bare tool call, a test),
             # build a fresh stack from the same home — the mission
             # queue and the why log are files, so a fresh stack sees
-            # the same durable state.
+            # the same durable state — AND re-register the production
+            # mission handlers on it: handlers are in-memory
+            # callables, so a fresh stack with none defers every due
+            # mission instead of firing it (slice 61: the fallback
+            # used to build the stack and then fire nothing).
+            # Organ ticks are NOT re-registered here: they are
+            # time-based, and re-arming them on a stack rebuilt
+            # every tick would fire them on every tick.
             stack = (getattr(_context, "extras", None) or {}).get(
                 "autonomy_stack")
             if stack is None:
@@ -2086,9 +2093,13 @@ def register(registry: Any) -> None:
                             "error": "unified scheduler tick: no "
                             "autonomy stack on this runtime and no "
                             "nomorals home to build one from"}
+                from ..agents.notifier import Notifier
+                from ..autonomy import missions as autonomy_missions
                 from ..autonomy.wiring import build_stack
 
                 stack = build_stack(home)
+                autonomy_missions.register_mission_handlers(
+                    stack, Notifier(_context).publish)
             return run_unified_scheduler_tick_once(stack.scheduler)
         except Exception as exc:  # noqa: BLE001 - one bad tick never kills the job
             return {"ok": False,

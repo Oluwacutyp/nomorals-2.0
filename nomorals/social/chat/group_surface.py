@@ -3402,7 +3402,12 @@ class GroupSurface:
                     continue
                 target = str(action.get("user_id") or user_id)
                 minutes = int(action.get("minutes") or 0)
-                if kind == "tmute" and not minutes:
+                if kind in ("tmute", "tban") and not minutes:
+                    # a flood tban/tmute carries seconds (from
+                    # flood_action_seconds), not minutes — without
+                    # this the temp record landed permanent
+                    # (expires_at None), which is what the tban
+                    # flood test caught.
                     minutes = max(1, int(action.get("seconds")
                                          or 3600) // 60)
                 if kind == "mute" and not minutes:

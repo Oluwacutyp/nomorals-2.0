@@ -43,6 +43,10 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .store_home import (
+    legacy_store_dir as _legacy_store_dir,
+    resolve_store_dir as _resolve_store_dir,
+)
 
 _log = get_logger(__name__)
 
@@ -68,9 +72,17 @@ WIN_PTS, DRAW_PTS = 3, 1
 
 
 def tournament_dir() -> Path:
-    p = Path(__file__).resolve().parent / "data" / "tournaments"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    """Where tournaments live: ``$NM_TOURNAMENTS_DIR``, else a
+    per-process temp dir under pytest, else ``$NM_HOME/games/
+    tournaments`` — see ``nomorals/games/store_home.py``. Never
+    the repo tree (slice 56)."""
+    return _resolve_store_dir("NM_TOURNAMENTS_DIR", "tournaments")
+
+
+def _legacy_tournament_dir() -> Path:
+    """The pre-slice-56 location under the repo tree. Read-only
+    legacy — loads still read it, nothing is ever written there."""
+    return _legacy_store_dir("tournaments")
 
 
 @dataclass
@@ -226,6 +238,12 @@ class Tournament:
         tmp = p.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
         tmp.replace(p)
+        # First save of a legacy tournament migrates it: the live
+        # file now holds the whole bracket, so the repo-tree copy
+        # can go (loads prefer the live file anyway).
+        legacy = _legacy_tournament_dir() / f"{self.id}.json"
+        if legacy != p:
+            legacy.unlink(missing_ok=True)
         return p
 
     def game_for_round(self) -> str:
@@ -491,11 +509,20 @@ def new_tournament(name: str, games: list[str], players: list[str],
 
 
 def load_tournament(tid: str) -> Tournament | None:
+    """Load a tournament: the live store first, the legacy
+    repo-tree file when the live store has no file for it yet."""
     p = tournament_dir() / f"{tid}.json"
+    if not p.exists():
+        legacy = _legacy_tournament_dir() / f"{tid}.json"
+        if legacy.exists():
+            p = legacy
     if not p.exists():
         # allow short-id prefix match
         cands = [q for q in tournament_dir().glob("*.json")
                  if q.stem.startswith(tid)]
+        if not cands:
+            cands = [q for q in _legacy_tournament_dir().glob("*.json")
+                     if q.stem.startswith(tid)]
         if not cands:
             return None
         p = cands[0]
@@ -508,15 +535,20 @@ def load_tournament(tid: str) -> Tournament | None:
 
 def delete_tournament(tid: str) -> bool:
     """Remove a tournament file (cancel). True when a file was
-    removed; the caller gates it to signup-phase tournaments."""
+    removed; the caller gates it to signup-phase tournaments.
+    Removes the copy from both the live store and the legacy
+    location, so a migrated tournament leaves nothing behind."""
     t = load_tournament(tid)
     if t is None:
         return False
-    try:
-        (tournament_dir() / f"{t.id}.json").unlink()
-    except OSError:
-        return False
-    return True
+    removed = False
+    for base in (tournament_dir(), _legacy_tournament_dir()):
+        try:
+            (base / f"{t.id}.json").unlink()
+            removed = True
+        except OSError:
+            pass
+    return removed
 
 
 def cancel_tournament(tid: str, store: Any = None,
@@ -547,19 +579,26 @@ def cancel_tournament(tid: str, store: Any = None,
 def list_tournaments(*, active_only: bool = True,
                      group_id: str | None = None) -> list[Tournament]:
     out = []
-    for p in sorted(tournament_dir().glob("*.json")):
-        try:
-            t = Tournament.from_dict(json.loads(p.read_text(encoding="utf-8")))
-        except Exception as exc:  # noqa: BLE001
-            # Loud, not silent: a corrupt bracket used to vanish
-            # from every listing with no trace.
-            _log.warning("tournament: bad file %s: %s", p.name, exc)
-            continue
-        if active_only and t.status == "finished":
-            continue
-        if group_id is not None and t.group_id != group_id:
-            continue
-        out.append(t)
+    seen: set[str] = set()
+    # Live store first, legacy second: a tournament that exists in
+    # both is listed once, from the live file.
+    for base in (tournament_dir(), _legacy_tournament_dir()):
+        for p in sorted(base.glob("*.json")):
+            try:
+                t = Tournament.from_dict(json.loads(p.read_text(encoding="utf-8")))
+            except Exception as exc:  # noqa: BLE001
+                # Loud, not silent: a corrupt bracket used to vanish
+                # from every listing with no trace.
+                _log.warning("tournament: bad file %s: %s", p.name, exc)
+                continue
+            if t.id in seen:
+                continue
+            seen.add(t.id)
+            if active_only and t.status == "finished":
+                continue
+            if group_id is not None and t.group_id != group_id:
+                continue
+            out.append(t)
     return out
 
 

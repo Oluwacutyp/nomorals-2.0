@@ -566,7 +566,20 @@ def main() -> int:
             from nomorals.os.session_bridge import SessionBridge
 
             bridge = SessionBridge(db=context.db)
-            runtime = PartnerRuntime(context, session_bridge=bridge)
+            # CLI verb names (L7) injected into the L5 runtime so
+            # /core audit can classify CLI vs chat commands without
+            # the runtime importing cmdline (slice 114). Best-effort:
+            # an unwired runtime reports the audit gap honestly.
+            cli_commands = None
+            try:
+                from nomorals.cmdline.dispatch import _COMMANDS
+
+                cli_commands = set(_COMMANDS)
+            except Exception:  # noqa: BLE001 - unwired audit is honest
+                log.debug("CLI command inventory unavailable for "
+                          "/core audit", exc_info=True)
+            runtime = PartnerRuntime(context, session_bridge=bridge,
+                                     cli_commands=cli_commands)
             started = runtime.start()
             progress.stage("adapters up")
             # OS control plane (gap R1-14): one kernel adopts the live

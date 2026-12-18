@@ -112,9 +112,9 @@ def sparkline(runs: list[dict[str, Any]], width: int = 40) -> str:
     return "".join("█" if r.get("success") else "·" for r in cells)
 
 
-def _window(limit: int | None, default: int = 500) -> int:
+def _window(limit: int | None, default: int = 20) -> int:
     """Bench read window: explicit ``limit`` wins; otherwise
-    ``NM_SKILL_BENCH_WINDOW`` (default 500, ``0`` = unlimited, returned
+    ``NM_SKILL_BENCH_WINDOW`` (default 20, ``0`` = unlimited, returned
     as SQLite's no-limit ``-1``)."""
     if limit is not None:
         return -1 if int(limit) <= 0 else int(limit)
@@ -380,7 +380,7 @@ class SkillBench:
     def recent(self, skill_name: str = "",
                limit: int | None = None) -> list[dict[str, Any]]:
         """Newest runs first; pass a name to scope to one skill."""
-        limit = _window(limit, default=20)
+        limit = _window(limit)
         if skill_name:
             rows = self.db.query(
                 "SELECT * FROM skill_bench_runs WHERE skill_name=? "
@@ -404,5 +404,5 @@ class SkillBench:
             "SELECT DISTINCT skill_name FROM skill_bench_runs "
             "ORDER BY skill_name")
         return [self.score(r["skill_name"],
-                           limit=_window(limit_per_skill, default=200))
+                           limit=_window(limit_per_skill))
                 for r in rows]

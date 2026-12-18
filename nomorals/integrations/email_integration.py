@@ -1,9 +1,15 @@
 """Email integration with multiple backends.
 
-Supports three methods for maximum flexibility:
+Supports two methods (the only backends ``_detect_backend`` can
+return — see ``integrations.expose.describe_email_backends``):
 1. Gmail API (OAuth) - fastest, most reliable for Gmail accounts
 2. IMAP/SMTP - works with any email provider (Gmail, Outlook, Yahoo, etc.)
-3. Browser automation - fallback for webmail interfaces
+
+Not supported (older versions of this docstring named it; no code
+path exists, so it is not advertised — M-20, audit fix 2026-12-09):
+
+3. Browser automation - fallback for webmail interfaces. Advertised
+   only, never implemented; no code path ever returned it.
 
 Usage:
     email = EmailIntegration(account_manager, session_manager)

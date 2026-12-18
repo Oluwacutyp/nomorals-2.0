@@ -13,6 +13,12 @@ gated at call time with clear messages, never silently missing.
   the same edits as unrendered, non-destructive documents whose
   sidecars record which rung produced each stage.
 - Checkpoint management: list, describe, merge (EMA + LoRA bake).
+- Deferred generation: :meth:`Studio.defer_generate` records a
+  generate request as a durable job when this box cannot render
+  (no torch / no checkpoint / no forwarded GPU); ``deferred_jobs``
+  lists it and ``run_deferred`` renders it when the box can — the
+  job keeps its attempts + last error until it succeeds or is
+  cancelled, never a silent drop.
 - LoRA management: list trained adapters, train new ones.
 - :func:`training_dashboard`: read a run's loss.jsonl → summary with
   sparkline, for chat/CLI display.
@@ -27,7 +33,10 @@ import glob
 import json
 import os
 import time
+import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 from . import ImgGenError, TORCH_AVAILABLE, checkpoint_dir
 from .failures import record_failure
@@ -500,6 +509,157 @@ class Studio:
         for p in prompts:
             paths.extend(self.generate(p, **kwargs))
         return paths
+
+    # -- deferred generation (the honest no-torch path) ---------------
+    #: JSON-safe generate kwargs a deferred job may carry. Anything
+    #: else is refused at defer time, not silently dropped at run
+    #: time — a job file must mean exactly what it will run.
+    _DEFERRED_KEYS = ("steps", "guidance_scale", "seed", "width",
+                      "height", "negative_prompt", "sampler",
+                      "batch_size", "aspect_ratio", "checkpoint",
+                      "device", "dtype", "quant")
+
+    def _deferred_dir(self) -> Path:
+        """Where deferred-job records live.
+
+        Tests inject ``studio.deferred_dir``; otherwise it is the
+        checkpoint dir's ``deferred/`` (never /tmp — a deferred job
+        is a promise that must survive a reboot)."""
+        override = getattr(self, "deferred_dir", None)
+        if override:
+            directory = Path(override)
+        else:
+            directory = Path(checkpoint_dir()) / "deferred"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _deferred_path(self, job_id: str) -> Path:
+        return self._deferred_dir() / f"{job_id}.json"
+
+    def _load_job(self, path: Path) -> dict:
+        with open(path) as fh:
+            job = json.load(fh)
+        if not isinstance(job, dict) or "id" not in job:
+            raise ImgGenError(f"deferred job file {path} is not a job")
+        return job
+
+    def _save_job(self, job: dict) -> None:
+        path = self._deferred_path(job["id"])
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w") as fh:
+            json.dump(job, fh, indent=2, default=str)
+        os.replace(tmp, path)
+
+    def defer_generate(self, prompt: str, *, save_to: str | None = None,
+                       **kwargs) -> dict:
+        """Record a generate request to run later — the honest path
+        when this box cannot render right now (no torch, no
+        checkpoint, no forwarded GPU). The job is a durable JSON
+        record, not a silent drop: :meth:`deferred_jobs` lists it,
+        :meth:`run_deferred` renders it when the box can, and the
+        record keeps its attempts + last error until it succeeds
+        or is cancelled. Raises ImgGenError for an empty prompt or
+        an unknown kwarg."""
+        if not (prompt or "").strip():
+            raise ImgGenError("defer_generate needs a prompt")
+        unknown = sorted(set(kwargs) - set(self._DEFERRED_KEYS))
+        if unknown:
+            raise ImgGenError(
+                "deferred generate does not take "
+                + ", ".join(unknown) + " — allowed: "
+                + ", ".join(self._DEFERRED_KEYS))
+        job = {
+            "id": uuid.uuid4().hex[:12],
+            "kind": "generate",
+            "prompt": prompt,
+            "kwargs": {k: kwargs[k] for k in self._DEFERRED_KEYS
+                       if k in kwargs and kwargs[k] is not None},
+            "save_to": save_to,
+            "status": "pending",
+            "attempts": 0,
+            "last_error": "",
+            "created_at": datetime.now(UTC).isoformat(),
+            "finished_at": "",
+            "paths": [],
+        }
+        self._save_job(job)
+        return dict(job)
+
+    def deferred_jobs(self, *, status: str | None = None) -> list[dict]:
+        """All deferred jobs, oldest first (``status`` filters)."""
+        jobs = []
+        for path in sorted(self._deferred_dir().glob("*.json")):
+            try:
+                jobs.append(self._load_job(path))
+            except (OSError, ValueError, ImgGenError) as exc:
+                record_failure("studio.deferred_jobs", exc)
+        jobs.sort(key=lambda j: j.get("created_at", ""))
+        if status:
+            jobs = [j for j in jobs if j.get("status") == status]
+        return jobs
+
+    def cancel_deferred(self, job_id: str) -> dict:
+        """Drop a pending deferred job. Done jobs are refused —
+        their record is the receipt of a render that happened."""
+        path = self._deferred_path(job_id)
+        if not path.exists():
+            raise ImgGenError(f"no deferred job {job_id!r}")
+        job = self._load_job(path)
+        if job.get("status") == "done":
+            raise ImgGenError(
+                f"deferred job {job_id!r} already rendered — its "
+                "record is the receipt; it cannot be cancelled")
+        path.unlink()
+        return {"ok": True, "id": job_id, "cancelled": True}
+
+    def run_deferred(self, job_id: str | None = None) -> list[dict]:
+        """Render pending deferred jobs — one (``job_id``) or all.
+
+        A job that renders becomes ``done`` with its paths. A job
+        that cannot render yet stays ``pending`` with ``attempts``
+        + 1 and ``last_error`` set — the failure is recorded on
+        the job, never swallowed, and the next run retries it.
+        A job with a bad prompt/params fails the same way (the
+        record names the refusal); nothing here raises for a
+        single job, so one bad job never blocks the rest. Returns
+        the updated records."""
+        jobs = (self.deferred_jobs(status="pending")
+                if job_id is None else
+                [j for j in self.deferred_jobs()
+                 if j["id"] == job_id])
+        if job_id is not None and not jobs:
+            raise ImgGenError(f"no deferred job {job_id!r}")
+        outcomes: list[dict] = []
+        for job in jobs:
+            if job.get("status") != "pending":
+                outcomes.append(job)
+                continue
+            job["attempts"] = int(job.get("attempts") or 0) + 1
+            job_kwargs = dict(job.get("kwargs") or {})
+            config_keys = ("checkpoint", "device", "dtype", "quant")
+            config_over = {k: job_kwargs.pop(k) for k in config_keys
+                           if job_kwargs.get(k)}
+            previous_config = self.config
+            try:
+                if config_over:
+                    import dataclasses
+
+                    self.config = dataclasses.replace(
+                        self.config, **config_over)
+                paths = self.generate(job["prompt"],
+                                      save_to=job.get("save_to"),
+                                      **job_kwargs)
+                job["status"] = "done"
+                job["paths"] = list(paths)
+                job["last_error"] = ""
+                job["finished_at"] = datetime.now(UTC).isoformat()
+            except Exception as exc:  # noqa: BLE001 — recorded, retried
+                job["last_error"] = str(exc)
+            finally:
+                self.config = previous_config
+            self._save_job(job)
+            outcomes.append(dict(job))
+        return outcomes
 
     def img2img(self, image_path: str, prompt: str,
                 strength: float = 0.6, **kwargs):

@@ -443,7 +443,14 @@ def _report(ok: bool, status: str, detail: str,
 # so status is fast. Env-variant models (FASTER_WHISPER_MODEL etc.)
 # are the ones provisioned and detected.
 
-_DETECT_CACHE: dict[str, tuple[float, bool]] = {}
+#: Detect caches: _cached_detect keeps (detector, measured_at,
+#: result) per name in _DETECT_FN_CACHE — the detector
+#: function object itself, compared with `is`, never id()
+#: (a freed lambda's id is reused by the next one; the
+#: strong ref also stops CPython reusing a dead lambda's
+#: id). _detect_any keeps (cached_at, installed) per plain
+#: name in _DETECT_CACHE.
+_DETECT_CACHE: dict = {}
 _DETECT_TTL_S = 30.0
 
 

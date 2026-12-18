@@ -112,11 +112,25 @@ def _ensure_one(scheduler: Any, job: dict[str, Any]) -> dict[str, Any]:
     try:
         if callable(getattr(scheduler, "add", None)):
             # Durable scheduler (agents/scheduler): dict jobs whose
-            # spec reads back exactly as registered ('cron ...').
+            # spec reads back in canonical form ('cron ...'), which
+            # is NOT the declared text when the declaration is a
+            # bare cron expression or an env override in another
+            # spelling. Slice 43: a plain == here churned the job
+            # on every boot (remove + re-add under a new id).
+            # Compare canonically — the same equivalence the
+            # scheduler's own ensure_job uses.
+            from ..scheduler.ensure import specs_equivalent
+
             for existing in scheduler.list_jobs() or []:
                 if _field(existing, "name") != job["name"]:
                     continue
-                if _field(existing, "spec") == job["spec"]:
+                # No kind hint: list_jobs() specs are self-describing
+                # ("cron 0 6 * * *", "every 900s"), so the canonical
+                # parse reads them on its own. (Passing the stored
+                # kind as well would double-count the prefix — the
+                # kind branch treats the text as a bare detail.)
+                if specs_equivalent(_field(existing, "spec"),
+                                    job["spec"]):
                     out.update(ok=True, already_scheduled=True,
                                job_id=_field(existing, "id"))
                     return out

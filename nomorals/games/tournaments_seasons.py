@@ -10,7 +10,9 @@
   minutes: murder mystery, scavenger hunt, and election. Each is an
   explicit state machine (phases, legal actions, deadlines); illegal
   actions return ``(False, reason)`` instead of corrupting state.
-  State persists to JSON per group under ``~/.devon/community/``.
+  State persists to JSON per group under the community home
+  (``$NM_HOME/community/seasons`` / ``async_games``; slice 57 — the
+  old ``~/.devon/community/`` location is read-only legacy).
 * **Trivia from the group's own material** — questions are built from
   *injected* group messages (``guess who said this`` / wisdom / book),
   never from owner data. Deterministic given ``(messages, seed)``.
@@ -43,8 +45,14 @@ from pathlib import Path
 from typing import Any
 
 from ..core.ids import new_short_id
+from ..core.limits import cap_value, register_cap
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
+from .store_home import (
+    _under_pytest as _store_under_pytest,
+    env_override as _env_override,
+    resolve_store_dir as _resolve_store_dir,
+)
 
 _log = get_logger(__name__)
 
@@ -203,18 +211,58 @@ SEASON_SPEC = "every 1h"
 
 
 def _seasons_default_root() -> Path:
+    """Where seasons live: ``$NM_SEASONS_DIR``, else a per-process
+    temp dir under pytest, else ``$NM_HOME/community/seasons`` in
+    production — see ``nomorals/games/store_home.py``. The store is
+    the community dir's ``seasons`` folder, so the production home
+    keeps the community shape (slice 57); the old
+    ``~/.devon/community/seasons`` default is read-only legacy."""
+    return _resolve_store_dir("NM_SEASONS_DIR", "seasons",
+                              family="community")
+
+
+def _legacy_seasons_root() -> Path:
+    """The pre-slice-57 location under ``~/.devon/community``.
+    Read-only legacy — loads still read it, nothing is ever
+    written there."""
     return Path.home() / ".devon" / "community" / "seasons"
 
 
+def _legacy_seasons_enabled() -> bool:
+    """Whether the legacy location may be consulted at all.
+
+    Under pytest the real home is off-limits: test runs must never
+    read, migrate, or delete the user's real season data. Tests use
+    the same group ids as real data (``telegram:g1`` …), so a bare
+    load + save through an explicit temp root would otherwise
+    migrate a real file into a temp dir that tearDown deletes —
+    which is exactly what the first combined run after this move
+    did to ``~/.devon/community/seasons`` (see
+    docs/CAPS_SWEEP_SLICE57.md). Only an explicitly patched legacy
+    root (the migration tests) is consulted under pytest; in
+    production the real legacy is always consulted."""
+    if not _store_under_pytest():
+        return True
+    return _legacy_seasons_root() != (
+        Path.home() / ".devon" / "community" / "seasons")
+
+
 def seasons_root(context: Any = None) -> Path:
-    """The season store root: the community dir's ``seasons`` folder
-    when the runtime context carries one (the same resolution the
-    community orchestration uses), else the default community root
-    the async-game store also lives under."""
+    """The season store root: ``$NM_SEASONS_DIR`` first, then the
+    community dir's ``seasons`` folder when the runtime context
+    carries one (the same resolution the community orchestration
+    uses — a real production mechanism, unchanged), else the
+    default community root. The directory is created."""
+    override = _env_override("NM_SEASONS_DIR")
+    if override is not None:
+        override.mkdir(parents=True, exist_ok=True)
+        return override
     settings = getattr(context, "settings", None)
     root = getattr(settings, "community_dir", None)
     if root:
-        return Path(root) / "seasons"
+        p = Path(root) / "seasons"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     return _seasons_default_root()
 
 
@@ -251,8 +299,21 @@ class SeasonStore:
         safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
         return self.root / f"{safe}.json"
 
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
+        return _legacy_seasons_root() / f"{safe}.json"
+
     def load(self, group_id: str) -> dict[str, Any]:
+        """Load a group's seasons: the live store first, the legacy
+        ``~/.devon`` location second (slice 57 — a corrupt live
+        file still wins over legacy, as before; the legacy location
+        is never consulted under pytest unless a test patched it
+        — see :func:`_legacy_seasons_enabled`)."""
         path = self._path(group_id)
+        if not path.exists() and _legacy_seasons_enabled():
+            legacy = self._legacy_path(group_id)
+            if legacy.exists():
+                path = legacy
         if not path.exists():
             return {"group_id": group_id, "season": None, "board": None,
                     "members": {}, "archive": []}
@@ -274,18 +335,33 @@ class SeasonStore:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1),
                        encoding="utf-8")
         tmp.replace(path)
+        # First save of a legacy group migrates it: the live file
+        # now holds the data, the legacy file goes away. Only when
+        # the legacy location is enabled (never the real home
+        # under pytest — see _legacy_seasons_enabled).
+        if _legacy_seasons_enabled():
+            legacy = self._legacy_path(group_id)
+            if legacy != path:
+                legacy.unlink(missing_ok=True)
 
     def group_ids(self) -> list[str]:
         """Groups with a season file, by the id stored inside each
-        file (the filename is only a sanitized routing key)."""
+        file (the filename is only a sanitized routing key). Live
+        first, legacy second — a group that exists in both is
+        listed once, live wins. The legacy location is listed only
+        when enabled (never the real home under pytest)."""
         out: list[str] = []
-        for path in sorted(self.root.glob("*.json")):
-            try:
-                gid = json.loads(path.read_text(encoding="utf-8")).get("group_id")
-            except (json.JSONDecodeError, OSError):
-                continue
-            if gid:
-                out.append(str(gid))
+        bases = [self.root]
+        if _legacy_seasons_enabled():
+            bases.append(_legacy_seasons_root())
+        for base in bases:
+            for path in sorted(base.glob("*.json")):
+                try:
+                    gid = json.loads(path.read_text(encoding="utf-8")).get("group_id")
+                except (json.JSONDecodeError, OSError):
+                    continue
+                if gid and str(gid) not in out:
+                    out.append(str(gid))
         return out
 
 
@@ -563,7 +639,32 @@ def ensure_season_tick_job(scheduler: Any, *,
 # ───────────────────────── async multiplayer ────────────────────────────────
 
 def _async_root() -> Path:
+    """Where async games live: ``$NM_ASYNC_GAMES_DIR``, else a
+    per-process temp dir under pytest, else
+    ``$NM_HOME/community/async_games`` in production — the same
+    community-family shape as the seasons store (slice 57). The
+    old ``~/.devon/community/async_games`` default is read-only
+    legacy."""
+    return _resolve_store_dir("NM_ASYNC_GAMES_DIR", "async_games",
+                              family="community")
+
+
+def _legacy_async_root() -> Path:
+    """The pre-slice-57 location under ``~/.devon/community``.
+    Read-only legacy — loads still read it, nothing is ever
+    written there."""
     return Path.home() / ".devon" / "community" / "async_games"
+
+
+def _legacy_async_enabled() -> bool:
+    """Whether the legacy location may be consulted at all — the
+    async twin of :func:`_legacy_seasons_enabled`: under pytest
+    only an explicitly patched legacy root is consulted, never the
+    user's real home."""
+    if not _store_under_pytest():
+        return True
+    return _legacy_async_root() != (
+        Path.home() / ".devon" / "community" / "async_games")
 
 
 @dataclass
@@ -621,6 +722,10 @@ class AsyncGameStore:
         safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
         return self.root / f"{safe}.json"
 
+    def _legacy_path(self, group_id: str) -> Path:
+        safe = group_id.replace("/", "_").replace("\\", "_").strip() or "group"
+        return _legacy_async_root() / f"{safe}.json"
+
     def save(self, game: AsyncGameState) -> None:
         path = self._path(game.group_id)
         items = self.load_all(game.group_id)
@@ -632,9 +737,26 @@ class AsyncGameStore:
         tmp.write_text(json.dumps([g.to_dict() for g in items], indent=1),
                        encoding="utf-8")
         tmp.replace(path)
+        # First save of a legacy group migrates it: the live file
+        # now holds the games, the legacy file goes away. Only when
+        # the legacy location is enabled (never the real home
+        # under pytest — see _legacy_async_enabled).
+        if _legacy_async_enabled():
+            legacy = self._legacy_path(game.group_id)
+            if legacy != path:
+                legacy.unlink(missing_ok=True)
 
     def load_all(self, group_id: str) -> list[AsyncGameState]:
+        """Load a group's async games: the live store first, the
+        legacy ``~/.devon`` location second (slice 57 — a corrupt
+        live file still wins over legacy, as before; the legacy
+        location is never consulted under pytest unless a test
+        patched it — see :func:`_legacy_async_enabled`)."""
         path = self._path(group_id)
+        if not path.exists() and _legacy_async_enabled():
+            legacy = self._legacy_path(group_id)
+            if legacy.exists():
+                path = legacy
         if not path.exists():
             return []
         try:
@@ -816,6 +938,15 @@ class ScavengerHuntGame:
         return hashlib.sha256(
             str(proof or "").strip().encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def photo_hash_for_bytes(data: bytes) -> str:
+        """The dedup hash for a photo's actual bytes — the strong
+        form: two uploads of the same picture hash alike even when
+        the platform hands out different file ids (re-uploads,
+        WhatsApp bridge downloads). The file-id hash above is the
+        fallback when only the platform handle survives."""
+        return hashlib.sha256(bytes(data or b"")).hexdigest()
+
     @classmethod
     def is_photo_kind(cls, proof_kind: str = "") -> bool:
         return (proof_kind or "").strip().lower() in cls.PHOTO_KINDS
@@ -860,7 +991,8 @@ class ScavengerHuntGame:
     def _register_find(self, player: str, item: str,
                        proof: str, proof_kind: str, why: str,
                        photo_hash: str | None, verified: bool,
-                       now: float) -> None:
+                       now: float, photo_file_id: str | None = None
+                       ) -> None:
         found = self.state.state["found"].setdefault(player, [])
         if item not in found:
             found.append(item)
@@ -874,7 +1006,12 @@ class ScavengerHuntGame:
             "proof": (proof or "").strip(),
             "kind": (proof_kind or "text").strip().lower(),
             "why": why, "verified": bool(verified),
-            "photo_hash": photo_hash, "ts": now}
+            "photo_hash": photo_hash,
+            # the platform handle, when the chat layer supplied one:
+            # the bot re-fetches the photo by it later; the hash is
+            # the dedup key, the file id is the retrieval key.
+            "photo_file_id": (photo_file_id or "").strip() or None,
+            "ts": now}
         self.state.updated_ts = now
 
     def confirm(self, admin: str, player: str, item: str,
@@ -900,7 +1037,8 @@ class ScavengerHuntGame:
         self._register_find(player, item, str(rec.get("proof") or ""),
                             str(rec.get("kind") or "photo"),
                             "admin-confirmed photo", rec.get("photo_hash"),
-                            True, now)
+                            True, now,
+                            photo_file_id=rec.get("photo_file_id"))
         if len(self.state.state["found"].get(player, [])) >= len(
                 self.state.state["items"]):
             self.state.phase = "finished"
@@ -1032,13 +1170,16 @@ class ScavengerHuntGame:
                 pending.setdefault(player, {})[item] = {
                     "proof": (proof or "").strip(),
                     "kind": kind, "photo_hash": phash, "ts": now,
+                    "photo_file_id": (photo_file_id or "").strip()
+                                     or None,
                     "why": "photo proof — awaiting admin confirm"}
                 self.state.updated_ts = now
                 return True, (f"📸 {player}'s photo for {item!r} is in — "
                               f"waiting for a hunt admin to confirm it "
                               f"(/game hunt confirm {player} {item})")
             self._register_find(player, item, proof, kind,
-                                "photo proof (hash-unique)", phash, True, now)
+                                "photo proof (hash-unique)", phash, True, now,
+                                photo_file_id=photo_file_id)
         else:
             ok, why = self.validate_proof(item, proof,
                                           proof_kind=proof_kind)
@@ -1483,6 +1624,35 @@ def bounty_active(store: AsyncGameStore, group_id: str,
         for rec in policies_for_group(store, group_id, now=now))
 
 
+#: Coins a live bounty pays on an arena/duel win
+#: (``NM_GAMES_BOUNTY_BONUS``; 0 = the bounty pays nothing).
+#: Registered so the cap census sees it; read live so the knob
+#: stays live. The settle used to hardcode 25 here — the amount
+#: now comes from the live policy through :func:`bounty_bonus`.
+_BOUNTY_BONUS_CAP = register_cap(
+    "NM_GAMES_BOUNTY_BONUS", 25, area="games",
+    what="coins a live bounty policy pays on an arena/duel win "
+         "(0 = the bounty pays nothing)")
+
+
+def bounty_bonus_amount() -> int:
+    """Live bounty payout; 0 = the bounty pays nothing."""
+    try:
+        return max(0, int(cap_value("NM_GAMES_BOUNTY_BONUS", 25)
+                          or 0))
+    except Exception:  # noqa: BLE001 - a bad knob never breaks the game
+        return 25
+
+
+def bounty_bonus(store: AsyncGameStore, group_id: str,
+                 now: float | None = None) -> int:
+    """The bounty payout live in this group right now: the
+    configured bonus when a bounty policy is active, else 0."""
+    if not bounty_active(store, group_id, now=now):
+        return 0
+    return bounty_bonus_amount()
+
+
 def policy_multipliers_for_chat(context: Any, chat_key: str,
                                 now: float | None = None
                                 ) -> dict[str, Any]:
@@ -1494,7 +1664,7 @@ def policy_multipliers_for_chat(context: Any, chat_key: str,
     effect of a game finish.
     """
     out = {"xp": 1.0, "coins": 1.0, "quest": 1.0,
-           "shop_sale": 0.0, "bounty": False}
+           "shop_sale": 0.0, "bounty": False, "bounty_bonus": 0}
     try:
         settings = getattr(context, "settings", None)
         base = getattr(settings, "community_dir", None)
@@ -1507,9 +1677,10 @@ def policy_multipliers_for_chat(context: Any, chat_key: str,
         out["quest"] = policy_multiplier(store, chat_key, "quest", now=now)
         out["shop_sale"] = policy_shop_discount_pct(store, chat_key, now=now)
         out["bounty"] = bounty_active(store, chat_key, now=now)
+        out["bounty_bonus"] = bounty_bonus(store, chat_key, now=now)
     except Exception:  # noqa: BLE001 - policies never sink a finish
         return {"xp": 1.0, "coins": 1.0, "quest": 1.0,
-                "shop_sale": 0.0, "bounty": False}
+                "shop_sale": 0.0, "bounty": False, "bounty_bonus": 0}
     return out
 
 
@@ -1538,9 +1709,14 @@ _ASYNC_CLASSES = {"murder_mystery": MurderMysteryGame,
 def async_store(context: Any = None,
                 root: Path | str | None = None) -> AsyncGameStore:
     """The async-game store at the community root (same resolution
-    as the season store), or an explicit root for tests."""
+    as the season store), or an explicit root for tests.
+    ``$NM_ASYNC_GAMES_DIR`` wins, then the context's
+    ``community_dir``, then the module default."""
     if root is not None:
         return AsyncGameStore(root)
+    override = _env_override("NM_ASYNC_GAMES_DIR")
+    if override is not None:
+        return AsyncGameStore(override)
     settings = getattr(context, "settings", None)
     base = getattr(settings, "community_dir", None)
     if base:

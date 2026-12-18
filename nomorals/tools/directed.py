@@ -192,8 +192,13 @@ def register(registry: Any) -> None:
             "relight | expression. ('remove the trash can from this photo', "
             "'swap this face onto that photo', 'relight this portrait "
             "rembrandt style'). mask_path marks the region (white = edit) "
-            "for inpaint/remove/add. Honest backend labels; neural ops "
-            "raise a clear error when the model isn't installed."
+            "for inpaint/remove/add. expression takes expression= "
+            "(smile|grin|laugh|frown|sad|surprise|anger|disgust) or "
+            "source_path (a reference face, read via FaceMesh when "
+            "MediaPipe is installed), plus optional face_box= "
+            "'x0,y0,x1,y1'; without torch it runs the parametric CPU "
+            "warp, labelled param-expression(...). Honest backend labels; "
+            "neural ops raise a clear error when the model isn't installed."
         ),
         capability=Capability.MEDIA,
     )
@@ -204,7 +209,9 @@ def register(registry: Any) -> None:
                    bg_path: str = "",
                    direction: str = "left",
                    warmth: float = 0.0,
-                   width: int = 0, height: int = 0) -> dict[str, Any]:
+                   width: int = 0, height: int = 0,
+                   expression: str = "",
+                   face_box: str = "") -> dict[str, Any]:
         try:
             from PIL import Image as _I
 
@@ -247,11 +254,27 @@ def register(registry: Any) -> None:
             elif o == "relight":
                 out, backend = _ae.relight_photo(img, direction, warmth)
             elif o == "expression":
-                if not source_path:
+                if not source_path and not expression:
                     return {"ok": False, "error":
-                            "expression needs source_path (expression ref)"}
+                            "expression needs source_path (expression ref "
+                            "image) or expression= "
+                            "(smile|grin|laugh|frown|sad|surprise|anger|"
+                            "disgust)"}
+                box = None
+                if face_box:
+                    try:
+                        parts = [float(v) for v in str(face_box).split(",")]
+                        if len(parts) != 4:
+                            raise ValueError("need four numbers")
+                        box = tuple(parts)
+                    except ValueError:
+                        return {"ok": False, "error":
+                                "face_box must be 'x0,y0,x1,y1' "
+                                "(normalized 0..1 or pixels)"}
+                source = _I.open(source_path) if source_path else None
                 out, backend = _ae.expression_edit(
-                    img, _I.open(source_path))
+                    img, source, expression=expression or None,
+                    face_box=box)
             else:
                 return {"ok": False, "error":
                         f"unknown op {op!r}"}

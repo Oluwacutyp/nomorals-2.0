@@ -636,15 +636,17 @@ def _game_buttons(payload: dict[str, Any] | None) -> Keyboard | None:
     Upgrade / Cast / Title / My-skills; a fight result its
     rematch).  A declared action whose callback exceeds the
     budget is dropped, never truncated; when actions were
-    declared but none survive, the reply ships NO buttons —
-    falling back to the rematch strip would paste the wrong
-    actions on a message that is not a fight.  A payload with
-    no actions declares nothing either — the generic
-    Rematch / Next / Leaderboard strip is gone (it stamped
-    "Rematch skill" on a skill learn and "Rematch profile" on
-    a profile, actions that mean nothing there): the caller
-    returns None and the dispatcher falls through to the
-    content patterns, which know a settle from a profile.
+    declared but none survive, this handler returns None — the
+    dispatcher then falls through to the content patterns and,
+    when they match nothing either, to the game family's own
+    navigation (never a rematch strip: falling back to one would
+    paste the wrong actions on a message that is not a fight).
+    A payload with no actions declares nothing either — the
+    generic Rematch / Next / Leaderboard strip is gone (it
+    stamped "Rematch skill" on a skill learn and "Rematch
+    profile" on a profile, actions that mean nothing there):
+    the caller returns None and the dispatcher falls through to
+    the content patterns, which know a settle from a profile.
     """
     if isinstance(payload, dict):
         declared = payload.get("actions") or None
