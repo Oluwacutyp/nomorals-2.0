@@ -53,8 +53,8 @@ def make_supervisor(tmp_path, lines=()):
 
 
 def wait_code(sup, account_id, timeout=5.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         got = sup.pairing_code(account_id)
         if got:
             return got

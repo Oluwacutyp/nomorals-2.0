@@ -120,9 +120,9 @@ def _collect_play_job(chat_key, title, timeout=10.0):
 
     from nomorals.core.jobs import shared_registry
 
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     snaps = []
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         snaps = shared_registry().list(
             labels={"owner": "play", "chat": chat_key, "title": title})
         if snaps:

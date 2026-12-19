@@ -120,8 +120,8 @@ class RunnerStub(RealRunner):
 
 
 def _wait(predicate, timeout=5.0):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if predicate():
             return True
         time.sleep(0.02)

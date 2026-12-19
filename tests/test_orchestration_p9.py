@@ -141,8 +141,8 @@ def test_link_cancel_stops_firing():
 
     # wait until the first firing lands, then cancel
     board.post("y.1", 1, author="t")
-    deadline = time.time() + 5
-    while not seen and time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
         time.sleep(0.02)
     assert seen == ["y.1"]
     sub.cancel()

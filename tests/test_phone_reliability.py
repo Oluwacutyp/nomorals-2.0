@@ -89,8 +89,8 @@ class AdapterSupervisionTests(unittest.TestCase):
         adapter = _FlakyAdapter(d, fail_times=999)
         try:
             adapter.start(lambda m: None)
-            deadline = time.time() + 10.0
-            while not adapter._gave_up and time.time() < deadline:
+            deadline = time.monotonic() + 10.0
+            while not adapter._gave_up and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(adapter._gave_up, "adapter never gave up")
             # thread exited: a later start() is a fresh lease
@@ -106,8 +106,8 @@ class AdapterSupervisionTests(unittest.TestCase):
         adapter = _FlakyAdapter(d, fail_times=999)
         try:
             adapter.start(lambda m: None)
-            deadline = time.time() + 10.0
-            while not adapter._gave_up and time.time() < deadline:
+            deadline = time.monotonic() + 10.0
+            while not adapter._gave_up and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(adapter._gave_up)
             adapter._thread.join(timeout=5.0)

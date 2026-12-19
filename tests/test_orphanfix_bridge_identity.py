@@ -523,8 +523,8 @@ class TestRealBridgeProcess(unittest.TestCase):
                 stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
             try:
-                deadline = time.time() + 15
-                while time.time() < deadline:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
                     try:
                         with socket.create_connection(
                                 ("127.0.0.1", port), timeout=1):

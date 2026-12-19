@@ -18,6 +18,7 @@ exclusions; see SURVEY.md for grounds.
 import os
 import sqlite3
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -106,36 +107,42 @@ def test_192_deactivate_broken_db_is_false(tmp_path):
     assert store2.deactivate("missing") is False
 
 
-def test_221_list_knowledge_corrupt_is_empty(tmp_path, monkeypatch):
-    monkeypatch.setattr(W, "_KNOWLEDGE_DIR", str(tmp_path))
-    (tmp_path / "c9.docs.json").write_text("{garbage json", encoding="utf-8")
-    before = _snap()
-    assert W.list_knowledge("c9") == []
-    assert _snap() == before
-    # Control: valid registry reads; missing registry reads empty (fresh).
-    import json
-    (tmp_path / "c10.docs.json").write_text(
-        json.dumps([{"title": "T", "chars": 5}]), encoding="utf-8")
-    assert W.list_knowledge("c10") == [{"title": "T", "chars": 5}]
-    assert W.list_knowledge("nobody") == []
+def test_221_list_knowledge_corrupt_is_empty(tmp_path):
+    # mock.patch, not monkeypatch.setattr: the lazy constant is
+    # provided by module __getattr__, so a monkeypatch restore
+    # writes the captured value back as a permanent override and
+    # freezes the dir (slice 166); mock.patch deletes it on exit.
+    with mock.patch.object(W, "_KNOWLEDGE_DIR", str(tmp_path)):
+        (tmp_path / "c9.docs.json").write_text("{garbage json", encoding="utf-8")
+        before = _snap()
+        assert W.list_knowledge("c9") == []
+        assert _snap() == before
+        # Control: valid registry reads; missing registry reads empty (fresh).
+        import json
+        (tmp_path / "c10.docs.json").write_text(
+            json.dumps([{"title": "T", "chars": 5}]), encoding="utf-8")
+        assert W.list_knowledge("c10") == [{"title": "T", "chars": 5}]
+        assert W.list_knowledge("nobody") == []
 
 
-def test_252_toc_write_failure_still_returns_true(tmp_path, monkeypatch):
-    monkeypatch.setattr(W, "_KNOWLEDGE_DIR", str(tmp_path))
-    os.makedirs(tmp_path / "c1.docs.json", exist_ok=True)  # write must fail
-    before = _snap()
-    assert W.add_knowledge("c1", "Beach Guide",
-                           "Lagos beaches and suya spots.") is True
-    assert _snap() == before
-    # The injection itself succeeded: the doc grounds.
-    res = W.answer("c1", "beaches")
-    assert res["grounded"] is True and len(res["hits"]) > 0
-    # ...while the table of contents never recorded it (stale listing).
-    assert W.list_knowledge("c1") == []
-    # Control: normal add is both injected AND listed.
-    assert W.add_knowledge("c2", "Abuja Guide", "Aso Rock views.") is True
-    assert any(d.get("title") == "Abuja Guide"
-               for d in W.list_knowledge("c2"))
+def test_252_toc_write_failure_still_returns_true(tmp_path):
+    # mock.patch, not monkeypatch.setattr (see test_221): a
+    # monkeypatch restore would freeze the lazy constant.
+    with mock.patch.object(W, "_KNOWLEDGE_DIR", str(tmp_path)):
+        os.makedirs(tmp_path / "c1.docs.json", exist_ok=True)  # write must fail
+        before = _snap()
+        assert W.add_knowledge("c1", "Beach Guide",
+                               "Lagos beaches and suya spots.") is True
+        assert _snap() == before
+        # The injection itself succeeded: the doc grounds.
+        res = W.answer("c1", "beaches")
+        assert res["grounded"] is True and len(res["hits"]) > 0
+        # ...while the table of contents never recorded it (stale listing).
+        assert W.list_knowledge("c1") == []
+        # Control: normal add is both injected AND listed.
+        assert W.add_knowledge("c2", "Abuja Guide", "Aso Rock views.") is True
+        assert any(d.get("title") == "Abuja Guide"
+                   for d in W.list_knowledge("c2"))
 
 
 def test_267_answer_failure_is_ungrounded(tmp_path, monkeypatch):
@@ -146,17 +153,19 @@ def test_267_answer_failure_is_ungrounded(tmp_path, monkeypatch):
         raise RuntimeError("index down")
 
     real_ck = W.client_knowledge
-    monkeypatch.setattr(W, "_KNOWLEDGE_DIR", str(tmp_path))
     monkeypatch.setattr(W, "client_knowledge", boom_ck)
-    before = _snap()
-    assert W.answer("c1", "beaches") == {
-        "client_id": "c1", "question": "beaches", "hits": [],
-        "grounded": False} and calls == ["c1"]
-    assert _snap() == before
-    # Control: restore the real index; a healthy index grounds.
-    monkeypatch.setattr(W, "client_knowledge", real_ck)
-    assert W.add_knowledge("c2", "Abuja Guide", "Aso Rock views.") is True
-    assert W.answer("c2", "Aso Rock")["grounded"] is True
+    # mock.patch for the lazy dir, not monkeypatch.setattr (see
+    # test_221): a monkeypatch restore would freeze the constant.
+    with mock.patch.object(W, "_KNOWLEDGE_DIR", str(tmp_path)):
+        before = _snap()
+        assert W.answer("c1", "beaches") == {
+            "client_id": "c1", "question": "beaches", "hits": [],
+            "grounded": False} and calls == ["c1"]
+        assert _snap() == before
+        # Control: restore the real index; a healthy index grounds.
+        monkeypatch.setattr(W, "client_knowledge", real_ck)
+        assert W.add_knowledge("c2", "Abuja Guide", "Aso Rock views.") is True
+        assert W.answer("c2", "Aso Rock")["grounded"] is True
 
 
 def test_336_analytics_failure_is_no_analytics(tmp_path, monkeypatch):

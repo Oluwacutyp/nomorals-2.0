@@ -148,3 +148,45 @@ def test_275_search_db_error_returns_empty(tmp_path):
     store._db = _BoomDB()
     assert store.search_voice_notes("price") == []
     assert _count() == before
+
+
+def test_default_db_and_vault_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 165: voice-notes defaults honour NM_HOME (lazy, via the seam)."""
+    import os
+
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    default_db = V._DEFAULT_DB
+    default_vault = V._DEFAULT_VAULT
+    assert default_db == str(nm_path("social", "voice_notes.db"))
+    assert default_vault == str(nm_path("social", "voice_notes"))
+    assert default_db.startswith(str(home))
+    assert default_vault.startswith(str(home))
+
+    store = V.VoiceNoteStore()
+    note = store.store_voice_note("chat1", "ada", _audio(tmp_path))
+    assert note is not None
+    assert note.audio_path.startswith(str(home))
+    assert store.get(note.note_id) is not None
+    assert (home / "social" / "voice_notes.db").exists()
+    assert (home / "social" / "voice_notes"
+            / (note.note_id + ".wav")).exists()
+
+    # Explicit db_path / vault_dir still win.
+    explicit_db = str(tmp_path / "explicit.db")
+    explicit_vault = str(tmp_path / "explicit_vault")
+    s2 = V.VoiceNoteStore(db_path=explicit_db, vault_dir=explicit_vault)
+    n2 = s2.store_voice_note("chat1", "ada", _audio(tmp_path, "n2.wav"))
+    assert n2 is not None
+    assert n2.audio_path.startswith(explicit_vault)
+
+    # Default locations unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    unset_db = V._DEFAULT_DB
+    unset_vault = V._DEFAULT_VAULT
+    assert unset_db == os.path.expanduser(
+        "~/.nomorals/social/voice_notes.db")
+    assert unset_vault == os.path.expanduser(
+        "~/.nomorals/social/voice_notes")

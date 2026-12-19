@@ -362,8 +362,8 @@ class TestWhatsAppAdapterDeep:
         adapter._dispatch({"type": "status", "state": "open", "user": "me@c.us"},
                           lambda m: None)
         # flush runs on a side thread — wait briefly
-        deadline = time.time() + 5.0
-        while adapter.outbox.pending_count() and time.time() < deadline:
+        deadline = time.monotonic() + 5.0
+        while adapter.outbox.pending_count() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert adapter.outbox.pending_count() == 0
         assert sent == ["queued hi"]

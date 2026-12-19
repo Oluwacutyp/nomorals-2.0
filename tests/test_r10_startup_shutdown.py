@@ -266,8 +266,8 @@ class ServeSigtermTests(unittest.TestCase):
                         "context": context, "host": "127.0.0.1", "port": 0,
                     }, daemon=True)
                 t.start()
-                deadline = time.time() + 10
-                while not installed and time.time() < deadline:
+                deadline = time.monotonic() + 10
+                while not installed and time.monotonic() < deadline:
                     time.sleep(0.05)
                 self.assertTrue(installed, "SIGTERM handler not installed")
         finally:

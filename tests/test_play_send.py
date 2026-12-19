@@ -169,10 +169,18 @@ class ChatSendTests(unittest.TestCase):
         # The delivered item's own line — no "sent …" receipt — plus
         # the version-buttons hint line naming the typed grammar.
         # Since the one-card fix the line is the designed card
-        # (header + fullwidth title + footer), not a plain song line.
+        # (header + script title + footer), not a plain song line.
         self.assertTrue(result.startswith("✦"))
-        self.assertIn("Devon music engine 💥", result)
-        self.assertIn("Ｔｅｓｔ Ｔｒａｃｋ", result)
+        # The header is the settled double-struck header
+        # (``social.chat.design.header`` uppercases + double-strikes
+        # ``BRAND_LINE``; ``tests/test_music_card_fix.py`` pins the
+        # same form in 10 places) — the plain "Devon music engine"
+        # string never appears in a rendered card.
+        self.assertIn("𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼", result)
+        # The title is a name in script (``social.chat.design.name``),
+        # not fullwidth — ``tests/test_music_card_fix.py`` pins the
+        # script form for names throughout.
+        self.assertIn("𝒯ℯ𝓈𝓉 𝒯𝓇𝒶𝒸𝓀", result)
         self.assertIn("Powered by peacethefirst", result)
         self.assertIn("Versions:", result)
         self.assertIn("reverb", result.lower())

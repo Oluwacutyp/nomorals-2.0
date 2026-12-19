@@ -217,3 +217,50 @@ def test_control_never_raises():
     assert control_uprofile("frobnicate !!!") != ""
     assert control_uprofile("like", ) != ""
     assert control_uprofile("prompt") != ""
+
+
+def test_default_db_and_voice_vault_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 165: profiles defaults honour NM_HOME (lazy, via the seam)."""
+    import wave
+
+    from nomorals.core.paths import nm_path
+    from nomorals.social import profiles
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    default_db = profiles._DEFAULT_DB
+    assert default_db == str(nm_path("social", "profiles.db"))
+    assert default_db.startswith(str(home))
+    vault = profiles.ProfileStore.voice_vault_dir()
+    assert vault == str(nm_path("social", "voice_intros"))
+    assert vault.startswith(str(home))
+
+    store = profiles.ProfileStore()
+    p = store.create("pin", "gig", "Pin")
+    assert p is not None
+    assert store.get(p.profile_id) is not None
+    wav = tmp_path / "intro.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 800)
+    vi = store.set_voice_intro(p.profile_id, str(wav))
+    assert vi is not None
+    assert vi.audio_path.startswith(str(home))
+    assert (home / "social" / "profiles.db").exists()
+    assert (home / "social" / "voice_intros" / (p.profile_id + ".wav")).exists()
+
+    # Explicit db_path still wins.
+    explicit = str(tmp_path / "explicit.db")
+    s2 = profiles.ProfileStore(db_path=explicit)
+    assert s2.create("e", "gig", "E") is not None
+    assert os.path.exists(explicit)
+
+    # Default locations unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    unset_db = profiles._DEFAULT_DB
+    assert unset_db == os.path.expanduser("~/.nomorals/social/profiles.db")
+    unset_vault = profiles.ProfileStore.voice_vault_dir()
+    assert unset_vault == os.path.expanduser(
+        "~/.nomorals/social/voice_intros")

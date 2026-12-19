@@ -106,8 +106,8 @@ def live():
 
 
 def _poll_tabs(grant_url, timeout_s=5.0):
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
         status, _h, body = _http("GET", grant_url + "/tabs")
         if status == 200:
             payload = json.loads(body)
@@ -215,9 +215,9 @@ def test_viewer_devtools_console_network_eval_elements(live):
     _http("GET", grant.url)  # eager attach (enables the domains)
     page.wait_for_timeout(1500)
     # Console: the page logs a tick every second after attach.
-    deadline = time.time() + 5
+    deadline = time.monotonic() + 5
     seen = ""
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         status, _h, body = _http("GET", grant.url + "/console")
         assert status == 200
         entries = json.loads(body).get("entries") or []

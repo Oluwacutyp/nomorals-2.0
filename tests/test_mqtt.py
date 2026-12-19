@@ -89,8 +89,8 @@ def _bridge(**kw):
 
 
 def _wait(cond, timeout=3.0):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if cond():
             return True
         time.sleep(0.01)

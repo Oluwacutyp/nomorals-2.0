@@ -368,3 +368,24 @@ def test_stores_get_distinct_ids_and_key_refs():
     vault = mgr._vault
     assert f"medusa/{a.id}/publishable" in vault.secrets
     assert f"medusa/{b.id}/publishable" in vault.secrets
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 161: the default Medusa registry DB honours NM_HOME.
+
+    The old inline default froze
+    ``~/.nomorals/commerce/stores.db`` regardless of ``NM_HOME``,
+    so a default ``StoreManager()`` read/wrote the real home even
+    in an isolated-home drive. The default now resolves lazily
+    through the home seam at construction time.
+    """
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    StoreManager()
+    assert (home / "commerce" / "stores.db").exists()
+    # Default location is unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME", raising=False)
+    unset = str(nm_path("commerce", "stores.db"))
+    assert unset.endswith(".nomorals/commerce/stores.db")

@@ -257,8 +257,8 @@ class FakeAdapter(ChatAdapter):
                           message_id=f"m{len(self.sent)}")
 
     def wait_started(self, timeout: float = 5.0) -> bool:
-        end = time.time() + timeout
-        while time.time() < end:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
             if self.started_flag:
                 return True
             time.sleep(0.01)
@@ -314,8 +314,8 @@ def _make_context() -> tuple[Any, "tempfile.TemporaryDirectory"]:
 
 
 def _wait(predicate, timeout: float = 8.0) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if predicate():
             return True
         time.sleep(0.02)

@@ -1042,5 +1042,49 @@ class FlightTickToolTests(unittest.TestCase):
         self.assertIn("ensure_flight_track_job", src)
 
 
+def test_default_home_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 166: the flight-track fallback home honours NM_HOME.
+
+    ``_resolve_home`` is the call-time fallback when neither an
+    explicit home nor a context settings home is given; the old
+    shape hardcoded ``~/.nomorals`` there, so a tick with no
+    context journalled under the real home even in an
+    isolated-home drive. NM_HOME is set after import, so the test
+    also pins that the fallback is read at call time.
+    """
+    from types import SimpleNamespace
+
+    from nomorals.core.paths import nm_path
+    from nomorals.travel.tracking import _resolve_home
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    resolved = _resolve_home(None, None)
+    assert str(resolved) == str(nm_path()) == str(nm_home)
+    # the flight-watch journal lands under the resolved home
+    watcher = FlightWatcher(resolved, now=lambda: _NOW)
+    watcher.watch("BA249", destination="LHR")
+    assert len(watcher.list_watches()) == 1
+    assert (nm_home / "data" / "flight_watches.json").exists()
+    assert not list(fake_home.rglob("*"))
+    # an explicit home still wins
+    explicit = tmp_path / "explicit"
+    assert str(_resolve_home(str(explicit), None)) == str(explicit)
+    # a context settings home still wins over the fallback
+    ctx_home = tmp_path / "ctxhome"
+    context = SimpleNamespace(
+        settings=SimpleNamespace(home=str(ctx_home)))
+    assert str(_resolve_home(None, context)) == str(ctx_home)
+    # unset: the fallback is unchanged from the old location
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    assert str(_resolve_home(None, None)) == \
+        str(fake_home / ".nomorals")
+
+
 if __name__ == "__main__":
     unittest.main()

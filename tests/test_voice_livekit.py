@@ -413,8 +413,8 @@ class TestLiveCallSession(unittest.TestCase):
 
             def _interrupt() -> None:
                 # wait for publishing to start, then talk over her
-                deadline = time.time() + 5.0
-                while not transport.published and time.time() < deadline:
+                deadline = time.monotonic() + 5.0
+                while not transport.published and time.monotonic() < deadline:
                     time.sleep(0.02)
                 time.sleep(0.3)
                 transport.feed_tone(1.5)

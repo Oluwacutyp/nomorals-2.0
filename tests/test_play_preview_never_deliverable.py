@@ -219,14 +219,14 @@ def _chat(chat_id="12345"):
 def _wait_play_job(chat_key, timeout=10.0):
     from nomorals.core.jobs import shared_registry
 
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         for snap in shared_registry().list():
             labels = snap.get("labels") or {}
             if labels.get("owner") == "play" \
                     and labels.get("chat") == chat_key:
                 job = shared_registry().collect(
-                    snap["id"], timeout=max(0.1, deadline - time.time()))
+                    snap["id"], timeout=max(0.1, deadline - time.monotonic()))
                 if job is not None and job.done():
                     return job
         time.sleep(0.05)

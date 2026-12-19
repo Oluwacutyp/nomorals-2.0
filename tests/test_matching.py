@@ -281,3 +281,51 @@ def test_chat_never_raises():
                  "daily gig extra words here"]:
         assert isinstance(control_match(tail, context=ctx), str)
     assert isinstance(control_match("daily"), str)  # no context at all
+
+
+# ── default DBs honour NM_HOME (slice 164) ───────────────────────
+
+def test_default_dbs_honour_nm_home(tmp_path, monkeypatch):
+    """Both matching defaults resolve lazily via the home seam.
+
+    NM_HOME is set AFTER import here, so a frozen import-time default
+    would still point under ``~`` and this test fails on base.
+    """
+    from nomorals.core.paths import nm_path
+    from nomorals.matching import batches, questionnaire
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    batch_default = batches._DEFAULT_DB
+    q_default = questionnaire._DEFAULT_DB
+    assert batch_default == str(nm_path("matching", "batches.db"))
+    assert q_default == str(nm_path("matching", "questionnaire.db"))
+    assert batch_default.startswith(str(home))
+    assert q_default.startswith(str(home))
+
+    s = DailyBatchStore()
+    assert s.add_candidate(Candidate("pin1", "Pin", tags=("x",)))
+    assert [c.candidate_id for c in s.candidates()] == ["pin1"]
+    q = Questionnaire(owner="pin-owner")
+    assert q.add_question("gig:remote", "Remote?", "remote").question_id
+    assert q.answer("gig:remote", 3, "yes")
+    # The default is owner-independent: another owner shares the file.
+    q_other = Questionnaire(owner="other-owner")
+    assert q_other.add_question("gig:speed", "Speed?", "speed").question_id
+    assert (home / "matching" / "batches.db").exists()
+    assert (home / "matching" / "questionnaire.db").exists()
+
+    # Explicit db_path still wins.
+    explicit = str(tmp_path / "explicit.db")
+    s2 = DailyBatchStore(db_path=explicit)
+    assert s2.add_candidate(Candidate("e1", "E"))
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    batch_unset = batches._DEFAULT_DB
+    q_unset = questionnaire._DEFAULT_DB
+    assert batch_unset == os.path.expanduser(
+        "~/.nomorals/matching/batches.db")
+    assert q_unset == os.path.expanduser(
+        "~/.nomorals/matching/questionnaire.db")

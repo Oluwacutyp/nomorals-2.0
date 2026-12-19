@@ -13,6 +13,7 @@ import os
 import tempfile
 import time
 import unittest
+from tests.frozen_clock import MIDDAY_TS
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -112,7 +113,7 @@ class GraphSchedulingTests(unittest.TestCase):
 
     def test_schedule_order_due_date_breaks_ties(self):
         g = self._graph()
-        now = time.time()
+        now = MIDDAY_TS
         late = g.add_node("commitment", "later job",
                           {"due_ts": now + 7200})
         soon = g.add_node("commitment", "urgent job",
@@ -181,7 +182,7 @@ class RouteWindowTests(unittest.TestCase):
     def test_missed_window_is_reported(self):
         from nomorals.planning.route import RouteSolver, CostModel, Stop
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 7200, now - 3600))  # already closed
@@ -192,7 +193,7 @@ class RouteWindowTests(unittest.TestCase):
     def test_open_window_has_no_violation(self):
         from nomorals.planning.route import RouteSolver, CostModel, Stop
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 3600, now + 7200))
@@ -204,7 +205,7 @@ class RouteWindowTests(unittest.TestCase):
         from nomorals.planning.route import (
             RouteSolver, CostModel, Stop, format_route)
         cost = CostModel(db_path=":memory:")
-        now = time.time()
+        now = MIDDAY_TS
         home = Stop("h", "home", lat=6.52, lng=3.37)
         bank = Stop("b", "bank", lat=6.53, lng=3.38,
                     window=(now - 7200, now - 3600))
@@ -288,11 +289,26 @@ class GoalDeadlineTests(unittest.TestCase):
         self.assertAlmostEqual(g.deadline, before + 172800, delta=60)
 
     def test_set_deadline_iso(self):
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
         gs = self._gs()
         g = gs.create("D", plan=["a"])
-        g = gs.set_deadline(g.id, "2026-12-01")
+        # The ISO date must sit in the future at any run time: derive it
+        # from the goal's own creation stamp (production's real now),
+        # never a hardcoded calendar date — a literal goes stale the day
+        # it passes (this test's old "2026-12-01" did exactly that, so
+        # its assertGreater failed from 2026-12-01 on). No new clock
+        # read: created_at is already stamped by production, and the
+        # date math below is pure calendar conversion.
+        future = _dt.fromtimestamp(g.created_at) + _td(days=30)
+        iso_date = future.strftime("%Y-%m-%d")
+        g = gs.set_deadline(g.id, iso_date)
         assert g is not None
         self.assertGreater(g.deadline, time.time())
+        # ... and it parses to exactly local midnight on that day.
+        self.assertEqual(
+            g.deadline,
+            _dt(future.year, future.month, future.day).timestamp())
 
     def test_set_deadline_bad_raises(self):
         gs = self._gs()
@@ -305,7 +321,7 @@ class GoalDeadlineTests(unittest.TestCase):
         soon = gs.create("Soon", plan=["a"])
         late = gs.create("Late", plan=["a"])
         gs.set_deadline(soon.id, "in 1h")
-        gs.set_deadline(late.id, time.time() - 60)
+        gs.set_deadline(late.id, MIDDAY_TS - 60)
         self.assertTrue(any(g.id == soon.id
                             for g in gs.due_soon(within_hours=24)))
         self.assertTrue(any(g.id == late.id for g in gs.overdue()))

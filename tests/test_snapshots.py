@@ -134,8 +134,8 @@ class TestSnapshots(unittest.TestCase):
              str(home / "nomorals.lock")],
         )
         try:
-            deadline = time.time() + 10
-            while time.time() < deadline:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
                 if system_state(home, db_path)["running"]:
                     break
                 time.sleep(0.1)

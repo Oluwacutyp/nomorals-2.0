@@ -96,9 +96,9 @@ class StreamServerTests(unittest.TestCase):
         # Read until the recorded event arrives or we time out. (The
         # stream now opens with `retry:` + an `event: ready` handshake
         # before data frames, so wait for the event itself.)
-        deadline = time.time() + 8
+        deadline = time.monotonic() + 8
         try:
-            while b"test.event" not in buf and time.time() < deadline:
+            while b"test.event" not in buf and time.monotonic() < deadline:
                 try:
                     chunk = s.recv(4096)
                 except socket.timeout:

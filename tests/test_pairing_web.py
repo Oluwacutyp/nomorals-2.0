@@ -90,8 +90,8 @@ def context_for(tmp_path):
 
 
 def wait_code(svc, account_id, timeout=5.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         got = svc["supervisor"].pairing_code(account_id)
         if got:
             return got

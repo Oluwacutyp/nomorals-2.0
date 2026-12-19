@@ -187,9 +187,9 @@ class RunsSurfaceTests(unittest.TestCase):
         self.runtime._browser_run_jobs = lambda: mgr
         # The durable record lands asynchronously — wait for the
         # board to see the run.
-        deadline = time.time() + 10
+        deadline = time.monotonic() + 10
         board = ""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             board = _text(self.runtime._control_runs(""))
             if "read the page" in board:
                 break
@@ -205,9 +205,9 @@ class RunsSurfaceTests(unittest.TestCase):
         self.assertEqual(receipts[0]["receipt_state"], "requested")
         # The run honors the request and lands cancelled on its
         # durable record — the final word the receipt pointed at.
-        deadline = time.time() + 10
+        deadline = time.monotonic() + 10
         row = None
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             row = self.db.query_one(
                 "SELECT status, cancel_state FROM browser_run_records"
                 " WHERE run_id = ?", (job.job_id,))

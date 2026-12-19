@@ -259,13 +259,13 @@ class MotionServerTests(unittest.TestCase):
             ["node", str(MOTION_SERVER)], env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.base = f"http://127.0.0.1:{self.port}"
-        deadline = time.time() + 20
+        deadline = time.monotonic() + 20
         while True:
             try:
                 self._get("/health")
                 break
             except OSError:
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise
                 time.sleep(0.2)
 

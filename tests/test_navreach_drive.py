@@ -274,9 +274,9 @@ def test_report_back_lands_in_the_origin_chat_with_evidence():
             assert "driving https://shop.test/checkout" in reply
             assert runtime.started == [
                 ("https://shop.test/checkout", "buy the thing")]
-            deadline = time.time() + 15
+            deadline = time.monotonic() + 15
             report = ""
-            while time.time() < deadline:
+            while time.monotonic() < deadline:
                 for _platform, text in runtime.sent_long:
                     if "drive done" in text:
                         report = text
@@ -437,8 +437,8 @@ def _runtime_harness(monkeypatch, *, require_approval: bool = False):  # noqa: A
 
 
 def _wait_for_send(adapter: Any, needle: str, timeout: float = 20.0) -> str:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         for _chat, text in adapter.sent:
             if needle in text:
                 return text
@@ -506,8 +506,8 @@ def test_nl_drive_with_the_knob_on_parks_and_the_verb_resumes(
             message=_msg("drive it", True), chat_key="telegram:111")
         assert reply is not None and "driving" in reply
         broker = runtime._browser_approval_broker()
-        deadline = time.time() + 15
-        while time.time() < deadline and not broker.pending():
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not broker.pending():
             time.sleep(0.02)
         pending = broker.pending()
         assert pending, "the NL-started run never parked for approval"

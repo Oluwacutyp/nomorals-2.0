@@ -339,3 +339,38 @@ def test_control_watch_check_sweep(db_path):
     store.create("property", "2bed Yaba", {})
     out = control_watch("check", context=Ctx())
     assert "swept" in out  # no matcher → no matches, still honest
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 167: the default saved-search DB honours NM_HOME (set after import)."""
+    import nomorals.triggers.saved_search as ss_mod
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    default_db = ss_mod._DEFAULT_DB
+    assert default_db == str(nm_path("triggers", "saved_search.db"))
+    assert default_db.startswith(str(nm_home))
+    store = SavedSearchStore()
+    search = store.create("property", "2bed Yaba under 1.5m")
+    assert search is not None
+    store.mark_seen(search.id, "ad:test|140000000")
+    assert store.get(search.id) is not None
+    assert store.seen(search.id, "ad:test|140000000")
+    assert (nm_home / "triggers" / "saved_search.db").exists()
+    assert not list(fake_home.rglob("*"))
+    # an explicit db_path still wins
+    explicit = tmp_path / "explicit.db"
+    SavedSearchStore(db_path=str(explicit))
+    assert explicit.exists()
+    assert str(explicit) != default_db
+    # unset: the default is unchanged from the old location
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_db = ss_mod._DEFAULT_DB
+    assert unset_db == str(fake_home / ".nomorals" / "triggers"
+                            / "saved_search.db")

@@ -204,3 +204,45 @@ def test_portfolio_bad_db_never_raises():
     assert p.needs_attention() == []
     assert p.due_alerts() == []
     assert control_contracts("")  # default path never raises
+
+
+def test_default_db_honours_nm_home(monkeypatch, tmp_path):
+    """Slice 160: the default DB honours NM_HOME (lazy, via nm_path).
+
+    Before the fix ``_DEFAULT_DB`` was frozen at import time to
+    ``~/.nomorals/legal/portfolio.db`` regardless of ``NM_HOME``, so
+    the portfolio tick read/wrote the real home even in an
+    isolated-home drive (slice 123's pin test had to patch it). The
+    default is now resolved at construction time through the home
+    seam, so a home set after import is still honoured, an explicit
+    ``db_path`` still wins, and the location is unchanged when
+    ``NM_HOME`` is unset.
+    """
+    import nomorals.legal.portfolio as portfolio_mod
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — the resolved default must
+    # follow the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = portfolio_mod._DEFAULT_DB
+    assert default == str(nm_path("legal", "portfolio.db"))
+    assert default == str(home / "legal" / "portfolio.db")
+    p = ContractPortfolio()
+    oid = p.track_obligation("", "NM_HOME probe item",
+                             time.time() + 86400)
+    assert oid
+    assert (home / "legal" / "portfolio.db").is_file()
+    # The item tracked under the isolated home is what the tick
+    # reports — the seeded-sample shape, read from the isolated DB.
+    assert p.due_alerts()
+    # An explicit db_path still wins over the default.
+    explicit = tmp_path / "explicit" / "e.db"
+    ContractPortfolio(db_path=str(explicit))
+    assert explicit.is_file()
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    default = portfolio_mod._DEFAULT_DB
+    assert default == str(nm_path("legal", "portfolio.db"))
+    assert default.endswith(
+        os.path.join(".nomorals", "legal", "portfolio.db"))

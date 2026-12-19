@@ -769,8 +769,8 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(fired, [])
             with open(watched, "w") as fh:
                 fh.write("v2")
-            deadline = time.time() + 5
-            while not fired and time.time() < deadline:
+            deadline = time.monotonic() + 5
+            while not fired and time.monotonic() < deadline:
                 time.sleep(0.1)
             self.assertEqual(fired, ["changed!"])
         finally:

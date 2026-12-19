@@ -181,9 +181,9 @@ def test_order_crate_arc_failure_returns_original_order(tmp_path):
 
 def test_wait_track_empty_slice_returns_without_raise(tmp_path):
     s, _, _ = _mk_set(tmp_path)
-    t0 = time.time()
+    t0 = time.monotonic()
     s._wait_track(0.05)  # empty cmd queue: Empty slices only
-    assert time.time() - t0 >= 0.05
+    assert time.monotonic() - t0 >= 0.05
     assert s._cmd.empty()  # NOT: no command consumed
     assert not s._stop.is_set()  # NOT: the wait did not stop the set
 

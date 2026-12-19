@@ -10,6 +10,7 @@ the "not legal advice" disclaimer; citations (DoNotPay FTC $193K, NBA
 from __future__ import annotations
 
 import types
+from unittest import mock
 
 import pytest
 
@@ -57,15 +58,26 @@ def _tmp_dbs(monkeypatch, tmp_path):
 
     The legal portfolio/regwatch stores default to ~/.nomorals; the
     flashcards notebook does too. Tests must never touch the real home.
+
+    The legal defaults are PEP 562 lazy constants (slice 160), so they
+    are patched with ``mock.patch.object``, never
+    ``monkeypatch.setattr``: the monkeypatch undo path writes the
+    captured lazy value back as a real module attribute and freezes
+    the constant for the rest of the process (slice 166 freeze trap;
+    slice 168 audit). The flashcards ``notebooks_dir`` is a plain
+    function, not a lazy constant, so monkeypatch restores it
+    correctly and stays as-is.
     """
     import nomorals.legal.portfolio as portfolio
     import nomorals.legal.regulatory as regulatory
     import nomorals.learn.flashcards as flashcards
 
-    monkeypatch.setattr(portfolio, "_DEFAULT_DB", str(tmp_path / "p.db"))
-    monkeypatch.setattr(regulatory, "_DEFAULT_DB", str(tmp_path / "r.db"))
-    monkeypatch.setattr(flashcards, "notebooks_dir", lambda: tmp_path)
-    yield tmp_path
+    with (
+        mock.patch.object(portfolio, "_DEFAULT_DB", str(tmp_path / "p.db")),
+        mock.patch.object(regulatory, "_DEFAULT_DB", str(tmp_path / "r.db")),
+    ):
+        monkeypatch.setattr(flashcards, "notebooks_dir", lambda: tmp_path)
+        yield tmp_path
 
 
 # ── CLI registration ─────────────────────────────────────────────────────

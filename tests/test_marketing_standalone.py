@@ -394,3 +394,47 @@ def test_register_wires_brain_tool_and_ticks():
     # Tick handlers actually run through the registered callables.
     assert registered["__marketing_aeo_tick__"]()["ok"] is True
     assert registered["marketing"]("help")["ok"] is True
+
+
+def test_marketing_default_dbs_honour_nm_home(monkeypatch, tmp_path):
+    """Slice 163: the aeo / briefs / send default DBs honour NM_HOME.
+
+    Before the fix each resolved its default at call time with
+    ``expanduser("~/.nomorals/marketing/...")``, ignoring ``NM_HOME``,
+    so a default ``AEOTracker()`` / ``BriefStore()`` / ``SendEngine()``
+    read/wrote the real home even in an isolated-home drive. The
+    defaults now resolve lazily through the home seam, so a home set
+    after import is still honoured, and the location is unchanged
+    when ``NM_HOME`` is unset.
+    """
+    from nomorals.core.paths import nm_path
+    from nomorals.marketing import aeo as aeo_mod
+    from nomorals.marketing import send as send_mod
+    from nomorals.marketing.aeo import AEOTracker
+    from nomorals.marketing.briefs import BriefStore
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — every default must follow
+    # the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    assert aeo_mod._default_db() == str(nm_path("marketing", "aeo.db"))
+    assert aeo_mod._default_db() == str(home / "marketing" / "aeo.db")
+    assert send_mod._default_db() == str(
+        nm_path("marketing", "send_queue.db"))
+    assert send_mod._default_db() == str(
+        home / "marketing" / "send_queue.db")
+    AEOTracker()
+    assert (home / "marketing" / "aeo.db").is_file()
+    BriefStore()
+    assert (home / "marketing" / "briefs.db").is_file()
+    SendEngine()
+    assert (home / "marketing" / "send_queue.db").is_file()
+    # Default locations unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert aeo_mod._default_db() == str(nm_path("marketing", "aeo.db"))
+    assert aeo_mod._default_db().endswith(
+        os.path.join(".nomorals", "marketing", "aeo.db"))
+    assert send_mod._default_db() == str(
+        nm_path("marketing", "send_queue.db"))
+    assert send_mod._default_db().endswith(
+        os.path.join(".nomorals", "marketing", "send_queue.db"))
