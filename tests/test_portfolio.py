@@ -135,41 +135,162 @@ def test_summary_and_attention_text():
     assert DISCLAIMER in attn
 
 
-def test_control_contracts_summary():
+def test_control_contracts_summary(monkeypatch, tmp_path):
+    # Slice 175: isolated home — control_contracts() builds a
+    # default-path portfolio, whose construction creates the DB file
+    # even for a read-only call, so on a fresh home this created
+    # ~/.nomorals/legal/portfolio.db. No rows, but still a real-home
+    # write; point it at a throwaway home.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     out = control_contracts("")
     assert "usage" in out.lower() or "/contracts" in out
 
 
-def test_control_contracts_add():
+def test_control_contracts_add(monkeypatch, tmp_path):
+    # Slice 175: isolated home — the control surface writes through the
+    # default DB, so without NM_HOME this added the Lekki Flat contract
+    # (and its 3 extracted obligations) to the real home DB
+    # (~/.nomorals/legal/portfolio.db). Same default-path behaviour,
+    # pointed at a throwaway home.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     out = control_contracts("add Lekki Flat | " + TENANCY)
     assert "Added" in out
     assert "Tracking" in out
     assert DISCLAIMER in out
 
 
-def test_control_contracts_attention():
+def test_control_contracts_attention(monkeypatch, tmp_path):
+    # Slice 175: isolated home — see test_control_contracts_summary:
+    # the default-path portfolio is constructed (and its DB file
+    # created) even for this read-only call.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     out = control_contracts("attention 30")
     assert "attention" in out.lower() or "Nothing" in out
 
 
-def test_control_contracts_timeline():
+def test_control_contracts_timeline(monkeypatch, tmp_path):
+    # Slice 175: isolated home — see test_control_contracts_summary.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     out = control_contracts("timeline")
     assert "timeline" in out.lower() or "No obligations" in out
 
 
-def test_control_contracts_never_raises():
+def test_control_contracts_never_raises(monkeypatch, tmp_path):
+    # Slice 175: isolated home — see test_control_contracts_summary.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     for tail in ["", "garbage {{[", "add x", "done", "track a|b",
                  "sla", "breach", "obligations nope"]:
         out = control_contracts(tail)
         assert isinstance(out, str) and len(out) > 0
 
 
-def test_control_contracts_track_done():
+def test_control_contracts_track_done(monkeypatch, tmp_path):
+    # Slice 175: isolated home — the portfolio AND the chat control
+    # surface both use the default path, so without NM_HOME this tracked
+    # (and marked done) a "Chat test item" obligation in the real home
+    # DB (~/.nomorals/legal/portfolio.db). Pointing NM_HOME at a
+    # throwaway home keeps the same shared-default behaviour (track via
+    # ContractPortfolio(), done via control_contracts) without touching
+    # the real home. Assertions unchanged.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     p = ContractPortfolio()  # default path — chat uses default too
     oid = p.track_obligation("", "Chat test item", MIDDAY_TS + 86400)
     assert oid
     out = control_contracts(f"done {oid}")
     assert "Marked done" in out
+
+
+def test_control_contracts_default_path_never_touches_real_home():
+    """Slice 175: the two default-path control tests must not write to
+    the real home DB. Runs them in a subprocess with NM_HOME unset and
+    asserts ``~/.nomorals/legal/portfolio.db`` is byte-identical (or
+    still absent) afterwards. Fails on pristine base, where both tests
+    wrote into the real home (track_done: +1 "Chat test item"
+    obligation; add: +1 contract, +3 obligations)."""
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    from nomorals.core.paths import nm_path
+
+    real_db = nm_path("legal", "portfolio.db", env={})
+    before = real_db.read_bytes() if real_db.is_file() else None
+    before_mtime = real_db.stat().st_mtime_ns if before is not None else None
+    env = {k: v for k, v in os.environ.items() if k != "NM_HOME"}
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with tempfile.TemporaryDirectory() as tmp:
+        # -q's "2 passed" summary does not render when stdout is piped,
+        # so count via junitxml instead of parsing stdout.
+        junit = os.path.join(tmp, "guard_sub.xml")
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             f"--junitxml={junit}",
+             "tests/test_portfolio.py::test_control_contracts_track_done",
+             "tests/test_portfolio.py::test_control_contracts_add"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, (
+            result.stdout[-2000:] + result.stderr[-2000:])
+        suites = ET.parse(junit).getroot()
+        ran = sum(int(s.get("tests", 0)) for s in suites.iter("testsuite"))
+        bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0))
+                  for s in suites.iter("testsuite"))
+        assert ran == 2 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
+    after = real_db.read_bytes() if real_db.is_file() else None
+    assert after == before
+    if before is not None:
+        assert real_db.stat().st_mtime_ns == before_mtime
+
+
+def test_control_contracts_plain_run_creates_no_real_home_db(tmp_path):
+    """Slice 175: a plain run of this file must not even CREATE the
+    real-home DB. The read-only control tests construct a default-path
+    portfolio, and construction creates the DB file even when no row
+    is written — proven at base with a fresh HOME, where
+    ``test_control_contracts_summary`` alone created
+    ``~/.nomorals/legal/portfolio.db``. Runs the 19 non-guard tests in
+    a subprocess under a fresh HOME with NM_HOME unset and asserts no
+    DB file appears under that home. Fails on pristine base."""
+    import subprocess
+    import xml.etree.ElementTree as ET
+
+    fake_home = tmp_path / "fakehome"
+    fake_home.mkdir()
+    # NB: nm_path(env=...) only swaps the NM_HOME lookup — the "~" in
+    # the fallback still expands against this process's HOME — so build
+    # the fake-home DB path directly; the subprocess gets HOME=fake.
+    expected_db = fake_home / ".nomorals" / "legal" / "portfolio.db"
+    assert not expected_db.is_file()
+    env = {k: v for k, v in os.environ.items() if k != "NM_HOME"}
+    env["HOME"] = str(fake_home)
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with tempfile.TemporaryDirectory() as tmp:
+        junit = os.path.join(tmp, "guard_fresh_home.xml")
+        # The two guard tests are deselected here: this guard IS one of
+        # them, and re-running it inside its own subprocess would nest
+        # forever. The remaining 19 tests are the ones that must not
+        # create the home DB.
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             f"--junitxml={junit}", "tests/test_portfolio.py",
+             "--deselect",
+             "tests/test_portfolio.py::test_control_contracts_default_path_never_touches_real_home",
+             "--deselect",
+             "tests/test_portfolio.py::test_control_contracts_plain_run_creates_no_real_home_db"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, (
+            result.stdout[-2000:] + result.stderr[-2000:])
+        suites = ET.parse(junit).getroot()
+        ran = sum(int(s.get("tests", 0)) for s in suites.iter("testsuite"))
+        bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0))
+                  for s in suites.iter("testsuite"))
+        assert ran == 19 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
+    # Only the portfolio DB is asserted here: the failure journal
+    # (``failures/legal.json``) is also written under a fresh home by
+    # test_ensure_schedule_never_raises, but that is the legal failure
+    # journal doing its job on expected AttributeErrors — a different
+    # subsystem, out of this slice's scope (see the slice doc leftover).
+    assert not expected_db.is_file()
 
 
 def test_information_only():
@@ -197,7 +318,11 @@ def test_ensure_schedule_never_raises():
     assert ensure_schedule(None) is False
 
 
-def test_portfolio_bad_db_never_raises():
+def test_portfolio_bad_db_never_raises(monkeypatch, tmp_path):
+    # Slice 175: isolated home — the bad-DB portfolio itself uses an
+    # explicit path, but the trailing control_contracts("") call builds
+    # a default-path portfolio (see test_control_contracts_summary).
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     p = ContractPortfolio(db_path="/nonexistent_dir_xyz/portfolio.db")
     # makedirs may succeed as root; either way nothing may raise
     assert p.list_contracts() == [] or True
