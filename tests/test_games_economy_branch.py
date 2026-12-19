@@ -984,6 +984,72 @@ def test_gshop_new_items_ask_for_arg_without_arg(tmp_path):
     assert surface.economy.balance(_GKEY, "55") == before - 40
 
 
+def test_gshop_dj_request_asks_for_arg_without_arg(tmp_path):
+    # Slice 176: the slice-159 leftover — ``dj_request`` shares
+    # the same _ARG_PROMPTS pending-ask branch as the three tails
+    # pinned above.  A bare ``buy dj_request`` asks for the track
+    # and takes no sparks; the buyer's plain-text reply completes
+    # the buy (50 sparks, one DJ token banked — no live party in
+    # this rig, so the track cannot queue and the token is the
+    # value).  One-shot: a second reply is ordinary chat.
+    from nomorals.community.parties import _party_manager
+
+    rt, surface, _ = _gshop_rig(tmp_path)
+    _gfund(surface)
+    before = surface.economy.balance(_GKEY, "55")
+    out = rt._control_gshop("buy dj_request", _gmsg())
+    assert "which track should jump the party queue?" in out, out
+    assert "/gshop buy dj_request <your answer>" in out, out
+    ask = surface._extras(_GKEY).get("pending_ask") or {}
+    assert ask.get("kind") == "gshop_arg", ask
+    assert ask.get("item_id") == "dj_request", ask
+    assert ask.get("by") == "55", ask
+    assert surface.economy.balance(_GKEY, "55") == before
+    out = rt._resolve_pending_ask(surface, _GKEY,
+                                  _gmsg(text="Midnight City"))
+    assert out is not None and "DJ Request" in out, out
+    assert "banked" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 50
+    mgr = _party_manager(rt.context)
+    assert mgr.store.dj_token_count(_GKEY, "55") == 1
+    assert not (surface._extras(_GKEY).get("pending_ask") or {})
+    assert rt._resolve_pending_ask(
+        surface, _GKEY, _gmsg(text="Midnight City")) is None
+    assert surface.economy.balance(_GKEY, "55") == before - 50
+    assert mgr.store.dj_token_count(_GKEY, "55") == 1
+
+
+def test_gshop_nickname_change_asks_for_arg_without_arg(tmp_path):
+    # Slice 176: the slice-159 leftover — ``nickname_change``
+    # shares the same _ARG_PROMPTS pending-ask branch.  A bare
+    # ``buy nickname_change`` asks for the name and takes no
+    # sparks; the buyer's plain-text reply completes the buy
+    # (20 sparks, nickname set for a week).  One-shot: a second
+    # reply is ordinary chat and neither charges nor renames.
+    rt, surface, _ = _gshop_rig(tmp_path)
+    _gfund(surface)
+    before = surface.economy.balance(_GKEY, "55")
+    out = rt._control_gshop("buy nickname_change", _gmsg())
+    assert "what should your group nickname be?" in out, out
+    assert "/gshop buy nickname_change <your answer>" in out, out
+    ask = surface._extras(_GKEY).get("pending_ask") or {}
+    assert ask.get("kind") == "gshop_arg", ask
+    assert ask.get("item_id") == "nickname_change", ask
+    assert ask.get("by") == "55", ask
+    assert surface.economy.balance(_GKEY, "55") == before
+    assert surface.economy.nickname(_GKEY, "55") == ""
+    out = rt._resolve_pending_ask(surface, _GKEY,
+                                  _gmsg(text="DJ Bola"))
+    assert out is not None and "DJ Bola" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 20
+    assert surface.economy.nickname(_GKEY, "55") == "DJ Bola"
+    assert not (surface._extras(_GKEY).get("pending_ask") or {})
+    assert rt._resolve_pending_ask(
+        surface, _GKEY, _gmsg(text="DJ Bola")) is None
+    assert surface.economy.balance(_GKEY, "55") == before - 20
+    assert surface.economy.nickname(_GKEY, "55") == "DJ Bola"
+
+
 def test_gshop_sticker_refuses_when_room_unclaimed(tmp_path):
     rt, surface, sent_media = _gshop_rig(tmp_path, gate=False)
     _gfund(surface)
