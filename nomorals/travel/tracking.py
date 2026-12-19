@@ -65,6 +65,7 @@ from typing import Any
 from ..core.http import HttpClient
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..scheduler.ensure import ensure_job
 from .airports import refreshed_table_path
 
@@ -762,7 +763,7 @@ def _resolve_home(home: Any, context: Any) -> Path:
     found = _home_path(context)
     if found is not None:
         return found
-    return Path("~/.nomorals").expanduser()
+    return nm_home()
 
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:

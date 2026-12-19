@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -56,8 +57,45 @@ __all__ = [
     "export_ics", "packing_list", "format_countdown",
 ]
 
-TRIP_VAULT_DIR = os.path.expanduser("~/.nomorals/travel/vault")
-TRIP_DB = os.path.expanduser("~/.nomorals/travel/trips.db")
+def _default_db_path() -> str:
+    """Default trips DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``TRIP_DB``
+    froze ``~/.nomorals/travel/trips.db`` regardless of
+    ``NM_HOME`` (slice 166: a default ``ItineraryBuilder()`` — and
+    the ``/trip`` chat drive, which constructs it bare — read/wrote
+    the real home even in an isolated-home drive). A test that
+    reassigns ``TRIP_DB`` still wins: the reassignment lands in
+    the module globals and is read here first.
+    """
+    overridden = globals().get("TRIP_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("travel", "trips.db"))
+
+
+def _default_vault_dir() -> str:
+    """Default trip-document vault dir, resolved lazily via the seam.
+
+    Same freeze as the DB: the old import-time ``TRIP_VAULT_DIR``
+    froze ``~/.nomorals/travel/vault`` regardless of ``NM_HOME``,
+    so ingested confirmation docs leaked to the real home even in
+    an isolated-home drive. A test that reassigns
+    ``TRIP_VAULT_DIR`` still wins.
+    """
+    overridden = globals().get("TRIP_VAULT_DIR")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("travel", "vault"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default paths
+    if name == "TRIP_DB":
+        return _default_db_path()
+    if name == "TRIP_VAULT_DIR":
+        return _default_vault_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: Curated IATA flight-number prefix → airline. Nigerian carriers first,
 #: then the majors — fills ``Flight.airline`` when the confirmation only
@@ -368,8 +406,8 @@ class ItineraryBuilder:
 
     def __init__(self, db_path: str = "", vault_dir: str = "",
                  *, store: Any = None) -> None:
-        self.db_path = db_path or TRIP_DB
-        self.vault_dir = vault_dir or TRIP_VAULT_DIR
+        self.db_path = db_path or _default_db_path()
+        self.vault_dir = vault_dir or _default_vault_dir()
         _ensure_dir(os.path.dirname(self.db_path))
         _ensure_dir(self.vault_dir)
         self._db: sqlite3.Connection | None = None

@@ -266,3 +266,34 @@ def test_control_track_creates(tmp_path):
 
 def test_action_name():
     assert PRICE_WATCH_ACTION == "price_watch_check"
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 166: the default watches DB honours NM_HOME (set after import)."""
+    import nomorals.travel.watchers as watchers_mod
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    default_db = watchers_mod._DEFAULT_DB
+    assert default_db == str(nm_path("travel", "watches.db"))
+    assert default_db.startswith(str(nm_home))
+    watcher = PriceWatcher()
+    watch = watcher.watch("LOS", "LHR", "2026-12-01", target_kobo=40_000_000)
+    assert watcher.get(watch.id) is not None
+    assert (nm_home / "travel" / "watches.db").exists()
+    assert not list(fake_home.rglob("*"))
+    # an explicit db_path still wins
+    explicit = tmp_path / "explicit.db"
+    PriceWatcher(db_path=str(explicit))
+    assert explicit.exists()
+    assert str(explicit) != default_db
+    # unset: the default is unchanged from the old location
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_db = watchers_mod._DEFAULT_DB
+    assert unset_db == str(fake_home / ".nomorals" / "travel" / "watches.db")
