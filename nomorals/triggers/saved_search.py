@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from ..property.scam import _normalize_address, _photo_hash
 from . import config as _cfg
 from .failures import record_failure
@@ -49,7 +50,33 @@ CHECK_CRON = "0 * * * *"
 SAVED_SEARCH_JOB = "saved search"
 SAVED_SEARCH_TICK_TOOL = "__saved_search_tick__"
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/triggers/saved_search.db")
+def _default_db_path() -> str:
+    """Default saved-search DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/triggers/saved_search.db`` regardless of
+    ``NM_HOME`` (slice 167: a default ``SavedSearchStore()`` — and the
+    ``/watch`` chat drive, the ``__saved_search_tick__`` tool job and
+    ``register_saved_search`` with no store, which all construct it
+    bare — read/wrote the real home even in an isolated-home drive).
+    A test that reassigns ``_DEFAULT_DB`` still wins: the reassignment
+    lands in the module globals and is read here first. Patch sites
+    must use ``mock.patch`` / ``mock.patch.object`` on the constant,
+    never ``monkeypatch.setattr`` or manual save/restore — those write
+    the captured lazy value back as a permanent real attribute and
+    freeze the constant for the rest of the process (slice 166).
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("triggers", "saved_search.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: domains the primitive supports; property first, gig + flight inherit
 DOMAINS = ("property", "gig", "flight")
@@ -225,7 +252,7 @@ class SavedSearchStore:
         self._port = None
         self._imported_max_seq = 0
         try:
-            path = db_path or _DEFAULT_DB
+            path = db_path or _default_db_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             from ..storage.sidecars import sidecar_port
 
