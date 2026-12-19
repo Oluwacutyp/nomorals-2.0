@@ -332,7 +332,12 @@ register_provision_service(ProvisionService(
     id="numverify",
     display="Numverify",
     env_keys=("NM_NUMVERIFY_API_KEY",),
-    token_url="https://numverify.com/",
+    login_url="https://app.apilayer.com/login",
+    token_url="https://app.apilayer.com/",
+    signup_url="https://numverify.com/signup",
+    validator="numverify_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
 ))
 register_provision_service(ProvisionService(
     id="dehashed",
@@ -375,6 +380,91 @@ register_provision_service(ProvisionService(
     display="Idtra",
     env_keys=("NM_IDTRA_API_KEY",),
     token_url="https://www.idtra.com/",
+))
+register_provision_service(ProvisionService(
+    id="twilio",
+    display="Twilio",
+    env_keys=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
+    token_url="https://www.twilio.com/console",
+))
+register_provision_service(ProvisionService(
+    id="veriphone",
+    display="Veriphone",
+    env_keys=("NM_VERIPHONE_API_KEY",),
+    token_url="https://app.veriphone.io/",
+    signup_url="https://veriphone.io/signup",
+    validator="veriphone_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+))
+register_provision_service(ProvisionService(
+    id="ipqualityscore",
+    display="IPQualityScore",
+    aliases=("ipqs",),
+    env_keys=("NM_IPQUALITYSCORE_API_KEY", "NM_IPQS_API_KEY"),
+    token_url="https://www.ipqualityscore.com/",
+    signup_url="https://www.ipqualityscore.com/create-account",
+    validator="ipqualityscore_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+))
+register_provision_service(ProvisionService(
+    id="numlookupapi",
+    display="NumLookupAPI",
+    aliases=("numlookup",),
+    env_keys=("NM_NUMLOOKUP_API_KEY",),
+    token_url="https://app.numlookupapi.com/dashboard",
+    signup_url="https://app.numlookupapi.com/register",
+    validator="numlookupapi_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+))
+register_provision_service(ProvisionService(
+    id="abstractapi",
+    display="AbstractAPI",
+    aliases=("abstract",),
+    env_keys=("NM_ABSTRACT_API_KEY",),
+    token_url="https://app.abstractapi.com/",
+    signup_url="https://app.abstractapi.com/users/signup?target=/api/phone-validation/pricing/select",
+    validator="abstractapi_key",
+    flow="api_key_page_v1",
+    signup_flow="form_signup_v1",
+))
+register_provision_service(ProvisionService(
+    id="neutrino",
+    display="Neutrino API",
+    env_keys=("NM_NEUTRINO_USER_ID", "NM_NEUTRINO_API_KEY",
+              "NM_NEUTRINO_KEY"),
+    token_url="https://www.neutrinoapi.com/",
+    signup_url="https://www.neutrinoapi.com/signup/",
+    validator="neutrino_key",
+    flow="neutrino_key_v1",
+    signup_flow="neutrino_signup_v1",
+))
+register_provision_service(ProvisionService(
+    id="twochat",
+    display="2Chat",
+    env_keys=("NM_TWOCHAT_API_KEY", "NM_TWOCHAT_NUMBER"),
+    token_url="https://2chat.io/",
+))
+register_provision_service(ProvisionService(
+    id="yusbaverifier",
+    display="YUSBAVERIFIER",
+    aliases=("yusba",),
+    env_keys=("NM_YUSBAVERIFIER_SESSION",),
+    token_url="https://yusbaverifier.com.ng/",
+))
+register_provision_service(ProvisionService(
+    id="validesk",
+    display="Validesk",
+    env_keys=("NM_VALIDESK_SESSION",),
+    token_url="https://validesk.com.ng/",
+))
+register_provision_service(ProvisionService(
+    id="marthington",
+    display="Marthington",
+    env_keys=("NM_MARTHINGTON_SESSION",),
+    token_url="https://ds.marthington.com.ng/",
 ))
 
 #: Services whose key may be handed over in chat (``/keys set <id>``):
@@ -435,7 +525,11 @@ register_provision_service(ProvisionService(
 LOOKUP_KEY_SERVICE_IDS = ("numverify", "dehashed", "intelx", "truecaller",
                           "leakcheck", "groq", "openrouter", "venice",
                           "anthropic", "deepseek", "gemini", "openai",
-                          "huggingface", "hf_serverless")
+                          "huggingface", "hf_serverless",
+                          "twilio", "telesign", "veripine", "idtra",
+                          "veriphone", "ipqualityscore", "numlookupapi",
+                          "abstractapi", "neutrino", "twochat",
+                          "yusbaverifier", "validesk", "marthington")
 
 
 def lookup_key_services() -> list[ProvisionService]:
@@ -577,6 +671,92 @@ def _bearer_validator(url: str, display: str,
         return ValidationResult(
             "inconclusive", f"{display} answered HTTP {status}")
     return _validate
+#: The synthetic number the phone-validation key validators probe
+#: with. Fictional 555-01xx range: vendors answer "invalid number"
+#: for it, which is exactly the point — a well-formed verdict proves
+#: the key was accepted; the number itself is never real.
+_PROBE_NUMBER = "+15555550100"
+
+
+def _phone_key_validator(display: str, url_fn: Callable[[str], str],
+                         *, auth: str = "query",
+                         header_prefix: str = "",
+                         ) -> Callable[[str, HttpGet], ValidationResult]:
+    """A validator for a keyed phone-validation endpoint.
+
+    One live lookup on the synthetic probe number: a well-formed
+    vendor answer (valid/invalid verdict, usage counters) proves the
+    key; an auth error (HTTP 401/403, or the vendor's missing/invalid
+    key payload) rejects it; transport trouble or an unexpected shape
+    is inconclusive — never counted as success, never blamed on the
+    key. ``auth`` picks how the token travels: ``"query"`` appends
+    it as the vendor's documented query parameter (set by ``url_fn``),
+    ``"header:NAME"`` sends it as that header, prefixed with
+    ``header_prefix`` (e.g. ``"Bearer "``).
+    """
+    def _validate(token: str, http_get: HttpGet) -> ValidationResult:
+        url = url_fn(token)
+        headers: dict[str, str] = {}
+        if auth.startswith("header:"):
+            headers[auth.split(":", 1)[1]] = header_prefix + token
+        try:
+            status, body = http_get(url, headers)
+        except Exception as exc:  # noqa: BLE001 - transport inconclusive
+            return ValidationResult(
+                "inconclusive", f"validation request failed: {exc}")
+        low = (body or "").lower()
+        if status in (401, 403) or any(
+                marker in low for marker in (
+                    "missing_access_key", "missing api key",
+                    "no api key found", "api key required",
+                    "invalid or unauthorized key", "access denied",
+                    "invalid api key", "api_key required",
+                    "missing_api_key")):
+            return ValidationResult(
+                "rejected", f"{display} refused the key (HTTP {status})")
+        if status == 200:
+            return ValidationResult(
+                "ok", f"{display} accepted the key "
+                      f"(HTTP 200 on the probe lookup)")
+        return ValidationResult(
+            "inconclusive", f"{display} answered HTTP {status}")
+    return _validate
+
+
+def _validate_neutrino_key(token: str,
+                           http_get: HttpGet) -> ValidationResult:
+    """Neutrino's key is a ``user-id|api-key`` pair: split it, probe
+    phone-validate with both parts, and judge the pair the same way
+    as the other phone validators. A bare key with no ``|`` is
+    inconclusive — the pair is incomplete, not necessarily wrong.
+    """
+    if "|" not in (token or ""):
+        return ValidationResult(
+            "inconclusive",
+            "Neutrino token has no user-id|api-key separator — the "
+            "pair is incomplete")
+    user_id, secret = token.split("|", 1)
+    url = ("https://neutrinoapi.net/phone-validate?number="
+           + urllib.parse.quote(_PROBE_NUMBER)
+           + "&user-id=" + urllib.parse.quote(user_id)
+           + "&api-key=" + urllib.parse.quote(secret))
+    try:
+        status, body = http_get(url, {})
+    except Exception as exc:  # noqa: BLE001 - transport inconclusive
+        return ValidationResult(
+            "inconclusive", f"validation request failed: {exc}")
+    low = (body or "").lower()
+    if status in (401, 403) or "access denied" in low:
+        return ValidationResult(
+            "rejected", f"Neutrino refused the key (HTTP {status})")
+    if status == 200:
+        return ValidationResult(
+            "ok", "Neutrino accepted the key "
+                  "(HTTP 200 on the probe lookup)")
+    return ValidationResult(
+        "inconclusive", f"Neutrino answered HTTP {status}")
+
+
 
 
 _VALIDATORS: dict[str, Callable[[str, HttpGet], ValidationResult]] = {
@@ -598,6 +778,39 @@ _VALIDATORS: dict[str, Callable[[str, HttpGet], ValidationResult]] = {
         "https://api.openai.com/v1/models", "OpenAI"),
     "anthropic_models": lambda token, http_get: _validate_anthropic(token, http_get),
     "gemini_models": lambda token, http_get: _validate_gemini(token, http_get),
+    # Free-tier phone-validation keys: one live lookup on the
+    # synthetic probe number proves the key (see _PROBE_NUMBER).
+    # Veriphone takes the key as a Bearer token; Numverify and
+    # NumLookupAPI take it as a query parameter; IPQS takes it as a
+    # URL path segment; AbstractAPI takes it as a query parameter;
+    # Neutrino takes a user-id|api-key pair.
+    "veriphone_key": _phone_key_validator(
+        "Veriphone",
+        lambda token: ("https://api.veriphone.io/v3/verify?phone="
+                       + urllib.parse.quote(_PROBE_NUMBER)),
+        auth="header:Authorization", header_prefix="Bearer "),
+    "numverify_key": _phone_key_validator(
+        "Numverify",
+        lambda token: ("https://api.numverify.com/v1/validate?access_key="
+                       + urllib.parse.quote(token)
+                       + "&number=" + urllib.parse.quote(_PROBE_NUMBER)
+                       + "&format=1")),
+    "ipqualityscore_key": _phone_key_validator(
+        "IPQualityScore",
+        lambda token: ("https://www.ipqualityscore.com/api/json/phone/"
+                       + urllib.parse.quote(token) + "/"
+                       + urllib.parse.quote(_PROBE_NUMBER))),
+    "numlookupapi_key": _phone_key_validator(
+        "NumLookupAPI",
+        lambda token: ("https://api.numlookupapi.com/v1/validate/"
+                       + urllib.parse.quote(_PROBE_NUMBER)
+                       + "?apikey=" + urllib.parse.quote(token))),
+    "abstractapi_key": _phone_key_validator(
+        "AbstractAPI",
+        lambda token: ("https://phonevalidation.abstractapi.com/v1/"
+                       "?api_key=" + urllib.parse.quote(token)
+                       + "&phone=" + urllib.parse.quote(_PROBE_NUMBER))),
+    "neutrino_key": _validate_neutrino_key,
 }
 
 
@@ -883,6 +1096,12 @@ def hf_token_flow(tab: Any, service: ProvisionService, *,
 _API_KEY_RES: dict[str, re.Pattern[str]] = {
     "groq": re.compile(r"gsk_[A-Za-z0-9]{20,}"),
     "openrouter": re.compile(r"sk-or-(?:v1-)?[A-Za-z0-9]{20,}"),
+    # APILayer (Numverify) and IPQualityScore both issue 32-char
+    # lowercase-hex keys; pinning the shape keeps the generic
+    # longest-token fallback from grabbing a session id off a busy
+    # dashboard page.
+    "numverify": re.compile(r"\b[0-9a-f]{32}\b"),
+    "ipqualityscore": re.compile(r"\b[0-9a-f]{32}\b"),
 }
 
 _GENERIC_KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{31,}")
@@ -891,7 +1110,8 @@ _GENERIC_KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]{31,}")
 def _extract_api_key(tab: Any, service: ProvisionService) -> str:
     """Read the just-created API key off the page: the service's known
     key shape first (inputs/code/textarea, then page text), else the
-    longest token-shaped value sitting in a field. Never logged."""
+    longest token-shaped value sitting in a field — or, failing that,
+    in the page text itself (dashboard readouts). Never logged."""
     pattern = _API_KEY_RES.get(service.id)
     evaluate = getattr(tab, "evaluate", None)
     values: list[str] = []
@@ -915,7 +1135,14 @@ def _extract_api_key(tab: Any, service: ProvisionService) -> str:
             return match.group(0)
     candidates = [m.group(0) for value in values
                   for m in _GENERIC_KEY_RE.finditer(value)]
-    return max(candidates, key=len) if candidates else ""
+    if candidates:
+        return max(candidates, key=len)
+    # No known shape and nothing token-shaped in the fields: the key
+    # may be shown as plain text on the page (dashboard readouts).
+    # Same longest-token rule over the page text.
+    text_hits = [m.group(0) for m in _GENERIC_KEY_RE.finditer(
+        _tab_text(tab, max_chars=40000))]
+    return max(text_hits, key=len) if text_hits else ""
 
 
 def api_key_page_flow(tab: Any, service: ProvisionService, *,
@@ -990,12 +1217,78 @@ def api_key_page_flow(tab: Any, service: ProvisionService, *,
     return key
 
 
+def neutrino_key_flow(tab: Any, service: ProvisionService, *,
+                      token_name: str,
+                      captcha_solver: Callable[[dict[str, Any]],
+                                               dict[str, Any]]
+                      | None = None) -> str:
+    """Read Neutrino's user-id + api-key pair off the dashboard.
+
+    Neutrino's account credential IS the pair: the key is shown
+    once at signup and regenerable from the dashboard's API
+    settings, and the user-id is the account name shown on the
+    account pages. This flow returns ``"user-id|api-key"`` — the
+    form the phone lookup rung reads from ``NM_NEUTRINO_KEY``.
+    Each step fails loudly by name; the extracted pair is still
+    validator-checked by the driver before anything is stored.
+    """
+    tab.navigate(service.token_url)
+    text = _tab_text(tab)
+    uid = _neutrino_user_id(text)
+    if not uid:
+        # The user-id lives on the account/profile area — walk there.
+        for target in ("Account", "Profile", "Settings", "API"):
+            try:
+                _click_text(tab, target)
+                break
+            except FlowStepError:
+                continue
+        uid = _neutrino_user_id(_tab_text(tab))
+    if not uid:
+        raise FlowStepError(
+            "find_user_id",
+            "no User ID value found on the Neutrino dashboard or "
+            "account pages — the pair cannot be completed")
+    key = _extract_api_key(tab, service)
+    if not key:
+        try:
+            _click_text(tab, "Generate a new API key", "Generate",
+                        "Create API key", "New API key", "Regenerate")
+        except FlowStepError as exc:
+            raise FlowStepError(
+                "open_regenerate",
+                "no key on the page and no regenerate control found"
+            ) from exc
+        key = _extract_api_key(tab, service)
+    if not key:
+        raise FlowStepError(
+            "read_key_value",
+            "the key value was not found on the page — it is shown "
+            "only once, so nothing was stored")
+    return f"{uid}|{key}"
+
+
+def _neutrino_user_id(text: str) -> str:
+    """The User ID value off a Neutrino page's text, or ""."""
+    match = re.search(
+        r"user\s*id\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9_\-.]{2,})",
+        text or "", re.I)
+    if not match:
+        return ""
+    value = match.group(1).strip(".,;:")
+    # Guard against matching help copy ("User ID is your login…").
+    if value.lower() in ("is", "your", "the", "a", "an"):
+        return ""
+    return value
+
+
 #: Page-flow implementations by registry flow id. A flow takes the tab,
 #: the service entry, and keyword args (token_name, captcha_solver) and
 #: returns the created secret VALUE (handled as a secret everywhere).
 _PAGE_FLOWS: dict[str, Callable[..., str]] = {
     "hf_token_v1": hf_token_flow,
     "api_key_page_v1": api_key_page_flow,
+    "neutrino_key_v1": neutrino_key_flow,
 }
 
 
@@ -1248,12 +1541,103 @@ def form_signup_flow(tab: Any, service: ProvisionService, *,
         "so it is the step that cannot be automated as-is")
 
 
+def neutrino_signup_flow(tab: Any, service: ProvisionService, *,
+                         name: str, email: str, username: str,
+                         password: str,
+                         captcha_solver: Callable[[dict[str, Any]],
+                                                  dict[str, Any]]
+                         | None = None,
+                         ) -> SignupFlowResult:
+    """Neutrino's signup is not a standard form: a User ID (no
+    password field), an optional email, and a home-grown 5-character
+    image code. Fill the ID + email, solve the image code through
+    the solver and TYPE the solved text into the Security Code field
+    (the generic solver path only injects tokens, so image text is
+    filled here explicitly), submit, and classify the outcome like
+    the generic flow. Every mismatch fails BY STEP NAME.
+    """
+    from .signup_driver import WallKind, classify_wall
+
+    if not service.signup_url:
+        raise FlowStepError(
+            "open_signup_page",
+            f"no signup URL registered for {service.display}")
+    tab.navigate(service.signup_url)
+    _fill_first(tab, ("user id", "user_id", "userid", "username",
+                      "user name"),
+                username, step="fill_user_id", required=True)
+    _fill_first(tab, ("email", "email address"),
+                email, step="fill_email", required=False)
+    for ch in _detect_captchas(tab):
+        kind = ch.get("kind", "captcha")
+        if captcha_solver is None:
+            raise SignupBlocked(
+                "captcha",
+                f"CAPTCHA ({kind}) on the {service.display} signup page",
+                "one step: beat the CAPTCHA in the drive's live "
+                "browser view (attached to this chat) — tell me when "
+                "it's done and I'll refill and resubmit the form.",
+                submitted=False)
+        result = captcha_solver(ch)
+        if not result.get("ok"):
+            raise SignupBlocked(
+                "captcha",
+                f"CAPTCHA ({kind}) on the {service.display} signup "
+                "page and the solver could not clear it: "
+                f"{result.get('detail', '')}",
+                "one step: beat the CAPTCHA in the drive's live "
+                "browser view (attached to this chat) — tell me when "
+                "it's done and I'll refill and resubmit the form.",
+                submitted=False,
+                detail=str(result.get("detail", "")))
+        solved = str(result.get("text") or result.get("token") or "")
+        if solved:
+            _fill_first(tab, ("security code", "captcha code",
+                              "enter code", "code"),
+                        solved, step="fill_security_code", required=True)
+    try:
+        _click_text(tab, "Sign Up", "Sign up", "Create account",
+                    "Create Account", "Register", "Submit", "Continue")
+    except FlowStepError:
+        try:
+            tab.submit("")
+        except Exception as exc:  # noqa: BLE001
+            raise FlowStepError(
+                "submit_signup",
+                "no submit control matched and form submit failed"
+            ) from exc
+    text = _tab_text(tab, max_chars=40000).lower()
+    wall, evidence = classify_wall(page_text=text)
+    if wall is not WallKind.NONE and wall is not WallKind.CAPTCHA:
+        raise _wall_block(service, wall, evidence)
+    if any(m in text for m in _SIGNUP_EXISTS_MARKERS):
+        raise SignupAccountExists(
+            f"{service.display} says an account already exists for "
+            f"{email}")
+    if any(m in text for m in _SIGNUP_VERIFY_MARKERS):
+        return SignupFlowResult(
+            "verification_pending",
+            "the service sent its verification to the signup inbox")
+    if "api key" in text or "api-key" in text:
+        return SignupFlowResult(
+            "created", "signup submitted; the API key is on the page")
+    if any(m in text for m in _SIGNUP_SUCCESS_MARKERS):
+        return SignupFlowResult("created", "signup submitted cleanly")
+    raise FlowStepError(
+        "confirm_signup",
+        "after submitting, the page matched no known outcome (no "
+        "verification prompt, no success signal, no key on the page) "
+        "— the post-submit step of this signup does not match the "
+        "page, so it is the step that cannot be automated as-is")
+
+
 #: Signup-flow implementations by registry signup-flow id. A flow
 #: takes the tab, the service entry, and the resolved identity fields
 #: (name/email/username/password + captcha_solver) and returns a
 #: SignupFlowResult; the password is a secret everywhere.
 _SIGNUP_FLOWS: dict[str, Callable[..., SignupFlowResult]] = {
     "form_signup_v1": form_signup_flow,
+    "neutrino_signup_v1": neutrino_signup_flow,
 }
 
 

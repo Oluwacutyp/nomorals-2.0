@@ -48,6 +48,27 @@ NEW rungs (the genuinely missing ones):
   docstring for the exact gap), so the recorder side is built and
   the bridge verb is documented, not pretended.
 
+ALL-SOURCES ROUND (feat/phone-osint-all-sources, 2026-12-18) —
+``agents.phone_osint_all_sources``: the free-tier validators
+(Veriphone, IPQualityScore, NumLookupAPI, AbstractAPI,
+Neutrino — all keyed free tiers), the 2Chat WhatsApp check,
+the LeakCheck phone rung (free counts + Pro rows, reusing the
+in-repo adapter), the truecallerjs caller-ID rung (Android-app
+API; OTP login dead by Play Integrity 20001 — the working
+path is an imported installationId), the keyless 6X carrier
+lookup (undocumented endpoint, best-effort) and the direct
+libphonenumber offline detail, the Nigeria NIN successor
+resellers (YUSBAVERIFIER / Validesk / Marthington — consent-
+gated, scripted-only shapes pending a live-browser capture),
+and the Pakistan SIM-owner rung (honest: bot-blocked / no API).
+The dead 2024 NIN-slip sites get NO adapters — they are
+recorded with the test evidence in that module
+(``DEAD_NIN_SLIP_SITES``) and in the dossier foot.  The four
+census gaps are fixed here too: Twilio has a provision entry,
+``/phone`` passes consent through, ``hlr_lookup`` uses the
+one shared ``TwilioConnector`` call, and telesign/veripine/
+idtra joined ``LOOKUP_KEY_SERVICE_IDS``.
+
 DELIBERATELY NOT BUILT (named tests behind each):
 
 - WhatsApp message/media counts for a stranger's number — disproven
@@ -67,6 +88,11 @@ DELIBERATELY NOT BUILT (named tests behind each):
   Truecaller free is dead (proven in ``lookup_deepdig``), sync.me /
   whoscall have no reachable lookup API and need login/app, and the
   crowdsourced directories (GetContact, Eyecon) have no public API.
+  The truecallerjs route (Android-app API with an imported
+  installationId) IS now wired as ``phone_osint_all_sources.
+  truecaller_js_search`` — OTP login from a server is dead by
+  Play Integrity policy (status 20001, live-tested), so the rung
+  only runs with an imported installationId.
 
 Every rung returns ``{status, detail, tried, provenance}`` in the
 ``lookup_deepdig`` discipline (``found`` / ``not_found`` / ``down`` /
@@ -255,15 +281,15 @@ def hlr_lookup(phone: str, *, provider: str = "twilio",
     """Live HLR dip for a number — current carrier, line type,
     ported/live status (KEYED rung).
 
-    Twilio Lookup v2 (``GET lookups.twilio.com/v2/PhoneNumbers/
-    {e164}?fields=line_type_intelligence,caller_name``), Basic auth
-    with the Twilio Account SID + auth token — the same credentials
-    the Twilio connector vaults (``TWILIO_ACCOUNT_SID`` /
-    ``TWILIO_AUTH_TOKEN``).  The connector's ``lookup_number`` is
-    the same call for the connector surface; this rung is the
-    dossier's copy with env creds + an injectable opener.  No
-    creds: skipped honestly.  ``opener`` is the injectable fetch
-    (tests stub it; production uses ``_http_json``).
+    Twilio Lookup v2, via the ONE shared call —
+    ``connectors.twilio.lookup_number_with_creds`` (the same
+    call ``TwilioConnector.lookup_number`` uses with vault
+    creds; this rung passes env creds).  There used to be two
+    parallel copies of this call; the rung no longer
+    re-implements the HTTP.  ``opener`` keeps the injectable
+    fetch for tests (it stubs the HTTP and the response is
+    still parsed by ``connectors.twilio.parse_lookup_response``).
+    No creds: skipped honestly.
     """
     if (provider or "").strip().lower() != "twilio":
         return {"rung": "hlr", "status": "skipped", "detail": {},
@@ -285,30 +311,46 @@ def hlr_lookup(phone: str, *, provider: str = "twilio",
     e164 = str(phone or "").strip()
     if not e164.startswith("+"):
         e164 = "+" + _digits(e164)
-    url = ("https://lookups.twilio.com/v2/PhoneNumbers/"
-           + urllib.parse.quote(e164)
-           + "?fields=line_type_intelligence,caller_name")
-    creds = base64.b64encode(f"{sid}:{token}".encode()).decode()
-    headers = {"Authorization": "Basic " + creds}
-    try:
-        if opener is not None:
+    from ..connectors.twilio import parse_lookup_response
+
+    if opener is not None:
+        url = ("https://lookups.twilio.com/v2/PhoneNumbers/"
+               + urllib.parse.quote(e164)
+               + "?fields=line_type_intelligence,caller_name")
+        creds = base64.b64encode(f"{sid}:{token}".encode()).decode()
+        headers = {"Authorization": "Basic " + creds}
+        try:
             data = opener("GET", url, headers=headers)
             if not isinstance(data, dict):
                 data = json.loads(data)
-        else:
-            data = _http_json("GET", url, headers=headers)
-    except Exception as exc:  # noqa: BLE001 - a dead API is a status
-        code = _http_status(exc)
-        if code in (401, 403):
+        except Exception as exc:  # noqa: BLE001 - a dead API is a status
+            code = _http_status(exc)
+            if code in (401, 403):
+                return {"rung": "hlr", "status": "blocked", "detail": {},
+                        "provenance": VERIFIED_LIVE,
+                        "tried": "hlr: Twilio rejected the credentials"}
             return {"rung": "hlr", "status": "blocked", "detail": {},
                     "provenance": VERIFIED_LIVE,
-                    "tried": "hlr: Twilio rejected the credentials"}
-        return {"rung": "hlr", "status": "blocked", "detail": {},
-                "provenance": VERIFIED_LIVE,
-                "tried": "hlr: no answer from Twilio Lookup"}
-    from ..connectors.twilio import parse_lookup_response
+                    "tried": "hlr: no answer from Twilio Lookup"}
+        detail = parse_lookup_response(data)
+    else:
+        from ..connectors.twilio import TwilioError
+        from ..connectors.twilio import lookup_number_with_creds
 
-    detail = parse_lookup_response(data)
+        try:
+            detail = lookup_number_with_creds(sid, token, e164)
+        except TwilioError as exc:
+            if exc.status_code in (401, 403):
+                return {"rung": "hlr", "status": "blocked", "detail": {},
+                        "provenance": VERIFIED_LIVE,
+                        "tried": "hlr: Twilio rejected the credentials"}
+            return {"rung": "hlr", "status": "blocked", "detail": {},
+                    "provenance": VERIFIED_LIVE,
+                    "tried": "hlr: no answer from Twilio Lookup"}
+        except Exception:  # noqa: BLE001 - a dead API is a status
+            return {"rung": "hlr", "status": "blocked", "detail": {},
+                    "provenance": VERIFIED_LIVE,
+                    "tried": "hlr: no answer from Twilio Lookup"}
     if not detail.get("valid"):
         return {"rung": "hlr", "status": "not_found", "detail": detail,
                 "provenance": VERIFIED_LIVE,
@@ -432,7 +474,14 @@ def registration_identity(phone: str, *, provider: str = "veripine",
     lineage, named illegal by NIMC, BusinessDay 2024-06-23) and
     the Pakistani SIM-owner sites are recycled leaked dumps /
     abused-insider access.  Real data, illegitimate source —
-    Devon does not build on them.  Mono Lookup and Idtra are
+    Devon does not build on them.  Those 2024 sites are all
+    DEAD now anyway (recorded with the test evidence in
+    ``phone_osint_all_sources.DEAD_NIN_SLIP_SITES`` — no
+    adapters exist for them).  Their live successors
+    (YUSBAVERIFIER / Validesk / Marthington) are wired as
+    separate consent-gated rungs in ``phone_osint_all_sources``
+    with scripted-only shapes, never as silent replacements
+    for this licensed rung.  Mono Lookup and Idtra are
     named in the research as licensed alternatives, but their
     phone-endpoint shapes were not traced to a doc line this
     round — they wire in through this same consent-gated shape
@@ -1039,7 +1088,7 @@ def not_possible_notes() -> list[str]:
     """Capabilities no source can deliver, with the named test
     behind each — rendered at the foot of every dossier so the
     absence is a stated fact, never a silent gap."""
-    return [
+    notes = [
         "WhatsApp message / media counts for a stranger's number — "
         "not possible remotely: SpyHuman tested 12+ such sites in "
         "2026 (progress bar, then a 'human verification' survey; "
@@ -1060,7 +1109,20 @@ def not_possible_notes() -> list[str]:
         "used: recycled leaked subscriber dumps / abused-insider "
         "access (PTA/NCCIA, 15 Jul 2026: BVS devices seized; NIMC "
         "named the NIN sites illegal, BusinessDay 2024-06-23).",
+        "Truecaller caller-ID without an imported installationId — "
+        "OTP login from a server is dead by server policy "
+        "(Truecaller status 20001, Play Integrity attestation "
+        "required, live-tested Dec 2026); the working path is an "
+        "installationId imported from a logged-in Truecaller "
+        "Android app (see the caller-name rung).",
     ]
+    try:
+        from .phone_osint_all_sources import dead_sites_note
+
+        notes.append(dead_sites_note())
+    except Exception:  # noqa: BLE001 - the foot never breaks the dossier
+        pass
+    return notes
 
 
 # ── orchestration: the unified dossier ───────────────────────────
@@ -1080,29 +1142,74 @@ def phone_dossier(phone: str, *, consent: bool = False,
                   hlr_fn: Any = None,
                   telesign_fn: Any = None,
                   veripine_fn: Any = None,
+                  offline_fn: Any = None,
+                  carrier6x_fn: Any = None,
+                  veriphone_fn: Any = None,
+                  ipqs_fn: Any = None,
+                  numlookup_fn: Any = None,
+                  abstract_fn: Any = None,
+                  neutrino_fn: Any = None,
+                  callerid_js_fn: Any = None,
+                  twochat_fn: Any = None,
+                  leakcheck_fn: Any = None,
+                  yusba_fn: Any = None,
+                  validesk_fn: Any = None,
+                  marthington_fn: Any = None,
+                  paksim_fn: Any = None,
                   include_breach: bool = True,
                   include_presence: bool = True,
                   ) -> dict[str, Any]:
     """The unified phone dossier: every rung the repo can run,
     one report, the ``lookup_deepdig`` status discipline.
 
-    Rungs run in order: parse → carrier (offline) → numverify →
-    caller id → HLR → Telegram resolve → TelegramDB → WhatsApp
-    bridge → breach → NIN (consent-gated) → Telesign activation
-    date (enterprise-gated) → WhatsApp presence record.  The
-    ``*_fn`` parameters are the injectable rungs (tests stub
-    them; production uses the real ones).  ``openers`` maps rung
-    names (``hlr``, ``telesign``, ``veripine``) to injectable
-    HTTP fetchers.  Nothing here raises: a dead rung is a status.
+    Rungs run in order: parse → carrier (offline) → offline
+    detail (libphonenumber: validity, type, timezone) → carrier
+    (6X, live keyless) → numverify → veriphone → IPQualityScore
+    → NumLookupAPI → AbstractAPI → Neutrino → caller id →
+    caller id (truecallerjs) → HLR → Telegram resolve →
+    TelegramDB → WhatsApp bridge → 2Chat WhatsApp check →
+    breach → LeakCheck (phone) → NIN (consent-gated) → NIN
+    successors YUSBAVERIFIER / Validesk / Marthington
+    (consent-gated, scripted-only shapes) → Pakistan SIM-owner
+    → Telesign activation date (enterprise-gated) → WhatsApp
+    presence record.  The ``*_fn`` parameters are the
+    injectable rungs (tests stub them; production uses the real
+    ones).  ``openers`` maps rung names (``hlr``, ``telesign``,
+    ``veripine``, ``carrier6x``, ``veriphone``, ``ipqs``,
+    ``numlookup``, ``abstract``, ``neutrino``, ``truecaller_js``,
+    ``twochat``, ``yusba``, ``validesk``, ``marthington``,
+    ``paksim``) to injectable HTTP fetchers.  Nothing here
+    raises: a dead rung is a status.
     """
     from .lookup_deepdig import breach_check as _breach_check
     from .lookup_deepdig import caller_id as _caller_id
     from .lookup_deepdig import carrier_offline as _carrier_offline
     from .lookup_deepdig import numverify_lookup as _numverify
+    from .phone_osint_all_sources import abstract_lookup as _abstract
+    from .phone_osint_all_sources import carrier_6x as _carrier_6x
+    from .phone_osint_all_sources import ipqualityscore_lookup as _ipqs
+    from .phone_osint_all_sources import leakcheck_phone as _leakcheck
+    from .phone_osint_all_sources import libphonenumber_detail as _offline
+    from .phone_osint_all_sources import marthington_nin as _marthington
+    from .phone_osint_all_sources import neutrino_lookup as _neutrino
+    from .phone_osint_all_sources import numlookup_lookup as _numlookup
+    from .phone_osint_all_sources import paksim_lookup as _paksim
+    from .phone_osint_all_sources import truecaller_js_search as _caller_js
+    from .phone_osint_all_sources import twochat_check as _twochat
+    from .phone_osint_all_sources import validesk_nin as _validesk
+    from .phone_osint_all_sources import veriphone_lookup as _veriphone
+    from .phone_osint_all_sources import yusbaverifier_nin as _yusba
 
     openers = openers or {}
     rungs: dict[str, dict[str, Any]] = {}
     tried: list[str] = []
+
+    def _consent_skipped(rung: str, name: str) -> dict[str, Any]:
+        return {"rung": rung, "status": "skipped", "detail": {},
+                "provenance": "scripted-only",
+                "tried": f"{name}: skipped — subject consent "
+                         "required (NDPA); run with consent=true "
+                         "once the number's owner has agreed"}
 
     def _run(name: str, rung: dict[str, Any]) -> dict[str, Any]:
         rungs[name] = rung
@@ -1123,14 +1230,40 @@ def phone_dossier(phone: str, *, consent: bool = False,
                else _carrier_offline(e164))
     _run("carrier", dict(carrier, rung="carrier",
                          provenance=PREFIX_DERIVED))
+    offline = (offline_fn(e164) if offline_fn is not None
+               else _offline(e164))
+    _run("offline", dict(offline, rung="offline",
+                         provenance=PREFIX_DERIVED))
+    carrier6x = (carrier6x_fn(e164) if carrier6x_fn is not None
+                 else _carrier_6x(e164, opener=openers.get("carrier6x")))
+    _run("carrier6x", dict(carrier6x, rung="carrier6x"))
     numverify = (numverify_fn(e164) if numverify_fn is not None
                  else _numverify(e164))
     _run("numverify", dict(numverify, rung="numverify",
                            provenance=VERIFIED_LIVE))
+    veriphone = (veriphone_fn(e164) if veriphone_fn is not None
+                 else _veriphone(e164, opener=openers.get("veriphone")))
+    _run("veriphone", dict(veriphone, rung="veriphone"))
+    ipqs = (ipqs_fn(e164) if ipqs_fn is not None
+            else _ipqs(e164, opener=openers.get("ipqs")))
+    _run("ipqs", dict(ipqs, rung="ipqs"))
+    numlookup = (numlookup_fn(e164) if numlookup_fn is not None
+                 else _numlookup(e164, opener=openers.get("numlookup")))
+    _run("numlookup", dict(numlookup, rung="numlookup"))
+    abstract = (abstract_fn(e164) if abstract_fn is not None
+                else _abstract(e164, opener=openers.get("abstract")))
+    _run("abstract", dict(abstract, rung="abstract"))
+    neutrino = (neutrino_fn(e164) if neutrino_fn is not None
+                else _neutrino(e164, opener=openers.get("neutrino")))
+    _run("neutrino", dict(neutrino, rung="neutrino"))
     callerid = (callerid_fn(e164) if callerid_fn is not None
                 else _caller_id(e164))
     _run("callerid", dict(callerid, rung="callerid",
                           provenance=CROWDSOURCED_HINT))
+    callerid_js = (callerid_js_fn(e164) if callerid_js_fn is not None
+                   else _caller_js(e164,
+                                   opener=openers.get("truecaller_js")))
+    _run("callerid_js", dict(callerid_js, rung="callerid_js"))
     hlr = (hlr_fn(e164) if hlr_fn is not None
            else hlr_lookup(e164, opener=openers.get("hlr")))
     _run("hlr", dict(hlr, rung="hlr"))
@@ -1147,6 +1280,9 @@ def phone_dossier(phone: str, *, consent: bool = False,
                             "tried": "telegramdb: skipped by caller"})
     wa = whatsapp_rung(e164, adapter=whatsapp_adapter)
     _run("whatsapp", wa)
+    twochat = (twochat_fn(e164) if twochat_fn is not None
+               else _twochat(e164, opener=openers.get("twochat")))
+    _run("twochat", dict(twochat, rung="twochat"))
     if include_breach:
         try:
             breach = (breach_check_fn(e164)
@@ -1158,11 +1294,38 @@ def phone_dossier(phone: str, *, consent: bool = False,
                                _clip(str(exc), 60) + ")"}
         _run("breach", dict(breach, rung="breach",
                             provenance=LEAK_DEPENDENT))
+    leakcheck = (leakcheck_fn(e164) if leakcheck_fn is not None
+                 else _leakcheck(e164))
+    _run("leakcheck", dict(leakcheck, rung="leakcheck"))
     nin = (veripine_fn(e164) if veripine_fn is not None
            else registration_identity(
                e164, consent=consent,
                opener=openers.get("veripine")))
     _run("nin", dict(nin, rung="nin"))
+    if consent:
+        yusba = (yusba_fn(e164) if yusba_fn is not None
+                 else _yusba(e164, opener=openers.get("yusba")))
+        _run("nin_yusba", dict(yusba, rung="nin_yusba"))
+        validesk = (validesk_fn(e164) if validesk_fn is not None
+                    else _validesk(e164,
+                                   opener=openers.get("validesk")))
+        _run("nin_validesk", dict(validesk, rung="nin_validesk"))
+        marthington = (marthington_fn(e164)
+                       if marthington_fn is not None
+                       else _marthington(
+                           e164, opener=openers.get("marthington")))
+        _run("nin_marthington",
+             dict(marthington, rung="nin_marthington"))
+    else:
+        _run("nin_yusba",
+             _consent_skipped("nin_yusba", "yusbaverifier"))
+        _run("nin_validesk",
+             _consent_skipped("nin_validesk", "validesk"))
+        _run("nin_marthington",
+             _consent_skipped("nin_marthington", "marthington"))
+    paksim = (paksim_fn(e164) if paksim_fn is not None
+              else _paksim(e164, opener=openers.get("paksim")))
+    _run("paksim", dict(paksim, rung="paksim"))
     activation = (telesign_fn(e164) if telesign_fn is not None
                   else carrier_activation_date(
                       e164, opener=openers.get("telesign")))
@@ -1232,9 +1395,23 @@ def render_phone_dossier(dossier: dict[str, Any]) -> str:
           or str(r.get("tried") or ""))
     _line("Carrier (offline)", rungs.get("carrier") or {},
           lambda r: _detail(r, ["carrier", "region", "type"]))
+    _line("Offline detail", rungs.get("offline") or {},
+          lambda r: _detail(r, ["type", "region", "carrier"])
+          + (f" — {', '.join(r.get('detail', {}).get('timezone') or [])}"
+             if (r.get("detail") or {}).get("timezone") else ""))
+    _line("Carrier (6X, live)", rungs.get("carrier6x") or {},
+          lambda r: _detail(r, ["network", "country", "mcc"]))
     _line("Number intel", rungs.get("numverify") or {},
           lambda r: _detail(r, ["carrier", "line_type", "country",
                                 "location"]))
+    for _name, _key in (("Number intel (Veriphone)", "veriphone"),
+                        ("Number intel (IPQualityScore)", "ipqs"),
+                        ("Number intel (NumLookupAPI)", "numlookup"),
+                        ("Number intel (AbstractAPI)", "abstract"),
+                        ("Number intel (Neutrino)", "neutrino")):
+        _line(_name, rungs.get(_key) or {},
+              lambda r: _detail(r, ["carrier", "line_type", "country",
+                                    "location"]))
     _line("HLR — live network", rungs.get("hlr") or {},
           lambda r: _detail(r, ["carrier", "line_type", "caller_name",
                                 "country_code"]))
@@ -1247,6 +1424,15 @@ def render_phone_dossier(dossier: dict[str, Any]) -> str:
                      "wrong/stale, never a fact)")
     elif callerid:
         _line("Caller name", callerid)
+    callerid_js = rungs.get("callerid_js") or {}
+    if callerid_js.get("status") == "found":
+        name = str((callerid_js.get("detail") or {}).get("name") or "")
+        lines.append(f"{_d_section('Caller name (Truecaller app)')} "
+                     f"[{CROWDSOURCED_HINT}] — {name} "
+                     "(crowdsourced name tag — a hint, often "
+                     "wrong/stale, never a fact)")
+    elif callerid_js:
+        _line("Caller name (Truecaller app)", callerid_js)
     telegram = rungs.get("telegram") or {}
     if telegram.get("status") == "found":
         detail = telegram.get("detail") or {}
@@ -1284,6 +1470,7 @@ def render_phone_dossier(dossier: dict[str, Any]) -> str:
                      + text)
     elif whatsapp:
         _line("WhatsApp", whatsapp)
+    _line("WhatsApp (2Chat)", rungs.get("twochat") or {})
     breach = rungs.get("breach") or {}
     breach_rungs = breach.get("rungs") or []
     found_breach = [r for r in breach_rungs
@@ -1304,6 +1491,19 @@ def render_phone_dossier(dossier: dict[str, Any]) -> str:
             lines.append(f"· {rung.get('tried')}")
     elif breach:
         _line("Breaches", breach)
+    leakcheck = rungs.get("leakcheck") or {}
+    if leakcheck.get("status") == "found":
+        detail = leakcheck.get("detail") or {}
+        sources = detail.get("sources") or []
+        lines.append(f"{_d_section('LeakCheck (phone)')} "
+                     f"[leak-dependent] — found in "
+                     f"{len(sources) or detail.get('count') or '?'} "
+                     "breach source(s)"
+                     + (f" ({', '.join(sources)})" if sources else "")
+                     + (" — full rows via Pro"
+                        if detail.get("pro") else ""))
+    elif leakcheck:
+        _line("LeakCheck (phone)", leakcheck)
     nin = rungs.get("nin") or {}
     if nin.get("status") == "found":
         detail = nin.get("detail") or {}
@@ -1317,6 +1517,24 @@ def render_phone_dossier(dossier: dict[str, Any]) -> str:
                      "consent-gated)")
     elif nin:
         _line("Registration identity (NIN)", nin)
+    for _key, _label in (("nin_yusba", "Registration identity — "
+                          "YUSBAVERIFIER"),
+                         ("nin_validesk", "Registration identity — "
+                          "Validesk"),
+                         ("nin_marthington", "Registration identity — "
+                          "Marthington")):
+        _rung = rungs.get(_key) or {}
+        if _rung.get("status") == "found":
+            _detail = _rung.get("detail") or {}
+            _text = str(_detail.get("name") or "NIN record found")
+            if _detail.get("nin_masked"):
+                _text += f" — NIN {_detail['nin_masked']}"
+            lines.append(f"{_d_section(_label)} [scripted-only] — "
+                         f"{_text} (reseller, consent-gated — "
+                         "confirm live before trusting it)")
+        elif _rung:
+            _line(_label, _rung)
+    _line("Pakistan SIM-owner", rungs.get("paksim") or {})
     activation = rungs.get("activation") or {}
     if activation.get("status") == "found":
         detail = activation.get("detail") or {}

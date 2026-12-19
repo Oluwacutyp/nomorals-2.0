@@ -488,12 +488,21 @@ def _captcha_detected(page: Any) -> bool:
 #: AccountCreator._flow_for (github/twitter/gmail instructions). Only
 #: services with a known-good URL are driven; anything else stops at a
 #: manual-step checkpoint instead of guessing a URL.
+#: The free-tier phone-validation services were recon-verified
+#: 2026-12-18 (see phone-osint-free-keys-signup-recon-2026-12-18.md).
 KNOWN_SIGNUP_URLS: dict[str, str] = {
     "github": "https://github.com/signup",
     "twitter": "https://twitter.com/i/flow/signup",
     "x": "https://twitter.com/i/flow/signup",
     "gmail": "https://accounts.google.com/signup",
     "google": "https://accounts.google.com/signup",
+    "veriphone": "https://veriphone.io/signup",
+    "numverify": "https://numverify.com/signup",
+    "ipqualityscore": "https://www.ipqualityscore.com/create-account",
+    "ipqs": "https://www.ipqualityscore.com/create-account",
+    "numlookupapi": "https://app.numlookupapi.com/register",
+    "abstractapi": "https://app.abstractapi.com/users/signup?target=/api/phone-validation/pricing/select",
+    "neutrino": "https://www.neutrinoapi.com/signup/",
 }
 
 #: wall → human-checkpoint kind for the stop-and-hand-off.
@@ -1077,6 +1086,14 @@ class SignupDriver:
             raise
         _log.info("signup %s: captcha solved via solver, continuing",
                   attempt.service)
+        # Image captchas solve to TEXT the form wants typed in — the
+        # solver cannot inject it the way a token captcha is injected,
+        # so type it into the code field here. Token captchas (a
+        # reCAPTCHA/hCaptcha response value) are never typed anywhere.
+        if challenge.get("kind") in ("image_captcha", "image") and token:
+            self._fill_first(tab, ("security code", "captcha code",
+                                   "verification code", "enter code",
+                                   "code"), token)
         self._notify(f"captcha auto-solved — {attempt.service}",
                      f"solver cleared the challenge ({evidence}); "
                      f"continuing the signup.", attempt.id)

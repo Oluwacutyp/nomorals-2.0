@@ -259,6 +259,15 @@ def numverify_lookup(phone: str, *, api_key: str | None = None,
     ``NM_NUMVERIFY_API_KEY``.  No key: the rung skips honestly and
     says so; the dossier never pretends the check ran.  ``opener`` is
     the injectable fetch (tests stub it; production uses urlopen).
+
+    FREE TIER: the same key works on Numverify's free plan —
+    100 requests/month, $0, no credit card, non-commercial use
+    (the paid validate endpoint is what this rung calls; there
+    is no separate free endpoint, only the quota).  When the
+    month's quota is spent Numverify answers ``success: false``
+    with error code 104 ("monthly usage limit reached") — that
+    reads as ``blocked`` naming the quota, never as a clean
+    "not valid".  Error 101 is the missing-key shape.
     """
     key = (api_key if api_key is not None
            else os.environ.get("NM_NUMVERIFY_API_KEY", "") or "")
@@ -287,6 +296,23 @@ def numverify_lookup(phone: str, *, api_key: str | None = None,
         return {"status": "blocked", "detail": {},
                 "tried": "numverify: no answer"}
     if not isinstance(data, dict) or not data.get("valid"):
+        error = data.get("error") if isinstance(data, dict) else None
+        code = None
+        if isinstance(error, dict):
+            try:
+                code = int(error.get("code") or 0)
+            except (TypeError, ValueError):
+                code = None
+        if code == 104:
+            return {"status": "blocked", "detail": {},
+                    "tried": "numverify: monthly quota reached "
+                             "(free tier: 100 requests/month — the "
+                             "quota renews next month; paid plans "
+                             "start at $14.99/mo for 5,000)"}
+        if code == 101:
+            return {"status": "blocked", "detail": {},
+                    "tried": "numverify: key rejected "
+                             "(NM_NUMVERIFY_API_KEY)"}
         return {"status": "not_found", "detail": {},
                 "tried": "numverify: number not valid"}
     detail = {

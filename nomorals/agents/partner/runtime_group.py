@@ -5064,7 +5064,11 @@ class RuntimeGroupMixin:
         bridge's ``check_number`` / ``contact_info`` — then renders
         it through ``render_phone_dossier`` inside a Card, with
         inline buttons for the thing displayed (re-check, WhatsApp
-        presence, track presence).  ``/phone track <number>``
+        presence, track presence).  ``/phone consent <number>``
+        runs the same dossier with the number owner's consent
+        armed, so the consent-gated Nigeria phone→NIN rungs can
+        run — sending that verb IS the consent confirmation.
+        ``/phone track <number>``
         starts forward-only WhatsApp presence recording;
         ``/phone presence <number>`` shows the record so far;
         ``/phone stop <number>`` stops tracking.  A bare ``/phone``
@@ -5080,8 +5084,9 @@ class RuntimeGroupMixin:
         verb = (words[0].lower() if words else "")
         number = words[1] if len(words) > 1 else (
             words[0] if words and verb not in
-            ("track", "presence", "stop") else "")
-        if verb in ("track", "presence", "stop") and not number:
+            ("track", "presence", "stop", "consent") else "")
+        if verb in ("track", "presence", "stop", "consent") \
+                and not number:
             return render_card(Card(
                 "moderation", title=_design_name("Phone"),
                 icon="📱").line(
@@ -5095,6 +5100,8 @@ class RuntimeGroupMixin:
                     "unified dossier (carrier, Numverify, caller "
                     "name, HLR, Telegram, WhatsApp, breaches, NIN "
                     "with consent, Telesign activation date). "
+                    "/phone consent <number> arms the NIN rungs "
+                    "with the number owner's consent. "
                     "/phone track <number> records WhatsApp "
                     "presence forward from now; /phone presence "
                     "<number> shows the record."))
@@ -5138,6 +5145,14 @@ class RuntimeGroupMixin:
                 "moderation", title=_design_name("Phone"),
                 icon="📱").line(text))
         target = words[0]
+        consent = False
+        if verb == "consent":
+            # Sending "/phone consent <number>" IS the consent
+            # confirmation: the NIN rungs (licensed Veripine +
+            # the reseller successors) only run with the number
+            # owner's consent, and this verb arms them.
+            target = number
+            consent = True
         tg_adapter = self._group_adapter("telegram")
         wa_adapter = self._group_adapter("whatsapp")
         resolve_fn = (getattr(tg_adapter, "resolve_phone", None)
@@ -5147,6 +5162,7 @@ class RuntimeGroupMixin:
         try:
             dossier = phone_dossier(
                 target,
+                consent=consent,
                 telegram_resolve=resolve_fn,
                 telegram_import=import_fn,
                 whatsapp_adapter=wa_adapter,
@@ -5165,6 +5181,7 @@ class RuntimeGroupMixin:
                   "row. A miss is never a guess.")
         buttons = [
             ("↻ re-check", f"/phone {e164}"),
+            ("🪪 NIN (with consent)", f"/phone consent {e164}"),
             ("📱 presence", f"/phone presence {e164}"),
             ("▶ track presence", f"/phone track {e164}"),
             ("🔍 lookup", f"/lookup {e164}"),

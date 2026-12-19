@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from ..core.errors import NoMoralsError, RateLimited
+from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
 from ._confirm import confirm_or_checkpoint
 from .auth import prompt_secret
@@ -71,6 +72,89 @@ class TwilioError(ConnectorError):
         super().__init__(message)
         self.status_code = status_code
         self.twilio_code = twilio_code
+
+
+def _basic_auth_header(sid: str, secret: str) -> dict[str, str]:
+    """HTTP Basic: base64(Account SID : auth token)."""
+    pair = f"{sid}:{secret}".encode("utf-8")
+    return {"Authorization": f"Basic {base64.b64encode(pair).decode()}"}
+
+
+def lookup_number_with_creds(sid: str, token: str, phone: str, *,
+                             http: HttpClient | None = None
+                             ) -> dict[str, Any]:
+    """One shared Twilio Lookup v2 call — the single implementation.
+
+    ``GET lookups.twilio.com/v2/PhoneNumbers/{e164}?fields=
+    line_type_intelligence,caller_name``.  ``TwilioConnector.
+    lookup_number`` (vault creds) and ``agents.phone_osint.
+    hlr_lookup`` (env creds) both call this — there used to be
+    two parallel copies of the same call, and they drifted.
+    Failures become ``TwilioError`` with ``status_code`` on it;
+    callers translate that into their own status discipline.
+    Billed ~$0.008/lookup, read-only, no bulk use.
+    """
+    e164 = (phone or "").strip()
+    if not e164:
+        raise TwilioError("a phone number is required")
+    if not e164.startswith("+"):
+        e164 = "+" + "".join(c for c in e164 if c.isdigit())
+    client = http or HttpClient()
+    url = ("https://lookups.twilio.com/v2/PhoneNumbers/"
+           + e164)
+    try:
+        resp = client.get(
+            url, headers=_basic_auth_header(sid, token),
+            params={"fields": "line_type_intelligence,caller_name"})
+    except RateLimited as exc:
+        raise TwilioError(
+            "twilio rate limited (429) — back off "
+            f"~{exc.retry_after:.0f}s before retrying",
+            status_code=429) from exc
+    except NoMoralsError as exc:
+        raise TwilioError(f"twilio request failed: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - network layer is opaque
+        raise TwilioError(f"twilio request failed: {exc}") from exc
+    if resp.status == 401:
+        detail, code = _error_detail(resp)
+        raise TwilioError(
+            "twilio rejected the credentials (401): "
+            f"{detail or 'bad Account SID or auth token'} — rotate "
+            "the token in the Twilio console and reconnect",
+            status_code=401, twilio_code=code)
+    if resp.status == 429:
+        raise TwilioError(
+            "twilio rate limited (429) — back off before retrying",
+            status_code=429)
+    if not resp.ok:
+        detail, code = _error_detail(resp)
+        raise TwilioError(
+            f"twilio Lookup failed ({resp.status}): "
+            f"{detail or resp.text[:200]}",
+            status_code=resp.status, twilio_code=code)
+    try:
+        return parse_lookup_response(resp.json())
+    except Exception as exc:  # noqa: BLE001 - invalid JSON is an error
+        raise TwilioError(
+            "twilio Lookup returned invalid JSON") from exc
+
+
+def _error_detail(resp: Any) -> tuple[str, int]:
+    """One Twilio error body -> (message, code).  Defined here so
+    both ``lookup_number_with_creds`` (module level) and the
+    connector's ``_api`` use the same unwrapping."""
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001 - fall back to raw text
+        return resp.text[:200], 0
+    if isinstance(body, dict):
+        message = str(body.get("message", ""))[:200]
+        try:
+            code = int(body.get("code", 0))
+        except (TypeError, ValueError):
+            code = 0
+        return message or resp.text[:200], code
+    return resp.text[:200], 0
 
 
 def parse_lookup_response(data: Any) -> dict[str, Any]:
@@ -394,15 +478,10 @@ class TwilioConnector(Connector):
         e164 = (phone or "").strip()
         if not e164:
             raise ConnectorError("a phone number is required")
-        if not e164.startswith("+"):
-            e164 = "+" + "".join(c for c in e164 if c.isdigit())
-        data = self._api(
-            "GET",
-            f"/v2/PhoneNumbers/{e164}",
-            params={"fields": "line_type_intelligence,caller_name"},
-            base="https://lookups.twilio.com",
-        )
-        return parse_lookup_response(data)
+        cred = self._require_credential()
+        # One shared call — see lookup_number_with_creds above.
+        return lookup_number_with_creds(
+            cred.username, cred.password, e164, http=self.http)
 
     def list_numbers(self) -> list[dict[str, Any]]:
         """Owned phone numbers (``GET .../IncomingPhoneNumbers.json``)."""
@@ -428,8 +507,7 @@ class TwilioConnector(Connector):
 
     def _basic_auth_header(self, sid: str, secret: str) -> dict[str, str]:
         """HTTP Basic: base64(Account SID : auth token)."""
-        pair = f"{sid}:{secret}".encode("utf-8")
-        return {"Authorization": f"Basic {base64.b64encode(pair).decode()}"}
+        return _basic_auth_header(sid, secret)
 
     def _default_from_number(self) -> str:
         """First owned number — fail fast when the account has none."""
@@ -512,15 +590,5 @@ class TwilioConnector(Connector):
 
     @staticmethod
     def _error_detail(resp: Any) -> tuple[str, int]:
-        try:
-            body = resp.json()
-        except Exception:  # noqa: BLE001 - fall back to raw text
-            return resp.text[:200], 0
-        if isinstance(body, dict):
-            message = str(body.get("message", ""))[:200]
-            try:
-                code = int(body.get("code", 0))
-            except (TypeError, ValueError):
-                code = 0
-            return message or resp.text[:200], code
-        return resp.text[:200], 0
+        # One unwrapping — the module-level _error_detail above.
+        return _error_detail(resp)
