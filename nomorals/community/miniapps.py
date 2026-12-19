@@ -87,9 +87,47 @@ def _default_dir() -> str:
     return str(nm_path("community", "miniapps"))
 
 
-def __getattr__(name: str) -> str:  # PEP 562 — lazy default dir
+def _panel_dir() -> str:
+    """Default panels dir, resolved lazily through the home seam.
+
+    The old import-time ``_PANEL_DIR`` froze
+    ``~/.devon/community/panels`` regardless of ``NM_HOME``,
+    so a bare ``PanelStore()`` — and the ``/panel`` chat drive
+    (``control_panel``, ``create_panel``, ``digest``,
+    ``due_refreshes``, ``refresh_panel``), which construct it
+    bare — read/wrote the legacy ``.devon`` home even in an
+    isolated-home drive. The ``.devon`` home is legacy, not a
+    live home family: no ``DEVON_HOME`` env var and no
+    ``devon_home`` resolver exist anywhere in the tree, and the
+    community-family precedent (slice 57: seasons moved out of
+    ``~/.devon/community/seasons`` into ``$NM_HOME/community/``;
+    slice 179: group trips; slice 180: mini-apps, the same
+    community group state in the same ``community/``
+    namespace) puts community state under the data home.
+    Panels are that same family: one JSON file per user key
+    (``<user_key>.json`` — owner-scoped by file, not by
+    directory; the owner id is a ``user_key`` parameter at the
+    read sites, never part of the path), holding the user's
+    persistent connector-backed mini-apps. ``nm_path`` reads
+    ``NM_HOME`` at call time, so a home set after import is
+    still honoured. A test that reassigns ``_PANEL_DIR`` still
+    wins. Patch sites must use ``mock.patch`` (which deletes
+    the override on exit): a save/restore assignment or
+    ``monkeypatch.setattr`` writes the captured lazy value back
+    as a permanent override and freezes the dir for the rest
+    of the process (slice 166).
+    """
+    overridden = globals().get("_PANEL_DIR")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("community", "panels"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default dirs
     if name == "_DEFAULT_DIR":
         return _default_dir()
+    if name == "_PANEL_DIR":
+        return _panel_dir()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -1091,9 +1129,10 @@ _HELP = ("/miniapp — group mini-apps (polls, quizzes, shared expenses, RSVPs)\
 # (``fetcher(connector_id) -> dict``) so tests and the chat layer can supply
 # mock or real connectors. The default fetcher is honest: it reports that
 # no live connector is wired rather than fabricating data.
-
-
-_PANEL_DIR = Path.home() / ".devon" / "community" / "panels"
+#
+# Default dir: ``_panel_dir()`` above (lazy, ``$NM_HOME/community/panels``)
+# serves ``_PANEL_DIR`` via PEP 562 — see ``_default_dir()`` for why the
+# import-time ``Path.home() / ".devon" / ...`` constant is gone (slice 181).
 
 #: refresh cadences (seconds)
 _PANEL_CADENCES = {"hourly": 3600, "daily": 86400, "weekly": 604800, "manual": 0}
@@ -1167,7 +1206,9 @@ class PanelStore:
     """Owner-scoped JSON persistence. Files only — never raises."""
 
     def __init__(self, data_dir: Path | str | None = None) -> None:
-        self.data_dir = Path(data_dir) if data_dir else _PANEL_DIR
+        # _panel_dir(), not _PANEL_DIR: the lazy PEP 562 value is a
+        # str, and data_dir must stay a Path for _path()'s `/` join.
+        self.data_dir = Path(data_dir) if data_dir else Path(_panel_dir())
 
     def _path(self, user_key: str) -> Path:
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", user_key).strip("_") or "owner"
