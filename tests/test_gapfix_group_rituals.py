@@ -269,7 +269,13 @@ def test_ensure_ritual_job_idempotent_and_stale_replaced():
             return list(self.jobs)
 
         def add(self, name, spec, kind, payload, routine=False):
-            job = {"name": name, "spec": spec, "kind": kind,
+            # Slice 172: like the real Scheduler.add (and the
+            # watch-loop fake), assign an id. Without one the
+            # canonical ensure_job duck path cannot remove the stale
+            # row on a spec change (it guards `job_id is not None`),
+            # so the replacement appends and leaves two rows.
+            job = {"id": f"job-{len(self.jobs)}", "name": name,
+                   "spec": spec, "kind": kind,
                    "payload": payload, "routine": routine}
             self.jobs.append(job)
             return job
@@ -284,12 +290,26 @@ def test_ensure_ritual_job_idempotent_and_stale_replaced():
     assert first["spec"] == RITUAL_SPEC
     assert first["payload"]["tool"] == RITUAL_TOOL
     assert first["routine"] is True
+    # Slice 59/172: ensure_job returns a status *dict*, not the stored
+    # job object, so whole-dict equality across calls is not promised
+    # (created -> unchanged, already_scheduled False -> True). Pin the
+    # contract instead: same stored job (id + fields), one stored row.
+    assert first["status"] == "created"
+    assert first["already_scheduled"] is False
     second = ensure_group_ritual_job(sched)
-    assert second == first
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    assert second["id"] == first["id"]
+    for key in ("name", "spec", "kind", "payload", "routine"):
+        assert second[key] == first[key]
     assert len(sched.jobs) == 1
     third = ensure_group_ritual_job(sched, spec="every 10m")
+    assert third["status"] == "updated"
+    assert third["already_scheduled"] is True
+    assert third["changed"] == ["spec"]
     assert third is not first and len(sched.jobs) == 1
     assert third["spec"] == "every 10m"
+    assert sched.jobs[0]["spec"] == "every 10m"
 
 
 def test_ritual_tick_tool_registered_and_never_raises(tmp_path, monkeypatch):

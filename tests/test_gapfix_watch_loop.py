@@ -112,10 +112,21 @@ def test_ensure_registers_durable_routine_tool_job():
 def test_ensure_is_idempotent():
     from nomorals.agents.watcher import ensure_watch_loop_job
 
+    # Slice 59/172: ensure_job returns a status *dict*, not the stored
+    # job object, so whole-dict equality across calls is not promised
+    # (created -> unchanged, already_scheduled False -> True). Pin the
+    # contract instead: same stored job (id + fields), one stored row.
     sched = _Sched()
     first = ensure_watch_loop_job(sched)
+    assert first["status"] == "created"
+    assert first["already_scheduled"] is False
     second = ensure_watch_loop_job(sched)
-    assert second == first
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    assert second["id"] == first["id"]
+    for key in ("name", "spec", "kind", "payload", "routine",
+                "overlap_policy"):
+        assert second[key] == first[key]
     assert len(sched.jobs) == 1
 
 
