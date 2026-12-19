@@ -271,9 +271,11 @@ def _quiz(rest: str, *, chat_key: str = "") -> str:
         subject = known[0]
         rows = questions_for(exam, subject)
         if not rows:
-            return (f"no bank questions for {exam} {subject} yet — "
-                    "the seed bank covers JAMB + WAEC × Mathematics + "
-                    "English (/learn quiz bank). Nothing fabricated.")
+            return (f"{exam} {subject} quiz not available — "
+                    f"no bank questions for {exam} {subject} yet — "
+                    "the seed question bank covers JAMB + WAEC × "
+                    "Mathematics + English (/learn quiz bank). "
+                    "Nothing fabricated.")
         sim = ExamSim(exam=exam, subject=subject, questions=rows)
         info = sim.start()
         _QUIZ_SESSIONS[chat_key] = sim
