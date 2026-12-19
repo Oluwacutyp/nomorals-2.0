@@ -246,3 +246,46 @@ def test_added_message_hotel_only():
     msg = added_message(trip)
     assert "Eko Hotel" in msg
     assert "track it" not in msg  # no flights → no track offer
+
+
+def test_default_db_and_vault_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 166: the trips DB and the vault dir honour NM_HOME.
+
+    NM_HOME is set after import, so the test also pins laziness: the
+    old import-time constants froze both paths under ``~``.
+    """
+    import nomorals.travel.itinerary as itinerary_mod
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    trip_db = itinerary_mod.TRIP_DB
+    vault_dir = itinerary_mod.TRIP_VAULT_DIR
+    assert trip_db == str(nm_path("travel", "trips.db"))
+    assert vault_dir == str(nm_path("travel", "vault"))
+    builder = ItineraryBuilder()
+    trip = builder.ingest_email(SAMPLE_FLIGHT_EMAIL,
+                                subject="booking confirmation")
+    assert trip.flights and trip.flights[0].pnr == "ABC123"
+    assert (nm_home / "travel" / "trips.db").exists()
+    vault_files = list((nm_home / "travel" / "vault").rglob("email.txt"))
+    assert vault_files, "ingested confirmation must land in the isolated vault"
+    assert not list(fake_home.rglob("*"))
+    # explicit db_path / vault_dir still win
+    explicit_db = tmp_path / "explicit.db"
+    explicit_vault = tmp_path / "explicit_vault"
+    ItineraryBuilder(db_path=str(explicit_db), vault_dir=str(explicit_vault))
+    assert explicit_db.exists()
+    assert explicit_vault.is_dir()
+    assert str(explicit_db) != trip_db
+    # unset: the defaults are unchanged from the old locations
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_db = itinerary_mod.TRIP_DB
+    unset_vault = itinerary_mod.TRIP_VAULT_DIR
+    assert unset_db == str(fake_home / ".nomorals" / "travel" / "trips.db")
+    assert unset_vault == str(fake_home / ".nomorals" / "travel" / "vault")

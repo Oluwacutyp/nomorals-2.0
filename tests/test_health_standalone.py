@@ -241,3 +241,87 @@ def test_cli_parser_builder():
     add_health_parser(parser.add_subparsers(dest="cmd"))
     args = parser.parse_args(["health", "summary", "0", "--json"])
     assert args.health_query == ["summary", "0"] and args.json
+
+
+def test_health_default_dbs_honour_nm_home(monkeypatch, tmp_path):
+    """Slice 162: the health organ's other default DBs honour NM_HOME.
+
+    ``coach._history_path``, ``drift``'s default, ``health_db_path``'s
+    fallback, ``training._store_path``, ``form._store_path`` and
+    ``nutrition._nutrition_db_path`` all hardcoded ``~/.nomorals``
+    (via ``expanduser`` / ``Path.home``), ignoring ``NM_HOME`` — the
+    same defect as ``challenges._DEFAULT_DB``, on call-time paths
+    rather than an import-time constant. They now resolve through
+    the home seam. Overrides keep their precedence: ``NM_HEALTH_DB``
+    still wins for the timeline, and the legacy ``NOMORALS_HOME``
+    still wins for form/nutrition; the default location is unchanged
+    when ``NM_HOME`` is unset.
+    """
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.health import coach as coach_mod
+    from nomorals.health import form as form_mod
+    from nomorals.health import nutrition as nutrition_mod
+    from nomorals.health import training as training_mod
+    from nomorals.health.drift import DriftMonitor
+    from nomorals.health.form import FormStore
+    from nomorals.health.nutrition import NutritionStore
+    from nomorals.health.timeline import HealthTimeline, health_db_path
+    from nomorals.health.training import TrainingCoach
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    monkeypatch.delenv("NOMORALS_HOME", raising=False)
+    monkeypatch.delenv("NM_HEALTH_DB", raising=False)
+    # NM_HOME set AFTER import: laziness — every default must follow
+    # the new home, not the import-time one.
+    assert coach_mod.HealthCoach()._history_path() == str(
+        nm_path("health", "coach.db"))
+    assert health_db_path() == nm_path("health", "timeline.db")
+    assert training_mod._store_path("") == str(
+        nm_path("health", "training.db"))
+    assert form_mod._store_path() == str(nm_path("health", "form.db"))
+    assert nutrition_mod._nutrition_db_path() == str(
+        nm_path("health", "nutrition.db"))
+    # Default construction writes only under the isolated home.
+    timeline = HealthTimeline()
+    try:
+        assert (home / "health" / "timeline.db").is_file()
+        mon = DriftMonitor(timeline)
+        assert (home / "health" / "drift.db").is_file()
+        mon.close()
+        TrainingCoach()
+        assert (home / "health" / "training.db").is_file()
+        FormStore()
+        assert (home / "health" / "form.db").is_file()
+        NutritionStore()
+        assert (home / "health" / "nutrition.db").is_file()
+    finally:
+        timeline.close()
+    # Overrides keep their precedence.
+    monkeypatch.setenv("NM_HEALTH_DB", str(tmp_path / "custom-tl.db"))
+    assert health_db_path() == tmp_path / "custom-tl.db"
+    monkeypatch.delenv("NM_HEALTH_DB")
+    legacy = tmp_path / "legacy"
+    monkeypatch.setenv("NOMORALS_HOME", str(legacy))
+    assert form_mod._store_path() == str(legacy / "health" / "form.db")
+    assert nutrition_mod._nutrition_db_path() == str(
+        legacy / "health" / "nutrition.db")
+    # ...while the NM_HOME paths are unaffected by NOMORALS_HOME.
+    assert coach_mod.HealthCoach()._history_path() == str(
+        nm_path("health", "coach.db"))
+    assert health_db_path() == nm_path("health", "timeline.db")
+    monkeypatch.delenv("NOMORALS_HOME")
+    # Default locations unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert coach_mod.HealthCoach()._history_path().endswith(
+        os.path.join(".nomorals", "health", "coach.db"))
+    assert str(health_db_path()).endswith(
+        os.path.join(".nomorals", "health", "timeline.db"))
+    assert training_mod._store_path("").endswith(
+        os.path.join(".nomorals", "health", "training.db"))
+    assert form_mod._store_path().endswith(
+        os.path.join(".nomorals", "health", "form.db"))
+    assert nutrition_mod._nutrition_db_path().endswith(
+        os.path.join(".nomorals", "health", "nutrition.db"))

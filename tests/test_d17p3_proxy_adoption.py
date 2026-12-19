@@ -25,9 +25,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import nomorals.media.downloader as downloader_module
 import nomorals.tools.media as media_module
 from nomorals.core.proxy_routing import RouteReceiptJournal
+from nomorals.media import download_failures as _df
 from nomorals.media.downloader import MediaDownloader
 
 PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
@@ -63,6 +66,31 @@ def _pool(proxies):
 
 def _env_snapshot():
     return {k: os.environ.get(k) for k in PROXY_ENV_KEYS}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path_factory, monkeypatch):
+    # The download chain reads the DURABLE per-URL failure memory
+    # (nomorals/media/download_failures.py, NM_HOME-resolved store):
+    # MediaDownloader.download() refuses a URL a live record
+    # condemns, with a "guard" stage, before any stage runs. This
+    # file's own fully-failing cycle (EnvInvarianceTests) records
+    # `site_error` for the shared fixture URL
+    # https://x.test/a.mp3, so the later PumpdeskLeak test
+    # downloading the same URL meets the guard instead of the chain
+    # — and the real home's store holds a live `no_media` record
+    # for the same URL. Same isolation pattern as
+    # tests/test_downloader.py: each test gets its own home and a
+    # cleared memory, so no run's record can refuse the next test's
+    # download at the door. The home lives OUTSIDE tmp_path
+    # (tmp_path_factory sibling): this file hands temp dirs to
+    # download backends, and a home under a target dir would land
+    # inside a recursive freshness scan (slice 152).
+    home = tmp_path_factory.mktemp("nm_home")
+    monkeypatch.setenv("NM_HOME", str(home))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 
 class _ChainBase(unittest.TestCase):

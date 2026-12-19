@@ -79,8 +79,8 @@ class SmsWatchPersistenceTests(unittest.TestCase):
         )
 
     def _wait_state(self, watch_id, want, timeout_s=15):
-        deadline = time.time() + timeout_s
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
             row = self.db.query_one(
                 "SELECT state FROM trial_sms_watches WHERE watch_id=?",
                 (watch_id,))

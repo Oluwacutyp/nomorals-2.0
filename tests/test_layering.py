@@ -3204,9 +3204,10 @@ class TestLayering(unittest.TestCase):
         2 legal lines from the violation list (26 -> 24 alone,
         26 -> 23 with the identity_standalone pin) and adds none.
         The composition still exists: the module still imports
-        agents.notifier, and both tick legs still run (against an
-        isolated NM_HOME, with the portfolio's default DB pointed
-        at a tmp path so the drive never touches ~/.nomorals).
+        agents.notifier, and both tick legs still run against an
+        isolated NM_HOME — slice 160 made the portfolio/regulatory
+        default DBs honour NM_HOME through the home seam, so the
+        drive needs no patch to stay off ~/.nomorals.
         """
         self.assertEqual(layer_of_dotted("nomorals.legal.tools"), 5)
         self.assertEqual(layer_of_dotted("nomorals.legal"), 4)
@@ -3225,17 +3226,17 @@ class TestLayering(unittest.TestCase):
         # Both tick legs still run, through the same FakeRegistry
         # drive as tests/test_legal_standalone.py's
         # test_brain_tool_actions_and_tick_tools — against an
-        # isolated NM_HOME, with the portfolio default DB pointed
-        # at a tmp path (legal/portfolio.py:_DEFAULT_DB is
-        # ~/.nomorals/legal/portfolio.db regardless of NM_HOME, so
-        # the drive patches it rather than touching the real home).
-        # The alert count is date-dependent (seeded sample
-        # obligations go due over time), so assert the shape, not
-        # the number; ok True proves the Notifier leg constructed
-        # and ran (a failed import/construction returns ok False).
+        # isolated NM_HOME. Slice 160 made the portfolio/regulatory
+        # default DBs honour NM_HOME (lazy, via nm_path), so the
+        # drive needs no _DEFAULT_DB patch to stay off the real
+        # home — the fresh home's DBs are empty, and the tick
+        # results prove the legs ran there. The alert count is
+        # date-dependent (seeded sample obligations go due over
+        # time), so assert the shape, not the number; ok True
+        # proves the Notifier leg constructed and ran (a failed
+        # import/construction returns ok False).
         import os
         import tempfile
-        from unittest import mock
 
         from nomorals.legal.tools import (
             PORTFOLIO_TICK_TOOL,
@@ -3259,17 +3260,12 @@ class TestLayering(unittest.TestCase):
                         return fn
                     return deco
 
-            db_path = os.path.join(home, "portfolio.db")
-            with mock.patch(
-                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
-                register(_FakeRegistry())
+            register(_FakeRegistry())
             self.assertEqual(
                 {"legal", PORTFOLIO_TICK_TOOL, REGWATCH_TICK_TOOL},
                 set(tools))
-            with mock.patch(
-                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
-                port = tools[PORTFOLIO_TICK_TOOL]()
-                regw = tools[REGWATCH_TICK_TOOL]()
+            port = tools[PORTFOLIO_TICK_TOOL]()
+            regw = tools[REGWATCH_TICK_TOOL]()
             self.assertTrue(port["ok"])
             self.assertIn("alerts", port)
             self.assertTrue(regw["ok"])

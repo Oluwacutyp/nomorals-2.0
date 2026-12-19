@@ -409,8 +409,8 @@ class TestWall:
         assert by_name["Front"]["has_frame"] is True
         assert by_name["Back"]["has_frame"] is True
         assert by_name["Slow"]["has_frame"] is False
-        deadline = time.time() + 12
-        while time.time() < deadline:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
             if get_wall(wall_name).status()["camera_list"][2][
                     "has_frame"]:
                 break
@@ -426,8 +426,8 @@ class TestWall:
         wall = load_wall(wall_name, self._config(server))
         started = wall.start()
         assert started["running"] is True
-        deadline = time.time() + 10
-        while time.time() < deadline:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             cams = wall.status()["camera_list"]
             if all(c["has_frame"] for c in cams):
                 break

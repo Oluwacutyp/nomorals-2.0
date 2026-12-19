@@ -495,3 +495,34 @@ def test_check_all_module_entry(store):
     results = check_all(store, fetcher=_seq_fetcher(_obs(100000)))
     assert len(results) == 1
     assert results[0]["watch_id"] == w.id
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 161: the default price-history DB honours NM_HOME.
+
+    The old import-time ``_DEFAULT_DB`` froze
+    ``~/.nomorals/commerce/price_history.db`` regardless of
+    ``NM_HOME``, so a default ``PriceHistoryStore()`` (and the
+    no-context tick) read/wrote the real home even in an
+    isolated-home drive. The default now resolves lazily through
+    the home seam at construction time.
+    """
+    import nomorals.commerce.price_history as ph
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = ph._DEFAULT_DB
+    assert default == str(nm_path("commerce", "price_history.db"))
+    assert default.startswith(str(home))
+    store = ph.PriceHistoryStore()
+    assert (home / "commerce" / "price_history.db").exists()
+    assert store.list_watches() == []
+    # Explicit db_path still wins over the default.
+    explicit = tmp_path / "explicit.db"
+    ph.PriceHistoryStore(str(explicit))
+    assert explicit.exists()
+    # Default location is unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME", raising=False)
+    unset = ph._DEFAULT_DB
+    assert unset.endswith(".nomorals/commerce/price_history.db")

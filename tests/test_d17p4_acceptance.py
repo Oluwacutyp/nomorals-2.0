@@ -28,6 +28,8 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import nomorals.tools.proxylab as PL
 from nomorals.agents.partner.runtime_system import RuntimeSystemMixin
 from nomorals.cmdline.commands.proxy import _cmd_proxy
@@ -36,6 +38,7 @@ from nomorals.core.proxy_routing import (
     RouteAuthority,
     RouteReceiptJournal,
 )
+from nomorals.media import download_failures as _df
 from nomorals.media.downloader import MediaDownloader
 from nomorals.media.explore.board import PROXY_DEPENDENCY_LINE, proxy_line
 from nomorals.tools import proxy_sources
@@ -54,6 +57,30 @@ EXPECTED_12 = {
     "geonode-site",
 }
 DL_PASSWORD = "<redacted>"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path_factory, monkeypatch):
+    # Step 4 downloads https://x.test/a.mp3 through
+    # MediaDownloader.download(), which reads the DURABLE per-URL
+    # failure memory (nomorals/media/download_failures.py,
+    # NM_HOME-resolved store) and refuses a condemned URL with a
+    # "guard" stage before any stage runs. This test's own
+    # clear_failures() calls clear the PROXYLAB failures, not this
+    # memory — and no test in this file ever redirected its home —
+    # so a live record for the URL written by any earlier run (the
+    # d17p3 file's failing cycle in the same process, or the real
+    # home's live `no_media` record) refuses step 4's download at
+    # the door. Same isolation pattern as tests/test_downloader.py:
+    # each test gets its own home and a cleared memory. The home
+    # lives OUTSIDE tmp_path (tmp_path_factory sibling): the test's
+    # own home dir is a download target, and a home under a target
+    # dir would land inside a recursive freshness scan (slice 152).
+    home = tmp_path_factory.mktemp("nm_home")
+    monkeypatch.setenv("NM_HOME", str(home))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 
 def _cli(ctx, **fields) -> tuple[int, str]:

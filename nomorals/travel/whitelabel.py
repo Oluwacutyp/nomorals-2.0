@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -54,8 +55,50 @@ __all__ = [
     "ESCALATION_PATTERNS",
 ]
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/travel/clients.db")
-_KNOWLEDGE_DIR = os.path.expanduser("~/.nomorals/travel/knowledge")
+def _default_db_path() -> str:
+    """Default clients DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/travel/clients.db`` regardless of
+    ``NM_HOME`` (slice 166: a default ``TravelClientStore()`` — and
+    the ``/travelclient`` chat drive and tool, which construct it
+    bare — read/wrote the real home even in an isolated-home
+    drive). A test that reassigns ``_DEFAULT_DB`` still wins: the
+    reassignment lands in the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("travel", "clients.db"))
+
+
+def _default_knowledge_dir() -> str:
+    """Default per-client knowledge dir, resolved lazily via the seam.
+
+    Same freeze as the DB: the old import-time ``_KNOWLEDGE_DIR``
+    froze ``~/.nomorals/travel/knowledge`` regardless of
+    ``NM_HOME``, so one client's knowledge leaked to the real home
+    even in an isolated-home drive — the module docstring stresses
+    structural isolation, so the dir must honour ``NM_HOME`` too.
+    A test that reassigns ``_KNOWLEDGE_DIR`` still wins. Patch
+    sites must use ``mock.patch`` (which deletes the override on
+    exit): a save/restore assignment or ``monkeypatch.setattr``
+    writes the captured lazy value back as a permanent override
+    and freezes the dir for the rest of the process.
+    """
+    overridden = globals().get("_KNOWLEDGE_DIR")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("travel", "knowledge"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default paths
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    if name == "_KNOWLEDGE_DIR":
+        return _default_knowledge_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ── client record ───────────────────────────────────────────────────────────
@@ -113,7 +156,7 @@ class TravelClientStore:
     """
 
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
-        path = db_path or _DEFAULT_DB
+        path = db_path or _default_db_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
@@ -336,8 +379,9 @@ class TravelClientStore:
 
 def _knowledge_path(client_id: str) -> str:
     safe = "".join(c for c in client_id if c.isalnum() or c in "_-")
-    os.makedirs(_KNOWLEDGE_DIR, exist_ok=True)
-    return os.path.join(_KNOWLEDGE_DIR, safe + ".db")
+    knowledge_dir = _default_knowledge_dir()
+    os.makedirs(knowledge_dir, exist_ok=True)
+    return os.path.join(knowledge_dir, safe + ".db")
 
 
 def _registry_path(client_id: str) -> str:
@@ -346,8 +390,9 @@ def _registry_path(client_id: str) -> str:
     The .db file is DocumentIndex-owned; this JSON is the table of contents.
     """
     safe = "".join(c for c in client_id if c.isalnum() or c in "_-")
-    os.makedirs(_KNOWLEDGE_DIR, exist_ok=True)
-    return os.path.join(_KNOWLEDGE_DIR, safe + ".docs.json")
+    knowledge_dir = _default_knowledge_dir()
+    os.makedirs(knowledge_dir, exist_ok=True)
+    return os.path.join(knowledge_dir, safe + ".docs.json")
 
 
 def list_knowledge(client_id: str) -> list[dict]:

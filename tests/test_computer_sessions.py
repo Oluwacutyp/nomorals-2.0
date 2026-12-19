@@ -65,8 +65,8 @@ def home(tmp_path):
 
 
 def _wait_for(predicate, timeout=12.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if predicate():
             return True
         time.sleep(0.15)

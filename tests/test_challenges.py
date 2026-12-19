@@ -289,3 +289,42 @@ def test_chat_help():
     s = _store()
     out = control_challenge("help", context=_ctx(s))
     assert "create <name>" in out
+
+
+def test_default_db_honours_nm_home(monkeypatch, tmp_path):
+    """Slice 162: the default challenges DB honours NM_HOME.
+
+    Before the fix ``_DEFAULT_DB`` was frozen at import time to
+    ``~/.nomorals/health/challenges.db`` regardless of ``NM_HOME``,
+    so a default ``ChallengeStore()`` read/wrote the real home even
+    in an isolated-home drive. The default now resolves lazily
+    through the home seam at construction time, so a home set after
+    import is still honoured, an explicit ``db_path`` still wins,
+    and the location is unchanged when ``NM_HOME`` is unset.
+    """
+    import nomorals.health.challenges as challenges_mod
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — the resolved default must
+    # follow the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = challenges_mod._DEFAULT_DB
+    assert default == str(nm_path("health", "challenges.db"))
+    assert default == str(home / "health" / "challenges.db")
+    store = ChallengeStore()
+    c = store.create_challenge("NM_HOME probe", "workout-count", 7, 3)
+    assert c is not None
+    assert store.checkin("probe-user") == 1
+    assert store.streak("probe-user") == 1
+    assert (home / "health" / "challenges.db").is_file()
+    # An explicit db_path still wins over the default.
+    explicit = tmp_path / "explicit" / "e.db"
+    ChallengeStore(db_path=str(explicit))
+    assert explicit.is_file()
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    default = challenges_mod._DEFAULT_DB
+    assert default == str(nm_path("health", "challenges.db"))
+    assert default.endswith(
+        os.path.join(".nomorals", "health", "challenges.db"))

@@ -61,6 +61,37 @@ from unittest import mock
 import pytest
 
 from nomorals.core.errors import MediaError
+from nomorals.media import download_failures as _df
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path_factory, monkeypatch):
+    # The orchestrator (F4) reads the DURABLE per-URL failure memory
+    # (nomorals/media/download_failures.py, NM_HOME-resolved store):
+    # MediaDownloader.download() refuses a URL the memory condemns
+    # with a "guard" stage and never runs the direct stage. The
+    # phantom test's own clean run WRITES the record that refuses
+    # its next run — its direct stage rejects the ghost path as
+    # "no_media_found" and download() records "no_media" for
+    # https://x.test/a.mp3 — and the disk-truth test reuses the same
+    # URL, so in one process the phantom test poisons it too. Same
+    # isolation pattern as tests/test_downloader.py and
+    # tests/test_play_audit_fixes.py: each test gets its own home
+    # and a cleared memory, so no run's record can refuse the next
+    # test's download at the door.
+    # The home lives OUTSIDE the test's tmp_path on purpose: the
+    # F1/F2 tests pass tmp_path itself as the download target dir,
+    # and _download_python_api's freshness scan is recursive — a
+    # home under tmp_path would put the NM_HOME database files the
+    # download call opens for cookie resolution
+    # (home/data/nomorals.db*) inside the scan, and the largest
+    # (the multi-MB wal) would be returned as the "downloaded"
+    # file. A sibling home from tmp_path_factory cannot be scanned.
+    home = tmp_path_factory.mktemp("nm_home")
+    monkeypatch.setenv("NM_HOME", str(home))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 
 # ── shared helpers ────────────────────────────────────────────────────
@@ -457,8 +488,8 @@ def test_cancel_stops_a_running_python_api_download(tmp_path):
             time.perf_counter())
 
     job = registry.submit(body, tool="play-download")
-    deadline = time.time() + 5
-    while _CancellingYDL.ticks < 5 and time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while _CancellingYDL.ticks < 5 and time.monotonic() < deadline:
         time.sleep(0.02)
     assert registry.cancel(job.id) is True
     done = _wait_job(registry, job.id)
@@ -617,12 +648,25 @@ def test_download_cancel_refuses_another_chats_job():
 
 
 class _SqliteDb:
-    """The storage Database surface (execute/query/query_one) over
-    in-memory sqlite — one instance shared by two 'processes'."""
+    """The storage Database surface (execute/query/query_one/
+    table_info) over in-memory sqlite — one instance shared by two
+    'processes'.
+
+    ``table_info`` mirrors ``nomorals.storage.db.Database.table_info``
+    (``PRAGMA table_info`` as a list of ``{"name": ...}`` dicts):
+    production's ``_play_dl_db()`` reads the live columns to guard
+    the requester-column ALTER, and without it the whole durable
+    record path returns None — the restart row is never written and
+    the harvester never sees the loss.  The fake used to omit it,
+    which is exactly why this test failed with no row at all.
+    """
 
     def __init__(self):
         self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         self._lock = threading.Lock()
+
+    def table_info(self, name):
+        return self.query(f'PRAGMA table_info("{name}")')
 
     def execute(self, sql, params=()):
         with self._lock:

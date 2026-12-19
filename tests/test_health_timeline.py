@@ -153,8 +153,14 @@ def test_community_context_refused():
 
 def test_db_path_owner_scoped():
     p = health_db_path()
-    assert ".nomorals" in str(p) and "health" in str(p)
+    assert "health" in str(p)
     assert "community" not in str(p).lower()
+    # Slice 162: the path resolves through the home seam (NM_HOME when
+    # set, ~/.nomorals otherwise) — the old assertion that ".nomorals"
+    # appears in the path pinned the frozen default, which ignored
+    # NM_HOME. The seam path is the owner-scoped location either way.
+    from nomorals.core.paths import nm_path
+    assert p == nm_path("health", "timeline.db")
 
 
 def test_no_community_imports_health():

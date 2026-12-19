@@ -3,7 +3,8 @@
 Ledger basics + bound + unprintable-exc safety + format render, the
 direct-import surface, one pin per converted site (29), proof that the
 two deliberate probe fall-throughs stay unrecorded, and a scan pin
-asserting the subsystem remainder is exactly those two sites.
+asserting the subsystem remainder is exactly the four deliberate
+broad-except sites.
 """
 import os
 import time
@@ -415,21 +416,33 @@ def test_download_preflight_and_mapped(tmp_path, monkeypatch):
     assert "download.mapped" in sites()
 
 
-# ── scan pin: subsystem remainder is exactly the 2 deliberate probes ──
+# ── scan pin: subsystem remainder is exactly the 4 deliberate sites ──
 
 def test_subsystem_scan_remainder():
-    import sys
-    sys.path.insert(0, "/home/hatch/workspace/nm116-tree")
+    from pathlib import Path
+
     from nomorals.tools import error_scan as es
 
-    repo = "/home/hatch/workspace/nm116-tree"
-    flagged = es.scan([repo + "/nomorals/media/downloader.py",
-                       repo + "/nomorals/media/downloader_failures.py"])
+    # The scan pins the subsystem UNDER TEST — the repo holding this
+    # file — not the frozen nm116-tree the pin was first written
+    # against. That tree is an absolute path on the author's cell
+    # that exists nowhere else (not in this cell, not in the repo),
+    # so the test could never pass on any other box: the scanner
+    # reads a missing path as zero findings and the pin failed at
+    # `len(remainder) == 2`. The remainder is the deliberate
+    # broad-except sites whose handlers ignore the value on purpose
+    # — never-break guards with a default, all noqa-marked — now
+    # four, not two: the two probe fall-throughs plus the dead-link
+    # check ("the check never breaks a chain") and the proxy-tier
+    # default ("unlabelled = free"), both added with the pin.
+    repo = Path(__file__).resolve().parents[1]
+    files = [str(repo / "nomorals/media/downloader.py"),
+             str(repo / "nomorals/media/downloader_failures.py")]
+    flagged = es.scan(files)
     assert [f.file for f in flagged.findings] == []
     es._noqa_suppresses = lambda line, rule: False
     try:
-        true = es.scan([repo + "/nomorals/media/downloader.py",
-                        repo + "/nomorals/media/downloader_failures.py"])
+        true = es.scan(files)
     finally:
         import importlib
         importlib.reload(es)
@@ -438,8 +451,10 @@ def test_subsystem_scan_remainder():
         by_file.setdefault(f.file.split("/")[-1], []).append(f)
     assert by_file.get("downloader_failures.py", []) == []
     remainder = by_file.get("downloader.py", [])
-    assert len(remainder) == 2
+    assert len(remainder) == 4
     assert {f.rule for f in remainder} == {"E104"}
     contexts = " | ".join(f.context for f in remainder)
     assert "try the other verb" in contexts
     assert "hand-unescape the common case" in contexts
+    assert "the check never breaks a chain" in contexts
+    assert "unlabelled = free" in contexts

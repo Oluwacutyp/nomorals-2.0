@@ -34,8 +34,8 @@ from tests.test_download_swarm import (
 
 
 def _wait_until(pred, *, timeout=15.0, desc="condition"):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if pred():
             return True
         time.sleep(0.05)

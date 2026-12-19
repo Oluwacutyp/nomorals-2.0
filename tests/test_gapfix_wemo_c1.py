@@ -614,8 +614,8 @@ class TestSubscriptions:
         assert sub.sid.startswith("uuid:")
         assert sub.device_id == device_id
         backend.control(device_id, "turn_on")
-        deadline = time.time() + 5
-        while time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             if sub.last_state and sub.last_state.get("on") is True:
                 break
             time.sleep(0.05)
@@ -633,8 +633,8 @@ class TestSubscriptions:
         devices = backend.discover()
         device_id = devices[0].device_id
         sub = backend.subscribe(device_id, resubscribe_interval_s=0.2)
-        deadline = time.time() + 3
-        while time.time() < deadline:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
             renewals = [r for r in fake_device.subscribe_requests
                         if r["kind"] == "renew"]
             if len(renewals) >= 2:
@@ -758,9 +758,9 @@ class TestSmarthomeSurface:
         assert sub["ok"] is True
         assert sub["sid"].startswith("uuid:")
         asyncio.run(tool.smarthome(action="on", device_id=device_id))
-        deadline = time.time() + 5
+        deadline = time.monotonic() + 5
         events = []
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             events = asyncio.run(tool.smarthome(
                 action="events", sid=sub["sid"]))["events"]
             if events:

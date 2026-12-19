@@ -290,3 +290,56 @@ def test_chat_usage(store):
 def test_chat_never_raises(store):
     assert control_guardrails(None, store=store) is not None
     assert control_guardrails("add \ud800", store=store) is not None
+
+
+def test_default_db_honours_nm_home(monkeypatch, tmp_path):
+    """Slice 163: the default guardrails DB honours NM_HOME.
+
+    Before the fix ``_DEFAULT_DB`` was frozen at import time to
+    ``~/.nomorals/marketing/guardrails.db`` regardless of ``NM_HOME``,
+    so a default ``GuardrailStore()`` read/wrote the real home even
+    in an isolated-home drive. The default now resolves lazily
+    through the home seam at construction time, so a home set after
+    import is still honoured, an explicit ``db_path`` still wins
+    (including an explicit ``~/...`` path, which still expands
+    against the real home, and ``:memory:``), and the location is
+    unchanged when ``NM_HOME`` is unset. The default never passes
+    through ``_expand`` — it is already absolute from the seam.
+    """
+    import nomorals.marketing.guardrails as guardrails_mod
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    # NM_HOME set AFTER import: laziness — the resolved default must
+    # follow the new home, not the import-time one.
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = guardrails_mod._DEFAULT_DB
+    assert default == str(nm_path("marketing", "guardrails.db"))
+    assert default == str(home / "marketing" / "guardrails.db")
+    store = GuardrailStore()
+    rule = parse_rule("pause if cpa > 50000 for 3 days on adset1")
+    assert store.add_rule(rule) is not None
+    assert len(store.list_rules()) == 1
+    assert (home / "marketing" / "guardrails.db").is_file()
+    # An explicit db_path still wins over the default.
+    explicit = tmp_path / "explicit" / "e.db"
+    GuardrailStore(db_path=str(explicit))
+    assert explicit.is_file()
+    # An explicit ~/... path still expands against the real home.
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome"))
+    GuardrailStore(db_path="~/custom.db")
+    assert (tmp_path / "fakehome" / "custom.db").is_file()
+    # :memory: still works.
+    mem = GuardrailStore(db_path=":memory:")
+    assert mem.add_rule(parse_rule(
+        "pause if cpa > 50000 for 3 days on adset9")) is not None
+    # _expand only expands a leading ~ now: a ~ mid-path is untouched.
+    assert guardrails_mod._expand("/tmp/a~b.db") == "/tmp/a~b.db"
+    assert guardrails_mod._expand("~/x~y.db") == str(
+        tmp_path / "fakehome" / "x~y.db")
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    default = guardrails_mod._DEFAULT_DB
+    assert default == str(nm_path("marketing", "guardrails.db"))
+    assert default.endswith(
+        os.path.join(".nomorals", "marketing", "guardrails.db"))

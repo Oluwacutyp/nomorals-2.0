@@ -88,11 +88,11 @@ class FakeComfy:
         if path.startswith("/prompt"):
             if self.fail_prompt:
                 raise urllib.error.URLError("connection refused (test)")
-            start = time.time()
+            start = time.monotonic()
             if self.prompt_delay:
                 time.sleep(self.prompt_delay)
             with self._lock:
-                self.prompt_spans.append((start, time.time()))
+                self.prompt_spans.append((start, time.monotonic()))
             payload = json.loads(body.decode())
             assert "prompt" in payload and "client_id" in payload
             return FakeResponse(body=json.dumps(

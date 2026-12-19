@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -74,7 +75,28 @@ NOTIFY_DROP = "drop"
 NOTIFY_RISE = "rise"
 NOTIFY_ANY = "any"
 
-_DEFAULT_DB = "~/.nomorals/travel/watches.db"
+def _default_db_path() -> str:
+    """Default watches DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/travel/watches.db`` regardless of
+    ``NM_HOME`` (slice 166: a default ``PriceWatcher()`` — and the
+    ``/flight`` chat drive, which constructs it bare — read/wrote
+    the real home even in an isolated-home drive). A test that
+    reassigns ``_DEFAULT_DB`` still wins: the reassignment lands in
+    the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("travel", "watches.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _naira(kobo: int) -> str:
@@ -378,7 +400,7 @@ class PriceWatcher:
         store: Any = None,
     ) -> None:
         import os
-        path = db_path or os.path.expanduser(_DEFAULT_DB)
+        path = db_path or _default_db_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self._db = None
         self._port: Any = None

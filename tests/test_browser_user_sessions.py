@@ -495,8 +495,8 @@ def test_browser_give_idle_starts_run(runtime):
     grant = mgr.grant_for_session(f"user-session-{rec.session_id}")
     assert grant is not None
     mgr.mark_done(grant, note="test park")
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if store.get(rec.session_id).control == CONTROL_IDLE:
             break
         time.sleep(0.05)
@@ -510,8 +510,8 @@ def test_browser_give_idle_starts_run(runtime):
     # Same-tab hand-off: the start opened ONE tab and the give
     # opened none — the loop runs on the shared tab itself.
     assert len(rt._test_service._rendered_tabs) == 1
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     _job, tab, _svc, url, goal = rt._test_loop_calls[0]
@@ -538,14 +538,14 @@ def test_browser_give_with_live_grant_hands_over(runtime):
     rec = store.list_live()[0]
     # The watcher picks the handover goal up and starts the run
     # on the SAME tab.
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if store.get(rec.session_id).control == CONTROL_AGENT:
             break
         time.sleep(0.05)
     assert store.get(rec.session_id).control == CONTROL_AGENT
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     _job, tab, _svc, url, goal = rt._test_loop_calls[0]
@@ -683,8 +683,8 @@ def test_browser_proxy_switch_relaunches_and_relinks(runtime):
     assert old_tab_id not in rt._test_service._rendered_tabs
     # The session is still owned by the owner on the new grant —
     # the stale watcher's on_handback must NOT have parked it.
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         time.sleep(0.05)
     assert store.get(rec.session_id).control == CONTROL_OWNER
     assert store.get(rec.session_id).status == "live"
@@ -1173,8 +1173,8 @@ def test_spawn_many_sessions_concurrently(runtime):
     assert "site5.test" not in remaining
     assert len(remaining) == 7
     site3_id = [r for r in recs if r.name == "site3.test"][0].session_id
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if store.get(site3_id).control == CONTROL_AGENT:
             break
         time.sleep(0.05)
@@ -1272,8 +1272,8 @@ def test_browser_give_refuses_when_already_agent(runtime):
     # is actually driving before giving again.
     store = rt._user_session_store()
     rec = store.list_live()[0]
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if store.get(rec.session_id).control == CONTROL_AGENT:
             break
         time.sleep(0.05)
@@ -1298,8 +1298,8 @@ def test_browser_takeover_parks_give_and_handback_resumes(runtime):
                         message=_owner_msg("/browser give example.test"))
     store = rt._user_session_store()
     rec = store.list_live()[0]
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     job = rt._test_loop_calls[0][0]
@@ -1318,8 +1318,8 @@ def test_browser_takeover_parks_give_and_handback_resumes(runtime):
     # SAME tab back and her paused job resumes on it.
     _rec, mgr, grant = _live_grant(rt)
     mgr.mark_done(grant, note="test done")
-    deadline = time.time() + 5
-    while time.time() < deadline:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if (store.get(rec.session_id).control == CONTROL_AGENT
                 and not job.paused()):
             break
@@ -1379,8 +1379,8 @@ def test_browser_give_external_attaches_over_cdp(runtime, monkeypatch):
         chat_key="telegram:111",
         message=_owner_msg("/browser give example.test"))
     assert "attached" in reply and "octo" in reply
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     from nomorals.browser.attached_page import AttachedPageTab
@@ -1452,8 +1452,8 @@ def test_browser_devon_start_and_give(runtime, tmp_path):
         message=_owner_msg("/browser give example.test"))
     assert "SAME tab" in reply
     assert "Devon's browser" in reply
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     _job, tab, svc, _url, _goal = rt._test_loop_calls[0]
@@ -1544,8 +1544,8 @@ def test_browser_run_on_devon_engine(runtime, tmp_path):
         chat_key="telegram:111",
         message=_owner_msg("/browser run https://example.test/"))
     assert "browser run started on devon" in reply
-    deadline = time.time() + 5
-    while time.time() < deadline and not rt._test_loop_calls:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not rt._test_loop_calls:
         time.sleep(0.05)
     assert rt._test_loop_calls
     _job, tab, svc, url, goal = rt._test_loop_calls[0]
@@ -1614,9 +1614,9 @@ def test_browser_flows_save_list_replay(runtime):
         grant, "replay", {"name": "login-flow"})
     assert out["ok"] is True
     flows_dir = rt._browser_flows_dir()
-    deadline = time.time() + 5
+    deadline = time.monotonic() + 5
     data = {}
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         try:
             data = _json.loads(
                 (flows_dir / "login-flow.json").read_text())

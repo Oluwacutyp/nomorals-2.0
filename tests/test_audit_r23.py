@@ -80,6 +80,14 @@ class DoctorRouterFixTest(unittest.TestCase):
         """What ``nm setup``'s test step now does: rebuild + chat."""
         settings = Settings()
         settings.llm.provider = "mock"
+        # The mock is explicit-opt-in only: load_settings() normalizes
+        # an explicit provider=mock into allow_mock_fallback=True
+        # (core/config.py), and build_router forwards that flag to
+        # build_provider. This test builds Settings by hand, bypassing
+        # the loader, so it must set the flag itself — without it the
+        # mock never registers, the router holds only ocr, and chat
+        # fails with "no registered provider supports chat".
+        settings.llm.allow_mock_fallback = True
         settings.llm.fallback_chain = []
         bus = EventBus().start()
         try:
@@ -402,11 +410,11 @@ class StreamDedupTest(unittest.TestCase):
             f"http://127.0.0.1:{self.port}/stream?since={since}",
             headers={"Accept": "text/event-stream"})
         # stream until duration elapses, then close from our side
-        stop_at = time.time() + duration
+        stop_at = time.monotonic() + duration
         resp = urllib.request.urlopen(req, timeout=duration + 5)
         buf = b""
         try:
-            while time.time() < stop_at:
+            while time.monotonic() < stop_at:
                 try:
                     chunk = resp.read(1)
                 except Exception:

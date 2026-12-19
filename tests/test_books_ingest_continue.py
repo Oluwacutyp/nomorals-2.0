@@ -379,10 +379,10 @@ class TestChatFollowReply(unittest.TestCase):
         self.assertIn("of 10", reply)
         self.assertIn("my-vampire-system-freewebnovel", reply)
         reader = StoryReader(self.context)
-        deadline = time.time() + 30
+        deadline = time.monotonic() + 30
         state = reader.ingest_state("my-vampire-system-freewebnovel")
         digested = 0
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             state = reader.ingest_state(
                 "my-vampire-system-freewebnovel")
             bible = BibleBuilder(self.context).load(

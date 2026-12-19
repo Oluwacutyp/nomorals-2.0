@@ -946,15 +946,42 @@ def test_gshop_theme_vote_casts_double_via_shop(tmp_path):
     assert mgr.theme_standings(_GKEY)[0]["weight"] == 4
 
 
-def test_gshop_new_items_refuse_without_arg(tmp_path):
+def test_gshop_new_items_ask_for_arg_without_arg(tmp_path):
+    # A bare ``buy <item>`` on an arg-gated item is NOT a refusal:
+    # the shop asks for the argument (pending ask) and the buyer's
+    # plain-text reply completes the buy — see _control_gshop's
+    # _ARG_PROMPTS branch.  The buy must still take no sparks until
+    # the argument arrives.  (Was
+    # test_gshop_new_items_refuse_without_arg, pinned to the
+    # superseded "needs …" refusal wording that the pending-ask
+    # branch shadowed into dead code; slice 159.)
     rt, surface, _ = _gshop_rig(tmp_path)
     _gfund(surface)
     before = surface.economy.balance(_GKEY, "55")
-    for tail in ("buy custom_sticker", "buy custom_emoji",
-                 "buy party_theme_vote"):
+    prompts = (
+        ("buy custom_sticker", "custom_sticker",
+         "what should the sticker show?"),
+        ("buy custom_emoji", "custom_emoji",
+         "what should the emoji be?"),
+        ("buy party_theme_vote", "party_theme_vote",
+         "which party theme gets your double vote?"),
+    )
+    for tail, item_id, prompt in prompts:
         out = rt._control_gshop(tail, _gmsg())
-        assert "needs" in out, out
+        assert prompt in out, out
+        assert f"/gshop buy {item_id} <your answer>" in out, out
+        ask = surface._extras(_GKEY).get("pending_ask") or {}
+        assert ask.get("kind") == "gshop_arg", ask
+        assert ask.get("item_id") == item_id, ask
+        assert ask.get("by") == "55", ask
     assert surface.economy.balance(_GKEY, "55") == before
+    # The prompt is completable, not a dead end: the buyer's
+    # plain-text reply finishes the pending buy (last tail above
+    # left a party_theme_vote ask) through the shop's own gates.
+    out = rt._resolve_pending_ask(surface, _GKEY,
+                                  _gmsg(text="Afrobeats"))
+    assert out is not None and "Double vote" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 40
 
 
 def test_gshop_sticker_refuses_when_room_unclaimed(tmp_path):

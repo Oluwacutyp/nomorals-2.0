@@ -211,9 +211,9 @@ class FunnelDefectTests(unittest.TestCase):
         msg = _owner_msg()
         state = rt._begin_command_progress(
             msg, PERSONAL_KEY, parse_control("/help"))
-        deadline = time.time() + 2.0
+        deadline = time.monotonic() + 2.0
         while state.get("message_id") is None \
-                and time.time() < deadline:
+                and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNotNone(state.get("message_id"))
         reply = ActionableMessage(
@@ -245,9 +245,9 @@ class FunnelDefectTests(unittest.TestCase):
         msg = _owner_msg()
         state = rt._begin_command_progress(
             msg, PERSONAL_KEY, parse_control("/help"))
-        deadline = time.time() + 2.0
+        deadline = time.monotonic() + 2.0
         while state.get("message_id") is None \
-                and time.time() < deadline:
+                and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNotNone(state.get("message_id"))
         headline = "📊 GAME ANALYSIS — Ada · 8W 4L · Brawler"
@@ -281,9 +281,9 @@ class FunnelDefectTests(unittest.TestCase):
         msg = _owner_msg()
         state = rt._begin_command_progress(
             msg, PERSONAL_KEY, parse_control("/workspace scale 4"))
-        deadline = time.time() + 2.0
+        deadline = time.monotonic() + 2.0
         while state.get("message_id") is None \
-                and time.time() < deadline:
+                and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNotNone(state.get("message_id"))
         started = time.monotonic()

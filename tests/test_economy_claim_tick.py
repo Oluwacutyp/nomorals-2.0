@@ -112,6 +112,63 @@ def test_cap_blocked_quest_nudges_not_vanishes(tmp_path):
     assert summary["auto_claimed"] == 1
 
 
+def test_cap_blocked_welcome_quest_nudges_once_per_join_epoch(
+        tmp_path):
+    """Welcome cap stamp is the join-epoch bucket, not the pass
+    timestamp: a cap-blocked welcome quest nudges once and stays
+    deduped — even a pass a month later is the same period
+    (welcome pays once ever)."""
+    surface = _surface(tmp_path)
+    econ = surface.economy
+    econ.verify_member(G, "7")
+    # unlock the welcome chain up to be_helpful, then complete it
+    for _ in range(10):
+        econ.record_activity(G, "7", "message", now=NOW)
+    econ.record_activity(G, "7", "game_play", now=NOW)
+    econ.record_activity(G, "7", "helpful_answer", now=NOW)
+    prog = econ.quest_progress(G, "7", NOW)["welcome_be_helpful"]
+    assert prog["complete"] and not prog["claimed"] \
+        and not prog["locked"]
+    # claim the earlier steps first so only be_helpful is left
+    for qid in ("welcome_say_hello", "welcome_join_in",
+                "welcome_play_along"):
+        assert econ.claim_quest(G, "7", qid, now=NOW) is not None
+    # three quest claims complete Quest Master too — claim it as
+    # well, or it would be the second cap-blocked quest below
+    assert econ.claim_quest(G, "7", "quest_master",
+                            now=NOW) is not None
+    # earn cap below the quest reward: payout blocked
+    surface.economy.set_limit(G, "earn_daily", 10)
+    cfg = dict(surface.economy_claim_cfg(G))
+    cfg["daily"] = "off"
+    cfg["mining"] = "off"
+    surface.update_settings(G, economy_claims=cfg)
+    send = _Send()
+    first = run_economy_claim_tick_once(
+        surface=surface, now=NOW, send=send)
+    assert first["cap_blocked"] == 1
+    assert len(send.sent) == 1
+    assert "earn cap" in send.sent[0]["text"]
+    # the stamp names the join-epoch bucket, not the pass time
+    stamps = surface._extras(G).get("economy_claim_stamps") or {}
+    epoch = int(econ.member_join_epoch(G, "7"))
+    assert (f"cap:quest:7:welcome_be_helpful:welcome:{epoch}"
+            in stamps)
+    # second pass: deduped, no second card
+    run_economy_claim_tick_once(surface=surface, now=NOW + 60,
+                                send=send)
+    assert len(send.sent) == 1
+    # a month later is still the same welcome period (once ever)
+    run_economy_claim_tick_once(
+        surface=surface, now=NOW + 30 * 86400, send=send)
+    assert len(send.sent) == 1
+    # quest still claimable once the cap lifts
+    surface.economy.set_limit(G, "earn_daily", None)
+    summary = run_economy_claim_tick_once(
+        surface=surface, now=NOW + 30 * 86400 + 60, send=send)
+    assert summary["auto_claimed"] == 1
+
+
 def test_silent_hours_hold_everything(tmp_path):
     surface = _surface(tmp_path)
     _complete_quest(surface)

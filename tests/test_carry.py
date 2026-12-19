@@ -80,27 +80,27 @@ def mongo_uri(tmp_path_factory) -> str:
     try:
         direct = pymongo.MongoClient(base + "/?directConnection=true",
                                      serverSelectionTimeoutMS=500)
-        deadline = time.time() + 30
+        deadline = time.monotonic() + 30
         while True:
             try:
                 direct.admin.command("ping")
                 break
             except Exception:
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise RuntimeError("mongod did not come up") from None
                 time.sleep(0.25)
         with contextlib.suppress(pymongo.errors.OperationFailure):
             direct.admin.command("replSetInitiate")
         client = pymongo.MongoClient(base + "/?replicaSet=rs0",
                                      serverSelectionTimeoutMS=500)
-        deadline = time.time() + 30
+        deadline = time.monotonic() + 30
         while True:
             try:
                 if client.admin.command("hello").get("isWritablePrimary"):
                     break
             except Exception:
                 pass
-            if time.time() > deadline:
+            if time.monotonic() > deadline:
                 raise RuntimeError("mongod replica set did not elect a primary")
             time.sleep(0.25)
         yield base + "/?replicaSet=rs0"

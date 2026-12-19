@@ -173,8 +173,8 @@ class ProfileClobberTests(unittest.TestCase):
             # is cached on the engine; without the warm-up the ledger
             # reads as unavailable and the wedged read never happens).
             store = engine._settlement_store()
-            deadline = time.time() + 2.0
-            while not store.available and time.time() < deadline:
+            deadline = time.monotonic() + 2.0
+            while not store.available and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertTrue(store.available,
                             "settlement ledger never became available")

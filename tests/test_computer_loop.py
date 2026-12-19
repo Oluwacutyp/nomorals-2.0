@@ -256,9 +256,9 @@ class TestReplyParsing:
                               "import tkinter as tk; r = tk.Tk(); "
                               "r.title('PixelPop'); r.geometry('300x200'); "
                               "r.after(1500, r.destroy); r.mainloop()"]})
-        deadline = time.time() + 10
+        deadline = time.monotonic() + 10
         after = before
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             after = loop.capture(manager, rec)
             if any(w.get("title") == "PixelPop" for w in after.windows):
                 break

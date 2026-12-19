@@ -77,8 +77,8 @@ def test_record_async_lands_eventually(tmp_path):
     store = make_store(tmp_path)
     store.record(task_kind="chat", capability="general", model_id="m1",
                  success=True)
-    deadline = time.time() + 10.0
-    while time.time() < deadline:
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
         if store.slice_stats("chat", "general", model_id="m1")["n"] == 1:
             return
         time.sleep(0.05)
