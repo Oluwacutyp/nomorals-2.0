@@ -122,8 +122,8 @@ class SendAsyncBoundTest(unittest.TestCase):
         for t in threads:
             t.join(timeout=10)
         # let the worker threads finish so the semaphore drains
-        deadline = time.time() + 10
-        while mind._inflight_now and time.time() < deadline:
+        deadline = time.monotonic() + 10
+        while mind._inflight_now and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertLessEqual(peak, 2)
         self.assertEqual(mind._send_started, 6)
@@ -143,8 +143,8 @@ class SendAsyncBoundTest(unittest.TestCase):
 
         mind._send_async("k:console", slow_job, "slow", "started")
         # wait until the slow job holds the only slot
-        deadline = time.time() + 5
-        while mind._inflight_now < 1 and time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while mind._inflight_now < 1 and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertEqual(mind._inflight_now, 1)
 
@@ -163,8 +163,8 @@ class SendAsyncBoundTest(unittest.TestCase):
         self.assertEqual(mind.queue_state()["order"], ["queued1"])
         release.set()
         self.assertTrue(ran.wait(timeout=5))
-        deadline = time.time() + 5
-        while mind._inflight_now and time.time() < deadline:
+        deadline = time.monotonic() + 5
+        while mind._inflight_now and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertEqual(mind._inflight_now, 0)
         self.assertEqual(mind._send_started, 2)

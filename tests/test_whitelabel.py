@@ -38,33 +38,29 @@ def test_deactivate(store):
 
 def test_knowledge_isolation(tmp_path):
     # client A and B get separate index files — no cross-visibility
-    import os
-    pa = str(tmp_path / "ka.db")
-    pb = str(tmp_path / "kb.db")
-    # use the real per-client path function via monkeypatched dir
+    from unittest import mock
+
     import nomorals.travel.whitelabel as wl
-    orig = wl._KNOWLEDGE_DIR
-    wl._KNOWLEDGE_DIR = str(tmp_path)
-    try:
+    # mock.patch, not a save/restore assignment: the constant is
+    # provided lazily by module __getattr__, so restoring a captured
+    # value would write it back as a permanent override and freeze
+    # the dir (slice 166); mock.patch deletes the override on exit.
+    with mock.patch.object(wl, "_KNOWLEDGE_DIR", str(tmp_path)):
         assert add_knowledge("clientA", "Lagos Guide", "Lagos has great beaches and suya spots.")
         assert add_knowledge("clientB", "Abuja Guide", "Abuja has Aso Rock and Millennium Park.")
         res_a = answer("clientA", "beaches")
         res_b = answer("clientB", "beaches")
         assert res_a["grounded"]
         assert not res_b["grounded"], "client B must not see client A's docs"
-    finally:
-        wl._KNOWLEDGE_DIR = orig
 
 
 def test_answer_no_corpus(tmp_path):
+    from unittest import mock
+
     import nomorals.travel.whitelabel as wl
-    orig = wl._KNOWLEDGE_DIR
-    wl._KNOWLEDGE_DIR = str(tmp_path)
-    try:
+    with mock.patch.object(wl, "_KNOWLEDGE_DIR", str(tmp_path)):
         res = answer("nobody", "flights")
         assert res["hits"] == [] and not res["grounded"]
-    finally:
-        wl._KNOWLEDGE_DIR = orig
 
 
 def test_client_sender_scoped(tmp_path):
@@ -113,3 +109,55 @@ def test_never_raises_on_bad_db(tmp_path):
     s = TravelClientStore(db_path="/nonexistent-dir-xyz/clients.db")
     assert s.list() == []
     assert s.get("x") is None
+
+
+def test_default_db_and_knowledge_dir_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 166: the clients DB and the knowledge dir honour NM_HOME.
+
+    NM_HOME is set after import, so the test also pins laziness: the
+    old import-time constants froze both paths under ``~``.
+    """
+    import nomorals.travel.whitelabel as wl
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    default_db = wl._DEFAULT_DB
+    knowledge_dir = wl._KNOWLEDGE_DIR
+    assert default_db == str(nm_path("travel", "clients.db"))
+    assert knowledge_dir == str(nm_path("travel", "knowledge"))
+    store = TravelClientStore()
+    client = store.create("Probe Client")
+    assert client is not None and store.get(client.id) is not None
+    assert (nm_home / "travel" / "clients.db").exists()
+    # per-client knowledge isolation under the isolated dir
+    path_a = wl._knowledge_path("clientA")
+    path_b = wl._knowledge_path("clientB")
+    assert path_a != path_b
+    assert wl._knowledge_path("clientA") == path_a
+    assert path_a.startswith(knowledge_dir)
+    assert path_b.startswith(knowledge_dir)
+    assert add_knowledge("clientA", "Lagos Guide",
+                         "Lagos has great beaches and suya spots.")
+    assert add_knowledge("clientB", "Abuja Guide",
+                         "Abuja has Aso Rock and Millennium Park.")
+    assert answer("clientA", "beaches")["grounded"]
+    assert not answer("clientB", "beaches")["grounded"], \
+        "client B must not see client A's docs"
+    assert not list(fake_home.rglob("*"))
+    # an explicit db_path still wins
+    explicit = tmp_path / "explicit.db"
+    TravelClientStore(db_path=str(explicit))
+    assert explicit.exists()
+    assert str(explicit) != default_db
+    # unset: the defaults are unchanged from the old locations
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_db = wl._DEFAULT_DB
+    unset_dir = wl._KNOWLEDGE_DIR
+    assert unset_db == str(fake_home / ".nomorals" / "travel" / "clients.db")
+    assert unset_dir == str(fake_home / ".nomorals" / "travel" / "knowledge")
