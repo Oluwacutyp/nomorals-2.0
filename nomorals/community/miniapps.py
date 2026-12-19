@@ -27,7 +27,8 @@ Telegram-Polls-2.0 / Splitwise-grade upgrades (mined 2026-10-10):
 * **Panels** (Hark pattern, unchanged core): ``due_refreshes()`` for the
   host scheduler and ``digest()`` for one-line-per-panel briefings.
 
-State is group-scoped JSON (``~/.devon/community/miniapps/``), keyed by
+State is group-scoped JSON (``~/.nomorals/community/miniapps/``,
+``$NM_HOME/community/miniapps`` when set), keyed by
 platform + chat id (+ thread when present). There is no web hosting:
 :func:`web_url` returns ``None`` and says so plainly — chat-native is
 the surface. Nothing here is a placeholder: every action validates,
@@ -49,6 +50,7 @@ from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from ..core.storeguard import read_json_file
 from .failures import record_failure
 
@@ -56,7 +58,39 @@ _log = get_logger("nomorals.community.miniapps")
 
 KINDS = ("poll", "expenses", "rsvp", "quiz")
 
-_DEFAULT_DIR = Path.home() / ".devon" / "community" / "miniapps"
+def _default_dir() -> str:
+    """Default mini-apps dir, resolved lazily through the home seam.
+
+    The old import-time ``_DEFAULT_DIR`` froze
+    ``~/.devon/community/miniapps`` regardless of ``NM_HOME``,
+    so a bare ``MiniAppStore()`` — and the ``/miniapp`` chat drive
+    and the registry/parties callers, which construct it bare —
+    read/wrote the legacy ``.devon`` home even in an isolated-home
+    drive. The ``.devon`` home is legacy, not a live home family:
+    no ``DEVON_HOME`` env var and no ``devon_home`` resolver exist
+    anywhere in the tree, and the community-family precedent
+    (slice 57: seasons moved out of ``~/.devon/community/seasons``
+    into ``$NM_HOME/community/``; slice 179: group trips, the same
+    community group state in the same ``community/`` namespace)
+    puts community group state under the data home. ``nm_path``
+    reads ``NM_HOME`` at call time, so a home set after import is
+    still honoured. A test that reassigns ``_DEFAULT_DIR`` still
+    wins. Patch sites must use ``mock.patch`` (which deletes the
+    override on exit): a save/restore assignment or
+    ``monkeypatch.setattr`` writes the captured lazy value back as
+    a permanent override and freezes the dir for the rest of the
+    process (slice 166).
+    """
+    overridden = globals().get("_DEFAULT_DIR")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("community", "miniapps"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default dir
+    if name == "_DEFAULT_DIR":
+        return _default_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _sanitize_group_key(group_key: str) -> str:
@@ -108,7 +142,9 @@ class MiniAppStore:
     """Group-scoped JSON persistence. Files only — no owner DB tables."""
 
     def __init__(self, data_dir: Path | str | None = None) -> None:
-        self.data_dir = Path(data_dir) if data_dir else _DEFAULT_DIR
+        # _default_dir(), not _DEFAULT_DIR: the lazy PEP 562 value is a
+        # str, and data_dir must stay a Path for _path()'s `/` join.
+        self.data_dir = Path(data_dir) if data_dir else Path(_default_dir())
 
     def _path(self, group_key: str) -> Path:
         return self.data_dir / f"{_sanitize_group_key(group_key)}.json"

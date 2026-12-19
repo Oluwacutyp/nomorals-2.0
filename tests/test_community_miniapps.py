@@ -228,3 +228,53 @@ def test_control_never_raises_on_garbage(tmp_path: Path):
     for tail in ["", "bogus", "vote", "vote nope 1", "new bogus x"]:
         assert isinstance(miniapps.control_miniapp(tail, context=ctx, chat=chat,
                                                    sender_id="u1", sender="Ada"), str)
+
+
+def test_default_dir_honours_nm_home(tmp_path: Path, monkeypatch):
+    """Slice 180: the mini-apps dir honours NM_HOME, lazily.
+
+    NM_HOME is set after import, so the test also pins laziness: the
+    old import-time ``_DEFAULT_DIR`` froze
+    ``~/.devon/community/miniapps`` regardless of ``NM_HOME`` — the
+    legacy ``.devon`` home, not the data home. The mini-app data is
+    community group state (the slice-57 seasons precedent, and
+    slice 179's group trips in the same ``community/`` namespace),
+    so its default is ``$NM_HOME/community/miniapps``.
+    """
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    default_dir = miniapps._DEFAULT_DIR
+    assert default_dir == str(nm_path("community", "miniapps"))
+    assert default_dir == str(nm_home / "community" / "miniapps")
+    assert "_DEFAULT_DIR" not in miniapps.__dict__
+    store = MiniAppStore()
+    assert isinstance(store.data_dir, Path)
+    app = create_miniapp("poll", GROUP, "Probe?", options=["a", "b"])
+    assert store.put(app)
+    assert (nm_home / "community" / "miniapps" / "telegram_123.json").exists()
+    assert not list(fake_home.rglob("*"))
+    # explicit data_dir still wins
+    explicit = tmp_path / "explicit"
+    MiniAppStore(data_dir=explicit).put(app)
+    assert (explicit / "telegram_123.json").exists()
+    # a post-import home move is followed
+    nm_home2 = tmp_path / "nmhome2"
+    nm_home2.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home2))
+    moved_dir = miniapps._DEFAULT_DIR
+    assert moved_dir == str(nm_home2 / "community" / "miniapps")
+    store2 = MiniAppStore()
+    assert store2.put(app)
+    assert (nm_home2 / "community" / "miniapps" / "telegram_123.json").exists()
+    # unset: the default is the data home, never the legacy .devon home
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_dir = miniapps._DEFAULT_DIR
+    assert unset_dir == str(
+        fake_home / ".nomorals" / "community" / "miniapps")
