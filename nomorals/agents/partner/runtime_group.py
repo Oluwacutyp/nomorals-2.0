@@ -21737,53 +21737,6 @@ class RuntimeGroupMixin:
                           [[("🪙 My balance", "balance")]],
                           tag_user_id=recipient)
 
-    def _gshop_dj_request(self, key: str, user_id: str,
-                          title: str) -> str:  # type: ignore[no-untyped-def]
-        """Fulfil a bought DJ Request (group shop, 50 sparks).
-
-        With a track title and a live party, the track is queued
-        at the top of the party queue — the purchase does what the
-        shelf promises.  Without a title, without a live party, or
-        when the queue refuses it, the buy is banked as a priority
-        token: the buyer's next ``/party request`` jumps the queue.
-        Never raises and never loses a paid buy to an exception —
-        the fallback is always the banked token.
-        """
-        try:
-            from ...community.parties import _party_manager
-
-            manager = _party_manager(self.context)
-            party = manager.store.live(key)
-            title = (title or "").strip()
-            if party is not None and title:
-                track = manager.request_track(party, user_id, title,
-                                              priority=True)
-                if track is not None:
-                    return (f"🎧 DJ Request — **{track['title']}** "
-                            "jumps the queue at tonight's party!")
-            manager.store.grant_dj_token(key, user_id)
-            if party is not None and title:
-                return ("🎧 DJ Request banked — the queue wouldn't "
-                        "take it right now, so your next /party "
-                        "request jumps the queue instead.")
-            if party is not None:
-                return ("🎧 DJ Request banked — your next /party "
-                        "request jumps the queue.")
-            return ("🎧 DJ Request banked for the next party — your "
-                    "next /party request jumps the queue.")
-        except Exception:  # noqa: BLE001 — a paid buy is never lost
-            try:
-                from ...community.parties import PartyStore, _party_root
-
-                root = _party_root(self.context)
-                store = PartyStore(root / "parties") \
-                    if root else PartyStore()
-                store.grant_dj_token(key, user_id)
-            except Exception:  # noqa: BLE001 — best effort only
-                pass
-            return ("🎧 DJ Request banked — your next /party request "
-                    "jumps the queue.")
-
     def _control_gshop(self, tail, message) -> str:  # type: ignore[no-untyped-def]
         key, err = self._economy_gate(message)
         if err:
@@ -21837,7 +21790,7 @@ class RuntimeGroupMixin:
             # take sparks for nothing.  A DJ Request with a track
             # but no live party is NOT refused — the buy banks a
             # priority token for the next party (the token is the
-            # value; _gshop_dj_request banks it, never loses it).
+            # value; the inline handler below banks it, never loses it).
             _ARG_PROMPTS = {
                 "dj_request": "which track should jump the party queue?",
                 "nickname_change": "what should your group nickname be?",
@@ -21873,7 +21826,7 @@ class RuntimeGroupMixin:
             # embedded in the item id) and keep the party manager
             # for the post-buy queue.  No live-party refusal here —
             # the buy banks a priority token when no party is live
-            # (see _gshop_dj_request); the token is the value.
+            # (see the inline dj_request handler below); the token is the value.
             dj_track = ""
             dj_manager = None
             if item_id == "dj_request" \
@@ -21929,11 +21882,6 @@ class RuntimeGroupMixin:
                     or message.sender or "a member"
                 return (f"📣 SHOUT-OUT for {who}! bought with "
                         "sparks, heard by the whole group.")
-            if item_id == "dj_request":
-                # DJ Request is SOLD with an effector: the named
-                # track jumps the live party queue, or the buy is
-                # banked as a priority token for the next request.
-                return self._gshop_dj_request(key, user_id, arg)
             if item_id == "nickname_change":
                 surface.economy.set_nickname(key, user_id, arg)
                 return (f"✏️ your group nickname is now **{arg}** "
