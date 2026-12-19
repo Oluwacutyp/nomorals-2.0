@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .failures import record_failure
 from .limits import env_float, env_int
 
@@ -60,10 +61,12 @@ except Exception as e:  # noqa: BLE001
 
 def _default_db() -> str:
     try:
-        home = __import__("os").path.expanduser("~")
-        d = __import__("os").path.join(home, ".nomorals", "marketing")
-        __import__("os").makedirs(d, exist_ok=True)
-        return __import__("os").path.join(d, "send_queue.db")
+        # Resolved lazily through the home seam (slice 163): the old
+        # expanduser("~") + ".nomorals" ignored NM_HOME on every call.
+        import os
+        d = nm_path("marketing")
+        os.makedirs(d, exist_ok=True)
+        return str(d / "send_queue.db")
     except Exception as e:  # noqa: BLE001
         record_failure("send._default_db", e)
         return ":memory:"

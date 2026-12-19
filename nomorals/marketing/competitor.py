@@ -31,12 +31,33 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ..core.paths import nm_path
 from .failures import record_failure
 
 
 # ── constants ─────────────────────────────────────────────────────────────
 
-_DEFAULT_DB = "~/.nomorals/marketing/competitor.db"
+def _default_db_path() -> str:
+    """Default competitor DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/marketing/competitor.db`` regardless of
+    ``NM_HOME`` (slice 163: the default store read/wrote the real
+    home even in an isolated-home drive). A test that reassigns
+    ``_DEFAULT_DB`` still wins: the reassignment lands in the module
+    globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("marketing", "competitor.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 _PLATFORMS = ("instagram", "tiktok", "x", "facebook", "youtube", "linkedin")
 
 #: Tiny stopword set so pillar extraction stays dependency-free.
@@ -513,7 +534,7 @@ def to_briefs(report: CompetitorReport, n: int = 3) -> list[dict]:
 
 def _resolve_db(db_path: str = "") -> str:
     import os
-    p = (db_path or _DEFAULT_DB).strip() or _DEFAULT_DB
+    p = (db_path or _default_db_path()).strip() or _default_db_path()
     if p.startswith("~"):
         p = os.path.expanduser(p)
     if p != ":memory:":

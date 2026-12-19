@@ -1024,7 +1024,8 @@ _register(_S(
     modules=("search/sources.py", "tools/vision.py",
              "agents/healing_ticket.py", "agents/repair_pipeline.py",
              "goals/providers.py", "maps/mbtiles.py",
-             "tools/models_provision.py", "commerce/standalone.py"),
+             "tools/models_provision.py", "commerce/standalone.py",
+             "core/failure_registry.py"),
     reason=(
         "read-only consumers of other stores' files, owning no "
         "state of their own: federated search reads the books "
@@ -1042,12 +1043,16 @@ _register(_S(
         "provision status read counts briefing-engagement rows "
         "from the central database file read-only (mode=ro — the "
         "file must already exist, never created by a status "
-        "read), and the commerce status report counts rows from "
-        "other organs' SQLite files read-only (mode=ro — a "
-        "missing or unreadable file reports None / an honest "
-        "error, never creates state). Their reads follow "
+        "read), the commerce standalone status counts rows "
+        "read-only (mode=ro) from the ported commerce-medusa, "
+        "commerce-cart-recovery and commerce-price-history files — "
+        "a missing or unreadable file reports None / an honest "
+        "error, never creates state — and the failure registry reads "
+        "the pinned incident journal's file read-only for the failure "
+        "status surface. Their reads follow "
         "the target store's disposition (books-library / "
-        "workspace-inbox / incidents)."),
+        "workspace-inbox / incidents / commerce-medusa / "
+        "commerce-cart-recovery / commerce-price-history)."),
 ))
 
 _register(_S(

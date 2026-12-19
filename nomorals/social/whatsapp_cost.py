@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -175,7 +176,12 @@ class CostTracker:
         store: Any = None,
     ) -> None:
         import os
-        path = db_path or os.path.expanduser("~/.nomorals/whatsapp_cost.db")
+        # Slice 165: the old inline expanduser froze
+        # ``~/.nomorals/whatsapp_cost.db`` regardless of NM_HOME, so
+        # importing nomorals.marketing.send (which constructs a bare
+        # CostTracker) created the DB under the current home. The
+        # seam reads NM_HOME at call time.
+        path = db_path or str(nm_path("whatsapp_cost.db"))
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
         except Exception:  # noqa: BLE001

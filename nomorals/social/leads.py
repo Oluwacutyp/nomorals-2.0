@@ -24,6 +24,7 @@ from typing import Any
 
 from .failures import record_failure
 from .whatsapp_cost import RATE_MARKETING_KOBO, RATE_SERVICE_KOBO
+from ..core.paths import nm_path
 
 _log = logging.getLogger(__name__)
 
@@ -37,8 +38,10 @@ _DOMAINS = ("instagram", "facebook", "tiktok", "telegram", "whatsapp")
 
 def _default_db() -> str:
     try:
-        from pathlib import Path
-        p = Path.home() / ".nomorals" / "social" / "leads.db"
+        # Slice 165: the old Path.home() default froze
+        # ``~/.nomorals/social/leads.db`` regardless of NM_HOME.
+        # The seam reads NM_HOME at call time.
+        p = nm_path("social", "leads.db")
         p.parent.mkdir(parents=True, exist_ok=True)
         return str(p)
     except Exception as exc:  # noqa: BLE001

@@ -27,6 +27,7 @@ Never raises: every public function is wrapped.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import time
@@ -35,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.paths import nm_path
 from .failures import record_failure
 from .limits import env_int
 
@@ -44,7 +46,29 @@ _MONEY_METRICS = {"cpa", "cpc", "spend", "cpm"}   # thresholds parsed as naira �
 _RATIO_METRICS = {"roas", "ctr", "cvr"}           # thresholds parsed as floats
 _PLAIN_METRICS = {"frequency", "impressions", "clicks"}  # plain floats
 _ALL_METRICS = _MONEY_METRICS | _RATIO_METRICS | _PLAIN_METRICS
-_DEFAULT_DB = "~/.nomorals/marketing/guardrails.db"
+
+
+def _default_db_path() -> str:
+    """Default guardrails DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/marketing/guardrails.db`` regardless of
+    ``NM_HOME`` (slice 163: the default store read/wrote the real
+    home even in an isolated-home drive). A test that reassigns
+    ``_DEFAULT_DB`` still wins: the reassignment lands in the module
+    globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("marketing", "guardrails.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 _MANDATE_SCOPE = "adspend"
 _ACTIONS = ("pause", "scale", "label", "alert")
 _OPS = (">", "<", ">=", "<=")
@@ -100,8 +124,16 @@ class FiredAction:
 # ── helpers ───────────────────────────────────────────────────────────────
 
 def _expand(path: str) -> str:
+    """Expand a leading ``~`` in an explicit caller-supplied path.
+
+    Only a leading ``~`` expands (``os.path.expanduser``): the old
+    shape replaced EVERY ``~`` in the string, mangling paths such as
+    ``/tmp/a~b.db`` into ``/tmp/a<home>b.db`` (slice 163). The
+    default DB never passes through here — it is already absolute
+    from the seam (see ``GuardrailStore.__init__``).
+    """
     try:
-        return path.replace("~", __import__("os").path.expanduser("~"))
+        return os.path.expanduser(path)
     except Exception as e:
         record_failure("guardrails._expand", e)
         return path
@@ -195,7 +227,10 @@ class GuardrailStore:
         self._imported_max_audit = 0
         self._imported_metric_rows = 0
         try:
-            path = _expand(db_path or _DEFAULT_DB)
+            # The default is already absolute from the seam and must
+            # NOT pass through _expand (which resolves "~" against
+            # the real home); only an explicit db_path is expanded.
+            path = _expand(db_path) if db_path else _default_db_path()
             import os
             if path != ":memory:":
                 os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -63,8 +64,44 @@ VOICE_LANGUAGE_NAMES = {
 STACK_PUBLIC = "chatterbox"    # MIT — community bot, shared surfaces
 STACK_PRIVATE = "xtts"         # best cloning — owner's private Devon
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/social/voice_notes.db")
-_DEFAULT_VAULT = os.path.expanduser("~/.nomorals/social/voice_notes")
+def _default_db_path() -> str:
+    """Default voice-notes DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/social/voice_notes.db`` regardless of
+    ``NM_HOME`` (slice 165: a default ``VoiceNoteStore()`` — and the
+    ``/vnote`` chat drive, which constructs it bare — read/wrote the
+    real home even in an isolated-home drive). A test that reassigns
+    ``_DEFAULT_DB`` still wins: the reassignment lands in the module
+    globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("social", "voice_notes.db"))
+
+
+def _default_vault_dir() -> str:
+    """Default voice-note vault, resolved lazily through the home seam.
+
+    Same frozen-default shape as ``_default_db_path`` — the old
+    import-time ``_DEFAULT_VAULT`` froze
+    ``~/.nomorals/social/voice_notes`` regardless of ``NM_HOME``.
+    A reassigned ``_DEFAULT_VAULT`` still wins first.
+    """
+    overridden = globals().get("_DEFAULT_VAULT")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("social", "voice_notes"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default paths
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    if name == "_DEFAULT_VAULT":
+        return _default_vault_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def normalize_voice_language(lang: str | None) -> str:
@@ -127,12 +164,12 @@ class VoiceNoteStore:
         self._stt = stt
         #: ``tts(text, language) -> audio_path`` (a factory producing audio)
         self._tts = tts
-        self._vault = vault_dir or _DEFAULT_VAULT
-        self._db_path = db_path or _DEFAULT_DB
+        self._vault = vault_dir or _default_vault_dir()
+        self._db_path = db_path or _default_db_path()
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
         try:
-            os.makedirs(os.path.dirname(db_path or _DEFAULT_DB),
+            os.makedirs(os.path.dirname(self._db_path),
                         exist_ok=True)
             os.makedirs(self._vault, exist_ok=True)
             from ..storage.sidecars import sidecar_port
@@ -151,7 +188,7 @@ class VoiceNoteStore:
                 port.ensure_imported({"voice_notes": write_notes})
                 self._port = port
                 return
-            self._db = sqlite3.connect(db_path or _DEFAULT_DB)
+            self._db = sqlite3.connect(self._db_path)
             self._db.row_factory = sqlite3.Row
             self._db.execute(_DDL)
             self._db.execute(

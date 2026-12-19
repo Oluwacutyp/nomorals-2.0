@@ -42,6 +42,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from ..core.paths import nm_home
 from .coach import guard_coaching
 from .failures import record_failure
 from .training import (
@@ -973,7 +974,10 @@ def augment_today_workout(coach: TrainingCoach,
 def _store_path(path: str = "") -> str:
     if path:
         return path
-    base = os.environ.get("NOMORALS_HOME", os.path.expanduser("~/.nomorals"))
+    # Legacy NOMORALS_HOME still wins when set; otherwise the home
+    # seam (NM_HOME, default ~/.nomorals) — the old expanduser fallback
+    # ignored NM_HOME entirely (slice 162).
+    base = os.environ.get("NOMORALS_HOME") or str(nm_home())
     return os.path.join(base, "health", "form.db")
 
 

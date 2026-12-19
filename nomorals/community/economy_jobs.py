@@ -167,7 +167,7 @@ def run_economy_claim_tick_once(
 def _tick_group(surface: Any, key: str, platform: str,
                 now: float, today: str, send: Any,
                 summary: dict[str, Any], chat_ref: Any) -> None:
-    from ..community.group_economy import QUESTS, _period_key
+    from ..community.group_economy import QUESTS
     from ..social.chat.typography import cmd
 
     cfg = surface.economy_claim_cfg(key)
@@ -198,10 +198,23 @@ def _tick_group(surface: Any, key: str, platform: str,
             progress = econ.quest_progress(key, user_id, now)
             for quest_id, quest in progress.items():
                 if not quest.get("complete") \
-                        or quest.get("claimed"):
+                        or quest.get("claimed") \
+                        or quest.get("locked"):
+                    # A locked welcome-chain step is neither
+                    # claimable nor cap-blocked: the earlier steps
+                    # must complete first.  Counting it as
+                    # cap-blocked mislabels it and nudges a claim
+                    # button that cannot pay.
                     continue
-                period = _period_key(
-                    QUESTS[quest_id]["period"], now)
+                # The member-aware bucket: calendar for
+                # daily/weekly, the member's join epoch for
+                # welcome — the same bucket claim_quest records
+                # the claim under.  _period_key("welcome", now)
+                # embeds the raw timestamp, so a cap stamp written
+                # on one pass never matched the next pass's key
+                # and the quest re-nudged every pass.
+                period = econ._quest_period_key(
+                    key, user_id, QUESTS[quest_id]["period"], now)
                 if cfg["quest"] == "auto":
                     if not econ.is_verified(key, user_id):
                         econ.verify_member(key, user_id)

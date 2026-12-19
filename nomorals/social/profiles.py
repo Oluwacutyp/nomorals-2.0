@@ -30,6 +30,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -83,7 +84,28 @@ PROMPTS: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/social/profiles.db")
+def _default_db_path() -> str:
+    """Default profiles DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/social/profiles.db`` regardless of
+    ``NM_HOME`` (slice 165: a default ``ProfileStore()`` — and the
+    ``/uprofile`` chat drive, which constructs it bare — read/wrote
+    the real home even in an isolated-home drive). A test that
+    reassigns ``_DEFAULT_DB`` still wins: the reassignment lands in
+    the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("social", "profiles.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def suggested_prompts(surface: str, answered: set[str] | None = None) -> list[tuple[str, str]]:
@@ -226,7 +248,7 @@ class ProfileStore:
     """
 
     def __init__(self, db_path: str = "", *, store=None) -> None:
-        path = db_path or _DEFAULT_DB
+        path = db_path or _default_db_path()
         self._db = None
         self._port = None
         try:
@@ -474,7 +496,7 @@ class ProfileStore:
     @staticmethod
     def voice_vault_dir() -> str:
         """Where Devon keeps its copy of voice-intro audio."""
-        path = os.path.expanduser("~/.nomorals/social/voice_intros")
+        path = str(nm_path("social", "voice_intros"))
         os.makedirs(path, exist_ok=True)
         return path
 

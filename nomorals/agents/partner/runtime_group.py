@@ -21849,7 +21849,7 @@ class RuntimeGroupMixin:
                             "premium sting, heard by the whole group.")
                 return (f"💎 {grant['name']} is yours — granted "
                         "for gems and ledgered.")
-            # arg-gated items refuse BEFORE the charge: a DJ request
+            # arg-gated items ask BEFORE the charge: a DJ request
             # with no track, or a nickname with no name, must never
             # take sparks for nothing.  A DJ Request with a track
             # but no live party is NOT refused — the buy banks a
@@ -21875,26 +21875,6 @@ class RuntimeGroupMixin:
                         "— or send " +
                         cmd(f"/gshop buy {item_id} <your answer>") +
                         ".")
-            # Arg-gated items refuse BEFORE the charge: a sticker,
-            # emoji or theme vote with nothing to make/vote on must
-            # never take sparks for nothing.
-            if item_id in ("custom_sticker", "custom_emoji",
-                           "party_theme_vote") and not arg:
-                usage = {
-                    "custom_sticker": (
-                        "Custom Sticker needs a description: "
-                        "`gshop buy custom_sticker <what it should "
-                        "be>` — a laughing cat, a gold rocket…"),
-                    "custom_emoji": (
-                        "Custom Emoji needs a description: "
-                        "`gshop buy custom_emoji <what it should "
-                        "be>` — a laughing cat, a gold rocket…"),
-                    "party_theme_vote": (
-                        "Party Theme Vote needs a theme: "
-                        "`gshop buy party_theme_vote <theme>` — "
-                        "afrobeats, throwback, chill…"),
-                }
-                return usage[item_id]
             # A sticker/emoji that can't be dropped in this room
             # refuses before the charge too — the maker itself
             # would gate, but only after the sparks were taken.

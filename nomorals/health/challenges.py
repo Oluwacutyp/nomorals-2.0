@@ -27,11 +27,33 @@ import re
 import sqlite3
 import time
 import uuid
+from ..core.paths import nm_path
 from .failures import record_failure
 
 _log = logging.getLogger("nomorals.health.challenges")
 
-_DEFAULT_DB = os.path.expanduser("~/.nomorals/health/challenges.db")
+
+def _default_db_path() -> str:
+    """Default challenges DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/health/challenges.db`` regardless of
+    ``NM_HOME`` (slice 162: a default ``ChallengeStore()`` read/wrote
+    the real home even in an isolated-home drive). A test that
+    reassigns ``_DEFAULT_DB`` still wins: the reassignment lands in
+    the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("health", "challenges.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 CHALLENGE_TYPES = ("workout-count", "streak-days", "distance", "custom")
 PROOF_METHODS = ("photo", "honor", "none")
@@ -237,7 +259,7 @@ class ChallengeStore:
 
     def __init__(self, db_path: str = "", verifier=None, *,
                  store=None) -> None:
-        self._db_path = db_path or _DEFAULT_DB
+        self._db_path = db_path or _default_db_path()
         self._verifier = verifier
         self._db = None
         self._port = None

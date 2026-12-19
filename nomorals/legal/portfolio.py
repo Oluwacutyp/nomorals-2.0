@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .contracts import (
     DISCLAIMER,
     Review,
@@ -58,9 +59,28 @@ PORTFOLIO_TICK_TOOL = "__portfolio_check_tick__"
 #: Renewal-pipeline buckets (days) — the Ironclad 30/60/90 pattern.
 RENEWAL_BUCKETS = (30, 60, 90)
 
-_DEFAULT_DB = os.path.join(
-    os.path.expanduser("~"), ".nomorals", "legal", "portfolio.db"
-)
+
+def _default_db_path() -> str:
+    """Default portfolio DB, resolved lazily through the home seam.
+
+    ``nm_path`` reads ``NM_HOME`` at call time, so a home set after
+    import is still honoured — the old import-time ``_DEFAULT_DB``
+    froze ``~/.nomorals/legal/portfolio.db`` regardless of ``NM_HOME``
+    (slice 160: the portfolio tick read/wrote the real home even in
+    an isolated-home drive). A test that reassigns ``_DEFAULT_DB``
+    (slice-123 pin test, test_ten_packages_tier0) still wins: the
+    reassignment lands in the module globals and is read here first.
+    """
+    overridden = globals().get("_DEFAULT_DB")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("legal", "portfolio.db"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default path
+    if name == "_DEFAULT_DB":
+        return _default_db_path()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 #: The store's FINAL-shape DDL — the shape the native path reaches via
 #: the base CREATEs plus _migrate()'s ALTERs (which stay a native-path
@@ -295,7 +315,7 @@ class ContractPortfolio:
     def __init__(self, db_path: str = "", *, store: Any = None) -> None:
         self._port: Any = None
         try:
-            path = db_path or _DEFAULT_DB
+            path = db_path or _default_db_path()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             from ..storage.sidecars import sidecar_port
 

@@ -912,8 +912,23 @@ def register(registry: Any) -> None:
             dest_dir=dest_dir or None, context=context,
             delivery="save", route="chain", source_door="media_download"))
         if not svc.ok:
-            raise MediaError(
-                svc.likely_cause or svc.failure or "download failed")
+            # The tool used to raise report.summary() — the stage-by-
+            # stage failure plus the likely cause (see
+            # test_tool_failure_raises_with_stage_summary). The
+            # download_service refactor kept only the bare likely
+            # cause, dropping the stage summary the tool contract
+            # pins: a caller seeing the error could no longer tell
+            # which stages were even tried. Rebuild it from what the
+            # service preserves — the stage names tried, the likely
+            # cause, the hint — in DownloadReport.summary()'s shape.
+            cause = svc.likely_cause or svc.failure or "download failed"
+            lines = [f"download failed: {url}"]
+            for i, stage in enumerate(svc.stages, 1):
+                lines.append(f"  {i}. {stage}")
+            lines.append(f"  likely cause: {cause}")
+            if svc.hint:
+                lines.append(f"  hint: {svc.hint}")
+            raise MediaError("\n".join(lines))
         result = {
             "url": url, "path": svc.path, "paths": svc.paths,
             "bytes": svc.size_bytes,
