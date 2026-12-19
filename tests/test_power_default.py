@@ -31,6 +31,24 @@ class FakeDB:
             return dict(row) if row is not None else None
         return None
 
+    def insert(self, table, values):
+        # The audit path writes through append_chained
+        # (nomorals/storage/hashchain.py), which calls
+        # db.insert(table, fields) — the real Database.insert seam
+        # (storage/db.py:1397). Without it every audit write degrades
+        # to a logged warning and the row is silently dropped (power.py
+        # _audit catches it by design: "the audit must never break a
+        # reply"). Record audit_log rows in the same bind-params shape
+        # execute() used to record, so audit_actions() (p[3] == action)
+        # keeps working unchanged.
+        if table == "audit_log":
+            self.audit.append((
+                values.get("id"), values.get("ts"), values.get("actor"),
+                values.get("action"), values.get("capability"),
+                values.get("decision"), values.get("detail"),
+            ))
+        return 1
+
     def audit_actions(self):
         return [p[3] for p in self.audit]
 

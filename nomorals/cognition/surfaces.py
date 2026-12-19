@@ -24,6 +24,14 @@ Config knobs (settings attr, searched on ``settings.cognition`` then
   | ``off``. Autonomous still requires a sandbox pass.
 * ``cognition_surface_limit`` — default row limit (default 10, 0 = all
   the caller asks for; never a hard cap on an explicit limit).
+
+L5 tick wiring (slice 139): the five L5 organs this surface
+dispatches to (upgrade queue, weakness approve, golden suite,
+mission health, braineval feed) are PUSHED in through the tick
+registry (:func:`register_cognition_tick`) at boot, or injected per
+call (``cognition_action(..., ticks={...})``) — this L3 module
+imports none of them. A tick that is not wired reports honestly
+instead of running.
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ from .trajectories import TrajectoryStore
 
 __all__ = [
     "COGNITION_ACTIONS",
+    "COGNITION_TICK_NAMES",
     "knob",
     "failure_loop_apply_mode",
     "cognition_action",
@@ -57,6 +66,10 @@ __all__ = [
     "list_proposals",
     "approve_proposal",
     "register",
+    "register_cognition_tick",
+    "unregister_cognition_tick",
+    "cognition_tick",
+    "registered_cognition_ticks",
 ]
 
 COGNITION_ACTIONS = (
@@ -78,6 +91,88 @@ _COMMANDS = [
     "/cognition proposals",
     "/menu",
 ]
+
+
+# ── L5 tick registry (slice 139) ──────────────────────────────────────
+# The five L5 organs this L3 surface dispatches to are PUSHED in here
+# instead of being imported: L3 must not import L5 (the layering
+# test). Boot (scripts/run_chat_bot.py) registers the real organs;
+# the L5 chat runtime and the L7 CLI inject them per call instead
+# (cognition_action(..., ticks={...})). The two call paths with no
+# higher-layer caller — the brain-tool ``cognition`` closure and the
+# failure loop's autonomous handoff — read the registry. A tick that
+# is not registered is NEVER faked: the action reports ``ok False``
+# with a "not wired" error, and a handoff reports ``handed_off
+# False`` with the reason — a dropped tick is always visible, never
+# silent (the rate-limit silence rule).
+COGNITION_TICK_NAMES = (
+    "upgrade_queue",
+    "weakness_approve",
+    "golden_run",
+    "mission_health",
+    "braineval_feed",
+)
+
+_COGNITION_TICKS: dict[str, Any] = {}
+
+
+def register_cognition_tick(name: str, fn: Any) -> Any:
+    """Register one L5 tick provider (``fn``) under ``name``.
+
+    ``upgrade_queue`` takes the :class:`UpgradeQueue` class (called
+    as ``fn(context)``); the other four take the organ's tick
+    function. Returns the previously registered provider (or
+    ``None``), so a caller can restore it. Raises ``ValueError``
+    for an unknown tick name and ``TypeError`` for a non-callable.
+    """
+    if name not in COGNITION_TICK_NAMES:
+        raise ValueError(
+            f"unknown cognition tick {name!r}; use one of "
+            f"{', '.join(COGNITION_TICK_NAMES)}")
+    if not callable(fn):
+        raise TypeError(
+            f"cognition tick {name!r} is not callable: {fn!r}")
+    previous = _COGNITION_TICKS.get(name)
+    _COGNITION_TICKS[name] = fn
+    return previous
+
+
+def unregister_cognition_tick(name: str) -> Any:
+    """Remove the provider registered under ``name`` (if any) and
+    return it, so boot/tests can re-wire or restore the registry."""
+    return _COGNITION_TICKS.pop(name, None)
+
+
+def cognition_tick(name: str) -> Any:
+    """The provider registered under ``name``, or ``None`` when the
+    tick is not wired in this process."""
+    return _COGNITION_TICKS.get(name)
+
+
+def registered_cognition_ticks() -> dict[str, Any]:
+    """A copy of the currently registered tick providers."""
+    return dict(_COGNITION_TICKS)
+
+
+def _resolve_tick(name: str, ticks: dict[str, Any] | None) -> Any:
+    """Per-call ``ticks`` override wins; the boot registry is the
+    fallback. ``None`` means the tick is not wired in this process."""
+    if ticks is not None:
+        fn = ticks.get(name)
+        if fn is not None:
+            return fn
+    return _COGNITION_TICKS.get(name)
+
+
+def _not_wired(base: dict[str, Any], tick: str, organ: str,
+               what: str) -> dict[str, Any]:
+    """Honest unwired-tick result: ``ok False``, no fabricated data
+    — the tick never ran, and the reply says so."""
+    base["ok"] = False
+    base["error"] = (f"cognition tick {tick!r} is not wired — the "
+                     f"{organ} organ registers it at boot; {what}")
+    base["text"] = base["error"]
+    return base
 
 
 def knob(settings: Any, name: str, default: Any = None) -> Any:
@@ -167,17 +262,30 @@ def list_proposals(db: Any, *, limit: int = 10) -> list[dict[str, Any]]:
     return out
 
 
-def _hand_off_fix(context: Any, proposal: dict[str, Any]) -> dict[str, Any]:
+def _hand_off_fix(context: Any, proposal: dict[str, Any], *,
+                  upgrade_queue: Any = None) -> dict[str, Any]:
     """Delegate an approved fix: upgrade-queue ticket seeded with the
     evidence (the evolution planner picks it up from there). Best
-    effort — the approval itself is recorded on the KB regardless."""
+    effort — the approval itself is recorded on the KB regardless.
+
+    The upgrade-queue provider is injected (``upgrade_queue`` — the
+    UpgradeQueue class) or read from the boot tick registry (slice
+    139: this L3 module must not import the L5 organ). When nothing
+    is wired the handoff reports ``handed_off False`` with the
+    reason — never a fabricated ticket, never a silent drop.
+    """
     if context is None or getattr(context, "db", None) is None:
         return {"handed_off": False,
                 "reason": "no context — approval recorded on the KB only"}
+    proposer = (upgrade_queue if upgrade_queue is not None
+                else _COGNITION_TICKS.get("upgrade_queue"))
+    if proposer is None:
+        return {"handed_off": False,
+                "reason": ("upgrade-queue tick not wired — the "
+                           "agents.upgrade_queue organ registers it at "
+                           "boot; approval recorded on the KB only")}
     try:
-        from ..agents.upgrade_queue import UpgradeQueue
-
-        ticket = UpgradeQueue(context).propose(
+        ticket = proposer(context).propose(
             title=(f"failure-loop fix [{proposal.get('fix_kind', 'fix')}] "
                    f"{proposal.get('task_kind', '')}::"
                    f"{proposal.get('error_signature', '')}")[:120],
@@ -206,10 +314,14 @@ def _hand_off_fix(context: Any, proposal: dict[str, Any]) -> dict[str, Any]:
 
 def approve_proposal(context: Any = None, db: Any = None, *,
                      cluster_key: str = "", index: int = 0,
-                     settings: Any = None) -> dict[str, Any]:
+                     settings: Any = None,
+                     upgrade_queue: Any = None) -> dict[str, Any]:
     """Approve one proposal by cluster_key (or 1-based index into the
     proposals list). Sandbox gate always applies; mode ``off``
-    refuses; the fix is handed to the upgrade queue on success."""
+    refuses; the fix is handed to the upgrade queue on success.
+    ``upgrade_queue`` is the injected provider (slice 139) — without
+    it the registry is consulted, and an unwired handoff is reported
+    honestly instead of faked."""
     settings = _settings_of(context, settings)
     mode = failure_loop_apply_mode(settings)
     if mode == "off":
@@ -243,7 +355,7 @@ def approve_proposal(context: Any = None, db: Any = None, *,
     kb.note(applied["cluster_key"],
             f"failure-loop approved [{applied.get('fix_kind', '')}] "
             f"mode={mode}: {applied.get('suggested_fix', '')}")
-    handoff = _hand_off_fix(context, applied)
+    handoff = _hand_off_fix(context, applied, upgrade_queue=upgrade_queue)
     return {"ok": True, "mode": mode, "proposal": _clean(applied),
             **handoff}
 
@@ -252,9 +364,16 @@ def approve_proposal(context: Any = None, db: Any = None, *,
 
 def cognition_action(action: str = "overview", *, context: Any = None,
                      db: Any = None, settings: Any = None,
+                     ticks: dict[str, Any] | None = None,
                      **kw: Any) -> dict[str, Any]:
     """One cognition surface read/act. Always returns a dict with
-    ``ok``, ``action``, ``data``/``text`` and copyable ``commands``."""
+    ``ok``, ``action``, ``data``/``text`` and copyable ``commands``.
+
+    ``ticks`` injects the L5 tick providers for this call (slice 139,
+    the slice-112 ``frame=`` shape): the L5 chat runtime and the L7
+    CLI pass them; without them the boot tick registry is consulted,
+    and a tick that is wired nowhere reports ``ok False`` honestly.
+    """
     action = (action or "overview").strip().lower().replace("-", "_")
     settings = _settings_of(context, settings)
     db = _db_of(context, db)
@@ -414,7 +533,8 @@ def cognition_action(action: str = "overview", *, context: Any = None,
             result = approve_proposal(
                 context, db,
                 cluster_key=str(kw.get("cluster_key") or ""),
-                index=int(kw.get("index") or 0), settings=settings)
+                index=int(kw.get("index") or 0), settings=settings,
+                upgrade_queue=_resolve_tick("upgrade_queue", ticks))
             base.update(result)
             base["ok"] = bool(result.get("ok"))
             base["text"] = (
@@ -425,8 +545,12 @@ def cognition_action(action: str = "overview", *, context: Any = None,
                 f"⛔ {result.get('error', 'approve failed')}")
             return base
         if action == "weakness_approve":
-            from ..autonomy.weakness import weakness_approve
-            result = weakness_approve(
+            fn = _resolve_tick("weakness_approve", ticks)
+            if fn is None:
+                return _not_wired(base, "weakness_approve",
+                                  "autonomy.weakness",
+                                  "no weakness was approved")
+            result = fn(
                 db, str(kw.get("weakness_id") or kw.get("id") or ""),
                 context=context)
             base.update(result)
@@ -474,22 +598,34 @@ def cognition_action(action: str = "overview", *, context: Any = None,
                 "No representation lessons to distill yet."
             return base
         if action == "golden_run":
-            from ..missions.golden import run_golden_suite
-            result = run_golden_suite(context=context, db=db,
-                                      settings=settings)
+            fn = _resolve_tick("golden_run", ticks)
+            if fn is None:
+                return _not_wired(base, "golden_run",
+                                  "missions.golden",
+                                  "no golden suite was run")
+            result = fn(context=context, db=db,
+                        settings=settings)
             base.update(result)
             base["text"] = result.get("text", "")
             return base
         if action == "mission_health":
-            from ..missions.golden import mission_health_tick
-            result = mission_health_tick(context=context, db=db,
-                                         settings=settings)
+            fn = _resolve_tick("mission_health", ticks)
+            if fn is None:
+                return _not_wired(base, "mission_health",
+                                  "missions.golden",
+                                  "no mission-health tick ran")
+            result = fn(context=context, db=db,
+                        settings=settings)
             base.update(result)
             base["text"] = result.get("text", "")
             return base
         if action == "braineval_feed":
-            from ..agents.improvement import braineval_feed_tick
-            result = braineval_feed_tick(context=context, settings=settings)
+            fn = _resolve_tick("braineval_feed", ticks)
+            if fn is None:
+                return _not_wired(base, "braineval_feed",
+                                  "agents.improvement",
+                                  "no braineval feed tick ran")
+            result = fn(context=context, settings=settings)
             base.update(result)
             base["text"] = result.get("text", "")
             return base

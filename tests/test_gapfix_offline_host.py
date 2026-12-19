@@ -84,12 +84,18 @@ class FakeGateway:
 class FakeScheduler:
     def __init__(self) -> None:
         self.jobs: list[dict] = []
+        self._seq = 0
 
     def list_jobs(self):
         return list(self.jobs)
 
     def add(self, name, spec, kind, payload, *, routine=False):
-        job = {"id": f"job-{len(self.jobs) + 1}", "name": name,
+        # Fresh sequence ids (slice 59 flight-fake shape): a
+        # len()-based id would reuse "job-1" after a remove+add
+        # replacement, so a stale-spec replacement could never be
+        # told apart from the row it replaced.
+        self._seq += 1
+        job = {"id": f"job-{self._seq}", "name": name,
                "spec": spec, "kind": kind, "payload": payload,
                "routine": routine}
         self.jobs.append(job)
@@ -410,9 +416,39 @@ def test_ensure_offline_sync_job_registers(tmp_path):
     assert job["spec"] == "every 5m"
     assert job["payload"]["tool"] == OFFLINE_SYNC_TOOL
     assert job["routine"] is True
-    # Idempotent: a second registration returns the same job.
-    assert ensure_offline_sync_job(scheduler) is job
+    assert job["status"] == "created"
+    assert job["already_scheduled"] is False
+    # Idempotent: a second registration returns the same job — by
+    # id/status, not by identity. The slice-59 contract for the
+    # shared ensure_job seam (nomorals/scheduler/ensure.py) is
+    # equality/status-only: it returns a fresh status dict on every
+    # path (create returns a copy of the stored row, unchanged
+    # returns a copy of it too since slice 66), so `is` can never
+    # hold — the old `assert ... is job` asserted something the
+    # contract never promised. The second call must carry the same
+    # id with status "unchanged", and must not add a second row.
+    second = ensure_offline_sync_job(scheduler)
+    assert second["id"] == job["id"]
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    assert second["name"] == job["name"]
+    assert second["spec"] == job["spec"]
     assert len(scheduler.jobs) == 1
+    assert scheduler.jobs[0]["id"] == job["id"]
+    # The status stamp must not leak into the stored row.
+    assert "status" not in scheduler.jobs[0]
+    assert "already_scheduled" not in scheduler.jobs[0]
+    # Stale spec: replaced, not duplicated (slice-104 shape). The
+    # replacement gets a fresh id and "updated" status, and the
+    # single stored row is the new spec.
+    third = ensure_offline_sync_job(scheduler, spec="every 10m")
+    assert third["id"] != job["id"]
+    assert third["status"] == "updated"
+    assert third["changed"] == ["spec"]
+    assert third["spec"] == "every 10m"
+    assert len(scheduler.jobs) == 1
+    assert scheduler.jobs[0]["id"] == third["id"]
+    assert scheduler.jobs[0]["spec"] == "every 10m"
 
 
 # ── email applier ─────────────────────────────────────────────────────────────

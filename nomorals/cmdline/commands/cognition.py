@@ -13,6 +13,62 @@ from typing import Any
 
 from ..emit import _emit
 
+# Slice 139: the L5 tick providers for one ``nm cognition`` action,
+# injected into the L3 engine (the slice-112 ``frame=`` shape) — the
+# CLI is L7, so it owns the organs and passes them down instead of
+# the engine importing them. The twin of the helper in
+# ``agents/partner/runtime_cognition.py``. Only the action that
+# needs a tick pays its import; a tick whose import fails stays
+# unwired and the engine reports that honestly instead of the CLI
+# crashing. Actions that need no tick get ``None``.
+_COGNITION_TICK_ACTIONS = (
+    "weakness_approve", "golden_run", "mission_health",
+    "braineval_feed", "proposal_approve",
+)
+
+
+def _cognition_ticks_for(action: str) -> dict[str, Any] | None:
+    """L5 tick providers for one ``nm cognition`` action (slice 139)."""
+    if action not in _COGNITION_TICK_ACTIONS:
+        return None
+    ticks: dict[str, Any] = {}
+    if action == "weakness_approve":
+        try:
+            from ...autonomy.weakness import weakness_approve
+
+            ticks["weakness_approve"] = weakness_approve
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            pass
+    elif action == "golden_run":
+        try:
+            from ...missions.golden import run_golden_suite
+
+            ticks["golden_run"] = run_golden_suite
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            pass
+    elif action == "mission_health":
+        try:
+            from ...missions.golden import mission_health_tick
+
+            ticks["mission_health"] = mission_health_tick
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            pass
+    elif action == "braineval_feed":
+        try:
+            from ...agents.improvement import braineval_feed_tick
+
+            ticks["braineval_feed"] = braineval_feed_tick
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            pass
+    elif action == "proposal_approve":
+        try:
+            from ...agents.upgrade_queue import UpgradeQueue
+
+            ticks["upgrade_queue"] = UpgradeQueue
+        except Exception:  # noqa: BLE001 — unwired tick is honest
+            pass
+    return ticks
+
 
 def _cmd_cognition(args: argparse.Namespace, context: Any) -> int:
     """``nm cognition [failures|calibration|thresholds|trajectories|
@@ -34,7 +90,8 @@ def _cmd_cognition(args: argparse.Namespace, context: Any) -> int:
             kw["index"] = int(approve)
         else:
             kw["cluster_key"] = approve
-    result = cognition_action(action, context=context, **kw)
+    result = cognition_action(action, context=context,
+                              ticks=_cognition_ticks_for(action), **kw)
     text = result.get("text") or result.get("error") or ""
     commands = result.get("commands") or []
     if commands and not getattr(args, "json", False):

@@ -14,6 +14,7 @@ import ast
 import subprocess
 import unittest
 from pathlib import Path
+from typing import NamedTuple
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "nomorals"
 
@@ -1355,6 +1356,53 @@ MODULE_PINS: dict[str, int] = {
     # tools — pinned with the modules they compose. The rest of tools/
     # stays L4; the full foundation-vs-composition split is T1.6.
     "nomorals.tools.autonomy": 5,
+    # tools/shows is the same shape: the ``shows`` brain tool is a
+    # surface over the L2 shows organ (store + composer + scheduler)
+    # AND, for its tick action only, over the L5 autonomy tool's
+    # show readers (tools/shows.py:313 imports
+    # _show_pulse_sections / _show_research_sections — the stored
+    # morning-briefing sections and the fresh explore claims the
+    # 15-minute tick composes into draft episodes, the same readers
+    # the autonomy tool's own tick runs). Pin rule: max_imported 5
+    # (the :313 leg; everything else is L1/L2) <= 5 <=
+    # min_importer 7 (the ``nm shows`` CLI, cmdline/commands/shows
+    # — its only static importer; the registry loads it dynamically
+    # by dotted name). The pin also repairs tools/autonomy's own
+    # pin rule: this module was its only static importer below L5.
+    # The chain-down alternatives fail mechanically (slice 137):
+    # tools/autonomy -> L4 gives 7 -> 104 (+98), the extended
+    # chain with agents/morning_briefing -> L4 gives 7 -> 129
+    # (+123), the pair gives 7 -> 104 (+98), and the whole tools
+    # package -> L5 gives 7 -> 92 (+87) — see
+    # docs/CAPS_SWEEP_SLICE137.md. Moving the readers down is
+    # mechanically impossible too: they read agents.morning_briefing
+    # (L5) themselves, so a low leaf would strand the same leg.
+    "nomorals.tools.shows": 5,
+    # tools/travel is the same shape: the ``travel`` brain tool is a
+    # surface over the L5 travel organ — the unified control
+    # (travel/control.py: control_travel over watchers, trips, visa,
+    # airports, white-label clients and group trips; tools/travel.py:52
+    # imports it and dispatches every action through it). Pin rule:
+    # max_imported 5 (the :52 leg; everything else is core.errors,
+    # L1) <= 5 <= min_importer — it has NO production static importer
+    # at all (the registry loads it dynamically by dotted name,
+    # registry.py:3526 "travel"); the ``nm travel`` CLI reaches the
+    # organ directly (cmdline/commands/travel.py:54 imports
+    # travel.control, L7) and never imports the tool. The pin also
+    # repairs travel.control's own pin rule: this module was its only
+    # static importer below L5 (the others are agents/partner/
+    # runtime_memory at L5 and the L7 CLI). The chain-down
+    # alternatives fail mechanically (slice 138): travel.control ->
+    # L4 gives 6 -> 18 (+13, the control strands its 13 L5 organ
+    # legs), the extended chain with the travel package -> L4 gives
+    # 6 -> 7 (+2, watchers strands connectors.registry and
+    # agents.notifier), the pair gives 6 -> 18 (+13), and the whole
+    # tools package -> L5 gives 6 -> 92 (+87) — see
+    # docs/CAPS_SWEEP_SLICE138.md. Moving control_travel down is
+    # mechanically impossible too: it is the organ's front door, and
+    # a low leaf would strand the same 13 legs. The sibling surface
+    # tools/flight_track already pins L5 over the same organ.
+    "nomorals.tools.travel": 5,
     # tools/scheduling is Devon's scheduling body-tool surface over
     # the L5 canonical agent scheduler (plus its tick tools) — same
     # shape as tools/autonomy; registry loads it dynamically.
@@ -1904,6 +1952,24 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # 2026-12-09 measurement, unrecorded until the scan ran again.
     ("nomorals/agents/partner/runtime_reach.py",
      "nomorals.connectors.registry"),
+    # Slice 141: identity/service.py loads the unified scheduler by
+    # dotted name because identity is L1 and scheduler is L4 — a
+    # static import would invert the layers (the test's own
+    # functions prove it: module_layer 1 < layer_of_dotted 4), and
+    # there is no other route to the job: the scheduler offers no
+    # job factory (no new_job/build_job/make_job/create_job), and
+    # duck-typing the job is out because jobs persist through
+    # dataclasses.asdict (UnifiedJob.to_dict) — only a real
+    # UnifiedJob survives. The dynamic contract is the same one
+    # the tool registry uses.
+    ("nomorals/identity/service.py",
+     "nomorals.scheduler.unified_scheduler"),
+    # Slice 141: visuals/standalone.py probes each sibling module's
+    # importability and reports per-module ok/error — the dynamic
+    # import IS the probe; a static import would raise instead of
+    # reporting a broken sibling. Same shape as the media/__init__
+    # ".{...}" pair above.
+    ("nomorals/visuals/standalone.py", ".{...}"),
 })
 
 
@@ -2092,6 +2158,141 @@ def layer_of_dotted(dotted: str) -> int:
     return LAYERS[head]
 
 
+class _ModuleFacts(NamedTuple):
+    """One file's layering facts, computed once per process.
+
+    Slice 143: the layering file used to parse the same 3,280-file
+    tree ~13 times per run — once in each of the three scan functions
+    (``scan_layering`` / ``scan_missing_imports`` /
+    ``scan_dynamic_imports``), once in ``test_every_module_parses``,
+    once in ``test_public_api_is_declared``, once in
+    ``test_core_has_no_intra_project_imports`` (core subset), and
+    once inside each of eight pin tests' "who statically imports
+    this module" loops — each full-tree pass ~20 s of parse plus
+    ~10 s of walk, so the ~13 passes are nearly the whole file
+    runtime (baselines: 413 s / 351 s). Every scan reads the same
+    facts from the same files, so they are computed once here and shared.
+
+    Only the *derived* facts are cached, never the ``ast`` trees:
+    holding all 3,280 trees costs ~2.7 GB RSS (measured, slice 143
+    profile) on a tree that is 73 MB of source; the derived facts
+    (import targets, dynamic targets, ``__all__`` names) are a few
+    tens of MB. The tree is parsed, mined, and dropped per file.
+    """
+
+    imports: tuple[tuple[str, int], ...]
+    dynamic: frozenset[str]
+    all_names: tuple[str, ...] | None
+
+
+#: Per-file facts cache, keyed on (path, mtime_ns, size). Files do
+#: not change mid-run; the key re-parses any file that does, so a
+#: mid-run edit can never serve stale facts to a later scan.
+_FACTS_CACHE: dict[tuple[str, int, int], _ModuleFacts] = {}
+
+
+def _dynamic_import_targets(tree: ast.AST) -> frozenset[str]:
+    """Dynamic ``importlib.import_module`` / ``__import__`` targets in
+    one tree. The exact rule ``scan_dynamic_imports`` used before
+    slice 143 (literal strings verbatim, f-strings with ``{...}`` for
+    interpolated parts, only targets naming ``nomorals`` or starting
+    with ``"."``), factored out so the scan and the cache agree."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_import = False
+        if isinstance(func, ast.Attribute) and func.attr == "import_module" or isinstance(func, ast.Name) and func.id in ("import_module", "__import__"):
+            is_import = True
+        if not is_import or not node.args:
+            continue
+        arg = node.args[0]
+        target: str | None = None
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            target = arg.value
+        elif isinstance(arg, ast.JoinedStr):
+            parts = []
+            for value in arg.values:
+                if isinstance(value, ast.Constant):
+                    parts.append(str(value.value))
+                else:
+                    parts.append("{...}")
+            target = "".join(parts)
+        if target and ("nomorals" in target or target.startswith(".")):
+            found.add(target)
+    return frozenset(found)
+
+
+def _declared_all(tree: ast.AST) -> tuple[str, ...] | None:
+    """Top-level ``__all__`` names declared in one tree, or None.
+
+    The exact rule ``test_public_api_is_declared`` used before slice
+    143: the last top-level ``__all__`` assignment whose value is a
+    list/tuple of string constants wins; a non-list/tuple value
+    leaves the previous declaration standing."""
+    declared: list[str] | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "__all__":
+                    if isinstance(node.value, (ast.List, ast.Tuple)):
+                        declared = [
+                            e.value
+                            for e in node.value.elts
+                            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                        ]
+    return tuple(declared) if declared is not None else None
+
+
+def _module_facts(path: Path) -> _ModuleFacts:
+    """Layering facts for one file, parsed once and shared.
+
+    Raises exactly what a direct ``ast.parse`` of the file raises
+    (``SyntaxError`` / ``UnicodeDecodeError`` / ``OSError``) — the
+    callers that used to catch those around the parse catch them
+    around this call instead, and the callers that used to let them
+    propagate still do. A failed parse is never cached.
+    """
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    facts = _FACTS_CACHE.get(key)
+    if facts is None:
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        module_parts = tuple(
+            path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
+        facts = _ModuleFacts(
+            imports=tuple(imported_nomorals(tree, module_parts)),
+            dynamic=_dynamic_import_targets(tree),
+            all_names=_declared_all(tree),
+        )
+        _FACTS_CACHE[key] = facts
+    return facts
+
+
+def _static_importers(dotted: str) -> list[str]:
+    """Dotted names of modules that statically import ``dotted``.
+
+    Slice 143: the eight pin tests that used to answer this with
+    their own full-tree parse-and-walk loop (one ~26 s pass each)
+    now read the shared per-file facts. Same walk
+    (``iter_modules(include_untracked=True)``, same order, the
+    module itself skipped), same answer.
+    """
+    found: list[str] = []
+    for path in iter_modules(include_untracked=True):
+        rel = path.relative_to(PACKAGE_ROOT)
+        module_parts = tuple(rel.with_suffix("").parts)
+        odotted = "nomorals." + ".".join(module_parts)
+        if odotted == dotted:
+            continue
+        targets = {t for t, _ in _module_facts(path).imports}
+        if dotted in targets:
+            found.append(odotted)
+    return found
+
+
 def scan_missing_imports() -> set[tuple[str, str]]:
     """All static imports of ``nomorals.*`` modules that do not exist
     in the tree, as (importer, target) pairs. ``layer_of_dotted``
@@ -2103,11 +2304,10 @@ def scan_missing_imports() -> set[tuple[str, str]]:
         module_parts = tuple(rel.with_suffix("").parts)
         importer = "nomorals." + ".".join(module_parts)
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"),
-                             filename=str(path))
+            imports = _module_facts(path).imports
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
-        for target, _lineno in imported_nomorals(tree, module_parts):
+        for target, _lineno in imports:
             try:
                 layer_of_dotted(target)
             except ValueError as exc:
@@ -2131,33 +2331,11 @@ def scan_dynamic_imports() -> set[tuple[str, str]]:
         if rel in DYNAMIC_IMPORT_LOADERS:
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"),
-                             filename=str(path))
+            targets = _module_facts(path).dynamic
         except (SyntaxError, UnicodeDecodeError, OSError):
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            is_import = False
-            if isinstance(func, ast.Attribute) and func.attr == "import_module" or isinstance(func, ast.Name) and func.id in ("import_module", "__import__"):
-                is_import = True
-            if not is_import or not node.args:
-                continue
-            arg = node.args[0]
-            target: str | None = None
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                target = arg.value
-            elif isinstance(arg, ast.JoinedStr):
-                parts = []
-                for value in arg.values:
-                    if isinstance(value, ast.Constant):
-                        parts.append(str(value.value))
-                    else:
-                        parts.append("{...}")
-                target = "".join(parts)
-            if target and ("nomorals" in target or target.startswith(".")):
-                found.add((rel, target))
+        for target in targets:
+            found.add((rel, target))
     return found
 
 
@@ -2186,9 +2364,7 @@ def scan_layering() -> tuple[list[str], list[str],
         module_parts = tuple(rel.with_suffix("").parts)
         importer = "nomorals." + ".".join(module_parts)
         scanned.add(importer)
-        tree = ast.parse(path.read_text(encoding="utf-8"),
-                         filename=str(path))
-        for target, lineno in imported_nomorals(tree, module_parts):
+        for target, lineno in _module_facts(path).imports:
             try:
                 target_layer = layer_of_dotted(target)
             except ValueError:
@@ -2217,7 +2393,38 @@ class TestLayering(unittest.TestCase):
         self.assertGreater(len(modules), 10, "package appears to be missing modules")
         for path in modules:
             with self.subTest(module=str(path.relative_to(PACKAGE_ROOT))):
-                ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                # Slice 143: _module_facts parses the file (raising
+                # exactly as ast.parse would on a broken one) and
+                # shares the result with the scans below — the parse
+                # still happens in-process for every module, once.
+                _module_facts(path)
+
+    def test_scan_facts_are_shared_across_scans(self) -> None:
+        """The full-tree scan is computed once per file, not once per scan (slice 143).
+
+        ``_module_facts`` caches one file's layering facts (static
+        imports, dynamic imports, ``__all__``) per process; every
+        scan and every pin test's importer loop reads the same cached
+        record. If a future refactor drops the sharing, this test
+        fails instead of the file silently going back to ~400 s: the
+        three scans run over the same cached record (identity, not
+        just equality), and that record matches a fresh parse of the
+        same file.
+        """
+        path = iter_modules()[0]
+        first = _module_facts(path)
+        scan_dynamic_imports()
+        scan_missing_imports()
+        scan_layering()
+        self.assertIs(_module_facts(path), first)
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        self.assertEqual(first.imports,
+                         tuple(imported_nomorals(tree, parts)))
+        self.assertEqual(first.dynamic, _dynamic_import_targets(tree))
+        self.assertEqual(first.all_names, _declared_all(tree))
 
     def test_no_upward_imports(self) -> None:
         violations, _known, seen_pairs, scanned = scan_layering()
@@ -3996,18 +4203,7 @@ class TestLayering(unittest.TestCase):
         # No production module statically imports the tool at all:
         # the registry loads it dynamically by dotted name, and the
         # `nm repo` CLI imports the codews organ directly.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.codews":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.codews" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.codews")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4143,18 +4339,7 @@ class TestLayering(unittest.TestCase):
         # The tool's only production static importer is the L7 CLI
         # (lazy inside _cmd_commitments); the registry loads it
         # dynamically by dotted name, never by static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.commitments_standalone":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.commitments_standalone" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.commitments_standalone")
         self.assertEqual(importers,
                          ["nomorals.cmdline.commands.commitments"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
@@ -4245,18 +4430,7 @@ class TestLayering(unittest.TestCase):
         # The tool has NO production static importer at all; the
         # registry loads it dynamically by dotted name, never by
         # static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.health_standalone":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.health_standalone" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.health_standalone")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4344,18 +4518,7 @@ class TestLayering(unittest.TestCase):
         # The tool has NO production static importer at all; the
         # registry loads it dynamically by dotted name, never by
         # static import.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.integrations":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.integrations" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.integrations")
         self.assertEqual(importers, [])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
@@ -4452,18 +4615,7 @@ class TestLayering(unittest.TestCase):
         # satisfies the pin rule. audio/models.py:28 and
         # cmdline/commands/models.py:420 import `nomorals.tools`,
         # the package, not this module.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.models_provision":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.models_provision" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.models_provision")
         self.assertEqual(sorted(importers), [
             "nomorals.agents.partner.runtime",
             "nomorals.cmdline.commands.av"])
@@ -4574,24 +4726,299 @@ class TestLayering(unittest.TestCase):
         # partner runtime's hardware-mesh surface (/offline chat) —
         # so 5 <= 5 <= 5 satisfies the pin rule. The `nm offline`
         # CLI imports the host directly, never the tool.
-        importers = []
-        for other in iter_modules(include_untracked=True):
-            orel = other.relative_to(PACKAGE_ROOT)
-            oparts = tuple(orel.with_suffix("").parts)
-            odotted = "nomorals." + ".".join(oparts)
-            if odotted == "nomorals.tools.offline":
-                continue
-            otree = ast.parse(other.read_text(encoding="utf-8"),
-                              filename=str(other))
-            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
-            if "nomorals.tools.offline" in otargets:
-                importers.append(odotted)
+        importers = _static_importers("nomorals.tools.offline")
         self.assertEqual(sorted(importers), [
             "nomorals.agents.partner.runtime_hardware_mesh"])
         registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
             encoding="utf-8")
         self.assertIn('"offline",  # offline queue / sync / capability matrix',
                       registry_src)
+
+    def test_tools_shows_composition_pin(self) -> None:
+        """The shows tool is an L5 composition surface (slice 137).
+
+        ``tools/shows.py`` is the shows brain tool over the L2 shows
+        organ (store + composer + scheduler) and, for its tick action
+        only, over the L5 autonomy tool's show readers — the :313 leg
+        imports _show_pulse_sections / _show_research_sections, the
+        stored morning-briefing sections and fresh explore claims the
+        15-minute tick composes into draft episodes (the same readers
+        the autonomy tool's own tick runs) — so it pins at L5, the
+        T1.6 agent-composition shape (tools/autonomy, tools/offline,
+        slice 136), and tools/autonomy itself stays L5. The pin
+        removes exactly the 1 shows line from the violation list
+        (7 -> 6) and adds none. The composition still exists: the
+        module still statically imports nomorals.tools.autonomy, and
+        the :313 leg still runs: on a tmp home the tool lists
+        (empty), creates a show, shows it, composes an episode,
+        checks a schedule, and ticks (no material yet — the readers
+        return [] with no briefing stored — so the due show is
+        skipped, never crashed), and an unknown action fails
+        honestly; the registry seam still attaches the tool. The
+        tool's only production static importer is the L7 ``nm
+        shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule — and
+        the registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.shows"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.autonomy"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.cmdline.commands.shows"), 7)
+        # The module still composes the autonomy tool: it statically
+        # imports nomorals.tools.autonomy (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/shows.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.tools.autonomy", targets)
+        # The :313 leg still runs: drive the actions on a tmp home.
+        import tempfile
+        from pathlib import Path as _Path
+        from types import SimpleNamespace
+
+        from nomorals.tools import shows as shows_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            context = SimpleNamespace(
+                settings=SimpleNamespace(home_path=tmp_path))
+            self.assertIn("no shows yet", shows_tool.run_shows(
+                context, action="list"))
+            created = shows_tool.run_shows(
+                context, action="create", target="Morning Pulse",
+                text="every 6h")
+            self.assertIn("show created", created)
+            show_id = shows_tool.show_store(context).list_shows()[0]["id"]
+            shown = shows_tool.run_shows(
+                context, action="show", target=show_id)
+            self.assertIn("Morning Pulse", shown)
+            episode = shows_tool.run_shows(
+                context, action="episode", target=show_id,
+                title="Ep 1", text="Hello world")
+            self.assertIn("episode composed", episode)
+            sched = shows_tool.run_shows(
+                context, action="schedule", target="daily 06:00")
+            self.assertIn("schedule understood", sched)
+            # The tick drives the :313 leg: the autonomy readers run
+            # (empty — no briefing stored, no explore claims) and the
+            # due show is skipped for no material, never crashed.
+            tick = shows_tool.run_shows(context, action="tick")
+            self.assertIn(
+                "show schedule tick: 1 show(s), 0 episode(s) composed.",
+                tick)
+            self.assertIn("skipped", tick)
+            # The consumed readers themselves run and return [] here.
+            from nomorals.tools.autonomy import (
+                _show_pulse_sections,
+                _show_research_sections,
+            )
+
+            self.assertEqual(_show_pulse_sections(context), [])
+            self.assertEqual(_show_research_sections(context), [])
+            # An unknown action fails honestly, never silently.
+            bad = shows_tool.run_shows(context, action="bogus")
+            self.assertIn("unknown shows action 'bogus'", bad)
+            # The registry seam still attaches the tool, and the
+            # attached tool answers through it.
+            class _FakeRegistry:
+                """Minimal register decorator, like the real one."""
+
+                def __init__(self) -> None:
+                    self.context = context
+                    self.tools: dict[str, object] = {}
+
+                def register(self, name, description="",
+                             **kwargs):
+                    def deco(fn):
+                        self.tools[name] = fn
+                        return fn
+                    return deco
+
+            registry = _FakeRegistry()
+            shows_tool.register(registry)
+            self.assertIn("shows", registry.tools)
+            via_registry = registry.tools["shows"](action="list")
+            self.assertIn("Morning Pulse", via_registry)
+        # The tool's only production static importer is the L7
+        # ``nm shows`` CLI — so 5 <= 5 <= 7 satisfies the pin rule.
+        importers = _static_importers("nomorals.tools.shows")
+        self.assertEqual(importers, ["nomorals.cmdline.commands.shows"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            '"shows",  # podcast/radio shows — composer + store + '
+            "scheduler (shows organ, not the media show)",
+            registry_src)
+
+    def test_tools_travel_composition_pin(self) -> None:
+        """The travel tool is an L5 composition surface (slice 138).
+
+        ``tools/travel.py`` is the travel brain tool over the L5
+        travel organ — its :52 leg imports control_travel, the
+        unified control over watchers, trips, visa, airports,
+        white-label clients and group trips, and every action
+        dispatches through it — so it pins at L5, the T1.6
+        agent-composition shape (tools/autonomy, tools/shows slice
+        137, tools/flight_track — the sibling surface over the same
+        organ), and travel.control itself stays L5. The pin removes
+        exactly the 1 travel line from the violation list (6 -> 5)
+        and adds none. The composition still exists: the module
+        still statically imports nomorals.travel.control, and the
+        :52 leg still runs: on a tmp home the tool reports status,
+        answers a visa query, lists trips (none yet), adds a watcher
+        and lists it, reports the airport table, and an unknown
+        action fails honestly with ToolError; the registry seam still
+        attaches the tool. The tool has NO production static importer
+        — so 5 <= 5 <= (none) satisfies the pin rule — and the
+        registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.travel"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.travel.control"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.travel"), 5)
+        # The module still composes the travel organ: it statically
+        # imports nomorals.travel.control (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/travel.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.travel.control", targets)
+        # The :52 leg still runs: drive the actions on a tmp home.
+        import tempfile
+        from pathlib import Path as _Path
+
+        from nomorals.core.errors import ToolError
+        from nomorals.tools import travel as travel_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            paths = {
+                "watchers": str(tmp_path / "w.db"),
+                "trips": str(tmp_path / "t.db"),
+                "clients": str(tmp_path / "c.db"),
+            }
+            # The consumed control itself runs on the same home.
+            from nomorals.travel.control import control_travel
+
+            self.assertIn("price watchers",
+                          control_travel("", paths=paths))
+            # The registry seam still attaches the tool, and the
+            # attached tool answers through it.
+            class _FakeRegistry:
+                """Minimal register decorator, like the real one."""
+
+                def __init__(self) -> None:
+                    self.tools: dict[str, object] = {}
+
+                def register(self, name, description="",
+                             **kwargs):
+                    def deco(fn):
+                        self.tools[name] = fn
+                        return fn
+                    return deco
+
+            registry = _FakeRegistry()
+            travel_tool.register(registry)
+            self.assertIn("travel", registry.tools)
+            travel_fn = registry.tools["travel"]
+            status = travel_fn(action="status", **paths)
+            self.assertIn("price watchers: 0 active of 0", status)
+            self.assertIn("trips: 0", status)
+            self.assertIn("white-label clients: 0", status)
+            self.assertIn("9053 IATA codes", status)
+            visa = travel_fn(action="visa", origin="NG",
+                             destination="GH", passport="NG", **paths)
+            self.assertIn("NG → GH", visa)
+            self.assertIn("visa_free", visa)
+            trip_list = travel_fn(action="trip", sub="list", **paths)
+            self.assertIn("no trips yet", trip_list)
+            added = travel_fn(action="watch", sub="add", origin="LOS",
+                              destination="LHR", date="2027-01-15",
+                              threshold_pct="5", **paths)
+            self.assertIn("watching LOS→LHR 2027-01-15", added)
+            watches = travel_fn(action="watch", sub="watches", **paths)
+            self.assertIn("LOS→LHR 2027-01-15", watches)
+            airports = travel_fn(action="airports", **paths)
+            self.assertIn("airport table: 9053 IATA codes", airports)
+            # An unknown action fails honestly, never silently.
+            with self.assertRaises(ToolError) as caught:
+                travel_fn(action="bogus", **paths)
+            self.assertIn("unknown travel action 'bogus'",
+                          str(caught.exception))
+        # The tool has NO production static importer — so
+        # 5 <= 5 <= (none) satisfies the pin rule.
+        importers = _static_importers("nomorals.tools.travel")
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn(
+            '"travel",  # price watchers, itineraries, visa, '
+            "airports, clients",
+            registry_src)
+
+    def test_cognition_surface_ticks_registered_not_imported(self) -> None:
+        """The cognition surface dispatches to its L5 organs through
+        the tick registry, not imports (slice 139).
+
+        ``cognition/surfaces.py`` (L3) used to import the four L5
+        organs directly — ``agents.upgrade_queue``,
+        ``autonomy.weakness``, ``missions.golden`` (twice) and
+        ``agents.improvement`` — the last 5 upward-import
+        violations (5 -> 0). The organs now push into the surface:
+        boot registers them (scripts/run_chat_bot.py), the L5 chat
+        runtime and the L7 CLI inject them per call, and the
+        registry serves the two paths with no higher-layer caller
+        (the brain-tool closure, the failure loop's autonomous
+        handoff). The surface still dispatches the same five ticks
+        — it statically imports none of the four organs — and the
+        layering scan finds no violation from it: with this test
+        the file takes ``test_no_upward_imports`` to green for the
+        first time since slice 103 unmasked the debt (81 -> 0).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.cognition.surfaces"),
+                         3)
+        path = PACKAGE_ROOT / "cognition/surfaces.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for organ in ("nomorals.agents.upgrade_queue",
+                      "nomorals.autonomy.weakness",
+                      "nomorals.missions.golden",
+                      "nomorals.agents.improvement"):
+            self.assertNotIn(organ, targets)
+        # The registry is the seam: the five tick names exist, and
+        # the L5 organs are wired in by the callers that own them.
+        from nomorals.cognition.surfaces import (
+            COGNITION_TICK_NAMES,
+            registered_cognition_ticks,
+        )
+
+        self.assertEqual(COGNITION_TICK_NAMES, (
+            "upgrade_queue", "weakness_approve", "golden_run",
+            "mission_health", "braineval_feed"))
+        self.assertEqual(registered_cognition_ticks(), {})
+        # The boot script registers all five (fail-open per tick);
+        # the runtime and the CLI inject them per call.
+        boot = (PACKAGE_ROOT.parent / "scripts/run_chat_bot.py"
+                ).read_text(encoding="utf-8")
+        for name in COGNITION_TICK_NAMES:
+            self.assertIn(f'"{name}"', boot)
+        runtime = (PACKAGE_ROOT / "agents/partner/runtime_cognition.py"
+                   ).read_text(encoding="utf-8")
+        self.assertIn("_cognition_ticks_for(verb)", runtime)
+        cli = (PACKAGE_ROOT / "cmdline/commands/cognition.py"
+               ).read_text(encoding="utf-8")
+        self.assertIn("_cognition_ticks_for(action)", cli)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
@@ -4682,9 +5109,7 @@ class TestLayering(unittest.TestCase):
         for path in iter_modules():
             if core_root not in path.parents:
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            module_parts = tuple(path.relative_to(PACKAGE_ROOT).with_suffix("").parts)
-            for target, lineno in imported_nomorals(tree, module_parts):
+            for target, lineno in _module_facts(path).imports:
                 if not target.startswith("nomorals.core") and target != "nomorals":
                     offenders.append(f"{path.name}:{lineno} -> {target}")
         self.assertEqual(offenders, [], "core imports outside core:\n  " + "\n  ".join(offenders))
@@ -4693,18 +5118,11 @@ class TestLayering(unittest.TestCase):
         """Every module that defines __all__ must actually export those names."""
         for path in iter_modules():
             source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=str(path))
-            declared: list[str] | None = None
-            for node in tree.body:
-                if isinstance(node, ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id == "__all__":
-                            if isinstance(node.value, (ast.List, ast.Tuple)):
-                                declared = [
-                                    e.value
-                                    for e in node.value.elts
-                                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
-                                ]
+            # Slice 143: the __all__ declaration comes from the
+            # shared per-file facts (same extraction as below used
+            # to do inline); the source text itself is still read
+            # here, for the substring check.
+            declared = _module_facts(path).all_names
             if declared is None:
                 continue
             with self.subTest(module=path.name):
