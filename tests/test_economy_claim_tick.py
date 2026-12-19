@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from nomorals.community.economy_jobs import (
     ensure_economy_claim_jobs, run_economy_claim_tick_once)
+from nomorals.community.group_economy import QUESTS
 from nomorals.social.chat.group_surface import (
     GroupStore, GroupSurface)
 
@@ -167,6 +168,91 @@ def test_cap_blocked_welcome_quest_nudges_once_per_join_epoch(
     summary = run_economy_claim_tick_once(
         surface=surface, now=NOW + 30 * 86400 + 60, send=send)
     assert summary["auto_claimed"] == 1
+
+
+_WELCOME_KIND_QUEST_FIXTURE = {
+    "name": "Quest Chain Finisher", "period": "welcome",
+    "kind": "quest", "need": 1, "reward": 25,
+    "blurb": "Finish a quest after joining",
+    "welcome_step": "quest_chain_test"}
+
+
+def test_welcome_kind_quest_progress_uses_join_epoch_bucket(
+        tmp_path, monkeypatch):
+    """quest_progress counts a welcome kind-"quest" quest in the
+    join-epoch bucket, like the claim site does (slice 177).
+
+    The shipped table has no welcome quest with kind "quest"
+    (only weekly quest_master does), so the fixture quest is
+    built in-test — the shipped quest set is untouched.  At
+    base, quest_progress compared raw _period_key("welcome", ts)
+    values — the claim timestamp against `now` — so a quest
+    claimed even an hour earlier read have=0 / incomplete and
+    could never be claimed, while the claim stamp itself is
+    keyed by the join epoch."""
+    monkeypatch.setitem(QUESTS, "welcome_quest_chain_test",
+                        dict(_WELCOME_KIND_QUEST_FIXTURE))
+    surface = _surface(tmp_path)
+    econ = surface.economy
+    join = NOW - 30 * 86400
+    # Join epoch 30 days ago: the earliest activity wins it.
+    econ.record_activity(G, "7", "message", now=join)
+    econ.verify_member(G, "7")
+    assert int(econ.member_join_epoch(G, "7")) == int(join)
+    # Complete the welcome chain steps (activities at NOW) so
+    # the fixture step is unlocked, and complete helpful_3.
+    for _ in range(10):
+        econ.record_activity(G, "7", "message", now=NOW)
+    econ.record_activity(G, "7", "game_play", now=NOW)
+    for _ in range(3):
+        econ.record_activity(G, "7", "helpful_answer", now=NOW)
+    econ.record_activity(G, "7", "event_attend", now=NOW)
+    econ.record_activity(G, "7", "invite_joined", now=NOW)
+    assert econ.claim_quest(G, "7", "helpful_3",
+                            now=NOW) is not None
+    # An hour later — a different raw "welcome" timestamp, the
+    # same join-epoch bucket.
+    prog = econ.quest_progress(G, "7", NOW + 3600)[
+        "welcome_quest_chain_test"]
+    assert prog["have"] == 1  # one quest claimed since joining
+    assert prog["complete"] and not prog["claimed"]
+    assert not prog["locked"] and prog["claimable"]
+    entry = econ.claim_quest(G, "7", "welcome_quest_chain_test",
+                             now=NOW + 3600)
+    assert entry is not None and int(entry.amount) == 25
+    # The claim is recorded under the join-epoch bucket, and
+    # the quest pays once ever: a month later it still reads
+    # claimed, and a second claim pays nothing.
+    epoch = int(econ.member_join_epoch(G, "7"))
+    claims = econ._load_json(G, "quest_claims", {}) or {}
+    assert claims.get(f"7:welcome_quest_chain_test:"
+                      f"welcome:{epoch}") is True
+    later = econ.quest_progress(G, "7", NOW + 30 * 86400)[
+        "welcome_quest_chain_test"]
+    assert later["claimed"] and later["complete"]
+    assert econ.claim_quest(G, "7", "welcome_quest_chain_test",
+                            now=NOW + 30 * 86400) is None
+
+
+def test_weekly_quest_master_progress_unchanged(
+        tmp_path):
+    """Weekly quest_master progress is byte-identical: the
+    calendar bucket _quest_period_key returns for weekly is
+    the same _period_key("weekly", now) the old code compared.
+    Pins the weekly path while the welcome branch changes."""
+    surface = _surface(tmp_path)
+    econ = surface.economy
+    econ.verify_member(G, "7")
+    for _ in range(3):
+        econ.record_activity(G, "7", "helpful_answer", now=NOW)
+    for _ in range(2):
+        econ.record_activity(G, "7", "event_attend", now=NOW)
+    econ.record_activity(G, "7", "invite_joined", now=NOW)
+    for qid in ("helpful_3", "event_2", "invite_1"):
+        assert econ.claim_quest(G, "7", qid, now=NOW) is not None
+    prog = econ.quest_progress(G, "7", NOW + 3600)["quest_master"]
+    assert prog["have"] == 3
+    assert prog["complete"] and not prog["claimed"]
 
 
 def test_silent_hours_hold_everything(tmp_path):

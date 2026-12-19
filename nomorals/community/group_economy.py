@@ -1101,13 +1101,32 @@ class GroupEconomy:
         for qid, q in QUESTS.items():
             have = self.activity_count(group_id, member, q["kind"],
                                        q["period"], now)
-            if q["kind"] == "quest":
-                have = sum(1 for e in self._ledger(group_id)
-                           if e.member == member and e.kind == "earn"
-                           and e.ref.startswith("quest:")
-                           and _period_key(q["period"], e.ts) == _period_key(q["period"], now))
+            # The member-aware bucket — the same one claim_quest
+            # records the claim under: calendar for daily/weekly,
+            # the join epoch for welcome.
             period_key = self._quest_period_key(
                 group_id, member, q["period"], now)
+            if q["kind"] == "quest":
+                if q["period"] == "welcome":
+                    # Join-epoch bucket: the member-aware key is
+                    # the join epoch for every entry, so every
+                    # quest this member ever completed counts —
+                    # once-ever, exactly like claim_quest's
+                    # welcome paid-check (any prior payment of a
+                    # quest IS the payment).  _period_key(
+                    # "welcome", e.ts) embeds the entry's own raw
+                    # claim timestamp and matched the current
+                    # bucket only when the claim landed in the
+                    # same second as `now`.
+                    have = sum(1 for e in self._ledger(group_id)
+                               if e.member == member and e.kind == "earn"
+                               and e.ref.startswith("quest:"))
+                else:
+                    have = sum(1 for e in self._ledger(group_id)
+                               if e.member == member and e.kind == "earn"
+                               and e.ref.startswith("quest:")
+                               and _period_key(q["period"], e.ts)
+                               == period_key)
             claimed = claims.get(f"{member}:{qid}:{period_key}", False)
             complete = have >= q["need"]
             # Welcome chain order: a step is locked until every
