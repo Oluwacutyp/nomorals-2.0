@@ -168,7 +168,10 @@ def _counts_section(settings: Any, ledger: Ledger,
         except Exception as exc:  # noqa: BLE001 - status never raises
             counts[key] = {"error": str(exc)}
 
-    from .alerts import AlertStore
+    # The alert registry lives in .alert_store (L4, beside the sibling
+    # stores); the evaluation/notification engine stays L5 in .alerts,
+    # so the status count reaches the store, not the engine (slice 117).
+    from .alert_store import AlertStore
     from .goals import GoalStore
     from .mandate import MandateStore
     from .send import RecipientStore

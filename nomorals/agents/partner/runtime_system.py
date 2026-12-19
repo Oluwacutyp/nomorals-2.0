@@ -6551,7 +6551,13 @@ class RuntimeSystemMixin:
         """
         from pathlib import Path
 
-        from ...builders import KINDS, build_and_verify, describe, scaffold
+        # Library import (slice 115): the template pipeline lives in
+        # the pinned library half of builders/ (scaffold/verify at
+        # L4), not the L7 package — import the submodules directly.
+        # Do not "fix" this back to `from ...builders import ...`:
+        # the package is L7 and this runtime surface is L5.
+        from ...builders.scaffold import KINDS, describe, scaffold
+        from ...builders.verify import build_and_verify
         from ...social.chat.tgbot_buttons import (
             actionable, check_callback_data, grid_layout)
         from ...social.chat.typography import card_for_text

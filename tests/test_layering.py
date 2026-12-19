@@ -186,7 +186,9 @@ LAYERS: dict[str, int] = {
     # finance/ is the money service organ (budgets, ledger, trading desk):
     # its agent-facing modules (alerts, commands, digest, overview, tools)
     # import agents/connectors (L5) and are pinned there, plus
-    # tools/finance pinned L5; the ledger-facing remainder is L4,
+    # tools/finance pinned L5; the standalone surface composes the L5
+    # finance modules (alerts/digest/commands) and the FX engine, so it
+    # pins L5 too (slice 117); the ledger-facing remainder is L4,
     # imported by voice/media/tools (L4).
     "finance": 4,
     # learn/ is the learning service organ (courses, tutoring): imports
@@ -298,7 +300,14 @@ LAYERS: dict[str, int] = {
     "system_profile": 6,
     "api": 7,
     # builders/ is a package (templates, run/serve/smoke, install, export):
-    # the whole subtree sits at L7 like the other entry-point organs.
+    # the entry-point half (the ``__init__`` re-export surface,
+    # ``deliver`` and the run/serve lifecycle) sits at L7 like the
+    # other entry-point organs — but the library half is pinned below
+    # in MODULE_PINS (slice 115: the entry-point-vs-library split):
+    # the five primitives (export/install/run/smoke/style) are L1
+    # core-only leaves and the template pipeline (scaffold/verify)
+    # is L4, so the L4 tools surface and the L5 partner runtime can
+    # import the pipeline directly instead of reaching the L7 package.
     "builders": 7,
     # cmdline/ is the ``nm`` CLI implementation package (Wave H3 split of
     # cli.py): an entry point like cli itself, so L7 — it may import
@@ -554,6 +563,641 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.tools.map": 5,         # tool surface over agents.map (Atlas)
     "nomorals.tools.weather": 5,       # tool surface over agents.weather
     "nomorals.tools.workspace": 5,     # tool surface over workspace/goals/projects
+    # Slice 116: tools.stream is a tool surface over the L5 stream
+    # organ — it IS the production caller for both stream clients
+    # (its own docstring: "This tool is the production caller for
+    # both clients"), orchestrating DashboardClient + the SSE phone
+    # client + the _poll knobs across its four actions
+    # (status/dashboard/events/watch). Same shape as tools.deals
+    # above: a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (stream._poll :106, dashboard_client :130/:185,
+    # phone_client :69/:177; core L1 + os.timeline L2 otherwise);
+    # its only static importer is cmdline.commands.stream (L7, :116
+    # — the `nm stream` CLI; the tools registry loads it dynamically
+    # by dotted name, never by static import), so 5 <= 5 <= 7
+    # satisfies the pin rule. The full scan with this pin applied
+    # removes exactly the 5 stream lines and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s116/simulate.py: 55 -> 50).
+    # The stream organ itself stays L5: pinning its clients down
+    # was considered and rejected (see docs/CAPS_SWEEP_SLICE116.md)
+    # — they are the organ's grant-enforcing clients, not leaves.
+    "nomorals.tools.stream": 5,
+    # Slice 118: tools/core_surfaces is the self-inspection surface
+    # over the L5 context organ — its context_engine tool composes
+    # ContextEngine/ContextBudget/BUDGET_PROFILES (budget/preview/
+    # build/compact), Section + BuiltContext + WasteDetector (waste)
+    # and Section + audit_prefix_stability (cache) across its
+    # actions. Same shape as tools.stream above: a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5 (the
+    # context organ :508/:538/:539/:551; core L1 + media.caps L4 +
+    # meta L2 otherwise); its only static importers are
+    # agents/partner/runtime_meta (L5 — it imports core_data,
+    # context_data and organs_data for the partner runtime's meta
+    # surface) and cmdline.commands.core_surfaces (L7, the `nm core`
+    # / `nm context` CLI), so 5 <= 5 <= 5 satisfies the pin rule.
+    # The full scan with this pin applied removes exactly the 4
+    # core_surfaces lines and adds zero new violations (simulated
+    # before editing, ~/workspace/cap-sweep-scratch/s118/simulate.py:
+    # 45 -> 41). The context organ itself stays L5: pinning its
+    # modules down was tested and rejected (see
+    # docs/CAPS_SWEEP_SLICE118.md) — the straight chain adds 2 new
+    # violations (snapshots/waste -> engine), and the extended chain
+    # (7 pins + the LAYERS entry) re-layers the whole organ across
+    # L1/L4 for a 4-line fix, mis-stating what the organ is.
+    "nomorals.tools.core_surfaces": 5,
+    # Slice 119: tools/craft is the craft cooperative board tool over
+    # the L5 craft organ — it IS the board surface (its own docstring:
+    # "the craft cooperative board for Devon herself"): board/coverage
+    # compose coverage_report + render_board/render_coverage from the
+    # craft package, status composes capability_status +
+    # render_capability_status, intake composes compose_for_goal from
+    # craft.run + coverage_report from craft.coverage, and run composes
+    # run_goal from craft.run. Same shape as tools.stream above: a
+    # genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (craft.temporary :19, the craft package :33,
+    # craft.run :41, craft.coverage :101; core.policy L1 +
+    # skills.filebook L4 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3628 "craft"), and the `nm craft` CLI
+    # (cmdline/commands/craft.py) imports the craft organ directly,
+    # never the tool — so 5 <= 5 <= (no importer) satisfies the pin
+    # rule. The full scan with this pin applied removes exactly the 4
+    # craft lines and adds zero new violations (simulated before
+    # editing, ~/workspace/cap-sweep-scratch/s119/simulate.py:
+    # 41 -> 37). The craft organ itself stays L5: pinning it down was
+    # tested and rejected (see docs/CAPS_SWEEP_SLICE119.md) — the
+    # straight chain (package + coverage/temporary/run -> L4) ADDS 15
+    # new violations (craft/composer, coverage, graph, pilots, run and
+    # temporary all import agents.delegation / agents.manifests /
+    # agents.role_contracts / missions.mission at L5), because the
+    # organ composes the L5 delegation/mission organs, not leaves.
+    "nomorals.tools.craft": 5,
+    # Slice 120: tools/sync is the brain's handle on multi-device
+    # replication over the L5 sync organ (its own docstring: "the
+    # brain's handle on multi-device replication") — status/keys/get/
+    # put/delete/push/pull/both/preview/history/gc/digest/peer/ns
+    # compose build_session + the surface ops from the sync package,
+    # publish/apply compose publish_from_context/apply_to_context
+    # from sync.producers, auto composes start/stop_autosync +
+    # autosync_stats from sync.jobs, and the __sync_tick__ scheduler
+    # tick registers under SYNC_TOOL from sync.jobs. Same shape as
+    # tools.stream above: a genuine L5 composition, not an L4
+    # foundation tool. max_imported 5 (the sync package :21/:22/:23,
+    # sync.jobs :24; core.policy L1 otherwise); it has NO production
+    # static importer at all — the tools registry loads it
+    # dynamically by dotted name (registry.py:3610 "sync"), and the
+    # `nm sync` CLI (cmdline/commands/sync.py) imports the sync organ
+    # directly, never the tool — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 4 sync lines and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s120/simulate.py: 37 -> 33). The
+    # sync organ itself stays L5: pinning it down was simulated and
+    # is mechanically clean (37 -> 33, 0 added — the organ imports
+    # nothing above L4 once pinned, unlike craft's +15), but it is
+    # rejected on role (see docs/CAPS_SWEEP_SLICE120.md): sync is a
+    # declared L5 organ (LAYERS: "multi-device state replication
+    # (LWW). L5 organ; owns its store"), peer of stream/power/hub/
+    # mesh at L5, consumed from L5 (the partner runtime imports
+    # sync.jobs/surface) and L7 (the CLI) — re-layering all 12 of
+    # its modules to L4 to fix 4 lines in one tool mis-states what
+    # the organ is, for a fix the 1-pin composition statement
+    # already makes.
+    "nomorals.tools.sync": 5,
+    # Slice 121: tools/federated_search is the brain's handle on
+    # federated search + the retrieval spine over the L5 search /
+    # books / wisdom organs (its own docstring: "Brain tools for
+    # federated search + the retrieval spine") — federated_search
+    # composes federated_search() from search.federated (one query
+    # across all sources, fused), search_status composes
+    # search_status() from search.status (honest backend report),
+    # and retrieve composes Library from books.library + CanonCorpus
+    # from wisdom.corpus through the L3 retrieval spine
+    # (adapt_library / adapt_corpus). Same shape as tools.stream
+    # above: a genuine L5 composition, not an L4 foundation tool —
+    # all four legs are composition calls, not mechanical reaches:
+    # each consumed name is defined only in its L5 organ
+    # (federated_search in search/federated.py:308, search_status
+    # in search/status.py:77, Library in books/library.py:777,
+    # CanonCorpus in wisdom/corpus.py:298) and has no lower-layer
+    # home. max_imported 5 (search.federated :44, search.status
+    # :64, books.library :88, wisdom.corpus :94; core.policy L1 +
+    # retrieval.spine L3 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3553 "federated_search"), and the
+    # `nm search` CLI (cmdline/commands/search.py) imports the
+    # search organ directly, never the tool — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this pin
+    # applied removes exactly the 4 federated_search lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s121/simulate_all.py,
+    # scenario A: 33 -> 29). The four organs stay L5: pinning the
+    # targets down was simulated per leg and as a group and fails
+    # mechanically every time (see docs/CAPS_SWEEP_SLICE121.md) —
+    # the 4-module chain adds 18 (33 -> 47), the 3-organ chain
+    # adds 9 (33 -> 38), and each single-leg pin adds 2-8 — every
+    # target composes its own L5 organ, so pinning any of them
+    # down strands its intra-organ imports.
+    "nomorals.tools.federated_search": 5,
+    # Slice 122: tools/power is the brain's handle on
+    # battery/thermal-aware scheduling over the L5 power organ (its
+    # own docstring: "Power: battery/thermal-aware scheduling, as a
+    # brain tool" / "A thin surface over nomorals.power") — status
+    # composes PowerMonitor from power.monitor + power_config() from
+    # power.config, scheduler/enqueue/poll/complete/fail/deferred/
+    # ledger compose shared_scheduler() + scheduler_kwargs() from
+    # power.jobs/power.config, and tick composes
+    # run_power_tick_once() from power.jobs. Same shape as
+    # tools.stream above: a genuine L5 composition, not an L4
+    # foundation tool — all three legs are composition calls, not
+    # mechanical reaches: each consumed name is defined only in its
+    # L5 power module (power_config/scheduler_kwargs in
+    # power/config.py:78/:112, run_power_tick_once/shared_scheduler
+    # in power/jobs.py:143/:94, PowerMonitor in
+    # power/monitor.py:429) and has no lower-layer home.
+    # max_imported 5 (power.config :33, power.jobs :34,
+    # power.monitor :35; core.policy L1 otherwise). Unlike the
+    # stream/sync/craft/federated_search pins it DOES have static
+    # importers — but both sit at or above L5, so the pin rule
+    # still holds exactly: agents/partner/runtime_hardware_mesh
+    # (L5, :628, lazy power_sync import inside the /powerplan
+    # handler) and cmdline/commands/power (L7, :79, lazy power_sync
+    # import inside _power_scheduler), plus the tools registry
+    # loads it dynamically by dotted name (registry.py:3549
+    # "power") — so 5 <= 5 <= 5 satisfies the pin rule. The full
+    # scan with this pin applied removes exactly the 3 power lines
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s122/simulate_all.py,
+    # scenario A: 29 -> 26). The power organ itself stays L5:
+    # pinning the targets down was simulated per leg and as a group
+    # and fails mechanically in every variant that fixes more than
+    # one leg (see docs/CAPS_SWEEP_SLICE122.md) — the 3-module
+    # chain adds 4 (29 -> 30), the organ chain adds 1 (29 -> 27),
+    # jobs alone adds 5, monitor alone adds 1; only power.config
+    # alone is mechanically clean (29 -> 28) and it fixes just one
+    # leg, so it is rejected on role (an organ leaf stays with its
+    # organ; the single composer pin already covers that line).
+    "nomorals.tools.power": 5,
+    # Slice 123: legal/tools is the brain tool over the L5 agents
+    # notifier organ — its two scheduler tick tools exist only to
+    # publish Notifier notes (portfolio obligations due, regulatory
+    # changes), composing Notifier(context) with
+    # run_portfolio_tick_once / run_regulatory_tick_once from
+    # legal.jobs. Same shape as tools.stream above: a genuine L5
+    # composition, not an L4 foundation tool — both legs are
+    # composition calls, not mechanical reaches: Notifier is defined
+    # only in agents/notifier.py:534 and has no lower-layer home.
+    # max_imported 5 (agents.notifier :93/:115; core.policy L1 +
+    # legal.jobs/legal.chat L4 otherwise); it has NO production
+    # static importer at all — the tools registry loads it
+    # dynamically by dotted name (registry.py:3835, import_module
+    # "nomorals.legal.tools") — so 5 <= 5 <= (no importer)
+    # satisfies the pin rule. The full scan with this pin applied
+    # removes exactly the 2 legal lines and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
+    # scenario A1: 26 -> 24). The notifier organ itself stays L5:
+    # pinning it down was simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE123.md) — the single-module chain adds
+    # 21 (26 -> 44), the organ chain adds 510 (26 -> 526).
+    "nomorals.legal.tools": 5,
+    # Slice 123: tools/identity_standalone is the brain front door
+    # over the L1 identity organ plus the expiry-reminder tick whose
+    # job is pinging the owner through the L5 agents notifier organ
+    # (Notifier(context) with run_identity_expiry_tick_once from
+    # identity.service). Same shape as legal/tools above: a genuine
+    # L5 composition, not an L4 foundation tool — the leg is a
+    # composition call, not a mechanical reach: Notifier is defined
+    # only in agents/notifier.py:534 and has no lower-layer home.
+    # max_imported 5 (agents.notifier :187; core.policy L1 +
+    # identity.service L1 otherwise); its only static importer is
+    # cmdline/commands/iddocs.py (L7, :41, the `nm iddocs` CLI,
+    # which imports handle_iddocs), plus the tools registry loads
+    # it dynamically by dotted name (registry.py:3658
+    # "identity_standalone") — so 5 <= 5 <= 7 satisfies the pin
+    # rule. The full scan with both slice-123 pins applied removes
+    # exactly the 3 notifier lines and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
+    # scenario A: 26 -> 23).
+    "nomorals.tools.identity_standalone": 5,
+    # Slice 124: tools/ta is the TA brain tool surface over the L3 ta
+    # organ (indicators/strategies/signals/risk/regime/pipeline/meta)
+    # plus the L5 financial-expert organ and the L5 trading tool — it
+    # IS Devon's direct front door to nomorals.ta (its own docstring:
+    # "TA brain tools: Devon's direct front door to nomorals.ta").
+    # Same shape as tools.stream above: a genuine L5 composition, not
+    # an L4 foundation tool — both legs are composition calls, not
+    # mechanical reaches. The :135 leg (ta_backtest) delegates the run
+    # to FinancialExpert — "this tool adds the evidence write and the
+    # decay-weighted history, nothing else" — and FinancialExpert is
+    # defined only in agents/financial_expert.py:426, with no
+    # lower-layer home. The :903 leg (ta_status) reads the live gates
+    # through the trading tool's own private helpers
+    # (_trading_settings/_valid_unlock/_daily_live_loss_pct/
+    # _error_count, defined only in tools/trading.py:86/:155/:172/
+    # :263) by explicit design — the module docstring: "Live trading
+    # stays gated exactly where it was (tools/trading.py's gates...) —
+    # these tools never bypass, weaken, or re-implement those gates"
+    # — so the status can never drift from the gates that guard live
+    # orders. max_imported 5 (agents.financial_expert :135,
+    # tools.trading :903; core L1 + ta L3 + integrations/accounts L2
+    # otherwise); it has NO production static importer at all — the
+    # tools registry loads it dynamically by dotted name
+    # (registry.py:3636 "ta") — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 2 ta lines and adds zero new violations (simulated
+    # before editing, ~/workspace/cap-sweep-scratch/s124/
+    # simulate_all.py, scenario A: 23 -> 21). The two targets stay
+    # L5: pinning them down was simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE124.md) — financial_expert alone adds 4
+    # (23 -> 26), trading alone adds 15 (23 -> 37), both together
+    # add 18 (23 -> 39), and the full chain adds 512 (23 -> 527).
+    "nomorals.tools.ta": 5,
+    # Slice 125: tools/visuals_standalone is the brain tool surface
+    # over the L5 visuals organ — the revived surfaces that had no
+    # brain caller (codegraph.callgraph_scene, bridge start/stop/
+    # status, profile.pick_target) plus measured status and a real
+    # render probe, all dispatching through
+    # nomorals.visuals.standalone.visuals_action (its own docstring:
+    # "all dispatching through
+    # :func:`nomorals.visuals.standalone.visuals_action`"). Same
+    # shape as tools.visuals above: a genuine L5 composition, not
+    # an L4 foundation tool — both legs are the module's whole job,
+    # not mechanical reaches: the two tools exist only to surface
+    # visuals_action / visuals_status, and both names are defined
+    # only in visuals/standalone.py (:239 / :119), with no
+    # lower-layer home. max_imported 5 (visuals.standalone :22/:23;
+    # core.policy L1 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3452 import_module
+    # f"{__package__}.{name}", with "visuals_standalone" in the
+    # tool-name list at registry.py:3537) — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this pin
+    # applied removes exactly the 2 visuals_standalone lines and
+    # adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s125/simulate_all.py, scenario
+    # A: 21 -> 19). The target stays L5: pinning it down was
+    # simulated and fails mechanically (see
+    # docs/CAPS_SWEEP_SLICE125.md) — the target alone adds 11
+    # (21 -> 30), and the target plus its own L5 imports adds 9
+    # (21 -> 28).
+    "nomorals.tools.visuals_standalone": 5,
+    # Slice 126: community/economy_jobs is the economy registrar +
+    # tick over the L5 agents organs — "the registrar + tick, shaped
+    # like the group-rhythm clock" (its own docstring). Same shape
+    # as tools.ta above: a genuine L5 composition, not an L4
+    # foundation module — both legs are the module's whole job, not
+    # mechanical reaches. The :39 leg (ensure_economy_claim_jobs)
+    # registers the durable tick through the routine-jobs organ's
+    # registrar API (cadence_from_env / parse_cadence /
+    # ensure_routine_job / remove_job_by_name, all defined only in
+    # agents/routine_jobs.py:127/:156/:181/:200); the :123 leg
+    # (run_economy_claim_tick_once) sends its nudge cards through
+    # the group-rhythm tick's sender contract (_default_sender,
+    # defined only in agents/group_rhythm.py:421) when no sender is
+    # passed — the only production caller (tools/autonomy's
+    # _economy_claim_tick_tool) calls without one, so the fallback
+    # fires on the real path. max_imported 5 (routine_jobs :39,
+    # group_rhythm :123; social.chat.* + community.group_economy L4
+    # otherwise); its only static importers are L5
+    # (agents/partner/runtime.py:5699, tools/autonomy.py:1155) — so
+    # 5 <= 5 <= 5 satisfies the pin rule. The full scan with this
+    # pin applied removes exactly the 2 economy_jobs lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s126/simulate_all.py, scenario
+    # A: 19 -> 17). The targets stay L5: pinning them down was
+    # simulated and fails mechanically or on role (see
+    # docs/CAPS_SWEEP_SLICE126.md) — routine_jobs alone removes 1
+    # (19 -> 18) but is an agents registrar re-layered as
+    # foundation, group_rhythm alone adds 2 (19 -> 20), the
+    # group_rhythm chain adds 22 (19 -> 40), and both targets
+    # together net zero (19 -> 19). Slice 109's unify-first
+    # prescription for remove_job_by_name was tested and does not
+    # hold: the two copies differ in error handling (scheduler.
+    # ensure propagates a raising scheduler.remove; routine_jobs
+    # suppresses it), so unifying changes behaviour for one side's
+    # callers either way — and even unified, the :39 statement
+    # still imports three other names defined only in routine_jobs,
+    # so the line would remain (the scan attributes one violation
+    # per import statement).
+    "nomorals.community.economy_jobs": 5,
+    # Slice 127: tools/devon_os is the brain tool surface over the
+    # os control plane — "A thin surface over nomorals.os ... the
+    # tool only routes arguments and shapes the reply" (its own
+    # docstring). status/services/health/resources read the live
+    # kernel through the L1 holder (slice 114 moved it to
+    # core.live_kernel, so that leg is not upward); snapshots and
+    # snapshot compose SnapshotManager from os.snapshots, the
+    # organ's snapshot entry point (defined only in
+    # os/snapshots.py:234 — no lower-layer home). Same shape as
+    # tools/craftlauncher above: a genuine L5 composition, not an
+    # L4 foundation tool. max_imported 5 (os.snapshots :52; core
+    # L1 otherwise); its only static importer is
+    # agents/partner/runtime_hardware_mesh.py:523 (L5, the /devonos
+    # chat surface) — so 5 <= 5 <= 5 satisfies the pin rule; the
+    # tools registry loads it dynamically by dotted name
+    # (registry.py:3548 "devon_os"). The full scan with this pin
+    # applied removes exactly the 1 devon_os line and adds zero
+    # new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s127/simulate_all.py,
+    # scenario A: 17 -> 16). The target stays L5: pinning
+    # os.snapshots down was simulated and is mechanically clean
+    # alone (17 -> 16, scenario B) but rejected on role (see
+    # docs/CAPS_SWEEP_SLICE127.md) — it is the Fix-17 application
+    # service (transactional snapshot/restore over storage/backup,
+    # docstore, parity and archives), used by the L5 partner
+    # runtime + L7 CLI; pinning it to L2 strands its archives
+    # legs (17 -> 18, scenario D).
+    "nomorals.tools.devon_os": 5,
+    # Slice 128: tools/mesh is the brain tool surface over the L5
+    # mesh organ — "A thin surface over nomorals.mesh ... the tool
+    # only routes arguments and shapes the reply" (its own
+    # docstring). nodes/register/heartbeat compose NodeRegistry +
+    # LocalTransport, dispatch/poll/complete/fail/pending compose
+    # MeshTasks through the transport, prune composes NodeRegistry,
+    # and stats composes the transport — the organ owns presence
+    # (ready → suspect → gone), the leased task queue, retry
+    # policies and capability routing. Same shape as tools.devon_os
+    # above: a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (the mesh package :27; core.policy L1 +
+    # storage.db L2 otherwise); its only static importer is
+    # agents/partner/runtime_hardware_mesh.py:183 (L5, the /mesh
+    # chat surface — a lazy import inside _control_mesh) — so
+    # 5 <= 5 <= 5 satisfies the pin rule; the tools registry loads
+    # it dynamically by dotted name (registry.py:3544 "mesh"), and
+    # the `nm mesh` CLI (cmdline/commands/mesh.py) imports the
+    # mesh organ directly, never the tool. The full scan with this
+    # pin applied removes exactly the 1 mesh line and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s128/simulate_all.py,
+    # scenario A: 16 -> 15). The mesh organ itself stays L5:
+    # pinning it down was simulated and is mechanically clean at
+    # every layer (16 -> 15, 0 added, scenarios B/D) but rejected
+    # on role (see docs/CAPS_SWEEP_SLICE128.md) — it is a declared
+    # L5 organ (LAYERS: "phone-to-cloud worker mesh ... L5 organ;
+    # wraps storage.queue"), peer of stream/power/hub/sync, and
+    # re-layering it as foundation would let any L4 module import
+    # the leased task queue and presence table.
+    "nomorals.tools.mesh": 5,
+    # Slice 129: tools/hub_server is the brain tool surface over
+    # the L5 hub organ — "A thin surface over nomorals.hub.server
+    # ... the tool only routes arguments and shapes the reply" (its
+    # own docstring). status/config/serve/stop compose HubServer +
+    # hub_config + serve — the organ owns the HTTP listener, bearer
+    # <redacted>, long-poll and the mesh/sync routes (hub/server.py:98/298/
+    # 1087, defined nowhere else). Same shape as tools.mesh above:
+    # a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (hub.server :26; core.policy L1 + storage.db L2
+    # otherwise); its static importers are
+    # agents/partner/runtime_hardware_mesh.py:305 (L5, the /hubserver
+    # chat surface — a lazy import inside _control_hubserver) and
+    # cmdline/commands/hubserver.py:23 (L7, the `nm hubserver` CLI)
+    # — so 5 <= 5 <= 5 satisfies the pin rule; the tools registry
+    # loads it dynamically by dotted name (registry.py:3545
+    # "hub_server"). The full scan with this pin applied removes
+    # exactly the 1 hub_server line and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s129/simulate_all.py,
+    # scenario A: 15 -> 14). The hub organ itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (15 -> 24 at L4, +10, scenario B; 15 -> 30 at L2, +16,
+    # scenario D — hub/server.py strands its mesh/sync legs and
+    # hub/control.py strands its agents/tools legs; see
+    # docs/CAPS_SWEEP_SLICE129.md), not merely on role — this
+    # slice's chain is bounded by mechanics, not role.
+    "nomorals.tools.hub_server": 5,
+    # Slice 130: games/tutorial_steps is the tutorial-chain data
+    # leaf (the 7-step chain: order + steps + action map) split out
+    # of games/onboarding.py — stdlib only (typing.Any), zero
+    # nomorals imports, so max_imported 0; its importers are
+    # social/chat/packs (L4, the getting-started pack's games
+    # track) and games/onboarding itself (L5, re-export + the
+    # engine helpers), so 0 <= 1 <= 4 satisfies the pin rule —
+    # the same shape as autonomy.knobs (slice 110), a stdlib-only
+    # leaf living in an L5 package. The split (not a pin of the
+    # whole onboarding engine) is what fixes the line: pinning
+    # packs L5 was simulated and FAILS (14 -> 14: the packs line
+    # leaves but tgbot_buttons.py:1319, L4, arrives — and pinning
+    # tgbot_buttons up too cascades to +26, 14 -> 39), and pinning
+    # the whole onboarding engine L4 is mechanically clean
+    # (14 -> 13, 0 added) but role-wrong — the 1,110-line boost /
+    # ledger / anti-farming engine is games application logic,
+    # not L4 foundation; only its tutorial data is a leaf. The
+    # full scan with this pin + the re-point applied removes
+    # exactly the 1 packs line and adds zero new violations
+    # (simulated before editing, in a scratch worktree at base:
+    # ~/workspace/cap-sweep-scratch/s130/sim-wt, 14 -> 13).
+    "nomorals.games.tutorial_steps": 1,
+    # Slice 131: tools/codews is the brain tool surface over the L5
+    # codews organ — "the CodeWorkspace for Devon herself" (its own
+    # docstring), mirroring `nm repo` verb for verb over the same
+    # CodeWorkspace / patch / run the CLI drives: status/branches/
+    # diff/log/commit compose CodeWorkspace (codews/workspace.py:46),
+    # patch_review/patch_apply compose review_patch/apply_patch
+    # (codews/patch.py:292/:506), test/build compose run_tests/
+    # run_build (codews/run.py:326/:444) — all five names defined
+    # only in the organ, with no lower-layer home. Same shape as
+    # tools.mesh above: a genuine L5 composition, not an L4
+    # foundation tool. max_imported 5 (the codews package :32,
+    # core.policy L1 otherwise); it has NO production static
+    # importer at all — the tools registry loads it dynamically by
+    # dotted name (registry.py:3630 "codews"), and the `nm repo`
+    # CLI imports the codews organ directly, never the tool — so
+    # 5 <= 5 <= (no importer) satisfies the pin rule. The full
+    # scan with this pin applied removes exactly the 1 codews line
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s131/simulate_all.py,
+    # scenario A: 13 -> 12). The codews organ itself stays L5:
+    # pinning it down was simulated and is mechanically clean at
+    # every variant (13 -> 12, 0 added, scenarios B/C/D — the
+    # package pin matches its submodules by longest prefix, so C
+    # re-layers the whole organ too) but rejected on role (see
+    # docs/CAPS_SWEEP_SLICE131.md) — it is a declared L5 organ
+    # (LAYERS: "an L5 organ beside agents/missions"), the
+    # repo-mutation engine (patch apply, commit, test runs,
+    # builds); re-layering it as L4 foundation would let any L4
+    # module import it. The three sibling surfaces over the same
+    # organ (tools/compute, tools/explain_command,
+    # tools/datatools) are already pinned L5 above.
+    "nomorals.tools.codews": 5,
+    # Slice 132: tools/commitments_standalone is the commitments
+    # brain tool — "the obligation layer for Devon herself" (its own
+    # docstring) — over the L3 commitments service (status/list/add/
+    # kept/broken/cancel/overdue/due/reliability/verify/household/
+    # extract/audit), plus the remind action, whose arm leg composes
+    # the L5 scheduling surface: it arms one-shot message jobs on
+    # the canonical agent scheduler through the scheduling tool's
+    # own resolver (_scheduler, tools/scheduling.py:24 — extras ->
+    # facade -> registry cache -> construct). The reuse is by
+    # explicit design ("Same resolution as the scheduling tool",
+    # commitments_standalone.py:37) so arming behaves identically
+    # to the scheduling tool itself. Same shape as tools/ta
+    # (slice 124, a tool surface over an L3 organ plus L5 legs,
+    # pinned L5) and tools/identity_standalone (slice 123, a
+    # single L5 tick leg pins the surface): a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5
+    # (tools.scheduling :46; commitments.service L3 +
+    # commitments.ledger L2 + core.policy L1 otherwise); its only
+    # static importer is cmdline/commands/commitments (L7, :52,
+    # the `nm commitments` CLI, lazy inside _cmd_commitments) —
+    # so 5 <= 5 <= 7 satisfies the pin rule — and the tools
+    # registry loads it dynamically by dotted name
+    # (registry.py:3592 "commitments_standalone"). The full scan
+    # with this pin applied removes exactly the 1
+    # commitments_standalone line and adds zero new violations
+    # (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s132/simulate_all.py,
+    # scenario A: 12 -> 11). The scheduling tool itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (12 -> 13 at L4, +2, scenario B — it strands its
+    # agents.scheduler :36 and triggers.engine :347 legs; the
+    # extended chain adds 18, 12 -> 29, scenario C — see
+    # docs/CAPS_SWEEP_SLICE132.md). The pin also repairs
+    # tools/scheduling's own pin rule: its minimum static
+    # importer was this module at L4, so 5 <= 5 <= 4 failed on
+    # exactly the line this pin removes; once pinned, scheduling
+    # has no static importer below L5.
+    "nomorals.tools.commitments_standalone": 5,
+    # Slice 133: tools/health_standalone is the health brain tool —
+    # "Devon's health organ for the brain" (its own docstring) — over
+    # the L5 health organ's service: every one of its 24 actions runs
+    # the same health_action control chat (health/service.py:198)
+    # over the owner-scoped timeline, and its description is built
+    # from the service's ACTIONS (health/service.py:31). The service
+    # names it as one of its three declared surfaces ("Surfaces
+    # sharing this layer: ... brain:
+    # nomorals.tools.health_standalone (the `health` tool)",
+    # health/service.py:9-15) beside chat (/health) and the CLI
+    # (nm health), which both import the service directly. Same
+    # shape as tools/codews (slice 131) and
+    # tools/commitments_standalone (slice 132): a genuine L5
+    # composition, not an L4 foundation tool. max_imported 5
+    # (health.service :22; core.policy L1 otherwise); it has NO
+    # production static importer at all — the tools registry loads
+    # it dynamically by dotted name (registry.py:3656
+    # "health_standalone") — so 5 <= 5 <= (no importer) satisfies
+    # the pin rule. The full scan with this pin applied removes
+    # exactly the 1 health_standalone line and adds zero new
+    # violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s133/simulate_all.py,
+    # scenario A: 11 -> 10). The health service itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (11 -> 35 at L4, +25, scenario B — it strands its ten L5
+    # health/* legs; the extended chain still adds 6, 11 -> 16,
+    # scenario C — see docs/CAPS_SWEEP_SLICE133.md). The pin also
+    # repairs health/service's own pin rule: its minimum static
+    # importer was this module at L4, so 5 <= 5 <= 4 failed on
+    # exactly the line this pin removes; once pinned, the service
+    # has no static importer below L5.
+    "nomorals.tools.health_standalone": 5,
+    # Slice 134: tools/integrations is the integrations brain tool —
+    # "Devon's own handle on the integrations package" (its own
+    # docstring) — over the L5 integrations organ: its two tools
+    # (integration_list / integration_status) both run _sections(),
+    # which delegates every section to integrations.expose (the one
+    # canonical descriptor layer, tools/integrations.py:27) — the
+    # email/calendar/smart-home descriptors over the organ's
+    # backends, plus the honest static sections (twin/shopping/
+    # routines/voice/market/payments). Same shape as
+    # tools/health_standalone (slice 133) and tools/codews (slice
+    # 131): a genuine L5 composition, not an L4 foundation tool.
+    # max_imported 5 (the :27 expose leg; core.logging_setup L1
+    # otherwise); it has NO production static importer at all —
+    # the tools registry loads it dynamically by dotted name
+    # (registry.py:3558 "integrations") — so 5 <= 5 <= (no
+    # importer) satisfies the pin rule. The full scan with this
+    # pin applied removes exactly the 1 integrations line and
+    # adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s134/simulate_all.py,
+    # scenario A: 10 -> 9). The expose submodule itself stays L5:
+    # pinning it down was simulated and FAILS MECHANICALLY
+    # (10 -> 20 at L4, +10, scenario B — it strands its ten L5
+    # integrations/* legs; and it does not even remove the :27
+    # line, which the scan attributes to the integrations
+    # package, not to expose — see
+    # docs/CAPS_SWEEP_SLICE134.md). Re-layering the whole
+    # integrations package at L4 also fails mechanically (10 ->
+    # 14, +5, scenario C). The pin also repairs the integrations
+    # package's own pin rule: its minimum static importer was
+    # this module at L4, so 5 <= 5 <= 4 failed on exactly the
+    # line this pin removes; once pinned, the package has no
+    # static importer below L5.
+    "nomorals.tools.integrations": 5,
+    # Slice 135: tools/models_provision is the /models brain tool —
+    # "the ONE command that covers all of Devon's models" (its own
+    # docstring) — a genuine L5 composition surface: it orchestrates
+    # provisioning across the organs (characters, DJ, voice, image,
+    # security, accounts) and the literary house, which it reaches
+    # through the L5 partner runtime's house provisioner
+    # (DevonHouseProvisioner / _literary_house / _provision_house,
+    # tools/models_provision.py:2080, inside _provision_house_entry).
+    # Same shape as tools/health_standalone (slice 133) and
+    # tools/integrations (slice 134): a genuine L5 composition, not
+    # an L4 foundation tool. max_imported 5 (the :2080 runtime_meta
+    # leg; everything else <= L4); its only production static
+    # importers are agents/partner/runtime (L5, :4875) and
+    # cmdline/commands/av (L7, :183) — so 5 <= 5 <= 5 satisfies the
+    # pin rule. The slice-130 warning was checked first: there is
+    # NO L4 static importer (audio/models.py:28 and
+    # cmdline/commands/models.py:420 import `nomorals.tools`, the
+    # package, not the module — imported_nomorals attributes
+    # `from ...tools import models_provision` to the package — and
+    # the tools registry loads the module dynamically by dotted
+    # name, registry.py:3655 "models_provision"). The full scan with
+    # this pin applied removes exactly the 1 models_provision line
+    # and adds zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s135/simulate_all.py,
+    # scenario A: 9 -> 8). The partner runtime itself stays L5:
+    # pinning runtime_meta down was simulated and FAILS MECHANICALLY
+    # (9 -> 50 at L4, +42, scenario B — it strands its 42 L5 legs;
+    # the extended chain still adds 105, 9 -> 113, scenario E; and
+    # re-layering the whole agents.partner package at L4 gives
+    # 9 -> 682, +674, scenario C — see
+    # docs/CAPS_SWEEP_SLICE135.md). The pin also repairs
+    # runtime_meta's own pin rule: its minimum static importer was
+    # this module at L4, so 5 <= 5 <= 4 failed on exactly the line
+    # this pin removes; once pinned, runtime_meta has no static
+    # importer below L5.
+    "nomorals.tools.models_provision": 5,
+    # Slice 136: tools/offline is the offline-fallback brain tool —
+    # "A thin surface over nomorals.offline and
+    # nomorals.agents.offline_host" (its own docstring) — over the
+    # L5 offline host: status/queue compose summarize_offline_state
+    # from agents.offline_host (queue rows, the 5-minute sync job,
+    # the BrainGate episodes, the matrix), matrix composes
+    # matrix_table from the offline organ, and sync composes
+    # OfflineHost.drain — the same drain the 5-minute tick runs.
+    # Same shape as tools/health_standalone (slice 133) and
+    # tools/models_provision (slice 135): a genuine L5 composition,
+    # not an L4 foundation tool. max_imported 5 (the :24
+    # offline_host leg; core.policy L1 + the offline organ L4
+    # otherwise); its only production static importer is
+    # agents/partner/runtime_hardware_mesh (L5, :436 — the /offline
+    # chat surface, a lazy import inside _control_offline) — so
+    # 5 <= 5 <= 5 satisfies the pin rule; the tools registry loads
+    # it dynamically by dotted name (registry.py:3547 "offline"),
+    # and the `nm offline` CLI (cmdline/commands/offline.py:96)
+    # imports the host directly, never the tool. The slice-130
+    # warning was checked first: there is NO L4 static importer.
+    # The full scan with this pin applied removes exactly the 1
+    # offline line and adds zero new violations (simulated before
+    # editing, ~/workspace/cap-sweep-scratch/s136/simulate_all.py,
+    # scenario A: 8 -> 7). The offline host itself stays L5:
+    # pinning it down was simulated and is mechanically neutral at
+    # best (8 -> 8, scenario B — it strands its :308
+    # agents.email_triage leg; the extended chain adds 2, 8 -> 9,
+    # scenario C; the pair is 8 -> 8, scenario D; the whole agents
+    # package at L4 gives 8 -> 520, +515, scenario E — see
+    # docs/CAPS_SWEEP_SLICE136.md) and role-wrong (the 537-line
+    # host wiring the gateway/notifier/email applier plus the
+    # 5-minute tick registrar, living in agents/ by design). The
+    # pin also repairs offline_host's own pin rule: its minimum
+    # static importer was this module at L4, so 5 <= 5 <= 4 failed
+    # on exactly the line this pin removes; once pinned, the host
+    # has no static importer below L5.
+    "nomorals.tools.offline": 5,
     # recurrence is a pure-math leaf (stdlib only, zero intra-project
     # imports) that lives in the L4 scheduler package. storage.queue
     # (L2) delegates its cron to it — the Wave-5 follow-up retired
@@ -632,6 +1276,41 @@ MODULE_PINS: dict[str, int] = {
     # and the builders package itself (L7). The rest of builders/
     # (run/serve/smoke lifecycle) stays L7. T1.6 re-pin (pass #96).
     "nomorals.builders.app_builder": 5,
+    # Slice 115: the builders/ entry-point-vs-library split. The five
+    # primitives are core-only leaves (see docs/CAPS_SWEEP_SLICE115.md
+    # for the full chain table, verified with the test's own scan):
+    # export/install/run import core (L1) only; smoke imports core +
+    # the run leaf above; style imports no nomorals module at all.
+    # Each is pinned at its true dependency level (L1), the
+    # autonomy.knobs / browser.failures shape. Their static importers
+    # are the builders library itself and the L7 benchmark CLI, so
+    # 1 <= 1 <= min_importer holds for every one (run's lowest
+    # importer is smoke, L1 once pinned: 1 <= 1 <= 1).
+    "nomorals.builders.export": 1,
+    "nomorals.builders.install": 1,
+    "nomorals.builders.run": 1,
+    "nomorals.builders.smoke": 1,
+    "nomorals.builders.style": 1,
+    # Slice 115: the template pipeline half of the split. scaffold
+    # imports core (L1) only and verify composes the five L1 leaves
+    # above plus core (its max_imported is 4, via scaffold) — but
+    # they are the library API the L4 tools surface and the L5
+    # partner runtime consume, not kernel leaves: pinning them L1
+    # would let any layer import the whole build lifecycle, so they
+    # are pinned at the layer of their lowest importer (L4,
+    # tools/builders), the browser.provision / os.resources shape
+    # (slice 112/114). Pin rule: scaffold 1 <= 4 <= 4 (importers
+    # verify L4, tools/builders L4, benchmark L7); verify 4 <= 4 <=
+    # 4 (importers deliver L7, runtime_system L5, tools/builders
+    # L4 — the re-points make tools/builders its lowest importer).
+    # The full scan with these pins applied removes exactly the
+    # tools/builders.py:41 and runtime_system.py:6369 lines and adds
+    # zero new violations (simulated before editing,
+    # ~/workspace/cap-sweep-scratch/s115/simulate.py: 57 -> 55).
+    # deliver stays L7 (unpinned): it imports backup.protect (L5),
+    # so it cannot pin below L5, and the package __init__ stays L7.
+    "nomorals.builders.scaffold": 4,
+    "nomorals.builders.verify": 4,
     # Thin tool-registry bridge for the builders organ: its only job is to
     # expose builders/app_builder's register() hook under the name the
     # tool registry's register_builtins() imports.  An entry-point-layer
@@ -652,6 +1331,25 @@ MODULE_PINS: dict[str, int] = {
     "nomorals.finance.digest": 5,
     "nomorals.finance.overview": 5,
     "nomorals.finance.tools": 5,
+    # Slice 117: finance/standalone is the finance organ's composition
+    # surface, not a ledger primitive — the status read composes the
+    # stores, the tick handlers delegate to the L5 evaluation/digest
+    # engines, the `nm ledger` CLI dispatches to the L5 chat-command
+    # module, and the backends section probes the L5 FX engine
+    # (integrations.naija_shopping) — so it pins at L5, the T1.6
+    # agent-composition shape (tools/stream, slice 116). Pin rule:
+    # max_imported 5 (alerts/digest/commands, integrations) <= 5 <=
+    # min_importer 5 (finance.tools, cmdline.commands.finance_commerce
+    # L7). The re-draw alternatives fail: the three targets cannot pin
+    # down (max_imported 5 each, via agents.notifier / naija_shopping /
+    # connectors.exness / agents.financial_expert / finance.overview),
+    # and the one shared piece that could move down already did —
+    # AlertStore (+ Alert, KIND_*) moved to finance/alert_store.py (L4)
+    # in this slice, which removes the status-count line; the pin
+    # removes the other four. Full-scan simulation before editing:
+    # 49 -> 45, exactly the 4 lines removed, 0 added
+    # (~/workspace/cap-sweep-scratch/s117/simulate.py).
+    "nomorals.finance.standalone": 5,
     # tools/autonomy and tools/finance are agent-composed capabilities
     # (they orchestrate autonomy.* / finance.* at L5), not foundation
     # tools — pinned with the modules they compose. The rest of tools/
@@ -980,11 +1678,12 @@ MODULE_PINS: dict[str, int] = {
     # nomorals import is storage.sidecars (L2, lazy in
     # Timeline.__init__), so L2 is its true dependency level, the
     # scheduler.ensure shape (max_imported 2, pinned 2). Its static
-    # importers are the stream tool (L4), the timeline/stream/search/
-    # mission CLIs and the API server (all L7), so 2 <= 2 <= 4
-    # satisfies the pin rule. The search timeline adapter keeps
-    # taking its Timeline injected; the pin only states the store's
-    # level. Resolves tools/stream.py:98.
+    # importers are the stream tool (L5 since slice 116, pinned as
+    # the L5 composition surface over the stream organ), the
+    # timeline/stream/search/mission CLIs and the API server (all
+    # L7), so 2 <= 2 <= 5 satisfies the pin rule. The search
+    # timeline adapter keeps taking its Timeline injected; the pin
+    # only states the store's level. Resolves tools/stream.py:98.
     "nomorals.os.timeline": 2,
     # os.resources_failures is a failure ledger importing only core
     # (core.failure_store + core.limits) — the same shape as
@@ -1537,6 +2236,2362 @@ class TestLayering(unittest.TestCase):
                 f"{a} -> {b}" for a, b in sorted(stale)),
         )
         self.assertEqual(violations, [], "layer violations:\n  " + "\n  ".join(violations))
+
+    def test_builders_library_split(self) -> None:
+        """The builders/ entry-point-vs-library split (slice 115).
+
+        The library half is pinned below the L7 package so the L4
+        tools surface and the L5 partner runtime import the pipeline
+        directly: the five primitives are L1 core-only leaves and the
+        template pipeline (scaffold/verify) is L4. The package itself
+        stays L7 (its entry-point half: ``__init__`` re-export surface
+        + ``deliver``). The two former package importers must reach
+        the submodules, and the four names they need must be the same
+        objects via either path (no behaviour change).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.builders"), 7)
+        self.assertEqual(layer_of_dotted("nomorals.builders.deliver"), 7)
+        self.assertEqual(layer_of_dotted("nomorals.builders.app_builder"), 5)
+        for dotted in ("nomorals.builders.export",
+                       "nomorals.builders.install",
+                       "nomorals.builders.run",
+                       "nomorals.builders.smoke",
+                       "nomorals.builders.style"):
+            self.assertEqual(layer_of_dotted(dotted), 1, dotted)
+        for dotted in ("nomorals.builders.scaffold",
+                       "nomorals.builders.verify"):
+            self.assertEqual(layer_of_dotted(dotted), 4, dotted)
+        # The four names are the same objects via the package and via
+        # the library submodules (the re-point changes the import path,
+        # not the object). Use import_module, not `import ... as ...`:
+        # the package re-exports `scaffold` the function, which
+        # shadows the `scaffold` submodule attribute on the package.
+        import importlib
+
+        import nomorals.builders as pkg
+
+        scaffold_mod = importlib.import_module("nomorals.builders.scaffold")
+        verify_mod = importlib.import_module("nomorals.builders.verify")
+
+        self.assertIs(pkg.KINDS, scaffold_mod.KINDS)
+        self.assertIs(pkg.describe, scaffold_mod.describe)
+        self.assertIs(pkg.scaffold, scaffold_mod.scaffold)
+        self.assertIs(pkg.build_and_verify, verify_mod.build_and_verify)
+        # Neither former package importer may import the bare package.
+        for rel in ("tools/builders.py",
+                    "agents/partner/runtime_system.py"):
+            path = PACKAGE_ROOT / rel
+            tree = ast.parse(path.read_text(encoding="utf-8"),
+                             filename=str(path))
+            parts = tuple(path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+            targets = {t for t, _ in imported_nomorals(tree, parts)}
+            self.assertNotIn("nomorals.builders", targets, rel)
+
+    def test_tools_stream_composition_pin(self) -> None:
+        """The stream tool is an L5 composition surface (slice 116).
+
+        ``tools/stream.py`` is the production caller for both stream
+        clients (its own docstring), orchestrating the L5 stream
+        organ across its four actions — so it pins at L5, the T1.6
+        agent-composition shape (tools.deals / tools.games /
+        tools.services), and the stream organ itself stays L5. The
+        pin removes exactly the 5 stream lines from the violation
+        list (55 -> 50) and adds none. The composition still exists:
+        the tool still imports the three stream submodules, and its
+        status action still runs through the ``_poll`` leg.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.stream"), 5)
+        for dotted in ("nomorals.stream",
+                       "nomorals.stream._poll",
+                       "nomorals.stream.dashboard_client",
+                       "nomorals.stream.phone_client"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The tool still composes the organ: it statically imports
+        # all three stream submodules (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/stream.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.stream._poll",
+                       "nomorals.stream.dashboard_client",
+                       "nomorals.stream.phone_client"):
+            self.assertIn(dotted, targets, dotted)
+        # The _poll leg still runs: status with no server up answers
+        # honestly and reports the knobs (max_drain_depth/page_limit
+        # are called in the status branch — the values themselves are
+        # the registered cap defaults, so assert the shape, not the
+        # numbers).
+        from nomorals.tools.stream import run_stream
+
+        reply = run_stream(None, action="status")
+        self.assertIn("down", reply)
+        self.assertIn("page limit:", reply)
+        self.assertIn("drain depth:", reply)
+        # The only static importer is still the L7 CLI surface.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/stream.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.stream", cli_targets)
+
+    def test_finance_standalone_composition_pin(self) -> None:
+        """The finance standalone surface is an L5 composition surface (slice 117).
+
+        ``finance/standalone.py`` is the finance organ's composition
+        surface: the status read composes the stores, the tick handlers
+        delegate to the L5 alert-evaluation and digest engines, the
+        ``nm ledger`` CLI dispatches to the L5 chat-command module, and
+        the backends section probes the L5 FX engine — so it pins at L5,
+        the T1.6 agent-composition shape (tools.stream, slice 116), and
+        the finance organ itself stays split (package L4, agent-facing
+        modules L5). The pin removes exactly the 4 remaining
+        finance/standalone lines from the violation list (49 -> 45) and
+        adds none; the fifth line went away by moving the shared piece
+        down (AlertStore lives in finance/alert_store.py at L4, and the
+        status count reaches it there). The composition still exists:
+        standalone still imports alerts/digest/commands and the
+        integrations package, and all four legs still run.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.finance.standalone"), 5)
+        for dotted in ("nomorals.finance.alerts",
+                       "nomorals.finance.commands",
+                       "nomorals.finance.digest",
+                       "nomorals.finance.overview",
+                       "nomorals.finance.tools"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.finance.alert_store"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.finance"), 4)
+        # The moved store is one object on both sides of the re-export,
+        # and standalone reaches it at its L4 home, not via the L5 engine.
+        from nomorals.finance import alert_store as store_mod
+        from nomorals.finance import alerts as alerts_mod
+
+        self.assertIs(alerts_mod.AlertStore, store_mod.AlertStore)
+        self.assertIs(alerts_mod.Alert, store_mod.Alert)
+        self.assertIs(alerts_mod.KIND_PRICE_ABOVE,
+                      store_mod.KIND_PRICE_ABOVE)
+        path = PACKAGE_ROOT / "finance/standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.finance.alerts",
+                       "nomorals.finance.digest",
+                       "nomorals.finance.commands",
+                       "nomorals.integrations",
+                       "nomorals.finance.alert_store"):
+            self.assertIn(dotted, targets, dotted)
+        # The AlertStore import itself comes from .alert_store: walk the
+        # ImportFrom nodes (imported_nomorals only yields targets).
+        alert_store_imports = [
+            sorted(a.name for a in node.names)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "alert_store"]
+        self.assertEqual(alert_store_imports, [["AlertStore"]])
+        alerts_imports = [
+            sorted(a.name for a in node.names)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "alerts"]
+        self.assertNotIn(["AlertStore"], alerts_imports)
+        # All four composed legs still run, offline on a tmp home.
+        import tempfile
+        from types import SimpleNamespace
+
+        from nomorals.finance.alerts import AlertStore, add_alert
+        from nomorals.finance.standalone import (
+            finance_status,
+            run_alert_tick,
+            run_digest_tick,
+            run_ledger_cli,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = SimpleNamespace(home_path=tmp)
+            # Backends leg (:261, FX engine probe) + counts leg (:174,
+            # AlertStore at its L4 home) via the status read.
+            status = finance_status(settings=settings)
+            self.assertTrue(status["ok"])
+            self.assertTrue(status["backends"]["fx"][
+                "approximate_fallback_when_offline"])
+            self.assertEqual(status["counts"]["alerts"], 0)
+            # Alerts leg (:441): a seeded alert fires on injected prices.
+            add_alert("price_above", "BTC", 100.0,
+                      store=AlertStore(settings=settings))
+            fired: list[str] = []
+            result = run_alert_tick(
+                settings=settings,
+                notify=lambda title, body: fired.append(body),
+                price_fn=lambda symbol, market: {
+                    "price": 150.0, "change_pct_24h": 1.0},
+                fx_fn=lambda base: None)
+            self.assertEqual(result["fired"], 1)
+            self.assertTrue(fired and "BTC" in fired[0])
+            # Digest leg (:447): the weekly digest composes and reports.
+            digest = run_digest_tick(SimpleNamespace(settings=settings))
+            self.assertTrue(digest["ok"])
+            self.assertIn("weekly money digest", digest["text"])
+            # Commands leg (:486): the CLI dispatches to the chat module.
+            code, out = run_ledger_cli(["bogus"], settings=settings)
+            self.assertEqual(code, 2)
+            self.assertIn("nm ledger", out)
+
+    def test_tools_core_surfaces_composition_pin(self) -> None:
+        """The core/context/meta surfaces tool is an L5 composition surface (slice 118).
+
+        ``tools/core_surfaces.py`` is Devon's self-inspection surface:
+        the ``context_engine`` tool composes the L5 context organ across
+        its actions — budget profiles + ContextBudget/ContextEngine for
+        budget/preview/build/compact, Section + BuiltContext +
+        WasteDetector for waste, Section + audit_prefix_stability for
+        cache — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; finance/standalone, slice 117), and
+        the context organ itself stays L5. The pin removes exactly the
+        4 core_surfaces lines from the violation list (45 -> 41) and
+        adds none. The composition still exists: the module still
+        imports the context package + sections + engine, and all four
+        context legs still run. The other two tools (core_config over
+        core L1, organs over meta L2) are read-only inspection surfaces
+        consumed by the same L5 partner runtime that imports this
+        module, so pinning the file — not splitting it — is the honest
+        side: the L5 runtime (agents/partner/runtime_meta) and the L7
+        CLI are its only static importers, so 5 <= 5 <= 5 satisfies
+        the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.core_surfaces"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.context",
+                       "nomorals.context.sections",
+                       "nomorals.context.engine"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the context package and both submodules (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/core_surfaces.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.context",
+                       "nomorals.context.sections",
+                       "nomorals.context.engine"):
+            self.assertIn(dotted, targets, dotted)
+        # All four context legs still run.
+        from nomorals.tools.core_surfaces import context_data
+
+        budget = context_data("budget")
+        self.assertTrue(budget["ok"])
+        self.assertAlmostEqual(sum(budget["allocations"].values()), 1.0,
+                               places=3)
+        preview = context_data("preview", "hello world " * 50, budget=200)
+        self.assertTrue(preview["ok"], preview)
+        self.assertIn("total_tokens", preview)
+        waste = context_data("waste", "hello world " * 50)
+        self.assertTrue(waste["ok"], waste)
+        self.assertIn("reclaimable_tokens", waste)
+        cache = context_data("cache", "hello world")
+        self.assertTrue(cache["ok"], cache)
+        self.assertIn("stable", cache)
+        # The static importers are still the L5 partner runtime and
+        # the L7 CLI surface (the registry loads the module
+        # dynamically by dotted name, never by static import).
+        for rel in ("agents/partner/runtime_meta.py",
+                    "cmdline/commands/core_surfaces.py"):
+            mod_path = PACKAGE_ROOT / rel
+            mod_tree = ast.parse(mod_path.read_text(encoding="utf-8"),
+                                 filename=str(mod_path))
+            mod_parts = tuple(mod_path.relative_to(PACKAGE_ROOT)
+                              .with_suffix("").parts)
+            mod_targets = {t for t, _ in imported_nomorals(mod_tree,
+                                                            mod_parts)}
+            self.assertIn("nomorals.tools.core_surfaces", mod_targets, rel)
+
+    def test_tools_craft_composition_pin(self) -> None:
+        """The craft board tool is an L5 composition surface (slice 119).
+
+        ``tools/craft.py`` is the craft cooperative board for Devon
+        herself: board/coverage compose coverage_report +
+        render_board/render_coverage from the craft package, status
+        composes capability_status + render_capability_status, intake
+        composes compose_for_goal from craft.run + coverage_report
+        from craft.coverage, and run composes run_goal from craft.run
+        — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; tools/core_surfaces, slice 118),
+        and the craft organ itself stays L5. The pin removes exactly
+        the 4 craft lines from the violation list (41 -> 37) and adds
+        none. The composition still exists: the module still imports
+        the craft package + temporary + run + coverage, and all four
+        read-only legs still run (the run leg is not exercised here —
+        it creates a real mission and opens contracts). The tool has
+        no production static importer at all — the registry loads it
+        dynamically by dotted name and the `nm craft` CLI imports the
+        craft organ directly — so 5 <= 5 <= (no importer) satisfies
+        the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.craft"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.craft",
+                       "nomorals.craft.coverage",
+                       "nomorals.craft.temporary",
+                       "nomorals.craft.run"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the craft package and the temporary/run/coverage submodules
+        # (the pin re-layers the composer, it does not remove the
+        # composition).
+        path = PACKAGE_ROOT / "tools/craft.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.craft",
+                       "nomorals.craft.coverage",
+                       "nomorals.craft.temporary",
+                       "nomorals.craft.run"):
+            self.assertIn(dotted, targets, dotted)
+        # All four read-only legs still run. The craft tool function
+        # is a closure inside register(registry), so drive it through
+        # a minimal fake registry that captures the registered tool.
+        from types import SimpleNamespace
+
+        from nomorals.tools.craft import register
+
+        class _FakeRegistry:
+            def __init__(self) -> None:
+                self.context = SimpleNamespace(db=None)
+                self.tools: dict[str, object] = {}
+
+            def register(self, name: str, description: str = "",
+                         capability: object = None,
+                         parameters: object = None) -> object:
+                def deco(fn: object) -> object:
+                    self.tools[name] = fn
+                    return fn
+                return deco
+
+        fake = _FakeRegistry()
+        register(fake)
+        self.assertIn("craft", fake.tools)
+        craft = fake.tools["craft"]
+        board = craft(action="board")
+        self.assertIn("board", board)
+        self.assertIn("domains", board)
+        coverage = craft(action="coverage")
+        self.assertIn("coverage", coverage)
+        status = craft(action="status", field="python")
+        self.assertIn("status", status)
+        intake = craft(action="intake", goal="ship the build pipeline")
+        self.assertIn("intake", intake)
+        self.assertIn("plan", intake)
+        self.assertIn("domains", intake)
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm craft` CLI imports the craft organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/craft.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
+        self.assertNotIn("nomorals.tools.craft", cli_targets)
+        self.assertIn("nomorals.craft", cli_targets)
+
+    def test_tools_sync_composition_pin(self) -> None:
+        """The sync tool is an L5 composition surface (slice 120).
+
+        ``tools/sync.py`` is the brain's handle on multi-device
+        replication: status/keys/get/put/delete/push/pull/both/
+        preview/history/gc/digest/peer/ns compose build_session +
+        the surface ops from the sync package, publish/apply compose
+        publish_from_context/apply_to_context from sync.producers,
+        auto composes start/stop_autosync + autosync_stats from
+        sync.jobs, and the __sync_tick__ scheduler tick registers
+        under SYNC_TOOL from sync.jobs — so it pins at L5, the T1.6
+        agent-composition shape (tools.stream, slice 116;
+        tools/core_surfaces, slice 118; tools/craft, slice 119),
+        and the sync organ itself stays L5. The pin removes exactly
+        the 4 sync lines from the violation list (37 -> 33) and adds
+        none. The composition still exists: the module still imports
+        the sync package + sync.jobs, and every leg still runs (put/
+        get/status/push/ns through the surface, publish through the
+        producers, auto through the jobs, the tick through SYNC_TOOL).
+        The tool has no production static importer at all — the
+        registry loads it dynamically by dotted name and the `nm
+        sync` CLI imports the sync organ directly — so
+        5 <= 5 <= (no importer) satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.sync"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.sync",
+                       "nomorals.sync.jobs",
+                       "nomorals.sync.surface",
+                       "nomorals.sync.producers"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the sync package and sync.jobs (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/sync.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.sync", "nomorals.sync.jobs"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the real ToolRegistry (the
+        # same drive as tests/test_sync_standalone.py's
+        # BrainToolTests). The context shape is that file's _ctx:
+        # an in-memory db, an unconfigured hub, a peer store and a
+        # preference store for the publish leg.
+        from types import SimpleNamespace
+
+        from nomorals.storage.db import Database
+        from nomorals.sync import SyncStore
+        from nomorals.tools import registry as tool_registry
+        from nomorals.tools import sync as sync_tool
+
+        class _FakePrefs:
+            def __init__(self) -> None:
+                self.weights = {("music", "genre", "afrobeats"): 0.8}
+
+            def domains(self) -> list[str]:
+                return ["music", "books"]
+
+            def get_weights(self, domain: str) -> dict:
+                out: dict = {}
+                for (d, axis, value), w in self.weights.items():
+                    if d == domain:
+                        out.setdefault(axis, {})[value] = w
+                return out
+
+            def get_weight(self, domain: str, axis: str,
+                           value: str) -> float:
+                return self.weights.get((domain, axis, value), 0.0)
+
+            def update_weight(self, domain: str, axis: str,
+                              value: str, delta: float) -> float:
+                if domain not in self.domains():
+                    return 0.0
+                key = (domain, axis, value)
+                self.weights[key] = self.weights.get(key, 0.0) + delta
+                return self.weights[key]
+
+        peer = SyncStore(Database(":memory:"), device_id="peer")
+        ctx = SimpleNamespace(
+            db=Database(":memory:"),
+            settings=SimpleNamespace(
+                hub=SimpleNamespace(url="", token="",
+                                    request_timeout=5.0),
+                home_path=None),
+            device_id="dev-a", extras={})
+        ctx._sync_peer_store = peer
+        ctx._preferences_store = _FakePrefs()
+        reg = tool_registry.ToolRegistry(ctx)
+        sync_tool.register(reg)
+        self.assertIsNotNone(reg.get("sync"))
+        self.assertIsNotNone(reg.get("__sync_tick__"))
+        fn = reg._tools["sync"].fn
+        # :23 surface leg — put/get round-trip, status, keys, push.
+        self.assertTrue(fn(action="put", key="theme",
+                           value={"mode": "dark"})["ok"])
+        got = fn(action="get", key="theme")
+        self.assertEqual(got["value"], {"mode": "dark"})
+        self.assertTrue(fn(action="status")["ok"])
+        self.assertIn("theme", fn(action="keys")["keys"])
+        self.assertTrue(fn(action="push")["ok"])
+        self.assertIsNotNone(peer.get("theme"))
+        # :23 surface leg — namespaces.
+        self.assertTrue(fn(action="ns", sub="create",
+                           name="prefs")["ok"])
+        self.assertTrue(fn(action="ns", sub="put", name="prefs",
+                           key="lang", value="en")["ok"])
+        self.assertEqual(fn(action="ns", sub="get",
+                            name="prefs")["value"], {"lang": "en"})
+        # :22 producers leg — publish preference weights.
+        self.assertTrue(fn(action="publish")["ok"])
+        # :21 jobs leg — auto status (no scheduler: honest stats).
+        auto = fn(action="auto")
+        self.assertTrue(auto["ok"])
+        self.assertIs(auto["running"], False)
+        self.assertEqual(auto["stats"]["runs"], 0)
+        # :24 SYNC_TOOL leg — the scheduler tick.
+        self.assertTrue(reg._tools["__sync_tick__"].fn()["ok"])
+        self.assertFalse(fn(action="frobnicate")["ok"])
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm sync` CLI imports the sync organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/sync.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree, cli_parts)}
+        self.assertNotIn("nomorals.tools.sync", cli_targets)
+        self.assertIn("nomorals.sync", cli_targets)
+
+    def test_tools_federated_search_composition_pin(self) -> None:
+        """The federated-search tool is an L5 composition surface (slice 121).
+
+        ``tools/federated_search.py`` is the brain's handle on
+        federated search + the retrieval spine: federated_search
+        composes federated_search() from search.federated (one query
+        across all sources, fused), search_status composes
+        search_status() from search.status (honest backend report),
+        and retrieve composes Library from books.library +
+        CanonCorpus from wisdom.corpus through the L3 retrieval
+        spine — so it pins at L5, the T1.6 agent-composition shape
+        (tools.stream, slice 116; tools.sync, slice 120), and all
+        four organs stay L5. The pin removes exactly the 4
+        federated_search lines from the violation list (33 -> 29)
+        and adds none. The composition still exists: the module
+        still imports all four L5 targets plus the L3 spine, and
+        every leg still runs (federated_search honestly skips the
+        unconfigured web_tavily backend, search_status reports the
+        backends, retrieve runs both corpora through the spine in
+        keyword mode). The tool has no production static importer
+        at all — the registry loads it dynamically by dotted name
+        and the `nm search` CLI imports the search organ directly —
+        so 5 <= 5 <= (no importer) satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.federated_search"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.search.federated",
+                       "nomorals.search.status",
+                       "nomorals.books.library",
+                       "nomorals.wisdom.corpus"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.retrieval.spine"), 3)
+        # The module still composes the organs: it statically imports
+        # all four L5 targets plus the L3 retrieval spine (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/federated_search.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.search.federated",
+                       "nomorals.search.status",
+                       "nomorals.books.library",
+                       "nomorals.wisdom.corpus",
+                       "nomorals.retrieval.spine"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the same FakeRegistry drive
+        # as tests/test_retrieval_search_standalone.py's
+        # test_brain_tools_register (context None: both corpora
+        # construct, so the retrieve legs run against empty stores).
+        from nomorals.tools.federated_search import register
+        from nomorals.wisdom.errors import CorpusError
+
+        tools: dict = {}
+
+        class _FakeRegistry:
+            context = None
+
+            def register(self, name, description="",
+                         capability=None):
+                def deco(fn):
+                    tools[name] = fn
+                    return fn
+                return deco
+
+        register(_FakeRegistry())
+        self.assertEqual(
+            {"federated_search", "search_status", "retrieve"},
+            set(tools))
+        # :44 federated leg — unconfigured backend: honest skip.
+        resp = tools["federated_search"]("cats",
+                                         sources="web_tavily")
+        self.assertIn("web_tavily", resp["sources_skipped"])
+        # :64 status leg — honest backend report, no secret values.
+        status = tools["search_status"]()
+        self.assertIn("web_backends", status)
+        tavily = next(r for r in status["web_backends"]
+                      if r["name"] == "web_tavily")
+        self.assertIs(tavily["configured"], False)
+        # :88/:94 retrieve legs — both corpora through the spine in
+        # keyword mode (empty stores: no hits, no notes — notes ==
+        # [] proves both legs constructed and ran). The hybrid
+        # default honestly raises on the wisdom corpus's empty
+        # semantic index instead of answering silently.
+        out = tools["retrieve"]("test query", mode="keyword")
+        self.assertEqual(out["hits"], [])
+        self.assertEqual(out["notes"], [])
+        with self.assertRaises(CorpusError):
+            tools["retrieve"]("test query")
+        # No production module statically imports the tool: the
+        # registry loads it dynamically by dotted name, and the
+        # `nm search` CLI imports the search organ directly.
+        cli_path = PACKAGE_ROOT / "cmdline/commands/search.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertNotIn("nomorals.tools.federated_search", cli_targets)
+        self.assertIn("nomorals.search", cli_targets)
+
+    def test_tools_power_composition_pin(self) -> None:
+        """The power tool is an L5 composition surface (slice 122).
+
+        ``tools/power.py`` is the brain's handle on
+        battery/thermal-aware scheduling: status composes
+        PowerMonitor from power.monitor + power_config() from
+        power.config, scheduler/enqueue/poll/complete/fail/
+        deferred/ledger compose shared_scheduler() +
+        scheduler_kwargs() from power.jobs/power.config, and tick
+        composes run_power_tick_once() from power.jobs — so it pins
+        at L5, the T1.6 agent-composition shape (tools.stream,
+        slice 116; tools.sync, slice 120; tools/federated_search,
+        slice 121), and the power organ itself stays L5. The pin
+        removes exactly the 3 power lines from the violation list
+        (29 -> 26) and adds none. The composition still exists: the
+        module still imports all three L5 targets, and every leg
+        still runs (status fail-open with no sampler, scheduler
+        stats, an enqueue/poll/complete round-trip, deferred,
+        ledger, the tick, the unknown-action error — the same drive
+        as tests/test_hardware_mesh_standalone.py's
+        test_power_tool_status_scheduler_enqueue_poll, against an
+        isolated NM_HOME). Unlike the earlier composition pins this
+        tool DOES have static importers — but both sit at or above
+        L5 (the L5 partner runtime-hardware-mesh handler and the
+        L7 `nm power` CLI, both lazy power_sync imports) — so
+        5 <= 5 <= 5 satisfies the pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.power"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        for dotted in ("nomorals.power.config",
+                       "nomorals.power.jobs",
+                       "nomorals.power.monitor"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        self.assertEqual(layer_of_dotted("nomorals.power"), 5)
+        # The module still composes the organ: it statically imports
+        # all three L5 targets (the pin re-layers the composer, it
+        # does not remove the composition).
+        path = PACKAGE_ROOT / "tools/power.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        for dotted in ("nomorals.power.config",
+                       "nomorals.power.jobs",
+                       "nomorals.power.monitor"):
+            self.assertIn(dotted, targets, dotted)
+        # Every leg still runs, through the same FakeRegistry drive
+        # as tests/test_hardware_mesh_standalone.py's
+        # test_power_tool_status_scheduler_enqueue_poll — against an
+        # isolated NM_HOME so the shared scheduler DB is fresh.
+        import os
+        import tempfile
+
+        from nomorals.tools.power import register
+
+        home = tempfile.mkdtemp(prefix="layering-power-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"power"}, set(tools))
+            fn = tools["power"]
+            # :35 monitor leg + :33 config leg — status, fail-open
+            # with no sampler (the live monitor reads this box).
+            status = fn(action="status")
+            self.assertTrue(status["ok"])
+            self.assertEqual(status["degradation_level"], 0)
+            self.assertIn("config", status)
+            # :33 config leg + :34 jobs leg — scheduler stats.
+            sched = fn(action="scheduler")
+            self.assertTrue(sched["ok"])
+            self.assertEqual(sched["pending"],
+                             {"light": 0, "medium": 0, "heavy": 0})
+            self.assertIn("config", sched)
+            # :34 jobs leg — enqueue / poll / complete round-trip.
+            enq = fn(action="enqueue", params={
+                "task_type": "test-work", "power_class": "light",
+                "tier": "background"})
+            self.assertTrue(enq["ok"])
+            job_id = enq["job_id"]
+            polled = fn(action="poll", params={"worker": "test"})
+            self.assertTrue(polled["ok"])
+            self.assertTrue(any(t["job_id"] == job_id
+                                for t in polled["tasks"]))
+            self.assertTrue(fn(action="complete",
+                               params={"job_id": job_id})["ok"])
+            after = fn(action="scheduler")
+            self.assertEqual(after["pending"],
+                             {"light": 0, "medium": 0, "heavy": 0})
+            # :34 jobs leg — deferred + ledger + tick.
+            self.assertTrue(fn(action="deferred")["ok"])
+            ledger = fn(action="ledger")
+            self.assertTrue(ledger["ok"])
+            self.assertIn("energy", ledger)
+            self.assertIn("budgets", ledger)
+            self.assertTrue(fn(action="tick")["ok"])
+            self.assertFalse(fn(action="frobnicate")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The tool's static importers sit at or above L5: the L5
+        # partner runtime-hardware-mesh handler imports power_sync
+        # lazily, and the L7 `nm power` CLI imports power_sync
+        # lazily too — and imports the organ directly as well.
+        # (The registry also loads the tool dynamically by dotted
+        # name, registry.py:3549 "power".)
+        mesh_path = (PACKAGE_ROOT
+                     / "agents/partner/runtime_hardware_mesh.py")
+        mesh_tree = ast.parse(mesh_path.read_text(encoding="utf-8"),
+                              filename=str(mesh_path))
+        mesh_parts = tuple(mesh_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        mesh_targets = {t for t, _ in imported_nomorals(mesh_tree,
+                                                         mesh_parts)}
+        self.assertIn("nomorals.tools.power", mesh_targets)
+        cli_path = PACKAGE_ROOT / "cmdline/commands/power.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.power", cli_targets)
+        self.assertIn("nomorals.power", cli_targets)
+
+    def test_legal_tools_composition_pin(self) -> None:
+        """The legal tool is an L5 composition surface (slice 123).
+
+        ``legal/tools.py`` is the brain's front door over the legal
+        organ plus the two scheduler tick tools, and both ticks exist
+        only to publish Notifier notes — the portfolio tick composes
+        Notifier(context) with run_portfolio_tick_once, the
+        regulatory tick composes Notifier(context) with
+        run_regulatory_tick_once — so it pins at L5, the T1.6
+        agent-composition shape (tools.power, slice 122), and the
+        notifier organ itself stays L5. The pin removes exactly the
+        2 legal lines from the violation list (26 -> 24 alone,
+        26 -> 23 with the identity_standalone pin) and adds none.
+        The composition still exists: the module still imports
+        agents.notifier, and both tick legs still run (against an
+        isolated NM_HOME, with the portfolio's default DB pointed
+        at a tmp path so the drive never touches ~/.nomorals).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.legal.tools"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.legal"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.agents.notifier"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        # The module still composes the organ: it statically imports
+        # agents.notifier (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "legal/tools.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.notifier", targets)
+        # Both tick legs still run, through the same FakeRegistry
+        # drive as tests/test_legal_standalone.py's
+        # test_brain_tool_actions_and_tick_tools — against an
+        # isolated NM_HOME, with the portfolio default DB pointed
+        # at a tmp path (legal/portfolio.py:_DEFAULT_DB is
+        # ~/.nomorals/legal/portfolio.db regardless of NM_HOME, so
+        # the drive patches it rather than touching the real home).
+        # The alert count is date-dependent (seeded sample
+        # obligations go due over time), so assert the shape, not
+        # the number; ok True proves the Notifier leg constructed
+        # and ran (a failed import/construction returns ok False).
+        import os
+        import tempfile
+        from unittest import mock
+
+        from nomorals.legal.tools import (
+            PORTFOLIO_TICK_TOOL,
+            REGWATCH_TICK_TOOL,
+            register,
+        )
+
+        home = tempfile.mkdtemp(prefix="layering-legal-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            db_path = os.path.join(home, "portfolio.db")
+            with mock.patch(
+                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
+                register(_FakeRegistry())
+            self.assertEqual(
+                {"legal", PORTFOLIO_TICK_TOOL, REGWATCH_TICK_TOOL},
+                set(tools))
+            with mock.patch(
+                    "nomorals.legal.portfolio._DEFAULT_DB", db_path):
+                port = tools[PORTFOLIO_TICK_TOOL]()
+                regw = tools[REGWATCH_TICK_TOOL]()
+            self.assertTrue(port["ok"])
+            self.assertIn("alerts", port)
+            self.assertTrue(regw["ok"])
+            self.assertEqual(regw["alerts"], 0)
+            self.assertFalse(regw["fetcher_wired"])
+            # The main action still runs (no Notifier leg there).
+            self.assertTrue(tools["legal"]("caps")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3835 import_module "nomorals.legal.tools").
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('import_module("nomorals.legal.tools")',
+                      registry_src)
+
+    def test_tools_identity_standalone_composition_pin(self) -> None:
+        """The iddocs tool is an L5 composition surface (slice 123).
+
+        ``tools/identity_standalone.py`` is the brain front door over
+        the L1 identity organ plus the expiry-reminder tick, and the
+        tick exists only to ping the owner through the L5 agents
+        notifier organ — it composes Notifier(context) with
+        run_identity_expiry_tick_once — so it pins at L5, the T1.6
+        agent-composition shape (legal/tools, this slice), and the
+        notifier organ itself stays L5. The pin removes exactly the
+        1 identity line from the violation list (26 -> 25 alone,
+        26 -> 23 with the legal/tools pin) and adds none. The
+        composition still exists: the module still imports
+        agents.notifier, and the tick leg still runs (against an
+        isolated NM_HOME, which the identity organ honours).
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.identity_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.agents.notifier"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.identity"), 1)
+        # The module still composes the organ: it statically imports
+        # agents.notifier (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "tools/identity_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.notifier", targets)
+        # The tick leg still runs, through the same FakeRegistry
+        # drive as tests/test_identity_life_people_standalone.py's
+        # tick tests — against an isolated NM_HOME (the identity
+        # organ honours NM_HOME, so a fresh home has no documents
+        # and nothing is due). ok True proves the Notifier leg
+        # constructed and ran (a failed import/construction returns
+        # ok False with an error).
+        import os
+        import tempfile
+
+        from nomorals.tools.identity_standalone import register
+
+        home = tempfile.mkdtemp(prefix="layering-identity-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"iddocs", "__identity_expiry_tick__"},
+                             set(tools))
+            tick = tools["__identity_expiry_tick__"]()
+            self.assertTrue(tick["ok"])
+            self.assertEqual(tick["due_count"], 0)
+            self.assertFalse(tick["notified"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The only static importer sits at L7: the `nm iddocs` CLI
+        # imports handle_iddocs (iddocs.py:41) — and the tools
+        # registry loads the module dynamically by dotted name
+        # (registry.py:3658 "identity_standalone").
+        cli_path = PACKAGE_ROOT / "cmdline/commands/iddocs.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.identity_standalone", cli_targets)
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"identity_standalone"', registry_src)
+
+    def test_tools_ta_composition_pin(self) -> None:
+        """The TA tool is an L5 composition surface (slice 124).
+
+        ``tools/ta.py`` is Devon's direct front door to the L3 ta
+        organ plus the L5 financial-expert organ and the L5 trading
+        tool, so it pins at L5, the T1.6 agent-composition shape
+        (tools.identity_standalone, slice 123), and both targets stay
+        L5. The pin removes exactly the 2 ta lines from the violation
+        list (23 -> 21 alone) and adds none. The composition still
+        exists: the module still statically imports both targets, and
+        both legs still run (against an isolated NM_HOME, through the
+        same FakeRegistry drive as the probes): ta_status with
+        probe=False reads the trading gates (no db in the context, so
+        the honest SentinelError "no database in this context" with
+        live inert — an import failure would surface as
+        ModuleNotFoundError in the gates error instead), and
+        ta_backtest reaches the FinancialExpert (the bar fetch is
+        patched at the get_ohlcv network boundary to raise
+        MarketDataError, so the drive is deterministic in a cell
+        without exchange egress; the expert's own mapping turns it
+        into SentinelError "market data unreachable" — the import,
+        the construction and _load_bars all executed).
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.ta"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.financial_expert"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools.trading"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.ta"), 3)
+        # The module still composes both organs: it statically
+        # imports agents.financial_expert and tools.trading (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/ta.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.financial_expert", targets)
+        self.assertIn("nomorals.tools.trading", targets)
+        # Both legs still run, through the FakeRegistry drive —
+        # against an isolated NM_HOME (the evidence store honours
+        # NM_HOME, so a fresh home has no records).
+        import os
+        import tempfile
+        from unittest import mock
+
+        from nomorals.integrations import market_data
+        from nomorals.tools.ta import register
+
+        home = tempfile.mkdtemp(prefix="layering-ta-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual(
+                {"ta_backtest", "ta_indicators", "ta_risk",
+                 "ta_lessons", "ta_meta", "ta_evidence", "ta_status"},
+                set(tools))
+            # The :903 leg: ta_status reads the live gates through
+            # the trading module's own helpers. No db in the
+            # context, so the gates report the honest SentinelError
+            # and live stays inert.
+            status = tools["ta_status"](probe=False)
+            self.assertTrue(status["ok"])
+            gates = status["live_gates"]
+            self.assertTrue(gates["live_inert"])
+            self.assertIn("no database in this context",
+                          gates.get("error", ""))
+            self.assertNotIn("ModuleNotFoundError",
+                             gates.get("error", ""))
+            self.assertNotIn("ImportError", gates.get("error", ""))
+            self.assertEqual(status["evidence"]["records"], 0)
+            # The :135 leg: ta_backtest delegates to
+            # FinancialExpert. The bar fetch is patched at the
+            # get_ohlcv network boundary (this cell has no exchange
+            # egress), so the expert raises its own honest
+            # SentinelError — proving the import, the construction
+            # and _load_bars all executed.
+            with (
+                mock.patch.object(
+                    market_data, "get_ohlcv",
+                    side_effect=market_data.MarketDataError(
+                        "no network in test")),
+                self.assertRaises(Exception) as caught,
+            ):
+                tools["ta_backtest"](symbol="BTC/USDT",
+                                     record_evidence=False)
+            self.assertEqual(type(caught.exception).__name__,
+                             "SentinelError")
+            self.assertIn("market data unreachable",
+                          str(caught.exception))
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "ta" in the tool-name list at registry.py:3636).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"ta",  # TA brain tools', registry_src)
+
+    def test_tools_visuals_standalone_composition_pin(self) -> None:
+        """The visuals-standalone tool is an L5 composition surface
+        (slice 125).
+
+        ``tools/visuals_standalone.py`` is the brain tool surface
+        over the L5 visuals organ — the revived surfaces that had no
+        brain caller (codegraph, bridge, profile) plus measured
+        status and a real render probe — so it pins at L5, the T1.6
+        agent-composition shape (tools.visuals, already pinned L5
+        over the same organ), and the target stays L5. The pin
+        removes exactly the 2 visuals_standalone lines from the
+        violation list (21 -> 19 alone) and adds none. The
+        composition still exists: the module still statically
+        imports visuals.standalone, and both legs still run
+        (against an isolated NM_HOME, through the same FakeRegistry
+        drive as tests/test_visuals_standalone.py's
+        test_brain_tools_register_and_round_trip): visuals_status
+        returns the measured status (ok True, codegraph module
+        present, bridge idle) and visuals_action with the profile
+        verb picks the live renderer for a termux profile — an
+        import failure would raise ModuleNotFoundError at register
+        time instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.visuals_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.visuals.standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.visuals"), 5)
+        # The module still composes the organ: it statically
+        # imports visuals.standalone (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/visuals_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.visuals.standalone", targets)
+        # Both legs still run, through the FakeRegistry drive —
+        # against an isolated NM_HOME.
+        import os
+        import tempfile
+
+        from nomorals.tools.visuals_standalone import register
+
+        home = tempfile.mkdtemp(prefix="layering-visuals-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = str(home)
+        try:
+            tools: dict = {}
+
+            class _FakeRegistry:
+                context = None
+
+                def register(self, name, description="",
+                             capability=None, **kwargs):
+                    def deco(fn):
+                        tools[name] = fn
+                        return fn
+                    return deco
+
+            register(_FakeRegistry())
+            self.assertEqual({"visuals_status", "visuals_action"},
+                             set(tools))
+            # The :23 leg: visuals_status dispatches to
+            # visuals.standalone.visuals_status — measured, honest.
+            status = tools["visuals_status"]()
+            self.assertTrue(status["ok"], status.get("modules"))
+            self.assertIn("codegraph", status["modules"])
+            self.assertEqual(status["bridge"]["running_ports"], [])
+            self.assertEqual(status["limits"]["capped"], [])
+            # The :22 leg: visuals_action dispatches to
+            # visuals.standalone.visuals_action — the profile verb
+            # picks the live renderer for a termux profile.
+            picked = tools["visuals_action"](
+                action="profile",
+                spec={"kind": "scene", "objects": []},
+                profile_kind="termux")
+            self.assertTrue(picked["ok"], picked)
+            self.assertEqual(picked["target"], "live")
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # No production static importer: the tools registry loads
+        # the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "visuals_standalone" in the tool-name list at
+        # registry.py:3537).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"visuals_standalone", "voice_standalone",',
+                      registry_src)
+
+    def test_community_economy_jobs_composition_pin(self) -> None:
+        """The economy registrar + tick is an L5 composition surface
+        (slice 126).
+
+        ``community/economy_jobs.py`` is the registrar + tick over
+        the L5 agents organs — "shaped like the group-rhythm
+        clock" — so it pins at L5, the T1.6 agent-composition shape
+        (tools.ta, tools.stream), and both targets stay L5. The pin
+        removes exactly the 2 economy_jobs lines from the violation
+        list (19 -> 17 alone) and adds none. The composition still
+        exists: the module still statically imports both
+        routine_jobs and group_rhythm, and both legs still run:
+        ensure_economy_claim_jobs registers the durable tick
+        through the routine-jobs registrar (and retires it honestly
+        on spec "0" through remove_job_by_name), and
+        run_economy_claim_tick_once with a context gateway and no
+        send builds its sender through group_rhythm._default_sender
+        and delivers the batched nudge card — an import failure
+        would leave send None and the card undelivered instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.community.economy_jobs"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.community"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.routine_jobs"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.group_rhythm"), 5)
+        # The pin rule's upper bound: both static importers are L5.
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.autonomy"), 5)
+        # The module still composes both organs: it statically
+        # imports routine_jobs and group_rhythm (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "community/economy_jobs.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.routine_jobs", targets)
+        self.assertIn("nomorals.agents.group_rhythm", targets)
+        # Both legs still run, against an isolated surface — the
+        # same drive as tests/test_economy_claim_tick.py.
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from nomorals.community.economy_jobs import (
+            ensure_economy_claim_jobs,
+            run_economy_claim_tick_once,
+        )
+        from nomorals.social.chat.group_surface import GroupStore, GroupSurface
+
+        class _FakeScheduler:
+            def __init__(self):
+                self.jobs = []
+                self.added = 0
+
+            def list_jobs(self):
+                return [dict(j) for j in self.jobs]
+
+            def add(self, name, spec, payload_kind, payload,
+                    **kwargs):
+                self.added += 1
+                job = {"id": "j1", "name": name, "spec": spec,
+                       "kind": "every", "enabled": True}
+                self.jobs.append(job)
+                return dict(job)
+
+            def remove(self, job_id):
+                self.jobs = [j for j in self.jobs
+                             if j["id"] != job_id]
+                return True
+
+        # The :39 leg: register through the routine-jobs registrar
+        # API, then retire honestly on spec "0".
+        sched = _FakeScheduler()
+        self.assertEqual(
+            ensure_economy_claim_jobs(sched)["status"], "created")
+        self.assertEqual(sched.added, 1)
+        out = ensure_economy_claim_jobs(sched, spec="0")
+        self.assertEqual(out["status"], "disabled")
+        self.assertEqual(out["removed"], 1)
+        self.assertEqual(sched.jobs, [])
+        self.assertIsNone(ensure_economy_claim_jobs(None))
+        # The :123 leg: tick with a context gateway and no send —
+        # the sender must come from group_rhythm._default_sender.
+        now = time.time() - (time.time() % 86400) + 12 * 3600
+        group = "telegram-bot:-100111"
+        home = tempfile.mkdtemp(prefix="layering-economy-")
+        surface = GroupSurface(GroupStore(
+            Path(home) / "g.json").load())
+        surface.update_settings(group, economy_enabled=True)
+        entry = surface.store.group(group)
+        entry["members"]["7"] = {"user_id": "7", "name": "Ada",
+                                 "username": "ada"}
+        surface.store.save()
+        self.assertTrue(surface.claim_state(group)["claimed"])
+        econ = surface.economy
+        econ.verify_member(group, "7")
+        for _ in range(3):
+            econ.record_activity(group, "7", "helpful_answer",
+                                 now=now)
+
+        class _Gateway:
+            def __init__(self):
+                self.sent = []
+
+            def send(self, platform, chat, text, *,
+                     buttons=None, parse_mode=""):
+                self.sent.append({"platform": platform,
+                                  "text": text,
+                                  "buttons": buttons})
+                return True
+
+        gateway = _Gateway()
+        ctx = SimpleNamespace(gateway=gateway)
+        summary = run_economy_claim_tick_once(
+            context=ctx, surface=surface, now=now)
+        self.assertEqual(summary["auto_claimed"], 1)
+        self.assertEqual(len(gateway.sent), 1)
+        self.assertIn("Helpful Hands", gateway.sent[0]["text"])
+        self.assertIn("/daily", gateway.sent[0]["text"])
+
+    def test_tools_devon_os_composition_pin(self) -> None:
+        """The Devon-OS tool is an L5 composition surface
+        (slice 127).
+
+        ``tools/devon_os.py`` is the brain tool surface over the
+        os control plane — "A thin surface over nomorals.os ...
+        the tool only routes arguments and shapes the reply" — so
+        it pins at L5, the T1.6 agent-composition shape
+        (tools.craftlauncher over os.launcher, tools.stream), and
+        the target stays L5. The pin removes exactly the 1
+        devon_os line from the violation list (17 -> 16 alone)
+        and adds none. The composition still exists: the module
+        still statically imports os.snapshots, and the :52 leg
+        still runs: with no live kernel, snapshots lists the
+        on-disk state through SnapshotManager and snapshot
+        creates one — an import failure would surface as
+        ok False from devon_os_sync instead.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.tools.devon_os"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.os.snapshots"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.os"), 6)
+        # The pin rule's upper bound: the only static importer
+        # is L5 (agents/partner/runtime_hardware_mesh, :523).
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        # The module still composes the os organ: it statically
+        # imports os.snapshots (the pin re-layers the composer,
+        # it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/devon_os.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.os.snapshots", targets)
+        self.assertIn("nomorals.core.live_kernel", targets)
+        # The :52 leg still runs, against an isolated HOME — the
+        # same drive as
+        # tests/test_hardware_mesh_standalone.py's
+        # test_devon_os_tool_no_live_kernel_is_honest.
+        import os
+        import tempfile
+
+        from nomorals.os.kernel import live_kernel
+        from nomorals.tools.devon_os import devon_os_sync
+
+        self.assertIsNone(live_kernel())
+        home = tempfile.mkdtemp(prefix="layering-devon-os-")
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = home
+        try:
+            result = devon_os_sync(action="status")
+            self.assertFalse(result["ok"])
+            self.assertIn("no live kernel", result["error"])
+            self.assertIn("run_chat_bot", result["fix"])
+            snaps = devon_os_sync(action="snapshots")
+            self.assertTrue(snaps["ok"])
+            self.assertFalse(snaps["live_kernel"])
+            self.assertEqual(snaps["count"], 0)
+            created = devon_os_sync(
+                action="snapshot", params={"label": "probe"})
+            self.assertTrue(created["ok"])
+            snaps = devon_os_sync(action="snapshots")
+            self.assertEqual(snaps["count"], 1)
+        finally:
+            if old_home is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = old_home
+        # No production static importer below L5: the tools
+        # registry loads the module dynamically by dotted name
+        # (registry.py:3452 import_module f"{__package__}.{name}",
+        # with "devon_os" in the tool-name list at
+        # registry.py:3548).
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"devon_os",  # L6 kernel, services, health, '
+                      'snapshots (tool "devon_os")', registry_src)
+
+    def test_tools_mesh_composition_pin(self) -> None:
+        """The mesh tool is an L5 composition surface (slice 128).
+
+        ``tools/mesh.py`` is the brain tool surface over the mesh
+        organ — "A thin surface over nomorals.mesh ... the tool only
+        routes arguments and shapes the reply" — so it pins at L5,
+        the T1.6 agent-composition shape (tools.devon_os, slice
+        127; tools.power, slice 122), and the mesh organ itself
+        stays L5. The pin removes exactly the 1 mesh line from the
+        violation list (16 -> 15) and adds none. The composition
+        still exists: the module still statically imports the mesh
+        package, and the :27 leg still runs: register/heartbeat/
+        nodes/dispatch/poll/complete/pending/stats/prune all run
+        through HttpTransport/LocalTransport/MeshTasks/NodeRegistry
+        against an isolated NM_HOME.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.mesh"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.mesh"), 5)
+        # The pin rule's upper bound: the only static importer is L5
+        # (agents/partner/runtime_hardware_mesh, :183).
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        # The module still composes the organ: it statically imports
+        # the mesh package (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "tools/mesh.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.mesh", targets)
+        # The :27 leg still runs, against an isolated NM_HOME — the
+        # same drive as tests/test_hardware_mesh_standalone.py's
+        # test_mesh_round_trip_local.
+        import os
+        import tempfile
+
+        from nomorals.tools.mesh import mesh_sync
+
+        home = tempfile.mkdtemp(prefix="layering-mesh-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = home
+        try:
+            reg = mesh_sync(action="register", node="phone",
+                            params={"platform": "termux",
+                                    "capabilities": ["camera"]})
+            self.assertTrue(reg["ok"])
+            node_id = reg["node"]["node_id"]
+            self.assertTrue(mesh_sync(action="heartbeat",
+                                      node=node_id)["ok"])
+            nodes = mesh_sync(action="nodes")
+            self.assertTrue(nodes["ok"])
+            self.assertTrue(any(n["node_id"] == node_id
+                                for n in nodes["nodes"]))
+            disp = mesh_sync(action="dispatch", params={
+                "task_type": "echo", "payload": {"msg": "hi"},
+                "target_node": node_id})
+            self.assertTrue(disp["ok"])
+            job_id = disp["job_id"]
+            polled = mesh_sync(action="poll", node=node_id)
+            self.assertTrue(polled["ok"])
+            self.assertTrue(any(t["job_id"] == job_id
+                                for t in polled["tasks"]))
+            self.assertTrue(mesh_sync(
+                action="complete",
+                params={"job_id": job_id, "result": "done"})["ok"])
+            pending = mesh_sync(action="pending")
+            self.assertTrue(pending["ok"])
+            self.assertTrue(all(t["job_id"] != job_id
+                                for t in pending["tasks"]))
+            self.assertTrue(mesh_sync(action="stats")["ok"])
+            self.assertTrue(mesh_sync(action="prune")["ok"])
+            self.assertFalse(mesh_sync(action="frobnicate")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The tool's only static importer is the L5 partner
+        # runtime-hardware-mesh handler (a lazy import inside
+        # _control_mesh, the /mesh chat surface); the tools
+        # registry loads the module dynamically by dotted name
+        # (registry.py:3544 "mesh"), and the `nm mesh` CLI imports
+        # the mesh organ directly, never the tool.
+        mesh_path = (PACKAGE_ROOT
+                     / "agents/partner/runtime_hardware_mesh.py")
+        mesh_tree = ast.parse(mesh_path.read_text(encoding="utf-8"),
+                              filename=str(mesh_path))
+        mesh_parts = tuple(mesh_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        mesh_targets = {t for t, _ in imported_nomorals(mesh_tree,
+                                                         mesh_parts)}
+        self.assertIn("nomorals.tools.mesh", mesh_targets)
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"mesh",  # device mesh nodes + task queue',
+                      registry_src)
+        cli_path = PACKAGE_ROOT / "cmdline/commands/mesh.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertNotIn("nomorals.tools.mesh", cli_targets)
+        self.assertIn("nomorals.mesh", cli_targets)
+
+    def test_tools_hub_server_composition_pin(self) -> None:
+        """The hub-server tool is an L5 composition surface (slice 129).
+
+        ``tools/hub_server.py`` is the brain tool surface over the
+        hub organ — "A thin surface over nomorals.hub.server ...
+        the tool only routes arguments and shapes the reply" — so it
+        pins at L5, the T1.6 agent-composition shape (tools.mesh,
+        slice 128; tools.devon_os, slice 127), and the hub organ
+        itself stays L5. The pin removes exactly the 1 hub_server
+        line from the violation list (15 -> 14) and adds none. The
+        composition still exists: the module still statically
+        imports hub.server, and the :26 leg still runs: status /
+        config / serve / stop all run through HubServer +
+        hub_config + serve against an isolated NM_HOME.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.hub_server"),
+                         5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.hub.server"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.hub"), 5)
+        # The pin rule's upper bound: the static importers are L5
+        # (agents/partner/runtime_hardware_mesh, :305) and L7
+        # (cmdline/commands/hubserver, :23) — so min_importer is 5.
+        self.assertEqual(layer_of_dotted(
+            "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.cmdline.commands.hubserver"), 7)
+        # The module still composes the organ: it statically imports
+        # hub.server (the pin re-layers the composer, it does not
+        # remove the composition).
+        path = PACKAGE_ROOT / "tools/hub_server.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.hub.server", targets)
+        # The :26 leg still runs, against an isolated NM_HOME — the
+        # same drive as tests/test_hardware_mesh_standalone.py's
+        # test_hub_server_tool_status_and_config, plus a serve/stop
+        # round-trip on a scratch port.
+        import os
+        import tempfile
+
+        from nomorals.tools.hub_server import hub_server_sync
+
+        home = tempfile.mkdtemp(prefix="layering-hubserver-")
+        old_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = home
+        try:
+            status = hub_server_sync(action="status")
+            self.assertTrue(status["ok"])
+            self.assertFalse(status["running"])
+            config = hub_server_sync(action="config")
+            self.assertTrue(config["ok"])
+            self.assertEqual(config["config"]["max_body_bytes"],
+                             8 * 1024 * 1024)
+            served = hub_server_sync(
+                action="serve",
+                params={"host": "127.0.0.1", "port": 18962,
+                        "token": "probe-token"})
+            self.assertTrue(served["ok"])
+            self.assertTrue(served["started"])
+            running = hub_server_sync(action="status")
+            self.assertTrue(running["ok"])
+            self.assertTrue(running["running"])
+            stopped = hub_server_sync(action="stop")
+            self.assertTrue(stopped["ok"])
+            self.assertTrue(stopped["stopped"])
+            self.assertFalse(hub_server_sync(
+                action="frobnicate")["ok"])
+        finally:
+            if old_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_home
+        # The tool's static importers are the L5 partner
+        # runtime-hardware-mesh handler (a lazy import inside
+        # _control_hubserver, the /hubserver chat surface) and the
+        # L7 `nm hubserver` CLI (a lazy import inside
+        # _cmd_hubserver); the tools registry loads the module
+        # dynamically by dotted name (registry.py:3545 "hub_server"),
+        # and the CLI imports the tool, never the hub organ directly.
+        mesh_path = (PACKAGE_ROOT
+                     / "agents/partner/runtime_hardware_mesh.py")
+        mesh_tree = ast.parse(mesh_path.read_text(encoding="utf-8"),
+                              filename=str(mesh_path))
+        mesh_parts = tuple(mesh_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        mesh_targets = {t for t, _ in imported_nomorals(mesh_tree,
+                                                         mesh_parts)}
+        self.assertIn("nomorals.tools.hub_server", mesh_targets)
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"hub_server",  # device hub server '
+                      '(not the MediaHub)', registry_src)
+        cli_path = PACKAGE_ROOT / "cmdline/commands/hubserver.py"
+        cli_tree = ast.parse(cli_path.read_text(encoding="utf-8"),
+                             filename=str(cli_path))
+        cli_parts = tuple(cli_path.relative_to(PACKAGE_ROOT)
+                          .with_suffix("").parts)
+        cli_targets = {t for t, _ in imported_nomorals(cli_tree,
+                                                        cli_parts)}
+        self.assertIn("nomorals.tools.hub_server", cli_targets)
+        self.assertNotIn("nomorals.hub.server", cli_targets)
+
+    def test_games_tutorial_steps_leaf_pin(self) -> None:
+        """The tutorial-chain data is an L1 leaf (slice 130).
+
+        ``games/tutorial_steps.py`` holds the 7-step chain
+        (order + steps + action map) split out of
+        ``games/onboarding.py`` — stdlib only, zero nomorals
+        imports — so the L4 chat packs can render the
+        getting-started pack's games track without importing
+        the L5 boost/ledger engine. It pins at L1, the
+        autonomy.knobs shape (slice 110): a stdlib-only leaf
+        living in an L5 package. ``games/onboarding`` stays L5
+        and re-exports the same objects, so ``games/__init__``
+        and every existing ``onboarding.TUTORIAL_STEPS`` reader
+        keep working unchanged. The pin + the re-point remove
+        exactly the 1 packs line from the violation list
+        (14 -> 13) and add none.
+        """
+        self.assertEqual(layer_of_dotted(
+            "nomorals.games.tutorial_steps"), 1)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.social.chat.packs"), 4)
+        self.assertEqual(layer_of_dotted(
+            "nomorals.games.onboarding"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.games"), 5)
+        # The pin rule's upper bound: the only importers are L4
+        # (social/chat/packs, the re-pointed leg) and L5
+        # (games/onboarding itself, the re-export) — so
+        # min_importer is 4. Both import the leaf, not the engine.
+        ob_path = PACKAGE_ROOT / "games/onboarding.py"
+        ob_tree = ast.parse(ob_path.read_text(encoding="utf-8"),
+                            filename=str(ob_path))
+        ob_parts = tuple(ob_path.relative_to(PACKAGE_ROOT)
+                         .with_suffix("").parts)
+        ob_targets = {t for t, _ in imported_nomorals(ob_tree,
+                                                       ob_parts)}
+        self.assertIn("nomorals.games.tutorial_steps", ob_targets)
+        # The leaf imports no nomorals module at all.
+        leaf_path = PACKAGE_ROOT / "games/tutorial_steps.py"
+        leaf_tree = ast.parse(leaf_path.read_text(encoding="utf-8"),
+                              filename=str(leaf_path))
+        leaf_parts = tuple(leaf_path.relative_to(PACKAGE_ROOT)
+                           .with_suffix("").parts)
+        self.assertEqual(imported_nomorals(leaf_tree, leaf_parts),
+                         [])
+        # Packs no longer imports the onboarding engine: it
+        # reads the chain from the leaf (the :1649 leg, re-pointed).
+        packs_path = PACKAGE_ROOT / "social/chat/packs.py"
+        packs_tree = ast.parse(packs_path.read_text(encoding="utf-8"),
+                               filename=str(packs_path))
+        packs_parts = tuple(packs_path.relative_to(PACKAGE_ROOT)
+                            .with_suffix("").parts)
+        packs_targets = {t for t, _ in imported_nomorals(packs_tree,
+                                                          packs_parts)}
+        self.assertIn("nomorals.games.tutorial_steps", packs_targets)
+        self.assertNotIn("nomorals.games.onboarding", packs_targets)
+        # The engine re-exports the same objects: one definition,
+        # two readers, no duplication.
+        from nomorals import games as _games
+        from nomorals.games import onboarding as _onboarding
+        from nomorals.games import tutorial_steps as _steps
+
+        self.assertIs(_onboarding.TUTORIAL_STEPS,
+                      _steps.TUTORIAL_STEPS)
+        self.assertIs(_onboarding.TUTORIAL_STEPS_ORDER,
+                      _steps.TUTORIAL_STEPS_ORDER)
+        self.assertIs(_onboarding.ACTION_TO_STEP,
+                      _steps.ACTION_TO_STEP)
+        self.assertIs(_games.TUTORIAL_STEPS, _steps.TUTORIAL_STEPS)
+        self.assertEqual(len(_steps.TUTORIAL_STEPS), 7)
+        self.assertEqual(_onboarding.normalize_step_id("/math"),
+                         "tutorial_math")
+        self.assertEqual(len(_onboarding.tutorial_steps()), 7)
+        # The :1649 leg still runs: the getting-started pack's
+        # games verb renders the chain, in order, copyable per
+        # step — the same drive as the slice-130 probe (no
+        # earlier test drove this verb).
+        from nomorals.social.chat import packs as _packs
+
+        pack = _packs.pack_by_id("getting-started")
+        outcome = _packs.apply_verb(pack, "games", "",
+                                    session={}, facts={})
+        self.assertIn("games track", outcome.reply)
+        for step in _steps.TUTORIAL_STEPS:
+            self.assertIn(step["title"], outcome.reply)
+        self.assertIn("<code>/math</code>", outcome.reply)
+        # The chain predates the catalog: its "quest" step is
+        # today's /quests — never a dead command.
+        self.assertIn("<code>/quests</code>", outcome.reply)
+        self.assertNotIn("<code>/quest</code>", outcome.reply)
+
+    def test_tools_codews_composition_pin(self) -> None:
+        """The code-workspace tool is an L5 composition surface (slice 131).
+
+        ``tools/codews.py`` is the brain tool surface over the L5
+        codews organ — "the CodeWorkspace for Devon herself",
+        mirroring ``nm repo`` verb for verb: status/branches/diff/
+        log/commit compose CodeWorkspace, patch_review/patch_apply
+        compose review_patch/apply_patch, test/build compose
+        run_tests/run_build — so it pins at L5, the T1.6
+        agent-composition shape (tools.mesh, slice 128;
+        tools/hub_server, slice 129), and the codews organ itself
+        stays L5. The pin removes exactly the 1 codews line from
+        the violation list (13 -> 12) and adds none. The
+        composition still exists: the module still statically
+        imports the codews package, and the :32 leg still runs:
+        status / branches / patch_review / patch_apply all run
+        through the organ against a scratch git repo (the same
+        drive as tests/test_craft_webgames_standalone.py's
+        test_code_workspace_tool). The tool has no production
+        static importer at all — the registry loads it dynamically
+        by dotted name and the `nm repo` CLI imports the codews
+        organ directly — so 5 <= 5 <= (no importer) satisfies the
+        pin rule.
+        """
+        self.assertEqual(layer_of_dotted("nomorals.tools.codews"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.codews"), 5)
+        for dotted in ("nomorals.codews.workspace",
+                       "nomorals.codews.patch",
+                       "nomorals.codews.run"):
+            self.assertEqual(layer_of_dotted(dotted), 5, dotted)
+        # The module still composes the organ: it statically imports
+        # the codews package (the pin re-layers the composer, it
+        # does not remove the composition).
+        path = PACKAGE_ROOT / "tools/codews.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.codews", targets)
+        # The :32 leg still runs, through the same FakeRegistry
+        # drive as tests/test_craft_webgames_standalone.py's
+        # test_code_workspace_tool, against a scratch git repo.
+        import shutil
+        import subprocess
+        import tempfile
+
+        from nomorals.tools.codews import register
+
+        class _FakeRegistry:
+            def __init__(self) -> None:
+                from types import SimpleNamespace
+
+                self.context = SimpleNamespace(
+                    settings=SimpleNamespace(home=""), db=None)
+                self.tools: dict = {}
+
+            def register(self, name, **kwargs):
+                def deco(fn):
+                    self.tools[name] = fn
+                    return fn
+                return deco
+
+        root = tempfile.mkdtemp(prefix="layering-codews-")
+        try:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "-C", root, "config", "user.email",
+                            "t@t.t"], check=True)
+            subprocess.run(["git", "-C", root, "config", "user.name",
+                            "t"], check=True)
+            (Path(root) / "a.txt").write_text("hello\n",
+                                              encoding="utf-8")
+            subprocess.run(["git", "-C", root, "add", "."], check=True)
+            subprocess.run(["git", "-C", root, "commit", "-qm",
+                            "init"], check=True)
+            fake = _FakeRegistry()
+            register(fake)
+            self.assertIn("code_workspace", fake.tools)
+            fn = fake.tools["code_workspace"]
+            status = fn(action="status", root=root)
+            self.assertIn("branch", status)
+            branches = fn(action="branches", root=root)
+            self.assertTrue(branches["branches"])
+            diff = ("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n"
+                    "-hello\n+bye\n")
+            review = fn(action="patch_review", root=root, diff=diff)
+            self.assertEqual(review["totals"]["files"], 1)
+            dry = fn(action="patch_apply", root=root, diff=diff)
+            self.assertTrue(dry["dry_run"])
+            self.assertFalse(dry["applied"])
+            self.assertIn("error",
+                          fn(action="frobnicate", root=root))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        # No production module statically imports the tool at all:
+        # the registry loads it dynamically by dotted name, and the
+        # `nm repo` CLI imports the codews organ directly.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.codews":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.codews" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"codews",  # the CodeWorkspace object: '
+                      'status/branches/commit/patch/test/build',
+                      registry_src)
+
+    def test_tools_commitments_standalone_composition_pin(self) -> None:
+        """The commitments tool is an L5 composition surface (slice 132).
+
+        ``tools/commitments_standalone.py`` is the commitments brain
+        tool over the L3 commitments service, plus the remind action,
+        whose arm leg composes the L5 scheduling surface: it arms
+        one-shot message jobs on the canonical agent scheduler
+        through the scheduling tool's own resolver — so it pins at
+        L5, the T1.6 agent-composition shape (tools/ta, slice 124;
+        tools/identity_standalone, slice 123), and the scheduling
+        tool itself stays L5. The pin removes exactly the 1
+        commitments_standalone line from the violation list
+        (12 -> 11) and adds none. The composition still exists:
+        the module still statically imports tools.scheduling and
+        the commitments service, and the :46 leg still runs: remind
+        with arm arms through the registry-cache leg (the same
+        drive as tests/test_games_slice5.py's
+        test_tool_remind_lists_and_arms_with_dedupe, with the
+        scheduler on the registry context instead of in params),
+        and arming with no scheduler anywhere still fails
+        honestly. The tool's only static importer is the L7
+        `nm commitments` CLI — so 5 <= 5 <= 7 satisfies the pin
+        rule — and the registry loads it dynamically by dotted
+        name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.commitments_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(layer_of_dotted("nomorals.tools.scheduling"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.commitments.service"), 3)
+        self.assertEqual(layer_of_dotted("nomorals.commitments"), 2)
+        # The module still composes both sides: it statically imports
+        # the scheduling tool and the commitments service (the pin
+        # re-layers the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/commitments_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.tools.scheduling", targets)
+        self.assertIn("nomorals.commitments.service", targets)
+        # The :46 leg still runs, through the same FakeScheduler
+        # drive as tests/test_games_slice5.py's
+        # test_tool_remind_lists_and_arms_with_dedupe — but with
+        # the scheduler on the registry context (extras), so the
+        # arm path resolves through the scheduling tool's
+        # _scheduler import instead of params["scheduler"].
+        import tempfile
+        import time
+        from types import SimpleNamespace
+
+        from nomorals.commitments.service import CommitmentService
+        from nomorals.core.policy import CapabilitySet
+        from nomorals.tools import commitments_standalone
+        from nomorals.tools.registry import ToolRegistry
+
+        class _FakeScheduler:
+            """Scheduler shape: add + list_page (dedupe by name)."""
+
+            def __init__(self) -> None:
+                self.jobs: list[dict] = []
+
+            def add(self, name, spec, payload_kind, payload):
+                job = {"id": f"job-{len(self.jobs) + 1}",
+                       "name": name, "spec": spec,
+                       "payload_kind": payload_kind,
+                       "payload": payload}
+                self.jobs.append(job)
+                return job
+
+            def list_page(self, page=1, per_page=0, state="all",
+                          filter_text=""):
+                return {"jobs": [j for j in self.jobs
+                                 if filter_text in j.get("name", "")]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            svc = CommitmentService(home=home)
+            now = time.time()
+            overdue = svc.add(what="call mum back",
+                              deadline=now - 3600, promisee="mum")
+            future = svc.add(what="send the report",
+                             deadline=now + 7200, promisee="boss")
+            svc.add(what="learn the piano", deadline=None,
+                    promisee=None)
+            sched = _FakeScheduler()
+            ctx = SimpleNamespace(
+                settings=SimpleNamespace(home_path=home),
+                extras={"scheduler": sched})
+            reg = ToolRegistry(ctx)
+            commitments_standalone.register(reg)
+            self.assertIsNotNone(reg.get("commitments"))
+            out = reg.call("commitments", actor="test",
+                           capabilities=CapabilitySet.all(),
+                           action="remind",
+                           params={"hours": 0, "arm": True})
+            self.assertTrue(out.ok, out)
+            result = out.unwrap()
+            self.assertEqual(result["count"], 3)
+            self.assertEqual(len(result["armed"]), 2)
+            armed_names = {a["job"] for a in result["armed"]}
+            self.assertIn(f"reminder: commitment {overdue.id}",
+                          armed_names)
+            self.assertIn(f"reminder: commitment {future.id}",
+                          armed_names)
+            # Arming twice never double-nags (dedupe via list_page).
+            out2 = reg.call("commitments", actor="test",
+                            capabilities=CapabilitySet.all(),
+                            action="remind",
+                            params={"hours": 0, "arm": True})
+            result2 = out2.unwrap()
+            self.assertEqual(result2["armed"], [])
+            self.assertEqual(len(result2["already_armed"]), 2)
+            self.assertEqual(len(sched.jobs), 2)
+            # No scheduler anywhere: arming fails honestly, not
+            # silently — the direct-call drive of
+            # test_tool_remind_arm_without_scheduler_fails_honestly.
+            ctx2 = SimpleNamespace(
+                settings=SimpleNamespace(home_path=home))
+            out3 = commitments_standalone.commitments_tool(
+                "remind", {"hours": 0, "arm": True}, ctx2)
+            self.assertFalse(out3["ok"])
+            self.assertIn("no scheduler", out3["error"])
+        # The tool's only production static importer is the L7 CLI
+        # (lazy inside _cmd_commitments); the registry loads it
+        # dynamically by dotted name, never by static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.commitments_standalone":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.commitments_standalone" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers,
+                         ["nomorals.cmdline.commands.commitments"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"commitments_standalone",  # obligation layer '
+                      '— ledger + household composition (census #20)',
+                      registry_src)
+
+    def test_tools_health_standalone_composition_pin(self) -> None:
+        """The health tool is an L5 composition surface (slice 133).
+
+        ``tools/health_standalone.py`` is the health brain tool over
+        the L5 health organ's service: every one of its 24 actions
+        runs the same health_action control chat, and its description
+        is built from the service's ACTIONS — so it pins at L5, the
+        T1.6 agent-composition shape (tools/codews, slice 131;
+        tools/commitments_standalone, slice 132), and the health
+        service itself stays L5. The pin removes exactly the 1
+        health_standalone line from the violation list (11 -> 10)
+        and adds none. The composition still exists: the module
+        still statically imports health.service, and the :22 leg
+        still runs: the tool registers on a registry and answers
+        caps/log through health_action (the same drive as
+        tests/test_health_standalone.py's
+        test_brain_tool_registers_and_runs), and an unknown action
+        fails honestly with the full ACTIONS set. The tool has no
+        production static importer at all — so 5 <= 5 <= (no
+        importer) satisfies the pin rule — and the registry loads
+        it dynamically by dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.health_standalone"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.health.service"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.health"), 5)
+        # The module still composes the organ: it statically imports
+        # the health service (the pin re-layers the composer, it does
+        # not remove the composition).
+        path = PACKAGE_ROOT / "tools/health_standalone.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.health.service", targets)
+        # The :22 leg still runs, through the same drive as
+        # tests/test_health_standalone.py's
+        # test_brain_tool_registers_and_runs — with NM_HEALTH_DB
+        # pointed at a scratch DB so the log leg never touches
+        # the real ~/.nomorals/health/timeline.db.
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from nomorals.health.service import ACTIONS
+        from nomorals.tools import health_standalone
+        from nomorals.tools.registry import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+                "os.environ",
+                {"NM_HEALTH_DB": str(Path(tmp) / "health.db")}):
+            reg = ToolRegistry(SimpleNamespace(),
+                               default_grant_mode="all")
+            health_standalone.register(reg)
+            self.assertIsNotNone(reg.get("health"))
+            out = reg.call("health", actor="test", action="caps")
+            self.assertTrue(out.ok, out.error)
+            self.assertEqual(out.value["action"], "caps")
+            out = reg.call("health", actor="test", action="log",
+                           text="slept badly")
+            self.assertTrue(out.ok)
+            self.assertTrue(out.value["ok"])
+            # Unknown action fails honestly — the registry maps
+            # the tool's ok=False dict to out.ok False, and the
+            # ACTIONS leg of the :22 import surfaces directly
+            # through health_action (the same drive as
+            # tests/test_health_standalone.py's
+            # test_service_unknown_action_honest).
+            out = reg.call("health", actor="test",
+                           action="diagnose-me")
+            self.assertFalse(out.ok)
+            from nomorals.health.service import health_action
+            bad = health_action("diagnose-me")
+            self.assertFalse(bad["ok"])
+            self.assertEqual(set(bad["data"]["actions"]),
+                             set(ACTIONS))
+        # The tool has NO production static importer at all; the
+        # registry loads it dynamically by dotted name, never by
+        # static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.health_standalone":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.health_standalone" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"health_standalone",  # health organ brain '
+                      'tool (census #15)', registry_src)
+
+    def test_tools_integrations_composition_pin(self) -> None:
+        """The integrations tool is an L5 composition surface (slice 134).
+
+        ``tools/integrations.py`` is the integrations brain tool over
+        the L5 integrations organ: its two tools
+        (integration_list / integration_status) both run _sections(),
+        which delegates every live section to integrations.expose
+        (the one canonical descriptor layer) — so it pins at L5, the
+        T1.6 agent-composition shape (tools/codews, slice 131;
+        tools/health_standalone, slice 133), and the expose
+        submodule itself stays L5. The pin removes exactly the 1
+        integrations line from the violation list (10 -> 9) and
+        adds none. The composition still exists: the module still
+        statically imports nomorals.integrations, and the :27 leg
+        still runs: the tool registers on a registry and answers
+        the index plus the email section through expose (the same
+        drive as tests/test_connectors_standalone.py's
+        test_integration_list_and_status), and an unknown section
+        fails honestly. The tool has no production static importer
+        at all — so 5 <= 5 <= (no importer) satisfies the pin
+        rule — and the registry loads it dynamically by dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.integrations"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.integrations"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.integrations.expose"), 5)
+        # The module still composes the organ: it statically imports
+        # nomorals.integrations (the pin re-layers the composer, it
+        # does not remove the composition). The scan attributes the
+        # ``from ..integrations import expose`` leg to the package,
+        # not to the submodule — which is why pinning expose down
+        # (scenario B) does not even remove the line.
+        path = PACKAGE_ROOT / "tools/integrations.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.integrations", targets)
+        # The :27 leg still runs, through the same drive as
+        # tests/test_connectors_standalone.py's
+        # test_integration_list_and_status.
+        from types import SimpleNamespace
+
+        from nomorals.core.policy import CapabilitySet
+        from nomorals.tools import integrations
+        from nomorals.tools.registry import ToolRegistry
+
+        reg = ToolRegistry()
+        integrations.register(reg)
+        self.assertIsNotNone(reg.get("integration_list"))
+        self.assertIsNotNone(reg.get("integration_status"))
+        out = reg.call("integration_list",
+                       context=SimpleNamespace(),
+                       capabilities=CapabilitySet.all())
+        self.assertTrue(out.ok, out.error)
+        ids = {s["id"] for s in out.value["integrations"]}
+        self.assertEqual(ids, {"email", "calendar", "smarthome",
+                               "twin", "shopping", "routines", "voice",
+                               "market", "payments"})
+        out = reg.call("integration_status",
+                       context=SimpleNamespace(), integration="email",
+                       capabilities=CapabilitySet.all())
+        self.assertTrue(out.ok, out.error)
+        names = {b["name"] for b in
+                 out.value["integration"]["backends"]}
+        self.assertEqual(names, {"gmail_api", "imap"})
+        # Unknown section fails honestly — the registry surfaces
+        # the tool's {\"ok\": False} as a failed outcome naming
+        # the section.
+        out = reg.call("integration_status",
+                       context=SimpleNamespace(), integration="nope",
+                       capabilities=CapabilitySet.all())
+        self.assertFalse(out.ok)
+        self.assertIn("unknown integration", str(out.error))
+        # The tool has NO production static importer at all; the
+        # registry loads it dynamically by dotted name, never by
+        # static import.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.integrations":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.integrations" in otargets:
+                importers.append(odotted)
+        self.assertEqual(importers, [])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"integrations",  # integrations index + honest '
+                      'backend state', registry_src)
+
+    def test_tools_models_provision_composition_pin(self) -> None:
+        """The /models tool is an L5 composition surface (slice 135).
+
+        ``tools/models_provision.py`` is the /models brain tool over
+        every model-provisioning organ — characters, DJ, voice,
+        image, security, accounts — plus the literary house, which
+        it reaches through the L5 partner runtime's house
+        provisioner (DevonHouseProvisioner / _literary_house /
+        _provision_house, :2080 inside _provision_house_entry) — so
+        it pins at L5, the T1.6 agent-composition shape
+        (tools/health_standalone, slice 133; tools/integrations,
+        slice 134), and the partner runtime itself stays L5. The
+        pin removes exactly the 1 models_provision line from the
+        violation list (9 -> 8) and adds none. The composition
+        still exists: the module still statically imports
+        nomorals.agents.partner.runtime_meta, and the :2080 leg
+        still runs: _provision_house_entry provisions a fake house
+        through the runtime's provisioner seam (patchable in tests
+        as runtime_meta._literary_house, per that module's own
+        docstring), and a failing house fails honestly. The tool's
+        only production static importers are the L5 partner
+        runtime and the L7 av command — so 5 <= 5 <= 5 satisfies
+        the pin rule — and the registry loads it dynamically by
+        dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.models_provision"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner.runtime_meta"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.partner.runtime"), 5)
+        self.assertEqual(
+            layer_of_dotted("nomorals.cmdline.commands.av"), 7)
+        # The module still composes the organ: it statically imports
+        # nomorals.agents.partner.runtime_meta (the pin re-layers
+        # the composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/models_provision.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.partner.runtime_meta", targets)
+        # The :2080 leg still runs: _provision_house_entry provisions
+        # through the runtime's house-provisioner seam. The import
+        # is function-level, so patching the three names on the
+        # runtime_meta module drives the real leg.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import nomorals.agents.partner.runtime_meta as runtime_meta
+        from nomorals.tools import models_provision as mp
+
+        class _FakeAdapter:
+            """DevonHouseProvisioner stand-in: notes only."""
+
+            def __init__(self, context=None):
+                self.notes = []
+
+        def _fake_provision(house, adapter):
+            return {"summary": {"ok": 2, "personas": 2}, "roles": []}
+
+        with mock.patch.object(
+                runtime_meta, "_literary_house",
+                lambda context: SimpleNamespace()), mock.patch.object(
+                runtime_meta, "DevonHouseProvisioner",
+                _FakeAdapter), mock.patch.object(
+                runtime_meta, "_provision_house", _fake_provision):
+            result = mp._provision_house_entry()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "installed")
+        self.assertIn("house provisioned: 2/2 roles verified",
+                      result["detail"])
+        # A failing house fails honestly, never with a fake roster.
+        with mock.patch.object(
+                runtime_meta, "_literary_house",
+                side_effect=RuntimeError("no house here")):
+            failed = mp._provision_house_entry()
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("house provision failed: no house here",
+                      failed["detail"])
+        # The tool's only production static importers are the L5
+        # partner runtime and the L7 av command — so 5 <= 5 <= 5
+        # satisfies the pin rule. audio/models.py:28 and
+        # cmdline/commands/models.py:420 import `nomorals.tools`,
+        # the package, not this module.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.models_provision":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.models_provision" in otargets:
+                importers.append(odotted)
+        self.assertEqual(sorted(importers), [
+            "nomorals.agents.partner.runtime",
+            "nomorals.cmdline.commands.av"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"models_provision",  # Devon provisions herself',
+                      registry_src)
+
+    def test_tools_offline_composition_pin(self) -> None:
+        """The offline tool is an L5 composition surface (slice 136).
+
+        ``tools/offline.py`` is the offline-fallback brain tool over
+        the L5 offline host (agents/offline_host) — status/queue
+        compose summarize_offline_state, matrix composes matrix_table
+        from the offline organ, and sync composes OfflineHost.drain,
+        the same drain the 5-minute tick runs — so it pins at L5,
+        the T1.6 agent-composition shape (tools/health_standalone,
+        slice 133; tools/models_provision, slice 135), and the
+        offline host itself stays L5. The pin removes exactly the 1
+        offline line from the violation list (8 -> 7) and adds none.
+        The composition still exists: the module still statically
+        imports nomorals.agents.offline_host, and the :24 leg still
+        runs: on a tmp home the tool answers status (empty queue,
+        live connectivity honestly unknown), matrix (rows with
+        feature/level), queue (empty) and sync (an empty drain
+        applies nothing and reports ok), and an unknown action fails
+        honestly; the registry seam still attaches the tool. The
+        tool's only production static importer is the L5 partner
+        runtime's hardware-mesh surface — so 5 <= 5 <= 5 satisfies
+        the pin rule — and the registry loads it dynamically by
+        dotted name.
+        """
+        self.assertEqual(
+            layer_of_dotted("nomorals.tools.offline"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.tools"), 4)
+        self.assertEqual(
+            layer_of_dotted("nomorals.agents.offline_host"), 5)
+        self.assertEqual(layer_of_dotted("nomorals.agents"), 5)
+        self.assertEqual(
+            layer_of_dotted(
+                "nomorals.agents.partner.runtime_hardware_mesh"), 5)
+        # The module still composes the organ: it statically imports
+        # nomorals.agents.offline_host (the pin re-layers the
+        # composer, it does not remove the composition).
+        path = PACKAGE_ROOT / "tools/offline.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"),
+                         filename=str(path))
+        parts = tuple(path.relative_to(PACKAGE_ROOT)
+                      .with_suffix("").parts)
+        targets = {t for t, _ in imported_nomorals(tree, parts)}
+        self.assertIn("nomorals.agents.offline_host", targets)
+        # The :24 leg still runs: drive every action on a tmp home
+        # (Path.home patched so the default queue root lands there,
+        # never the real ~/.devon/offline).
+        import tempfile
+        from pathlib import Path as _Path
+        from unittest import mock
+
+        from nomorals.tools import offline as offline_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = _Path(tmp)
+            with mock.patch.object(
+                    _Path, "home",
+                    classmethod(lambda cls: tmp_path)):
+                status = offline_tool.offline_sync(action="status")
+                self.assertTrue(status["ok"])
+                self.assertEqual(status["queue"]["total"], 0)
+                self.assertIn("live_connectivity", status)
+                matrix = offline_tool.offline_sync(action="matrix")
+                self.assertTrue(matrix["ok"])
+                self.assertTrue(len(matrix["matrix"]) > 0)
+                self.assertTrue(all(
+                    "feature" in row and "level" in row
+                    for row in matrix["matrix"]))
+                queue = offline_tool.offline_sync(action="queue")
+                self.assertTrue(queue["ok"])
+                self.assertEqual(queue["total"], 0)
+                drained = offline_tool.offline_sync(action="sync")
+                self.assertTrue(drained["ok"])
+                self.assertEqual(drained["applied"], [])
+                # An unknown action fails honestly, never silently.
+                bad = offline_tool.offline_sync(action="bogus")
+                self.assertFalse(bad["ok"])
+                self.assertIn("unknown offline action", bad["error"])
+                # The registry seam still attaches the tool, and the
+                # attached tool answers through it.
+                class _FakeRegistry:
+                    """Minimal register decorator, like the real one."""
+
+                    def __init__(self) -> None:
+                        self.tools: dict[str, object] = {}
+
+                    def register(self, name, description="",
+                                 **kwargs):
+                        def deco(fn):
+                            self.tools[name] = fn
+                            return fn
+                        return deco
+
+                registry = _FakeRegistry()
+                offline_tool.register(registry)
+                self.assertIn("offline", registry.tools)
+                via_registry = registry.tools["offline"](
+                    action="matrix")
+                self.assertTrue(via_registry["ok"])
+        # The tool's only production static importer is the L5
+        # partner runtime's hardware-mesh surface (/offline chat) —
+        # so 5 <= 5 <= 5 satisfies the pin rule. The `nm offline`
+        # CLI imports the host directly, never the tool.
+        importers = []
+        for other in iter_modules(include_untracked=True):
+            orel = other.relative_to(PACKAGE_ROOT)
+            oparts = tuple(orel.with_suffix("").parts)
+            odotted = "nomorals." + ".".join(oparts)
+            if odotted == "nomorals.tools.offline":
+                continue
+            otree = ast.parse(other.read_text(encoding="utf-8"),
+                              filename=str(other))
+            otargets = {t for t, _ in imported_nomorals(otree, oparts)}
+            if "nomorals.tools.offline" in otargets:
+                importers.append(odotted)
+        self.assertEqual(sorted(importers), [
+            "nomorals.agents.partner.runtime_hardware_mesh"])
+        registry_src = (PACKAGE_ROOT / "tools/registry.py").read_text(
+            encoding="utf-8")
+        self.assertIn('"offline",  # offline queue / sync / capability matrix',
+                      registry_src)
 
     def test_known_violations_have_expiry(self) -> None:
         """Every grandfathered pair has a repair-by date (M-6)."""
