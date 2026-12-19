@@ -9,6 +9,7 @@ import ast
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -275,26 +276,29 @@ def test_chat_refuses_dm():
 
 def test_chat_full_flow(tmp_path):
     import nomorals.travel.groups as g
-    g._DEFAULT_DIR = tmp_path  # noqa: SLF001 — isolate test state
-    chat = _group_chat()
-    out = control_gtrip("new Lagos Trip", chat=chat, sender="Ada")
-    assert "Group trip created" in out
-    out = control_gtrip("poll where to eat? | suya | pizza | deadline 2h",
-                        chat=chat, sender="Ada")
-    assert "Vote:" in out
-    poll_id = out.split("/gtrip vote ")[1].split(" ")[0]
-    out = control_gtrip(f"vote {poll_id} suya", chat=chat, sender="Mama")
-    assert "counted" in out
-    out = control_gtrip(f"result {poll_id}", chat=chat, sender="Ada")
-    assert "suya" in out
-    out = control_gtrip("expense 5k dinner", chat=chat, sender="Ada")
-    assert "₦5,000" in out
-    out = control_gtrip("settle", chat=chat, sender="Ada")
-    assert "Settle up" in out or "settled" in out
-    out = control_gtrip("propose visit the beach", chat=chat, sender="Mama")
-    assert "Proposed" in out
-    out = control_gtrip("itinerary", chat=chat, sender="Ada")
-    assert "Lagos Trip" in out
+    # mock.patch, not assignment: _DEFAULT_DIR is a lazy PEP 562
+    # constant (slice 179) — a plain assignment freezes it at the
+    # captured value for the rest of the process (slice 166).
+    with mock.patch.object(g, "_DEFAULT_DIR", tmp_path):
+        chat = _group_chat()
+        out = control_gtrip("new Lagos Trip", chat=chat, sender="Ada")
+        assert "Group trip created" in out
+        out = control_gtrip("poll where to eat? | suya | pizza | deadline 2h",
+                            chat=chat, sender="Ada")
+        assert "Vote:" in out
+        poll_id = out.split("/gtrip vote ")[1].split(" ")[0]
+        out = control_gtrip(f"vote {poll_id} suya", chat=chat, sender="Mama")
+        assert "counted" in out
+        out = control_gtrip(f"result {poll_id}", chat=chat, sender="Ada")
+        assert "suya" in out
+        out = control_gtrip("expense 5k dinner", chat=chat, sender="Ada")
+        assert "₦5,000" in out
+        out = control_gtrip("settle", chat=chat, sender="Ada")
+        assert "Settle up" in out or "settled" in out
+        out = control_gtrip("propose visit the beach", chat=chat, sender="Mama")
+        assert "Proposed" in out
+        out = control_gtrip("itinerary", chat=chat, sender="Ada")
+        assert "Lagos Trip" in out
 
 
 def test_chat_never_raises():
@@ -310,3 +314,52 @@ def test_chat_never_raises():
 def test_chat_usage():
     out = control_gtrip("help", chat=_group_chat(), sender="Ada")
     assert "/gtrip new" in out and "/gtrip settle" in out
+
+
+def test_default_dir_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 179: the group-trips dir honours NM_HOME, lazily.
+
+    NM_HOME is set after import, so the test also pins laziness: the
+    old import-time ``_DEFAULT_DIR`` froze
+    ``~/.devon/community/group_trips`` regardless of ``NM_HOME`` —
+    the legacy ``.devon`` home, not the data home. The group-trip
+    data is community group state (the slice-57 seasons precedent),
+    so its default is ``$NM_HOME/community/group_trips``.
+    """
+    import nomorals.travel.groups as groups_mod
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    default_dir = groups_mod._DEFAULT_DIR
+    assert default_dir == str(nm_path("community", "group_trips"))
+    assert default_dir == str(nm_home / "community" / "group_trips")
+    assert "_DEFAULT_DIR" not in groups_mod.__dict__
+    store = GroupTripStore("test:probe")
+    trip = store.create_trip("Probe Trip", ["Ada"])
+    assert trip.id
+    assert (nm_home / "community" / "group_trips" / "test_probe.db").exists()
+    assert not list(fake_home.rglob("*"))
+    # explicit db_path still wins
+    explicit = tmp_path / "explicit.db"
+    GroupTripStore("test:probe2", db_path=str(explicit))
+    assert explicit.exists()
+    # a post-import home move is followed
+    nm_home2 = tmp_path / "nmhome2"
+    nm_home2.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home2))
+    moved_dir = groups_mod._DEFAULT_DIR
+    assert moved_dir == str(nm_home2 / "community" / "group_trips")
+    store2 = GroupTripStore("test:probe3")
+    store2.create_trip("Probe Trip 2", ["Ada"])
+    assert (nm_home2 / "community" / "group_trips" / "test_probe3.db").exists()
+    # unset: the default is the data home, never the legacy .devon home
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_dir = groups_mod._DEFAULT_DIR
+    assert unset_dir == str(
+        fake_home / ".nomorals" / "community" / "group_trips")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from nomorals.community import miniapps
 from nomorals.community.miniapps import (
     Panel,
     PanelStore,
@@ -261,3 +262,65 @@ def test_chat_never_raises(store: PanelStore):
 def test_panel_never_raises_on_garbage():
     assert ask_panel(None, None, None)["ok"] is False  # type: ignore[arg-type]
     assert refresh_panel(None, None)["ok"] is False  # type: ignore[arg-type]
+
+
+def test_panel_dir_honours_nm_home(tmp_path: Path, monkeypatch):
+    """Slice 181: the panels dir honours NM_HOME, lazily.
+
+    NM_HOME is set after import, so the test also pins laziness: the
+    old import-time ``_PANEL_DIR`` froze
+    ``~/.devon/community/panels`` regardless of ``NM_HOME`` — the
+    legacy ``.devon`` home, not the data home. Panels are community
+    state (the slice-57 seasons precedent, slice 179's group trips
+    and slice 180's mini-apps in the same ``community/`` namespace),
+    so their default is ``$NM_HOME/community/panels``. Owner
+    scoping is by file (one ``<user_key>.json`` per user inside the
+    one dir), not by directory, so two owners stay separate before
+    and after a home move.
+    """
+    from nomorals.core.paths import nm_path
+
+    nm_home = tmp_path / "nmhome"
+    fake_home = tmp_path / "fakehome"
+    nm_home.mkdir()
+    fake_home.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    panel_dir = miniapps._PANEL_DIR
+    assert panel_dir == str(nm_path("community", "panels"))
+    assert panel_dir == str(nm_home / "community" / "panels")
+    assert "_PANEL_DIR" not in miniapps.__dict__
+    store = PanelStore()
+    assert isinstance(store.data_dir, Path)
+    owner_panel = create_panel("Marathon", "owner", "strava", store=store)
+    alice_panel = create_panel("Budget", "alice", "mono", store=store)
+    assert (nm_home / "community" / "panels" / "owner.json").exists()
+    assert (nm_home / "community" / "panels" / "alice.json").exists()
+    assert not list(fake_home.rglob("*"))
+    # two owners stay separate
+    assert [p.id for p in store.load("owner")] == [owner_panel.id]
+    assert [p.id for p in store.load("alice")] == [alice_panel.id]
+    assert store.load("bob") == []
+    # explicit data_dir still wins
+    explicit = tmp_path / "explicit"
+    PanelStore(data_dir=explicit).put(owner_panel)
+    assert (explicit / "owner.json").exists()
+    # a post-import home move is followed, owners still separate
+    nm_home2 = tmp_path / "nmhome2"
+    nm_home2.mkdir()
+    monkeypatch.setenv("NM_HOME", str(nm_home2))
+    moved_dir = miniapps._PANEL_DIR
+    assert moved_dir == str(nm_home2 / "community" / "panels")
+    store2 = PanelStore()
+    assert store2.put(owner_panel)
+    assert store2.put(alice_panel)
+    assert (nm_home2 / "community" / "panels" / "owner.json").exists()
+    assert (nm_home2 / "community" / "panels" / "alice.json").exists()
+    assert [p.id for p in store2.load("owner")] == [owner_panel.id]
+    assert [p.id for p in store2.load("alice")] == [alice_panel.id]
+    # unset: the default is the data home, never the legacy .devon home
+    monkeypatch.delenv("NM_HOME")
+    monkeypatch.setenv("HOME", str(fake_home))
+    unset_dir = miniapps._PANEL_DIR
+    assert unset_dir == str(
+        fake_home / ".nomorals" / "community" / "panels")

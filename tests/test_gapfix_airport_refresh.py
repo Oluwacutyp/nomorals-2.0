@@ -16,10 +16,12 @@ import csv
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _FIXTURE_DUMP = """id,ident,type,name,latitude_deg,longitude_deg,elevation_ft,continent,iso_country,iso_region,municipality,scheduled_service,gps_code,iata_code,local_code,home_link,wikipedia_link,keywords
 1,AAAA,small_airport,Alpha Field,0.0,0.0,0,AF,US,US-CA,Alpha,0,,AAA,AAA,,
@@ -156,7 +158,15 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(stats["total_rows"], 12000)
         self.assertEqual(stats["dropped"], 6000)
         self.assertEqual(stats["codes"], 6000)
-        self.assertIn("dropped", validate_mapping(mapping, stats))
+        # Slice 29 made the dropped-fraction ceiling configurable
+        # with unlimited (1.0) as the default, so a 50%-dropped
+        # dump passes validation under the default env — pin the
+        # ceiling at its documented previous value (5%) instead,
+        # so the same assertion still exercises the same rule.
+        with mock.patch.dict(
+                os.environ,
+                {"NM_TRAVEL_REFRESH_MAX_DROPPED_FRACTION": "0.05"}):
+            self.assertIn("dropped", validate_mapping(mapping, stats))
 
     def test_non_csv_text_fails(self):
         from nomorals.travel.refresh import build_mapping, validate_mapping

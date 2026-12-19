@@ -108,7 +108,19 @@ def test_ensure_is_idempotent():
     sched = _Sched()
     first = ensure_health_drift_job(sched)
     second = ensure_health_drift_job(sched)
-    assert second == first
+    # ensure_job returns a status dict, not the stored job (slice 59
+    # contract, pinned in nomorals/scheduler/ensure.py): the first
+    # call reports "created", the second "unchanged" — so whole-dict
+    # equality across calls can never hold, on the fake or on the
+    # canonical Scheduler (same id, same next_run, status differs).
+    # Idempotency is the job fields + the status pair, not dict
+    # equality: one stored job, same job, second call a no-op.
+    assert first["status"] == "created"
+    assert first["already_scheduled"] is False
+    assert second["status"] == "unchanged"
+    assert second["already_scheduled"] is True
+    for key in ("name", "spec", "kind", "payload", "routine"):
+        assert second[key] == first[key]
     assert len(sched.jobs) == 1
 
 

@@ -6,7 +6,7 @@ Build-map #74. The meta-finding: no single app owns group travel (the
 stack is five apps). Devon IS the stack.
 
 ISOLATION CONTRACT (mirrors ``nomorals.community`` #12):
-* Group state lives under ``~/.devon/community/group_trips/`` — NEVER in
+* Group state lives under ``~/.nomorals/community/group_trips/`` — NEVER in
   the owner's database tables.
 * Participants are identified only by the platform user id / display name
   that arrives with the chat message itself. No owner memory, no accounts,
@@ -43,6 +43,7 @@ from typing import Any
 
 from ..core.ids import new_short_id
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .failures import record_failure
 from .itinerary import Flight, parse_confirmation
 
@@ -67,8 +68,37 @@ __all__ = [
     "compute_shares",
 ]
 
-#: Group-scoped state dir — the community namespace, never owner tables.
-_DEFAULT_DIR = Path.home() / ".devon" / "community" / "group_trips"
+def _default_dir() -> str:
+    """Default group-trips dir, resolved lazily through the home seam.
+
+    The old import-time ``_DEFAULT_DIR`` froze
+    ``~/.devon/community/group_trips`` regardless of ``NM_HOME``,
+    so a bare ``GroupTripStore()`` — and the ``/gtrip`` chat drive,
+    which constructs it bare — read/wrote the legacy ``.devon``
+    home even in an isolated-home drive. The ``.devon`` home is
+    legacy, not a live home family: no ``DEVON_HOME`` env var and
+    no ``devon_home`` resolver exist anywhere in the tree, and the
+    community-family precedent (slice 57: seasons moved out of
+    ``~/.devon/community/seasons`` into ``$NM_HOME/community/``)
+    puts community group state under the data home. ``nm_path``
+    reads ``NM_HOME`` at call time, so a home set after import is
+    still honoured. A test that reassigns ``_DEFAULT_DIR`` still
+    wins. Patch sites must use ``mock.patch`` (which deletes the
+    override on exit): a save/restore assignment or
+    ``monkeypatch.setattr`` writes the captured lazy value back as
+    a permanent override and freezes the dir for the rest of the
+    process (slice 166).
+    """
+    overridden = globals().get("_DEFAULT_DIR")
+    if overridden is not None:
+        return str(overridden)
+    return str(nm_path("community", "group_trips"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy default dir
+    if name == "_DEFAULT_DIR":
+        return _default_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _PROPOSAL_PROPOSED = "proposed"
 _PROPOSAL_AGREED = "agreed"
@@ -306,7 +336,7 @@ class GroupTripStore:
     """SQLite-backed group trip store. Group-scoped, never raises on reads.
 
     One database file per group chat (``<sanitized group key>.db``) under
-    ``~/.devon/community/group_trips/``.
+    ``~/.nomorals/community/group_trips/`` (``$NM_HOME`` when set).
 
     When a document store is resolved (Mongo program P5 — an explicit
     ``store`` or the boot ambient), the same API runs over the seam
@@ -328,7 +358,7 @@ class GroupTripStore:
     def __init__(self, group_key: str, db_path: str = "",
                  *, store: Any = None) -> None:
         gkey = _sanitize_group_key(group_key or "group")
-        path = db_path or str(_DEFAULT_DIR / f"{gkey}.db")
+        path = db_path or str(Path(_default_dir()) / f"{gkey}.db")
         self.group_key = gkey
         self._db: sqlite3.Connection | None = None
         self._port: Any = None
@@ -1358,7 +1388,7 @@ def control_gtrip(tail: str, context: Any = None, chat: Any = None,
     """``/gtrip`` — the group-travel stack. Group chats only; never raises.
 
     Not owner-gated: every group member drives it. State is group-scoped
-    under ``~/.devon/community/group_trips/``.
+    under ``~/.nomorals/community/group_trips/`` (``$NM_HOME`` when set).
     """
     try:
         if chat is None or getattr(chat, "kind", "dm") != "group":
