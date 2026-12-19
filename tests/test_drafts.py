@@ -251,3 +251,32 @@ def test_callback_unknown_draft(queue):
 
 def test_callback_bad_data(queue):
     assert handle_draft_callback(queue, "garbage") == ""
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 165: the DraftQueue default honours NM_HOME (via the seam)."""
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.social.drafts import _db_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = _db_path(None)
+    assert str(default) == str(nm_path("social_drafts.db"))
+    assert str(default).startswith(str(home))
+    q = DraftQueue()
+    d = q.create_draft("pin draft")
+    assert q.get(d.id) is not None
+    assert (home / "social_drafts.db").exists()
+
+    # Explicit db_path still wins.
+    explicit = tmp_path / "explicit.db"
+    q2 = DraftQueue(db_path=explicit)
+    assert q2.create_draft("e") is not None
+    assert explicit.exists()
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert str(_db_path(None)) == os.path.expanduser(
+        "~/.nomorals/social_drafts.db")

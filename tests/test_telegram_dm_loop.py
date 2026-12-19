@@ -196,11 +196,15 @@ def _group_msg(platform, text, message_id, *, sender_id=OWNER_ID):
 def split_homes(monkeypatch):
     """Two runtimes, SEPARATE homes — the live shape. Claims live
     in the per-test shared file (groupdup2). HOME is pointed at a
-    temp dir so DraftQueue's Path.home() path stays in tmp."""
+    temp dir so DraftQueue's path stays in tmp — slice 165: the
+    queue now resolves through the NM_HOME seam (nm_path), not
+    Path.home(), so NM_HOME is pointed at the same temp dir or the
+    queue would be shared across tests in the run."""
     clear_failures()
     home_tmp = tempfile.TemporaryDirectory(prefix="nm-d3-home-",
                                            dir=_TEST_TMPDIR)
     monkeypatch.setenv("HOME", home_tmp.name)
+    monkeypatch.setenv("NM_HOME", home_tmp.name)
     tmp = tempfile.TemporaryDirectory(prefix="nm-d3-shared-",
                                       dir=_TEST_TMPDIR)
     path = str(Path(tmp.name) / "claims.db")
@@ -235,11 +239,14 @@ def split_homes_broken_store(monkeypatch):
     """Same split homes, but the shared claims file cannot open
     (groupdup2's fallback shape): arbitration must fail to defer,
     never to double-handle — and a deferral must resolve by
-    observation in the room."""
+    observation in the room. (Slice 165: NM_HOME is pointed at the
+    same temp home as HOME, as in split_homes — the DraftQueue
+    default now resolves through the NM_HOME seam.)"""
     clear_failures()
     home_tmp = tempfile.TemporaryDirectory(prefix="nm-d3-home-",
                                            dir=_TEST_TMPDIR)
     monkeypatch.setenv("HOME", home_tmp.name)
+    monkeypatch.setenv("NM_HOME", home_tmp.name)
     # A path under a REGULAR FILE can never open: Database.open
     # creates missing parent directories, so a merely-missing dir
     # would open fine (caught in the first run). The blocker file

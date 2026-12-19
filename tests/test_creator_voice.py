@@ -234,3 +234,40 @@ def test_autoplug_never_raises():
     def boom(pid, cta):
         raise RuntimeError("network down")
     assert ap.check("p1", 999, reply_fn=boom) is False
+
+
+def test_default_paths_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 165: voice defaults honour NM_HOME (lazy, via the seam)."""
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.social import voice as voice_mod
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    profile_path = voice_mod.voice_profile_path()
+    assert str(profile_path) == str(nm_path("social", "voice_profile.json"))
+    assert str(profile_path).startswith(str(home))
+    evergreen_path = voice_mod._home_db("evergreen.db")
+    assert str(evergreen_path) == str(nm_path("social", "evergreen.db"))
+    assert str(evergreen_path).startswith(str(home))
+
+    q = voice_mod.EvergreenQueue()
+    assert q.add("pin winner", "general")
+    assert (home / "social" / "evergreen.db").exists()
+    saved = voice_mod.VoiceProfile().save()
+    assert str(saved) == str(profile_path)
+    assert (home / "social" / "voice_profile.json").exists()
+
+    # Explicit db_path still wins.
+    explicit = tmp_path / "explicit.db"
+    q2 = voice_mod.EvergreenQueue(db_path=explicit)
+    assert q2.add("e", "general")
+    assert explicit.exists()
+
+    # Default locations unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert str(voice_mod.voice_profile_path()) == os.path.expanduser(
+        "~/.nomorals/social/voice_profile.json")
+    assert str(voice_mod._home_db("evergreen.db")) == os.path.expanduser(
+        "~/.nomorals/social/evergreen.db")

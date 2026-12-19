@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 _log = get_logger(__name__)
 
@@ -202,7 +203,10 @@ CREATE TABLE IF NOT EXISTS social_drafts (
 def _db_path(explicit: str | Path | None) -> Path:
     if explicit:
         return Path(explicit)
-    return Path.home() / ".nomorals" / "social_drafts.db"
+    # Slice 165: the old Path.home() default froze
+    # ``~/.nomorals/social_drafts.db`` regardless of NM_HOME. The
+    # seam reads NM_HOME at call time.
+    return nm_path("social_drafts.db")
 
 
 class DraftQueue:

@@ -294,3 +294,30 @@ def test_budget_blocks_cart_recovery_sequence():
     # budget exhausted after the first message: sequence halted, no crash
     assert len(underlying) == 1
     assert t.spent_week(client="suyaspot") == RATE_MARKETING_KOBO
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 165: the CostTracker default honours NM_HOME (via the seam)."""
+    import os
+
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    tracker = CostTracker()
+    assert tracker.db_path == str(nm_path("whatsapp_cost.db"))
+    assert tracker.db_path.startswith(str(home))
+    assert tracker.track("+2348000000000", "service") == RATE_SERVICE_KOBO
+    assert (home / "whatsapp_cost.db").exists()
+
+    # Explicit db_path still wins.
+    explicit = str(tmp_path / "explicit.db")
+    t2 = CostTracker(db_path=explicit)
+    assert t2.db_path == explicit
+    assert t2.track("+2348000000000", "service") == RATE_SERVICE_KOBO
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert CostTracker().db_path == os.path.expanduser(
+        "~/.nomorals/whatsapp_cost.db")

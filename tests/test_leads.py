@@ -294,3 +294,31 @@ def test_never_raises_garbage():
     assert isinstance(control_leads("trigger", store=s), str)
     assert isinstance(handle_comment(s, None), list)
     assert isinstance(dm_everyone(s, None), dict)
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 165: the LeadStore default honours NM_HOME (via the seam)."""
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.social.leads import _default_db
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    default = _default_db()
+    assert default == str(nm_path("social", "leads.db"))
+    assert default.startswith(str(home))
+    s = LeadStore()
+    t = s.add_trigger("instagram", "post1", "LINK")
+    assert t is not None
+    assert (home / "social" / "leads.db").exists()
+
+    # Explicit db_path still wins.
+    explicit = str(tmp_path / "explicit.db")
+    s2 = LeadStore(db_path=explicit)
+    assert s2.add_trigger("instagram", "post2", "LINK") is not None
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert _default_db() == os.path.expanduser("~/.nomorals/social/leads.db")

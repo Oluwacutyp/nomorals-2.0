@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 
 __all__ = [
     "VoiceProfile",
@@ -59,13 +60,18 @@ VIRALITY_WARN_THRESHOLD = 40
 
 
 def voice_profile_path() -> Path:
-    p = Path.home() / ".nomorals" / "social" / "voice_profile.json"
+    # Slice 165: the old Path.home() default froze
+    # ``~/.nomorals/social/voice_profile.json`` regardless of
+    # NM_HOME. The seam reads NM_HOME at call time.
+    p = nm_path("social", "voice_profile.json")
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def _home_db(name: str) -> Path:
-    p = Path.home() / ".nomorals" / "social" / name
+    # Slice 165: same frozen-default shape as voice_profile_path
+    # (``~/.nomorals/social/<name>`` regardless of NM_HOME).
+    p = nm_path("social", name)
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 

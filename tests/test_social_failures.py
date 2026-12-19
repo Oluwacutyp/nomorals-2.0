@@ -372,12 +372,14 @@ def test_restart_corrupt_store_recovers(tmp_path):
 # ---- Converted-site behavior: fallback unchanged + recorded -------------
 
 def test_converted_default_db_records_and_returns_memory(monkeypatch):
-    from pathlib import Path as _Path
-
+    # Slice 165: re-pinned to the home seam — _default_db() now
+    # resolves home through nm_path, not Path.home(), so the failure
+    # is injected at the seam. Same assertions as before: a home
+    # failure records "leads.default_db" and falls back to ":memory:".
     def _no_home(*args, **kwargs):
         raise OSError("no home")
 
-    monkeypatch.setattr(_Path, "home", _no_home)
+    monkeypatch.setattr(leads_mod, "nm_path", _no_home, raising=False)
     assert leads_mod._default_db() == ":memory:"
     assert _sites() == ["leads.default_db"]
 
