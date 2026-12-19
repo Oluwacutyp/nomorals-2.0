@@ -54,6 +54,11 @@ import pytest
 #: devon_endpoints 2, duplicate_sends 1, error_system_round 1,
 #: gateway_rate_limit_silence 1, hang_fix 7, learn_substrate 2,
 #: mcp_stateless 2, vcpu_spawn 7); converting them is follow-up work.
+#: Slice 173: 5 frozen-safe seeds in tests/test_portfolio.py
+#: converted to MIDDAY_TS (timeline ordering, mark-done-only,
+#: intentionally-overdue); 5 real-clock-coupled due_at seeds stay
+#: pinned with reasons (see the entry's comment). Pinned total
+#: 1,504/470 -> 1,500/470.
 BASELINE: dict[str, int] = {
 # Grandfathered (slice 147): date-based sweep sharding —
 # today % parts rotates which shard runs; freezing would pin
@@ -644,7 +649,33 @@ BASELINE: dict[str, int] = {
     "tests/test_planning_sweep.py": 8,
     "tests/test_play_download_background.py": 1,
     "tests/test_play_pick_expiry.py": 1,
-    "tests/test_portfolio.py": 9,
+    # Grandfathered (slice 173): 5 reads stay on the real clock — every
+    # one is a due_at seed that production judges against its own real
+    # clock with no now seam (portfolio.py: needs_attention's cutoff =
+    # time.time() + days*86400, Obligation.overdue()'s default
+    # time.time(), due_alerts'/timeline's (due_at - _now())), so a
+    # frozen MIDDAY seed (2026-10-14) changes the production outcome.
+    # (1-2) test_needs_attention_window (:77-78): pins the 60d window
+    # itself — Soon +30d in, Later +200d out. Frozen, Later
+    # (2027-05-02) enters the real 60d window once real now reaches
+    # 2027-03-03, so the test would break outright in ~2.5 months.
+    # (3) test_check_all_host_entry (:121): "Soon" +5d must be due
+    # within 14d of real now; frozen it reads overdue (2026-10-19),
+    # so the test would pass only via the overdue branch and never
+    # exercise the due-soon alert path. (4)
+    # test_summary_and_attention_text (:129): "Renew domain" +20d must
+    # be upcoming within 60d; frozen it reads overdue (2026-11-03).
+    # (5) test_default_db_honours_nm_home (:233, slice 160 — the 10th
+    # read): the probe item +1d must be due-tomorrow for the tick's
+    # due_alerts(); frozen it reads overdue (2026-10-15). The file's
+    # other 5 reads are frozen to MIDDAY_TS (slice 173): the timeline
+    # pair (ordering only, days_left unasserted), the mark-done-only
+    # seeds (no time-dependent assertion), and the intentionally
+    # overdue seed (past on both clocks, same overdue branch).
+    # Threading a now seam through needs_attention/due_alerts/
+    # timeline would be a production API change in a hygiene lane
+    # for a non-regression (H21 precedent).
+    "tests/test_portfolio.py": 5,
     "tests/test_power_sweep.py": 7,
     # Grandfathered (batch H10): the pulse-marker ts must be stamped
     # on the real clock — check_pulse_catchup suppresses the catch-up

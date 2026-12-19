@@ -16,6 +16,7 @@ from nomorals.legal.portfolio import (
     ensure_schedule,
 )
 from nomorals.legal.contracts import review_contract
+from tests.frozen_clock import MIDDAY_TS
 
 TENANCY = """TENANCY AGREEMENT
 This tenancy agreement is between the landlord and the tenant for the
@@ -63,8 +64,8 @@ def test_obligation_extraction():
 
 def test_timeline_sorted():
     p = _portfolio()
-    p.track_obligation("", "File taxes", time.time() + 90 * 86400)
-    p.track_obligation("", "Pay rent", time.time() + 10 * 86400)
+    p.track_obligation("", "File taxes", MIDDAY_TS + 90 * 86400)
+    p.track_obligation("", "Pay rent", MIDDAY_TS + 10 * 86400)
     events = p.timeline()
     assert len(events) == 2
     due_ats = [e.due_at for e in events]
@@ -85,7 +86,7 @@ def test_needs_attention_window():
 def test_track_and_mark_done():
     p = _portfolio()
     oid = p.track_obligation("", "Quarterly tax filing due",
-                             time.time() + 30 * 86400)
+                             MIDDAY_TS + 30 * 86400)
     assert oid
     assert len(p.obligations()) == 1
     assert p.mark_done(oid)
@@ -110,7 +111,7 @@ def test_sla_tracking_and_breach():
 
 def test_due_alerts():
     p = _portfolio()
-    p.track_obligation("", "Overdue item", time.time() - 86400)
+    p.track_obligation("", "Overdue item", MIDDAY_TS - 86400)
     alerts = p.due_alerts(days=14)
     assert len(alerts) == 1
     assert "Overdue" in alerts[0]
@@ -165,7 +166,7 @@ def test_control_contracts_never_raises():
 
 def test_control_contracts_track_done():
     p = ContractPortfolio()  # default path — chat uses default too
-    oid = p.track_obligation("", "Chat test item", time.time() + 86400)
+    oid = p.track_obligation("", "Chat test item", MIDDAY_TS + 86400)
     assert oid
     out = control_contracts(f"done {oid}")
     assert "Marked done" in out
