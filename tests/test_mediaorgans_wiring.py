@@ -60,6 +60,25 @@ def _registry(tmp_path, *, db=None):
     return ctx, registry
 
 
+def _call_with_scheduler_grant(ctx, registry, tool, **kwargs):
+    """Call a tool with the grant production passes.
+
+    ``ToolRegistry.call`` with no capabilities runs deny-closed: the
+    rig's bare context carries no grant, so the policy denies the
+    write/net effects (``actor 'system' lacks 'fs.write'`` /
+    ``'net.out'``). Production scheduled calls pass
+    ``Scheduler.grant_for_tool(tool)`` (``nomorals/agents/scheduler.py``)
+    — minimal mode: exactly the tool's declared capability, looked up
+    live in the registry, never ``all()``. The rig does the same here,
+    via the scheduler itself — no capability is granted that the tool
+    did not declare, and the policy still gates the call.
+    """
+    from nomorals.agents.scheduler import Scheduler
+
+    return registry.call(
+        tool, capabilities=Scheduler(ctx).grant_for_tool(tool), **kwargs)
+
+
 # ── AA-13 / AA-36: the media tool loader registers both organs ──────
 
 class TestMediaToolLoader:
@@ -73,10 +92,11 @@ class TestMediaToolLoader:
         assert "nomorals.media.global_rhythm" not in failed
 
     def test_global_rhythm_tool_generates_drums(self, tmp_path):
-        _ctx, registry = _registry(tmp_path)
+        ctx, registry = _registry(tmp_path)
         registry.register_builtins()
-        out = registry.call("global_rhythm", action="drums",
-                            genre="afrobeats", bars=2)
+        out = _call_with_scheduler_grant(
+            ctx, registry, "global_rhythm", action="drums",
+            genre="afrobeats", bars=2)
         assert out.ok, out
         assert out.value["ok"] is True
         assert out.value["genre"] == "afrobeats"
@@ -87,11 +107,12 @@ class TestMediaToolLoader:
     def test_musicgen_chain_tool_runs_the_chain(self, tmp_path,
                                                  monkeypatch):
         monkeypatch.chdir(tmp_path)
-        _ctx, registry = _registry(tmp_path)
+        ctx, registry = _registry(tmp_path)
         registry.register_builtins()
-        out = registry.call("musicgen_chain", title="test-chain",
-                            lyrics="Mo dé, ayọ dé", language="yo",
-                            workdir=str(tmp_path / "chain_out"))
+        out = _call_with_scheduler_grant(
+            ctx, registry, "musicgen_chain", title="test-chain",
+            lyrics="Mo dé, ayọ dé", language="yo",
+            workdir=str(tmp_path / "chain_out"))
         assert out.ok, out
         value = out.value
         stages = {s["name"]: s["status"] for s in value["stages"]}
@@ -193,9 +214,10 @@ class TestWeeklyContentJob:
 
     def test_tool_direct_call(self, tmp_path, monkeypatch):
         _patch_pipeline_env(monkeypatch, tmp_path)
-        _ctx, registry = _sched_ctx(tmp_path)
+        ctx, registry = _sched_ctx(tmp_path)
         registry.register_builtins()
-        out = registry.call("weekly_content", niche="afrobeats")
+        out = _call_with_scheduler_grant(
+            ctx, registry, "weekly_content", niche="afrobeats")
         assert out.ok, out
         assert out.value["ok"] is True
         assert out.value["niche"] == "afrobeats"
