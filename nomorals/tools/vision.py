@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.turn_extras import turn_extra as _turn_extra
 from ..llm.brain import brain_for
 from ..core.errors import ModelError, ToolError
 from ..core.limits import register_cap
@@ -231,8 +232,7 @@ def _resolve_attachment(context: Any, ref: str) -> tuple[bytes, str]:
         index = int(ref.split(":", 1)[1])
     except (ValueError, IndexError):
         raise ToolError(f"bad attachment reference {ref!r} (want attachment:<n>)")
-    extras = getattr(context, "extras", None) if context is not None else None
-    attachments = (extras or {}).get("attachments") or []
+    attachments = _turn_extra(context, "attachments") or []
     if not 0 <= index < len(attachments):
         raise ToolError(
             f"attachment:{index} out of range — this message has "

@@ -1317,7 +1317,14 @@ class PartnerSettings:
     #: stall (was hardcoded 3). 0 = never stall-stop.
     tool_loop_stall_repeats: int = 3
     #: Run one turn's tool calls concurrently instead of in order.
-    tool_loop_parallel_per_turn: bool = False
+    #: Default ON: independent lookups run in parallel instead of
+    #: serializing behind each other (agent-experience bar,
+    #: 2026-12-19 — Devon must never sit blocked on one slow tool
+    #: call while other work waits). The loop keeps observations in
+    #: call order with one absolute deadline for the whole parallel
+    #: turn; dependent calls still resolve next turn. Env
+    #: NM_PARTNER_TOOL_LOOP_PARALLEL_PER_TURN=0 restores serial.
+    tool_loop_parallel_per_turn: bool = True
     #: Owner NL DM work is done by the general agent under the
     #: brain's direction (owner shape 2026-12-02: brain directs,
     #: never is the agent). Default ON; env
@@ -2119,7 +2126,12 @@ _ENV_MAP: dict[str, str] = {
     "NM_ARENA_RESEARCHER_SOTA_ORGANS": "direct:nomorals/agents/arena_researcher/loop.py",
     "NM_ASYNC_GAMES_DIR": "direct:nomorals/games/tournaments_seasons.py",
     "NM_CHARACTERS_MAX_JOURNAL_ENTRIES": "direct:nomorals/characters/learn.py",
+    "NM_CHAT_COALESCE": "direct:nomorals/workspace/spawn.py",
+    "NM_CHAT_FARM_MAX_VCPUS": "direct:nomorals/workspace/spawn.py",
+    "NM_CHAT_INTAKE_QUEUE_MAX": "direct:nomorals/workspace/spawn.py",
     "NM_CHAT_JOB_MAX_ELAPSED_S": "direct:nomorals/agents/partner/chat_jobs.py",
+    "NM_CHAT_OVERTAKE": "direct:nomorals/workspace/spawn.py",
+    "NM_CHAT_SENDER_LANES": "direct:nomorals/workspace/spawn.py",
     "NM_COMMUNITY_DIGEST_LIMIT": "direct:nomorals/community/digest.py",
     "NM_COMMUNITY_GROUP_REAL_ESTATE_BASE_CAP_DAYS": "direct:nomorals/community/group_real_estate.py",
     "NM_COMMUNITY_GROUP_REAL_ESTATE_INDEX_MAX": "direct:nomorals/community/group_real_estate.py",
@@ -2929,6 +2941,7 @@ _ENV_MAP: dict[str, str] = {
     "NM_OCR_BINARY": "vision.ocr_binary",
     "NM_PARTNER_OWNER_SENDER_IDS": "partner.owner_sender_ids",
     "NM_PARTNER_POWER_DEFAULT_ON": "partner.power_default_on",
+    "NM_PARTNER_TOOL_LOOP_PARALLEL_PER_TURN": "partner.tool_loop_parallel_per_turn",
     "NM_PARTNER_TRAIN_COLLECT": "partner.train_collect",
     "NM_PARTNER_TYPING_CAP_SECONDS": "partner.typing_cap_seconds",
     "NM_REASONING_MODE": "reasoning_mode",

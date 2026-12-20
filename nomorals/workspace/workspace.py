@@ -299,6 +299,28 @@ class Workspace:
                 self._record_scale("down", current - n, why)
             return len(self._vcpus)
 
+    def ensure_capacity(self, n: int, *, reason: str = "") -> int:
+        """Grow the farm to at least ``n`` VCPUs, lifting the profile
+        ceiling when the request exceeds it.
+
+        The profile envelope (`max_vcpus`) sizes the farm for
+        CPU-bound work. Chat turns are I/O-bound (they wait on the
+        LLM), so a backlog of concurrent chats saturates the envelope
+        long before the machine is busy — the chat router grows the
+        farm through here when its queue is under pressure. The
+        ceiling lift is bounded ONLY by the caller: the router
+        applies ``NM_CHAT_FARM_MAX_VCPUS`` (0 = unlimited, the
+        default). The farm's own autoscaler still reclaims idle cores
+        afterwards, so a burst leaves no permanent footprint.
+        Returns the current vCPU count.
+        """
+        n = max(1, int(n))
+        with self._lock:
+            if n > self.max_vcpus:
+                self.max_vcpus = n
+        return self.scale_to(max(len(self._vcpus), n),
+                             reason=reason or f"ensure capacity {n}")
+
     def scale_up(self, n: int = 1, *, reason: str = "") -> int:
         with self._lock:
             return self.scale_to(len(self._vcpus) + n,

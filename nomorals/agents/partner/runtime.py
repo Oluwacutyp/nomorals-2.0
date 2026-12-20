@@ -18,6 +18,8 @@ from datetime import datetime
 from typing import Any
 
 from ...core.logging_setup import get_logger
+from ...core.turn_extras import begin_turn as _begin_turn_extras
+from ...core.turn_extras import end_turn as _end_turn_extras
 from ...llm.brain import brain_for
 from ...partner.chat_modes import feature_disabled_reply as _chat_modes_disabled_reply
 from ...partner.chat_modes import feature_for_command as _chat_modes_feature_for
@@ -117,6 +119,14 @@ _log = get_logger(__name__)
 #: to degrade the runtime to its home ledger for its whole life;
 #: the open is now retried, bounded, instead.
 _SHARED_CLAIMS_RETRY_S = 60.0
+
+#: Floor on the proven-down gate's re-arm step (double-send-still):
+#: a deferral held because the bot is not proven down is re-armed
+#: to the next detector probe, at least this far out — so a zero
+#: probe interval (tests, or a knob set to 0) cannot spin the
+#: sweeper thread into a tight probe loop. A timing floor, not a
+#: cap on anything user-facing.
+_PROBE_REARM_MIN_S = 5.0
 
 #: Living-card tap stamp (Living Chat P2): a card button's
 #: callback payload — "cardtap <card_id> <revision> <index>" —
@@ -370,6 +380,25 @@ class _VoiceUnavailable(Exception):
     def __init__(self, note: str = "") -> None:
         super().__init__(note or "voice synthesis unavailable")
         self.honesty_note = note
+
+
+class _NeedsBrain(Exception):
+    """Escalation signal: a control-command handler needs judgment
+    the cheap (deterministic) path cannot supply.
+
+    The command router has two paths — deterministic commands
+    answer from the registry/data directly, commands needing
+    judgment call the brain — and the cheap path can escalate
+    mid-command: a handler raises this, ``_run_control_command``
+    stands down WITHOUT sending anything, and the dispatch falls
+    through to the brain turn. The brain is a tool commands can
+    call, not a gate they pass through. The cheap path is only
+    for answers fully determined by data; anything uncertain
+    escalates instead of giving a thin answer."""
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason or "needs brain judgment")
+        self.reason = reason or "needs brain judgment"
 
 #: telegram-bot is the public endpoint: conversation + games only. A known
 #: non-game slash command there gets this redirect instead of running —
@@ -726,10 +755,11 @@ class PartnerRuntime(
         #: Conversation router (vCPU-spawn round, phase 2): routes chat
         #: turns onto the EXISTING Workspace farm (the in-process
         #: vCPUs that served only /workspace before — the chat path
-        #: never used them) with per-chat serialisation + owner lane.
-        #: Built lazily by :meth:`_conversation_router` on first
-        #: inbound; None means "pool path" (flag off or build failed).
-        #: The old pool path stays the fallback, always.
+        #: never used them) with per-(chat, sender) serialisation +
+        #: owner-command priority. Built lazily by
+        #: :meth:`_conversation_router` on first inbound; None means
+        #: "pool path" (flag off or build failed). The old pool path
+        #: stays the fallback, always.
         self._router: Any = None
         self._metrics_exporter: Any = None
         self._queues: dict[str, deque[ChatMessage]] = {}
@@ -1187,6 +1217,30 @@ class PartnerRuntime(
         with lock:
             return dict(stats)
 
+    def _bump_arbitration(self, key: str, amount: int = 1) -> None:
+        """Count one double-send arbitration event
+        (double-send-still): on this runtime's stats — the surface
+        the status card reads — and, best-effort, on the gateway's
+        stats, so ``gateway.status()["_stats"]`` carries it next
+        to ``_bot_down``. The counters: ``deferral_rearm`` (every
+        sweep re-arm — each re-arm IS a wait, so this is the
+        deferral-waits count too), ``deferral_failover``,
+        ``deferral_honest_failure``, ``control_reply_stood_down``,
+        ``preferred_sender_redirect``. Never raises: metrics must
+        never eat a turn or a reply."""
+        try:
+            self._bump(key, amount)
+        except Exception:  # noqa: BLE001 - metrics never break a turn
+            pass
+        try:
+            gateway = getattr(self, "gateway", None)
+            if gateway is not None:
+                bump = getattr(gateway, "_bump", None)
+                if callable(bump):
+                    bump(key, amount)
+        except Exception:  # noqa: BLE001 - metrics never break a turn
+            pass
+
     def _release_db_thread(self) -> None:
         """Drop the calling thread's DB connection (see
         ``Database.release_thread``): one-shot workers (typing keepalive,
@@ -1215,13 +1269,96 @@ class PartnerRuntime(
           owner worker, which is the exact failure this lane fixes.
         - The owner's DM on the gated public bot is not an owner pump
           either: :meth:`_is_operator` vetoes the gated surface for
-          everyone including the owner, and queue priority follows
-          that same surface rule.
+          everyone including the owner. Only the POOL follows the
+          veto — queue PRIORITY is a different question: an owner
+          command on the public bot still carries priority 10 via
+          :meth:`_is_owner_command`, and the router's bounded
+          overtake lets it jump queued non-command turns.
         """
         chat = getattr(message, "chat", None)
         if chat is None or str(getattr(chat, "kind", "") or "") != ChatKind.DM:
             return False
         return self._is_operator(message)
+
+    #: Slash commands whose reply is built entirely from the command
+    #: registry (no brain turn, no LLM) — answering one is identical
+    #: whether it runs on the fast lane or the serial pump, so they
+    #: may overtake queued turns from any sender. Verified against
+    #: the serial path by test (byte-identical reply).
+    _CHEAP_COMMAND_KINDS = frozenset({"help", "ping", "list"})
+
+    def _is_owner_sender(self, message: ChatMessage) -> bool:
+        """True when the SENDER is the owner, by identity alone.
+
+        The same proofs as :meth:`_is_operator` but WITHOUT the gated
+        surface veto: the veto is about operator POWER (what a command
+        may do on the public surface), not about who is speaking.
+        Queue priority is not power — an owner command on the public
+        bot still waits behind nothing it should not, and its
+        execution is still gated by the veto where it matters.
+        """
+        meta = getattr(message, "meta", None)
+        if isinstance(meta, dict) and meta.get("is_owner") is True:
+            return True
+        if isinstance(meta, dict) and meta.get("self_chat") is True:
+            return True
+        if isinstance(meta, dict) and meta.get("owner_command") is True:
+            return True
+        sender_id = str(getattr(message, "sender_id", "") or "").strip()
+        if sender_id and sender_id in getattr(self, "_owner_sender_ids", set()):
+            return True
+        return is_owner_chat(message.chat, owner_chats=self._owner_chats)
+
+    def _parsed_command(self, message: ChatMessage) -> Any | None:
+        """The parsed control command for a slash message, or None.
+
+        A draft-callback stamp returns the sentinel ``"draft-stamp"``
+        (a command, but with no catalog kind). A parse failure is not
+        a command."""
+        text = (getattr(message, "text", "") or "").strip()
+        if not text.startswith("/"):
+            return None
+        if _DRAFT_CALLBACK_RE.match(text):
+            return "draft-stamp"
+        try:
+            from ...social.chat.control import parse_control
+            return parse_control(text)
+        except Exception:  # noqa: BLE001 - a parse failure is not a command
+            return None
+
+    def _is_command_message(self, message: ChatMessage) -> bool:
+        """True when this message parses as a control command (or a
+        button stamp, which re-enters as one)."""
+        return self._parsed_command(message) is not None
+
+    def _is_cheap_command(self, message: ChatMessage) -> bool:
+        """True when this message is a cheap deterministic command
+        (``/help``, ``/ping``, ``/list``): its reply is built entirely
+        from the command registry with no brain turn, so the answer is
+        identical on any lane and it may overtake queued turns."""
+        cmd = self._parsed_command(message)
+        return cmd is not None and cmd != "draft-stamp" \
+            and str(getattr(cmd, "kind", "")) in self._CHEAP_COMMAND_KINDS
+
+    def _is_owner_command(self, message: ChatMessage) -> bool:
+        """True when the OWNER issued a slash command, on any surface
+        (including the gated public bot, where :meth:`_is_operator`
+        vetoes operator power but the sender is still the owner).
+        Owner commands carry priority 10 on the farm so they overtake
+        queued non-command work farm-wide."""
+        return self._is_owner_sender(message) \
+            and self._is_command_message(message)
+
+    def _turn_kind(self, message: ChatMessage) -> str:
+        """Turn kind for metrics: \"command\" / \"media\" / \"text\". A
+        media message WITH a caption counts as text (the caption is
+        the message); only a captionless media message is \"media\"."""
+        if self._is_command_message(message):
+            return "command"
+        if getattr(message, "media", None) \
+                and not (getattr(message, "text", "") or "").strip():
+            return "media"
+        return "text"
 
     def _router_enabled(self) -> bool:
         """Whether chat turns route via the ConversationRouter.
@@ -1239,10 +1376,12 @@ class PartnerRuntime(
         and the caller falls back to the pool path. The router's
         callable mode runs turns on the Workspace's own vCPUs
         (``Workspace.submit``) — no new thread machinery for chat;
-        the router only serialises per chat and prioritises the
-        owner lane. Per-chat FIFO, the owner lane, and the pump
-        watchdog all compose unchanged: the pump still drains its
-        own queue, the watchdog still tracks its generation.
+        the router serialises per (chat, sender) lane and prioritises
+        owner commands farm-wide. Per-lane FIFO, the owner lane, and
+        the pump watchdog all compose: the pump still drains its own
+        queue on the pool path, the watchdog still tracks its
+        generation there; on the router path each message is its own
+        turn and lane-stall visibility comes from the router status.
         """
         router = getattr(self, "_router", None)
         if router is not None:
@@ -1301,6 +1440,56 @@ class PartnerRuntime(
             pass
         key = message.chat.key
         self._last_inbound_at = time.time()
+        # Understand step: record this message in the store NOW, in
+        # arrival order, with its original timestamp — before the
+        # reply turn is queued. (See _record_inbound.)
+        self._record_inbound(message)
+        # vCPU-spawn round, phase 2 (revised — concurrency fix): when
+        # the router is enabled, EACH message is its own router turn,
+        # serialised per (chat, sender) lane — different chats and
+        # different users in one group run in parallel; the same
+        # sender in one chat stays ordered. The turn carries the
+        # message's own kind + owner-command priority, so an owner
+        # command overtakes queued non-command work farm-wide instead
+        # of waiting behind a whole chat's pump drain. The serial
+        # pump below is the fallback when the router is off or its
+        # submit fails — and the whole behaviour when the router is
+        # disabled (byte-for-byte the old path). A router submit that
+        # fails after enqueueing is covered by the idempotency scope
+        # in _process, which replays recorded results instead of
+        # re-applying effects.
+        if self._router_enabled():
+            try:
+                router = self._conversation_router()
+                if router is not None:
+                    # Honest backpressure (defect (d)): when the
+                    # router queue is past the knobbed depth, slow
+                    # INTAKE (this thread waits briefly) instead of
+                    # dropping anything. 0 = unlimited/off (default).
+                    self._intake_backpressure(router)
+                    # Reply generation, live-first: a stale backlog
+                    # turn rides priority 0, a live turn 1, an owner
+                    # command 10. Backlog is still fully handled —
+                    # understood + stored above — only its reply
+                    # generation yields to live work.
+                    stale = bool(
+                        (getattr(message, "meta", None) or {}).get(
+                            "stale_replay"))
+                    priority = 10 if self._is_owner_command(message) \
+                        else (0 if stale else 1)
+                    fut = router.submit_turn(
+                        key, self._process, message,
+                        sender=str(getattr(message, "sender_id", "") or ""),
+                        command=self._is_command_message(message),
+                        cheap=self._is_cheap_command(message),
+                        kind=self._turn_kind(message),
+                        owner=self._is_owner_pump(message),
+                        coalesce=self._turn_kind(message) in ("text", "media"),
+                        priority=priority)
+                    self._track_inflight(fut)
+                    return
+            except Exception as exc:  # noqa: BLE001 - fall back to the pump
+                record_failure("runtime.PartnerRuntime.router_submit", exc)
         with self._queue_guard:
             queue = self._queues.setdefault(key, deque())
             queue.append(message)
@@ -1328,34 +1517,8 @@ class PartnerRuntime(
             }
         # Owner chats ride the reserved owner pool (see _is_owner_pump);
         # everything else rides the main pool. One _pump, one queue per
-        # chat either way — per-chat FIFO is unchanged.
-        #
-        # vCPU-spawn round, phase 2: when the router is enabled, the
-        # pump rides it instead — the turn runs on the EXISTING
-        # Workspace farm with per-chat serialisation + owner lane,
-        # and a long turn blocks only its own chat (the old pump held
-        # a pool worker for the whole drain loop). Any router failure
-        # falls back to the pool path below; the pool path is also
-        # the whole behaviour when the router is disabled. The pump
-        # watchdog tracks the pump the same way on either path.
-        routed = False
-        if self._router_enabled():
-            try:
-                router = self._conversation_router()
-                if router is not None:
-                    fut = router.submit_turn(
-                        key, self._pump, key, gen,
-                        owner=self._is_owner_pump(message))
-                    self._track_inflight(fut)
-                    routed = True
-                    with self._queue_guard:
-                        state = self._pump_state.get(key)
-                        if state is not None and state.get("gen") == gen:
-                            state["via"] = "router"
-            except Exception as exc:  # noqa: BLE001 - fall back to the pool
-                record_failure("runtime.PartnerRuntime.router_submit", exc)
-        if routed:
-            return
+        # chat either way — per-chat FIFO is unchanged on this path.
+        # The pump watchdog tracks the pump the same way as before.
         pool = self._owner_pool if self._is_owner_pump(message) else self._pool
         try:
             self._track_inflight(pool.submit(self._pump, key, gen))
@@ -1901,7 +2064,7 @@ class PartnerRuntime(
             self._autonomy_db_outage(
                 e, "runtime.PartnerRuntime.autonomy_ledger_write")
 
-    def _process(self, message: ChatMessage) -> None:
+    def _process(self, message: ChatMessage | list) -> None:
         """Inbound entry: process one message under its idempotency scope.
 
         The scope (chat + platform message id) names every tool effect
@@ -1912,7 +2075,37 @@ class PartnerRuntime(
         platform id gets no scope and runs unkeyed: inventing an
         identity could collide two distinct messages into a false
         replay.
+
+        A list is a coalesced hot-burst batch (router lane merge):
+        every message was already understood + recorded at intake,
+        each gets its intake, and ONE brain turn on the last message
+        answers the discussion.
         """
+        if isinstance(message, list):
+            self._process_batch(message)
+            return
+        # Per-turn extras: this turn owns a thread-local slot for its
+        # attachments / open document / open link, so parallel turns
+        # (different chats, different users in one group) cannot
+        # answer about each other's media. Installed here, snapshot
+        # taken right before the brain turn in _process_inner,
+        # cleared in the finally — a turn that never reaches the
+        # brain still cannot leak a stale slot into the next turn on
+        # this thread.
+        _begin_turn_extras()
+        try:
+            self._process_scoped(message)
+        finally:
+            _end_turn_extras()
+
+    def _process_scoped(self, message: ChatMessage, *,
+                        _coalesce_hold: bool = False) -> None:
+        """One message under its idempotency scope (see :meth:`_process`).
+
+        ``_coalesce_hold``: this message is part of a coalesced
+        batch — its intake runs, but no brain turn and no reply of
+        its own; the batch's one brain turn on the last message
+        answers it."""
         from ...core.idempotency_keys import idempotency_scope
 
         scope = ""
@@ -1926,11 +2119,112 @@ class PartnerRuntime(
             scope = ""
         if scope:
             with idempotency_scope(scope):
-                self._process_inner(message)
+                self._process_inner(message, _coalesce_hold=_coalesce_hold)
             return
-        self._process_inner(message)
+        self._process_inner(message, _coalesce_hold=_coalesce_hold)
 
-    def _process_inner(self, message: ChatMessage) -> None:
+    def _process_batch(self, messages: list) -> None:
+        """One coalesced turn for a hot same-sender burst.
+
+        Every message is understood + recorded already (intake);
+        each gets its intake here, and ONE brain turn on the LAST
+        message answers the discussion, with the earlier messages
+        as context (they are in the store). The reply quotes what
+        it answers. A failure mid-batch propagates to the router,
+        which re-queues the followers — never silently dropped."""
+        if not messages:
+            return
+        _begin_turn_extras()
+        try:
+            for message in messages[:-1]:
+                self._process_scoped(message, _coalesce_hold=True)
+            self._process_scoped(messages[-1])
+        finally:
+            _end_turn_extras()
+
+    def _record_inbound(self, message: ChatMessage) -> None:
+        """Understand step: persist one inbound message NOW, in
+        arrival order, with its ORIGINAL timestamp.
+
+        Reply turns run in parallel against the store as their
+        versioned snapshot, so a reply always sees every message
+        understood before it — and a backlog message is context
+        (answerable by reply-to) the moment it arrives, not only
+        after its own turn runs. Mirrors the brain's
+        ``_persist_inbound`` (same conversation id, title, owner
+        marker); the brain reuses ``meta["total_recall_row_id"]``,
+        so this never double-writes, and a message the gateway
+        already recorded is skipped here. Failure-isolated:
+        persistence never blocks intake."""
+        try:
+            meta = getattr(message, "meta", None)
+            if isinstance(meta, dict) and meta.get("total_recall_row_id"):
+                return
+            from ...core.ids import ulid_now
+            from ...storage.conversations import ConversationLog
+
+            chat = getattr(message, "chat", None)
+            if chat is None:
+                return
+            conv_id = ""
+            if isinstance(meta, dict):
+                conv_id = str(meta.get("os_session_id") or "")
+            conv_id = conv_id or str(getattr(chat, "key", "") or "")
+            if not conv_id:
+                return
+            title = str(getattr(chat, "title", "")
+                        or getattr(chat, "peer", "")
+                        or getattr(chat, "chat_id", "") or "")
+            sender = "__owner__" if (
+                isinstance(meta, dict) and meta.get("own_message")) \
+                else str(getattr(message, "sender", "") or "")
+            ts = float(getattr(message, "ts", 0) or 0) or time.time()
+            row_id = ulid_now()
+            log = ConversationLog(self.context.db)
+            with log.transaction():
+                log.ensure_conversation(
+                    conv_id, title=title, agent="partner",
+                    channel=str(getattr(chat, "platform", "") or ""),
+                    now=time.time())
+                log.append_message(
+                    row_id=row_id, conversation_id=conv_id, role="user",
+                    content=str(getattr(message, "text", "") or ""),
+                    name=sender, model="", created_at=ts)
+            if isinstance(meta, dict):
+                meta["total_recall_row_id"] = row_id
+                meta["_inbound_row_id"] = row_id
+        except Exception as exc:  # noqa: BLE001 - persistence never blocks intake
+            record_failure("runtime.PartnerRuntime._record_inbound", exc)
+
+    def _intake_backpressure(self, router: Any) -> None:
+        """Honest backpressure (defect (d)): when the router's queued
+        turns exceed ``NM_CHAT_INTAKE_QUEUE_MAX``, slow intake — this
+        thread waits briefly — instead of dropping anything. 0 =
+        unlimited/off (default). Never raises; a slow intake is still
+        an intake. The wait is recorded (metric + log), never silent."""
+        try:
+            from ...workspace.spawn import chat_intake_queue_max
+
+            limit = chat_intake_queue_max()
+            if not limit or limit <= 0:
+                return
+            depth = router.queue_depth()
+            if depth <= limit:
+                return
+            time.sleep(0.25)
+            try:
+                from ...workspace.spawn import spawn_metrics
+                spawn_metrics().incr("chat_intake_backpressure_total", 1)
+            except Exception:  # noqa: BLE001 - the metric never breaks intake
+                pass
+            _log.info("chat intake backpressure: queue depth %d > %d, "
+                      "intake waited 0.25s (nothing dropped)",
+                      depth, limit)
+        except Exception:  # noqa: BLE001 - backpressure never breaks intake
+            pass
+
+    def _process_inner(self, message: ChatMessage, *,
+                       _coalesce_hold: bool = False) -> None:
         # /ping stage stamp: processing starts now (after any queue wait).
         try:
             message.meta["process_at"] = time.time()
@@ -3573,8 +3867,13 @@ class PartnerRuntime(
                         message.chat.platform)
                     return
             if _parsed is not None:
-                self._run_control_command(message, _parsed)
-                return
+                # Escalation (command router, two paths): False
+                # means the handler needs the brain's judgment —
+                # fall through to the brain turn below instead of
+                # returning. The brain turn answers; nothing is
+                # silent and nothing thin is sent.
+                if self._run_control_command(message, _parsed):
+                    return
         # Armed asks (button-fix lanes 1 + 3): a review card's
         # Schedule/Edit tap — or a proposals Deny tap on an
         # upgrade ticket, which arms a reason ask — waits on the
@@ -3967,6 +4266,13 @@ class PartnerRuntime(
             message.chat.kind != ChatKind.GROUP
             or self.brain.should_speak_in_group(message)
         )
+        if _coalesce_hold:
+            # Coalesced burst: this message was understood + recorded
+            # and its intake ran; its reply comes with the batch's
+            # one brain turn on the last message. No brain turn, no
+            # send, and no typing keepalive for a turn that will not
+            # reply on its own.
+            return
         if self.settings.partner.typing_while_thinking and not self.dry_run and _will_answer:
             threading.Thread(
                 target=self._typing_keepalive,
@@ -3975,6 +4281,17 @@ class PartnerRuntime(
                 daemon=True,
             ).start()
         try:
+            # Per-turn extras: snapshot THIS turn's attachments / open
+            # document / open link into the thread-local slot right
+            # before the brain turn, so a parallel turn's media cannot
+            # leak into this turn's answers (and vice versa).
+            # Failure-isolated: a snapshot error falls back to the
+            # shared extras, it never blocks the turn.
+            try:
+                from ...core.turn_extras import snapshot_turn_extras
+                snapshot_turn_extras(self.context)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("runtime.PartnerRuntime.snapshot_extras", exc)
             outcome = self.brain.handle_message(message)
         except Exception as exc:  # noqa: BLE001
             self._bump("errors")
@@ -4206,6 +4523,38 @@ class PartnerRuntime(
             self._brain_gate = gate
         return gate
 
+    def _reply_already_answered(self, message: ChatMessage) -> str:
+        """Pre-send already-answered check (defect (a)): the reason
+        this exact message was already answered while this turn was
+        generating, or "" when it was not.
+
+        A peer post quoting this message was observed in the room,
+        or the owner answered it (ledger). Deliberately message-id
+        scoped, NOT the brain's newer-row guard: that guard belongs
+        at handle START (where it already is) — at send time it
+        would wrongly kill live-discussion replies, because an
+        earlier message's reply legitimately lands while a later
+        message's turn is still generating. Redelivery doubles are
+        already stopped at generation time by the reply-claim seam
+        in _process_inner. Never raises: a check fault fails OPEN
+        (send) — a double is better than a silence — and is logged."""
+        try:
+            message_id = str(getattr(message, "message_id", "") or "")
+            if message_id and self._already_answered_in_room(
+                    message.chat.key, message_id):
+                return "peer answered in room"
+        except Exception as exc:  # noqa: BLE001 - check faults fail open
+            record_failure(
+                "runtime.PartnerRuntime._reply_already_answered", exc)
+        try:
+            why = self.brain._owner_already_replied(message)
+            if why:
+                return f"owner answered ({why})"
+        except Exception as exc:  # noqa: BLE001 - check faults fail open
+            record_failure(
+                "runtime.PartnerRuntime._reply_already_answered", exc)
+        return ""
+
     def _send_reply(self, message: ChatMessage, parts: list[str], *,
                     degraded: bool = False,
                     degraded_note: str = "") -> None:
@@ -4251,6 +4600,19 @@ class PartnerRuntime(
                 self._bump("deliberation_held", held)
             if not parts:
                 return
+        # Pre-send already-answered check (defect (a)): a parallel
+        # turn — or the owner, or a peer — may have answered this
+        # exact message while this turn was generating. Sending
+        # anyway would double up. The skip is recorded (bump +
+        # log), never silent; the message itself was already
+        # understood + recorded at intake.
+        _answered_why = self._reply_already_answered(message)
+        if _answered_why:
+            self._bump("already_answered_skips")
+            _log.info("reply to %s in %s skipped, already answered: %s",
+                      str(getattr(message, "message_id", "") or ""),
+                      message.chat.key, _answered_why)
+            return
         # Send-boundary scaffold guard (reply_guard): the model's raw
         # analysis of the incoming message is not a reply and must
         # never reach a chat — least of all a personal-account surface
@@ -8229,6 +8591,81 @@ class PartnerRuntime(
         except Exception:  # noqa: BLE001 - unknown is not down
             return False
 
+    def _secondary_failover_allowed(
+            self, platform: str) -> tuple[bool, str]:
+        """(may_failover, reason) for a deferred command on
+        ``platform`` — the proven-down gate (double-send-still).
+
+        A secondary surface (the userbot) may fail over onto the
+        primary's command ONLY when the bot is PROVEN down. "No
+        live claim and no proven answer" is not proof the bot is
+        down: a starved-but-alive bot never claimed (it hadn't
+        started — queued behind a backlog), and failing over onto
+        its unstarted work is the double the owner screenshotted
+        (2026-12-19, /learn). The gate applies ONLY to the
+        userbot surface (``"telegram"``): a bot surface failing
+        over answers its own command — never a double — and a
+        non-Telegram surface has no down-detector signal, so both
+        keep the old behaviour. Fail-open cases, recorded in the
+        failover log line's reason: no gateway / no detector
+        (a missing detector must never silence a command), and
+        no bot adapter configured (the userbot is the only sender
+        here). Never raises.
+        """
+        try:
+            if str(platform or "") != "telegram":
+                return True, "primary_or_unprobed_surface"
+            gateway = getattr(self, "gateway", None)
+            if gateway is None:
+                return True, "no_gateway"
+            detector = getattr(gateway, "bot_down", None)
+            if detector is None:
+                return True, "no_detector"
+            has_bots = getattr(detector, "has_bots", None)
+            if callable(has_bots) and not has_bots():
+                return True, "no_bots_configured"
+            if self._bot_proven_down():
+                return True, "bots_proven_down"
+            return False, "bots_not_proven_down"
+        except Exception:  # noqa: BLE001 - fail open on a probe fault
+            return True, "gate_fault"
+
+    def _answered_by_other_surface(self, message) -> bool:
+        """True when ANOTHER surface provably answered this
+        command — an answer claim in the shared ledger whose
+        holder is not this surface (double-send-still,
+        belt-and-braces for :meth:`_send_control_reply`).
+
+        A claim by THIS surface is not foreign (a live-session
+        flow renders twice, a media head is followed by its text
+        — the same surface answering its own command twice is
+        one answer, not a double). An empty holder is unprovable
+        and reads as not-foreign: fail open, never suppress on
+        ambiguity. The in-room observation memory is deliberately
+        NOT read here: it cannot name the holder, and this
+        surface's own group answer self-observes into it — a
+        second render of the same command would read as foreign
+        and freeze the flow. The ledger names the holder; that
+        is the proof this check trusts. Never raises."""
+        try:
+            if message is None:
+                return False
+            platform = str(getattr(message.chat, "platform", "") or "")
+            own = self._claim_surface(platform)
+            ledger = self._command_claims()
+            if ledger is None:
+                return False
+            for key in self._candidate_claim_keys(message, ""):
+                info = ledger.answer_info(key)
+                if info is None:
+                    continue
+                holder = str(info[0] or "")
+                if holder and holder != own:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001 - unproven: do not suppress
+            return False
+
     def _operates_public_bot(self, platform: str) -> bool | None:  # type: ignore[no-untyped-def]
         """True when THIS copy provably operates the public bot
         account on ``platform``; False when it provably does NOT
@@ -9431,19 +9868,38 @@ class PartnerRuntime(
         2026-12-06). Never raises."""
         kind = str(record.get("kind") or "command")
         chat_key = str(record.get("chat_key") or "")
-        if reason == "stale_build":
+        self._bump_arbitration("deferral_honest_failure")
+        if reason == "bot_alive_no_answer":
+            # The proven-down gate's bound: the bot is up but
+            # never answered within the claim window, so this
+            # surface stood down rather than risk replying
+            # twice. The wording names what is known — the bot
+            # did NOT answer — not what is unknown.
+            text = (f"⚠️ The bot is up but never answered /{kind} "
+                    f"within the claim window, so I stood down "
+                    f"rather than risk replying twice. If you "
+                    f"don't see an answer above, send it again.")
+        elif reason == "stale_build":
             why = ("the other surface runs an older build that "
                    "can't prove whether it answered")
+            text = (f"⚠️ I couldn't tell whether the bot already "
+                    f"answered /{kind} — {why}, so I won't risk "
+                    f"replying twice. If you don't see an answer "
+                    f"above, send it again.")
         elif reason == "key_unreliable":
             why = ("I couldn't pin this command to one claim — "
                    "my own account id was unknown when it arrived")
+            text = (f"⚠️ I couldn't tell whether the bot already "
+                    f"answered /{kind} — {why}, so I won't risk "
+                    f"replying twice. If you don't see an answer "
+                    f"above, send it again.")
         else:
             why = ("the shared claims store is unreachable from "
                    "here")
-        text = (f"⚠️ I couldn't tell whether the bot already "
-                f"answered /{kind} — {why}, so I won't risk "
-                f"replying twice. If you don't see an answer "
-                f"above, send it again.")
+            text = (f"⚠️ I couldn't tell whether the bot already "
+                    f"answered /{kind} — {why}, so I won't risk "
+                    f"replying twice. If you don't see an answer "
+                    f"above, send it again.")
         _log.warning(
             "dupfix6 honest failure: deferred /%s in %s ends "
             "unanswered — reason=%s shared=%s key=%s",
@@ -9920,6 +10376,7 @@ class PartnerRuntime(
                                 else sweep_now + WINDOW_S)
                     rearmed = self._peer_deferral().rearm(
                         record, deadline=deadline, now=sweep_now)
+                    self._bump_arbitration("deferral_rearm")
                     _log.info(
                         "deferred /%s in %s expired but another "
                         "surface claimed it meanwhile — %s "
@@ -10012,6 +10469,7 @@ class PartnerRuntime(
                                 record,
                                 deadline=sweep_now + WINDOW_S,
                                 now=sweep_now)
+                            self._bump_arbitration("deferral_rearm")
                             _log.info(
                                 "dupfix7 hold: deferred /%s in "
                                 "%s not failing over — the bot "
@@ -10054,6 +10512,7 @@ class PartnerRuntime(
                     if sweep_now < bound:
                         rearmed = self._peer_deferral().rearm(
                             record, deadline=bound, now=sweep_now)
+                        self._bump_arbitration("deferral_rearm")
                         _log.warning(
                             "dupfix6 blind wait: deferred /%s in "
                             "%s has no shared store (shared=%s) "
@@ -10097,6 +10556,90 @@ class PartnerRuntime(
                     self._honest_failover_failure(
                         record, message, reason="stale_build")
                     continue
+                # (3.5) Proven-down gate (double-send-still): the
+                # shared store says nobody holds this command —
+                # but "nobody claimed" is not "the bot is down".
+                # A starved-but-alive bot never claimed (it hadn't
+                # started — queued behind a backlog), and failing
+                # over onto its unstarted work is the double the
+                # owner screenshotted (2026-12-19, /learn). Fail
+                # over only when the gate allows it; otherwise
+                # re-arm to the next detector probe and let the
+                # bot answer. A bot that stays up but never
+                # answers ends at the claim window's bound in an
+                # honest failure naming the cause — never a
+                # double, never silent. The group presence gate
+                # above already proved the bot absent
+                # (presence_absent), so that shape fails over
+                # below even past this gate.
+                #
+                # The gate applies ONLY to the shape above: the
+                # primary NEVER took the command (no claim row at
+                # all). A primary that took it — a claim row from
+                # another surface on this key, live or expired,
+                # with a current-build stamp — had its window,
+                # and the claim's expiry is the designed handover
+                # (dupfix6; the stale build above already ended
+                # the pre-dupfix6 shape in an honest failure).
+                # Holding that shape past expiry would leave a
+                # command the primary took and dropped
+                # unanswered. The holder the sweep itself
+                # recorded on an earlier firing, or the ledger's
+                # last claim row, proves the take; neither
+                # existing means it never took.
+                _gate_own = self._claim_surface(platform)
+                _took = False
+                _holder = str(record.get("holder") or "")
+                if (_holder and _holder != _gate_own
+                        and str(record.get("holder_stamp") or "")):
+                    _took = True
+                else:
+                    _last = self._last_claim(message, answer_key)
+                    if (_last is not None
+                            and str(_last[0] or "") not in (
+                                "", _gate_own)
+                            and str(_last[2] or "")):
+                        _took = True
+                if _took:
+                    _log.info(
+                        "deferred /%s in %s failing over past the "
+                        "proven-down gate — the primary took this "
+                        "command and its claim expired",
+                        record.get("kind"), record.get("chat_key"))
+                else:
+                    allowed, gate_reason = \
+                        self._secondary_failover_allowed(platform)
+                    if not allowed and not presence_absent:
+                        if sweep_now >= bound:
+                            self._honest_failover_failure(
+                                record, message,
+                                reason="bot_alive_no_answer")
+                            continue
+                        _interval = 30.0
+                        try:
+                            _det = getattr(
+                                getattr(self, "gateway", None),
+                                "bot_down", None)
+                            if _det is not None:
+                                _interval = float(
+                                    getattr(_det, "probe_interval_s",
+                                            30.0) or 30.0)
+                        except Exception:  # noqa: BLE001 - default interval
+                            _interval = 30.0
+                        _deadline = sweep_now + max(
+                            _interval, _PROBE_REARM_MIN_S)
+                        rearmed = self._peer_deferral().rearm(
+                            record, deadline=_deadline, now=sweep_now)
+                        self._bump_arbitration("deferral_rearm")
+                        _log.info(
+                            "deferred /%s in %s not failing over — "
+                            "the bot is not proven down (%s) — %s",
+                            record.get("kind"),
+                            record.get("chat_key"),
+                            gate_reason,
+                            "re-armed to next probe" if rearmed
+                            else "superseded, dropping")
+                        continue
                 # (4) Fail over: the shared store says nobody
                 # holds this command and nobody answered it, on a
                 # reliable key. Take the canonical key (a twin
@@ -10116,6 +10659,7 @@ class PartnerRuntime(
                                 else sweep_now + WINDOW_S)
                     rearmed = self._peer_deferral().rearm(
                         record, deadline=deadline, now=sweep_now)
+                    self._bump_arbitration("deferral_rearm")
                     _log.info(
                         "deferred /%s in %s expired but another "
                         "surface claimed it meanwhile — %s "
@@ -10130,6 +10674,7 @@ class PartnerRuntime(
                 parsed = parse_control(str(record.get("text") or ""))
                 if parsed is None:
                     continue
+                self._bump_arbitration("deferral_failover")
                 self._run_control_command(message, parsed)
                 _log.info(
                     "deferred /%s in %s failed over — the bot "
@@ -10174,12 +10719,15 @@ class PartnerRuntime(
         self._peer_deferral_thread = thread
         thread.start()
 
-    def _run_control_command(self, message, command) -> None:  # type: ignore[no-untyped-def]
+    def _run_control_command(self, message, command) -> bool:  # type: ignore[no-untyped-def]
         """Run one parsed control command and send its reply
         (the dispatch the 2099 checkpoint used to inline — the
         failover sweep re-enters through this same path, so a
         deferred command is answered exactly like a live one).
-        Never raises."""
+        Returns True when the command was handled (reply sent, or
+        an honest failure reply sent); False when the handler
+        escalated (``_NeedsBrain``) — the caller falls through to
+        the brain turn instead. Never raises."""
         self._bump("controls")
         # Feed the arena's interest profiler: what the owner runs
         # most shapes future topic picks. Never raises.
@@ -10201,6 +10749,15 @@ class PartnerRuntime(
         try:
             reply = self.handle_control(message.text, message.chat.key,
                                         message=message)
+        except _NeedsBrain as esc:
+            # Escalation (command router, two paths): this command
+            # needs the brain's judgment — the cheap path stands
+            # down WITHOUT sending anything, and the caller falls
+            # through to the brain turn. Never silent: the brain
+            # turn answers.
+            _log.info("control /%s escalates to the brain: %s",
+                      _kind, esc.reason)
+            return False
         except Exception as exc:  # noqa: BLE001
             _log.exception("control command failed: %s", exc)
             try:
@@ -10247,6 +10804,7 @@ class PartnerRuntime(
                     output_meta=_ometa, command_kind=_kind)
             except Exception as exc:  # noqa: BLE001
                 _log.warning("control reply send failed: %s", exc)
+        return True
 
     def _money_send_hook(self, message: ChatMessage) -> str | None:
         """Build-map #49: "send 5k to Mama" → staged transfer + guard.
@@ -11754,6 +12312,118 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime._note_control_answer", exc)
 
+    def _control_reply_preferred_message(self, message, reply):
+        """The message :meth:`_send_control_reply` sends for — on
+        the preferred Telegram sender when a redirect applies, else
+        the message as received (double-send-still).
+
+        Redirects only when every condition holds: the chat is a
+        Telegram chat; the gateway names a different preferred
+        sender; the preferred sender can provably reach this room
+        (a DM whose peer is one of Devon's own bots — the reply
+        goes out on that bot; a group where the primary bot is
+        present or admin, probe-stamped); the reply declares no
+        live session (the flow's live message is on this surface);
+        and no working message is posted here (one is taken and
+        deleted first — a delete that fails keeps this surface,
+        and the state is put back so the normal path settles it).
+        Explicit platform:id sends and non-Telegram chats never
+        redirect: the helper only ever runs on the message this
+        runtime received, and it returns it unchanged unless all
+        of the above hold. Never raises: any fault keeps the
+        message as received. The redirect is recorded in the
+        metrics, never announced to the chat."""
+        try:
+            import copy as _copy
+            import dataclasses as _dc
+
+            if message is None:
+                return message
+            chat = getattr(message, "chat", None)
+            if chat is None:
+                return message
+            platform = str(getattr(chat, "platform", "") or "")
+            if not platform.startswith("telegram"):
+                return message
+            gateway = getattr(self, "gateway", None)
+            if gateway is None:
+                return message
+            preferred = getattr(gateway,
+                                "preferred_telegram_sender", None)
+            if not callable(preferred):
+                return message
+            target = preferred(chat)
+            if not target or str(target) == platform:
+                return message
+            # Reachability: the preferred sender must provably be
+            # able to post in this room — a wrong redirect is
+            # silence, a missed one is at worst a double the
+            # answer-claim suppress catches.
+            kind = getattr(chat, "kind", None)
+            if kind == ChatKind.DM:
+                peer_bot = self._peer_bot_dm(message)
+                if not peer_bot:
+                    return message
+                adapter = (getattr(gateway, "adapters", {})
+                           or {}).get(str(target))
+                bot_id = (getattr(adapter, "_bot_id", None)
+                          if adapter is not None else None)
+                if not bot_id or str(bot_id) != str(peer_bot):
+                    return message
+            elif kind == ChatKind.GROUP:
+                if str(target) != "telegram-bot":
+                    # The room probe stamps the primary bot's
+                    # standing, not the personal bot's — only the
+                    # primary is a provable redirect here.
+                    return message
+                try:
+                    state = self._group_surface().claim_state(
+                        str(getattr(chat, "key", "") or ""))
+                except Exception:  # noqa: BLE001 - unproven: no redirect
+                    return message
+                if not (state.get("bot_present") is True
+                        or state.get("bot_admin") is True):
+                    return message
+            else:
+                return message
+            # A live session's renders belong on this surface.
+            if str(getattr(reply, "session", "") or ""):
+                return message
+            # A working message posted here would be left beside
+            # the bot's answer. Take the turn state first (the
+            # take is atomic against the post — a working message
+            # can never land after it), delete a posted one, and
+            # put the state back when the delete fails so the
+            # normal path settles it (edit, delete, or terminal
+            # line) instead of leaving a frozen ⏳.
+            chat_key = str(getattr(chat, "key", "") or "")
+            try:
+                state = self._take_command_progress(chat_key)
+            except Exception:  # noqa: BLE001 - no state: redirect
+                state = None
+            if state is not None and state.get("message_id"):
+                if not self._delete_command_progress(message, state):
+                    try:
+                        with self._command_progress_lock():
+                            self._command_progress_turns()[
+                                chat_key] = state
+                    except Exception:  # noqa: BLE001 - state is best-effort
+                        pass
+                    return message
+            # Swap the chat ref on a shallow copy, so the caller's
+            # message is untouched and every send path below rides
+            # the preferred platform.
+            new_message = _copy.copy(message)
+            new_message.chat = _dc.replace(chat, platform=str(target))
+            self._bump_arbitration("preferred_sender_redirect")
+            _log.info(
+                "control reply in %s redirected %s -> %s "
+                "(preferred sender)",
+                chat_key, platform, target)
+            return new_message
+        except Exception:  # noqa: BLE001 - any fault keeps the message
+            return message
+
     def _send_control_reply(self, message, reply, *,  # type: ignore[no-untyped-def]
                             reply_keyboard=None, command_kind=None,
                             output_kind=None, output_meta=None):
@@ -11785,6 +12455,45 @@ class PartnerRuntime(
         the message).  A <blockquote> counts the same way, so a
         collapsed detail block rides HTML on surfaces that take
         it."""
+        # Double-send-still, belt-and-braces: another surface may
+        # already have answered this command (its answer claim is
+        # in the shared ledger) while this surface was still
+        # working on it. Sending now would double. Stand down —
+        # recorded as stood-down in the metrics, never silent
+        # (the answer exists). A working message this turn posted
+        # is cleaned up first, so no ⏳ is left beside the other
+        # surface's answer.
+        if message is not None and self._answered_by_other_surface(
+                message):
+            self._bump_arbitration("control_reply_stood_down")
+            _log.info(
+                "control reply for /%s in %s stood down — "
+                "another surface already answered it",
+                str(command_kind or ""),
+                str(getattr(getattr(message, "chat", None),
+                            "key", "") or ""))
+            try:
+                _state = self._take_command_progress(
+                    str(getattr(getattr(message, "chat", None),
+                                "key", "") or ""))
+                if _state is not None and _state.get("message_id"):
+                    if not self._delete_command_progress(
+                            message, _state):
+                        _reporter = _state.get("reporter")
+                        if _reporter is not None:
+                            _reporter.finish("")
+                        self._live_tick_update(
+                            _state, done=True, ok=True)
+            except Exception:  # noqa: BLE001 - cleanup never breaks the stand-down
+                pass
+            return None
+        # Double-send-still, preferred sender: a reply composed
+        # on the userbot surface goes out on the bot when the bot
+        # is the preferred sender for this chat and can provably
+        # reach it — one sender per chat. The swap happens here,
+        # before any send or edit, so every path below rides the
+        # preferred platform.
+        message = self._control_reply_preferred_message(message, reply)
         text, buttons = reply, None
         if hasattr(reply, "text") and hasattr(reply, "buttons"):
             text, buttons = str(reply.text), reply.buttons
@@ -12450,7 +13159,8 @@ class PartnerRuntime(
         """Arm funnel progress for one control turn. Returns the
         turn state, or None when this turn gets none (opted-out
         kind, a surface that cannot edit text, a turn already
-        armed for this chat). Never raises."""
+        armed for this chat, or — presence rule — an audience
+        that is not the owner). Never raises."""
         try:
             import threading
 
@@ -12458,6 +13168,19 @@ class PartnerRuntime(
 
             kind = str(getattr(command, "kind", "") or "")
             if kind in self._NO_COMMAND_PROGRESS_KINDS:
+                return None
+            # Presence-aware (identity principle, 2026-12-19): a
+            # status message is acceptable ONLY with the owner, in
+            # the owner's own chats — the owner knows it's a
+            # system. Everywhere else Devon is a person in the
+            # room, never a system announcing its workings: no
+            # working message on the gated public surface, in
+            # groups, or in other people's DMs. _is_owner_pump is
+            # exactly that boundary (owner DM on a non-gated
+            # surface; the public-bot owner DM is outside it by
+            # design — that case is fixed by speed, never by
+            # narration).
+            if not self._is_owner_pump(message):
                 return None
             chat = getattr(message, "chat", None)
             if chat is None:
@@ -12627,7 +13350,6 @@ class PartnerRuntime(
             record_failure(
                 "runtime.PartnerRuntime._begin_command_progress", exc)
             return None
-
     def _note_command_progress(self, chat_key, text):  # type: ignore[no-untyped-def]
         """Report one REAL milestone for the running control turn
         (the shared milestone channel — any handler or organ

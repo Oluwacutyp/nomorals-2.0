@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable
 from ...core.config import Settings
 from ...core.ids import ulid_now
+from ...core.turn_extras import TURN_EXTRA_KEYS, turn_extra as _turn_extra
 from ...core.logging_setup import get_logger
 from ...llm.base import Message, SamplingParams
 from ...storage.kv import KVStore
@@ -24,6 +25,15 @@ from ...partner.relationship import Relationship
 from ...partner.responder import PartnerResponder, detect_signals
 from ...social.chat.base import ChatKind, ChatMessage, ChatRef
 from .outcome import PresenceOutcome
+
+
+def _extras_for_turn(context: Any) -> dict[str, Any]:
+    """This turn's extras: the thread-local turn slot first, the shared
+    context extras when no turn is active on this thread (see
+    :mod:`nomorals.core.turn_extras`). Turns now run concurrently, so
+    reading the shared slot directly could return another turn's
+    attachments / open document / open link."""
+    return {k: _turn_extra(context, k) for k in TURN_EXTRA_KEYS}
 from .approvals import _key_set
 from .failures import record_failure
 _log = get_logger(__name__)
@@ -239,6 +249,7 @@ def _is_knowledge_question(text: str) -> bool:
 
 def _abstention_confidence(
     question: str, evidence_texts: list[str] | tuple[str, ...],
+    *, reply_to_text: str = "",
 ) -> tuple[float, int]:
     """(confidence, evidence_count) for one knowledge question,
     measured from the turn — the research formula, generalized.
@@ -251,6 +262,13 @@ def _abstention_confidence(
     here is the owner's own retrieved records, first-party by
     construction.  No evidence at all scores 0.16: below the hard
     floor, so it abstains.
+
+    A reply-to quote anchors the question: the user is asking about
+    the quoted message, so its text grounds the answer by
+    construction — the referent is resolved by the reply-to link,
+    not by word overlap (a question like "did you sort that thing
+    out?" shares no words with the quote it is about).  A quoted
+    question therefore scores full strength on the quote.
     """
     from ...llm.abstention import calibrate_confidence
 
@@ -266,6 +284,11 @@ def _abstention_confidence(
             continue
         hit = len(set(content) & item_stems) / len(set(content))
         strength = max(strength, hit)
+    if str(reply_to_text or "").strip():
+        # The question is about the quoted message: the quote is the
+        # grounding, whatever words the question happens to share.
+        strength = 1.0
+        evidence = [*evidence, str(reply_to_text).strip()]
     coverage = min(1.0, len(evidence) / 3.0)
     confidence = calibrate_confidence(strength, coverage)
     return confidence, len(evidence)
@@ -510,7 +533,7 @@ class PartnerBrain:
         stays in the runtime's open record for the follow-up, once
         they say what they want.
         """
-        extras = getattr(self.context, "extras", None) or {}
+        extras = _extras_for_turn(self.context)
         opened = extras.get("open_document")
         if (isinstance(opened, dict) and opened.get("name")
                 and (str(opened.get("path") or "")
@@ -549,7 +572,7 @@ class PartnerBrain:
         answer. The digest is the solid part. None when this turn has
         no document — the generic fallback owns those turns.
         """
-        extras = getattr(self.context, "extras", None) or {}
+        extras = _extras_for_turn(self.context)
         opened = extras.get("open_document")
         if isinstance(opened, dict) and opened.get("name"):
             if not self._message_asks_about_document(message):
@@ -598,7 +621,7 @@ class PartnerBrain:
         has no link — the document parts (or the generic fallback)
         own those turns.
         """
-        extras = getattr(self.context, "extras", None) or {}
+        extras = _extras_for_turn(self.context)
         opened = extras.get("open_link")
         if isinstance(opened, dict) and opened.get("url"):
             if not self._message_asks_about_link(message):
@@ -755,7 +778,7 @@ class PartnerBrain:
         _doc_media_seen = any(
             self._is_document_media_item(m)
             for m in (message.media or [])[:3])
-        _extras = getattr(self.context, "extras", None) or {}
+        _extras = _extras_for_turn(self.context)
         _open_doc = _extras.get("open_document")
         if (not _doc_media_seen and isinstance(_open_doc, dict)
                 and _open_doc.get("name")):
@@ -1008,11 +1031,21 @@ class PartnerBrain:
         chat = message.chat
         db = self.context.db
         # Total recall already stored this message at the gateway
-        # choke point — don't double-write it.
+        # choke point — don't double-write it. Return the TURN
+        # START (now), not the message's arrival ts: the caller uses
+        # this as the double-reply threshold, and the arrival ts
+        # predates the previous turn's reply for consecutive
+        # messages in one chat — the guard would fire spuriously
+        # and silence every message after the first (the burst
+        # test proved it: 10/18 replies, the rest stood down as
+        # "already addressed"). The fresh-write branch below
+        # already returns now; this branch must match it. The
+        # row's own created_at keeps the original ts — history
+        # ordering is untouched.
         if (message.meta or {}).get("total_recall_row_id"):
             message.meta["_inbound_row_id"] = message.meta[
                 "total_recall_row_id"]
-            return float(getattr(message, "ts", 0) or time.time())
+            return time.time()
         # Session-scoped conversation id (falls back to chat.key).
         conv_id = message.meta.get("os_session_id") or chat.key
         title = chat.title or chat.peer or chat.chat_id
@@ -1595,7 +1628,9 @@ class PartnerBrain:
             if not _is_knowledge_question(text):
                 return parts, False
             confidence, evidence_count = _abstention_confidence(
-                text, evidence_texts)
+                text, evidence_texts,
+                reply_to_text=str(
+                    message.meta.get("reply_to_text") or ""))
             threshold = threshold_for(
                 self.context.db, "chat", model or "unknown")
             gate = CalibratedAbstention(threshold=threshold)

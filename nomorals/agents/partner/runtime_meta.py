@@ -916,10 +916,18 @@ class RuntimeMetaMixin:
         if router is not None:
             try:
                 rs = router.status()
-                lines.append(f"router: {rs.get('active_chats')} active, "
+                rstats = rs.get("stats", {}) or {}
+                lines.append(f"router: {rs.get('active_chats')} active "
+                             f"({rs.get('active_lanes', 0)} lanes), "
                              f"{rs.get('queued_turns')} queued, "
-                             f"{rs.get('stats', {}).get('completed', 0)} "
-                             "turns done")
+                             f"{rstats.get('completed', 0)} turns done, "
+                             f"{rstats.get('overtakes', 0)} overtakes, "
+                             f"{rstats.get('farm_growths', 0)} farm growths")
+                running = sorted(
+                    (rs.get("lanes_running") or {}).items(),
+                    key=lambda kv: kv[1], reverse=True)[:3]
+                for lane, secs in running:
+                    lines.append(f"  ⏳ lane {lane}: running {secs:.1f}s")
             except Exception:  # noqa: BLE001
                 pass
         if gw is not None:
@@ -946,6 +954,42 @@ class RuntimeMetaMixin:
                     f"reply latency p50 {turn.get('p50', 0):.2f}s "
                     f"p95 {turn.get('p95', 0):.2f}s "
                     f"(n={turn.get('count')})")
+                for kind, label in (("command", "commands"),
+                                    ("media", "media"),
+                                    ("text", "text")):
+                    kturn = (ms.get("turn_seconds_by_kind", {})
+                             or {}).get(kind) or {}
+                    if kturn.get("count"):
+                        lines.append(
+                            f"  {label}: p50 {kturn.get('p50', 0):.2f}s "
+                            f"p95 {kturn.get('p95', 0):.2f}s "
+                            f"(n={kturn.get('count')})")
+        except Exception:  # noqa: BLE001
+            pass
+        # LLM budget state (diagnostic surface — this is the one
+        # place the budget gap is named: no daily budget means the
+        # chat path runs on the free tier, which is the slow path.
+        # Conversational replies never narrate this; /syshealth
+        # does, because the owner asked for system health and the
+        # fix is theirs to make — set a daily budget.)
+        try:
+            _brain = getattr(self, "_brain", None)
+            _llm_router = getattr(_brain, "router", None) \
+                if _brain is not None else None
+            if _llm_router is not None and hasattr(
+                    _llm_router, "stats_snapshot"):
+                _snap = _llm_router.stats_snapshot() or {}
+                _chain = ", ".join(_snap.get("chain") or []) or "none"
+                if not _snap.get("budget_configured") and str(
+                        _snap.get("budget_mode") or "") == "required":
+                    lines.append(
+                        "LLM: no daily budget set — chat runs on the "
+                        f"free tier ({_chain}); set a daily budget "
+                        "for the fast path")
+                else:
+                    _budget = _snap.get("daily_budget_usd") or 0
+                    lines.append(
+                        f"LLM: {_chain} (budget ${_budget:.2f}/day)")
         except Exception:  # noqa: BLE001
             pass
         return "\n".join(lines)

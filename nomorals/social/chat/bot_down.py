@@ -321,6 +321,17 @@ class BotDownDetector:
         """True only when the bot is proven down (sustained verdict)."""
         return self.verdict(bot_name) == "down"
 
+    def has_bots(self) -> bool:
+        """True when at least one BotFather bot adapter is
+        configured in this gateway's adapter map. False is the
+        userbot-alone shape: there is no bot to wait on, so a
+        secondary surface's failover cannot be a double. Never
+        raises."""
+        try:
+            return bool(self._bot_adapters())
+        except Exception:  # noqa: BLE001 - unknown is "no bots"
+            return False
+
     def bots_down(self) -> bool:
         """True when every configured BotFather bot is proven down.
 

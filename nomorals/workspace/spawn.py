@@ -93,6 +93,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing as _mp
+import os
 import pickle
 import queue as _queue
 import threading
@@ -186,6 +187,48 @@ def max_workers_limit() -> int:
     return env_limit("NM_VCPU_SPAWN_MAX_WORKERS", 0)
 
 
+def chat_farm_max_vcpus() -> int:
+    """``NM_CHAT_FARM_MAX_VCPUS`` — cap on farm growth driven by chat
+    queue pressure (the router growing the Workspace past its profile
+    envelope so a backlog of concurrent chats cannot occupy the whole
+    farm). 0 = unlimited (default)."""
+    return env_limit("NM_CHAT_FARM_MAX_VCPUS", 0)
+
+
+def chat_overtake_enabled() -> bool:
+    """``NM_CHAT_OVERTAKE`` — an owner command (or a cheap
+    deterministic command) jumps ahead of queued non-command turns in
+    its lane. Default on; 0/off/no/false disables."""
+    return os.environ.get("NM_CHAT_OVERTAKE", "1").strip().lower() \
+        not in {"0", "off", "no", "false"}
+
+
+def chat_sender_lanes_enabled() -> bool:
+    """``NM_CHAT_SENDER_LANES`` — turns serialize per (chat, sender)
+    instead of per chat, so different users in one group run in
+    parallel instead of one-for-one behind each other. Default on;
+    0/off/no/false restores strict per-chat FIFO."""
+    return os.environ.get("NM_CHAT_SENDER_LANES", "1").strip().lower() \
+        not in {"0", "off", "no", "false"}
+
+
+def chat_coalesce_enabled() -> bool:
+    """``NM_CHAT_COALESCE`` — a hot same-sender burst in one lane
+    (consecutive non-command turns) runs as ONE turn: every message
+    is understood + recorded, one brain turn answers the discussion.
+    Default on; 0/off/no/false disables (each message gets its own
+    turn, as before)."""
+    return os.environ.get("NM_CHAT_COALESCE", "1").strip().lower() \
+        not in {"0", "off", "no", "false"}
+
+
+def chat_intake_queue_max() -> int:
+    """``NM_CHAT_INTAKE_QUEUE_MAX`` — when the router's queued turns
+    exceed this, intake slows (the submitting thread waits briefly)
+    instead of dropping anything. 0 = unlimited/off (default)."""
+    return env_limit("NM_CHAT_INTAKE_QUEUE_MAX", 0)
+
+
 def max_boxes_limit() -> int:
     """``NM_VCPU_SPAWN_MAX_BOXES`` — cap on registered boxes.
     0 = unlimited (default)."""
@@ -259,7 +302,15 @@ def spawn_metrics_summary() -> dict[str, Any]:
         "turn_seconds": hists.get("vcpu_spawn_turn_seconds", {}),
         "turn_queue_wait_seconds": hists.get(
             "vcpu_spawn_turn_queue_wait_seconds", {}),
+        "turn_seconds_by_kind": {
+            kind: hists.get(f"vcpu_spawn_turn_seconds_{kind}", {})
+            for kind in ("command", "media", "text", "pump")},
+        "turn_queue_wait_seconds_by_kind": {
+            kind: hists.get(f"vcpu_spawn_turn_queue_wait_seconds_{kind}", {})
+            for kind in ("command", "media", "text", "pump")},
         "turns_total": counters.get("vcpu_spawn_turns_total", 0),
+        "overtakes_total": counters.get(
+            "vcpu_spawn_turn_overtakes_total", 0),
         "tasks_total": counters.get("vcpu_spawn_tasks_total", 0),
         "workers": metrics.get("vcpu_spawn_workers"),
         "chat_queue_depth": metrics.get("vcpu_spawn_chat_queue_depth"),
@@ -1859,10 +1910,21 @@ class ConversationRouter:
 
     Invariants (from the census — the chat path's load-bearing ones):
 
-    * **Per-chat FIFO is preserved.**  Turns for one ``chat_key`` run
-      strictly one at a time, in submission order.  Parallelism is
-      *across* chats only.  The router is a per-chat serialiser: a
-      deque per chat + one active turn per chat.
+    * **Per-sender FIFO is preserved.**  Turns for one ``(chat_key,
+      sender)`` lane run strictly one at a time, in submission order
+      — except the bounded overtake below.  Parallelism is *across*
+      lanes: different chats, and different users in one group, run
+      concurrently.  (Before the concurrency fix the lane was the
+      whole chat, so one user's slow turn blocked every other user
+      in that group one-for-one; the lane is the fix.)  When sender
+      lanes are off (``NM_CHAT_SENDER_LANES=0``) the lane is the
+      chat, i.e. the old strict per-chat FIFO.
+    * **Bounded overtake.**  An owner command — or a cheap
+      deterministic command (``/help``, ``/ping``, ``/list``) — jumps
+      ahead of queued non-command turns in its lane.  Commands never
+      jump other commands, and a command never preempts a RUNNING
+      turn; the wait is at most one turn.  Off with
+      ``NM_CHAT_OVERTAKE=0``.
     * **Per-chat + per-profile isolation is preserved.**  Resolution
       of the active profile is per-turn and read-only; the router
       never mutates any global chain — it only carries ``chat_key``
@@ -1898,21 +1960,49 @@ class ConversationRouter:
         self.metrics = metrics
         self.owner_chat_keys = set(owner_chat_keys or ())
         self._lock = threading.RLock()
-        self._queues: dict[str, list] = {}       # chat_key -> deque of turns
-        self._active: dict[str, bool] = {}
+        self._queues: dict[tuple[str, str], list] = {}  # lane -> deque
+        self._active: dict[tuple[str, str], bool] = {}
         self._stats = {"submitted": 0, "completed": 0, "failed": 0,
-                       "requeued": 0, "starved_avoided": 0}
+                       "requeued": 0, "starved_avoided": 0,
+                       "overtakes": 0, "farm_growths": 0}
         self._stop = False
+        self._last_grow: float = 0.0
+        self._lane_started: dict[tuple[str, str], tuple[str, float]] = {}
+
+    @staticmethod
+    def _lane_key(chat_key: str, sender: str) -> tuple[str, str]:
+        """The serialization lane for a turn. Per (chat, sender) so
+        different users in one group do not serialize behind each
+        other; sender "" (unknown) collapses to the chat lane, which
+        is the old strict per-chat FIFO. Off entirely when
+        ``NM_CHAT_SENDER_LANES=0``."""
+        if not chat_sender_lanes_enabled():
+            return (chat_key, "")
+        return (chat_key, str(sender or ""))
 
     # ── submission ──────────────────────────────────────────────────
     def submit_turn(self, chat_key: str, fn: Callable[..., Any] | None = None,
                     *args: Any, envelope: TaskEnvelope | None = None,
                     priority: int = 0, timeout: float = 0.0,
-                    owner: bool = False, **kwargs: Any) -> Future:
+                    owner: bool = False, sender: str = "",
+                    command: bool = False, cheap: bool = False,
+                    kind: str = "", coalesce: bool = False,
+                    **kwargs: Any) -> Future:
         """Queue one turn for ``chat_key``.  Exactly one of ``fn`` /
         ``envelope`` must be given.  Returns a Future of the turn's
-        result.  Turns for a chat run in order; the Future resolves
-        when *this* turn runs, however many turns are ahead of it."""
+        result.  Turns for one (chat, sender) lane run in order; the
+        Future resolves when *this* turn runs, however many turns are
+        ahead of it in its lane.  ``sender`` is the stable sender id
+        ("" = unknown, lane is the whole chat).  ``command`` marks a
+        slash-command turn (eligible for the bounded overtake when it
+        is an owner command or ``cheap``); ``kind`` is the turn kind
+        for metrics (\"command\" / \"media\" / \"text\" / \"pump\").
+        ``coalesce`` opts the turn into hot-burst batching: only
+        turns that carry a message as ``args[0]`` (the runtime's
+        message turns) may merge — a turn with no message arg must
+        never be folded into a batch, or the batch assembly would
+        read a message that is not there and kill the lane's
+        dispatcher."""
         if (fn is None) == (envelope is None):
             raise ValueError("submit_turn needs exactly one of fn / envelope")
         if envelope is not None:
@@ -1925,55 +2015,223 @@ class ConversationRouter:
                 "priority": (10 if is_owner else 0) + int(priority),
                 "timeout": float(timeout or 0.0),
                 "future": future, "owner": is_owner,
+                "sender": str(sender or ""),
+                "command": bool(command), "cheap": bool(cheap),
+                "kind": str(kind or (
+                    "command" if command else "text")),
+                "coalesce": bool(coalesce),
                 "enqueued_at": time.time(), "attempts": 0}
+        lane = self._lane_key(chat_key, sender)
         with self._lock:
             self._stats["submitted"] += 1
-            self._queues.setdefault(chat_key, []).append(turn)
-            active = self._active.get(chat_key, False)
+            self._queues.setdefault(lane, []).append(turn)
+            active = self._active.get(lane, False)
             if not active:
-                self._active[chat_key] = True
+                self._active[lane] = True
         if not active:
-            self._kick(chat_key)
+            self._kick(lane)
         try:
             metrics = self.metrics or spawn_metrics()
             metrics.set_gauge("vcpu_spawn_chat_queue_depth",
-                              float(len(self._queues.get(chat_key, []))),
+                              float(self.queue_depth(chat_key)),
                               chat="chat")
         except Exception:  # noqa: BLE001
             pass
+        self._maybe_grow_farm()
         return future
 
     def queue_depth(self, chat_key: str | None = None) -> int:
         with self._lock:
             if chat_key is not None:
-                return len(self._queues.get(chat_key, []))
+                return sum(len(q) for (c, _s), q in self._queues.items()
+                           if c == chat_key)
             return sum(len(q) for q in self._queues.values())
 
-    def _kick(self, chat_key: str) -> None:
-        """Start the next turn for a chat on the farm (or re-kick after
+    def _pick_next(self, turns: list) -> dict:
+        """Next turn in a lane: the head of the queue — unless an owner
+        command (or a cheap deterministic command) is queued behind
+        non-command turns. Then the first such command jumps ahead
+        (bounded overtake: commands never jump other commands, and a
+        command never preempts a RUNNING turn — the wait is at most
+        one turn). Off with ``NM_CHAT_OVERTAKE=0``."""
+        head = turns[0]
+        if not chat_overtake_enabled():
+            return head
+        if head.get("command") and (head.get("owner") or head.get("cheap")):
+            return head
+        for turn in turns[1:]:
+            if not turn.get("command"):
+                continue
+            if turn.get("owner") or turn.get("cheap"):
+                # Called with the router lock held (from _kick's loop).
+                self._stats["overtakes"] += 1
+                self._stats["starved_avoided"] += 1
+                try:
+                    metrics = self.metrics or spawn_metrics()
+                    metrics.incr("vcpu_spawn_turn_overtakes_total", 1)
+                except Exception:  # noqa: BLE001
+                    pass
+                return turn
+        return head
+
+    def _maybe_grow_farm(self) -> None:
+        """Grow the Workspace farm to the outstanding chat turns.
+
+        Chat turns are I/O-bound (they wait on the LLM), so a backlog
+        of concurrent chats saturates the profile-sized farm long
+        before the machine is busy. The router grows the farm here
+        to one worker per outstanding turn (submitted − completed −
+        failed), so a backlog cannot occupy the whole farm and a
+        fresh turn always finds a worker promptly. Bounded ONLY by
+        ``NM_CHAT_FARM_MAX_VCPUS`` (0 = unlimited, the default).
+        Growth is evaluated on every submit and after every turn
+        completes (no cooldown — a burst is submitted in
+        milliseconds, and a cooldown would let only the first growth
+        land); it is idempotent, and the farm's own autoscaler
+        reclaims idle cores afterwards — a burst leaves no permanent
+        footprint. Best-effort: growth never eats a turn."""
+        ws = self.workspace
+        if ws is None:
+            return
+        # No cooldown: a burst is submitted in milliseconds, so a
+        # 1s cooldown let only the first growth land and the farm
+        # then sat small for the whole drain (group turns waited
+        # ~4s in the queue). Growth is idempotent — ensure_capacity
+        # spawns only when the target exceeds the current count, so
+        # calling it on every submit grows the farm incrementally
+        # (one worker per outstanding turn) and costs nothing when
+        # the farm is already big enough. The farm's own autoscaler
+        # reclaims idle cores afterwards.
+        now = time.time()
+        try:
+            with self._lock:
+                outstanding = (self._stats["submitted"]
+                               - self._stats["completed"]
+                               - self._stats["failed"])
+            if outstanding <= 0:
+                return
+            st = ws.status()
+            vcpus = int(st.get("vcpus") or 0)
+            if vcpus <= 0 or outstanding <= vcpus:
+                return
+            cap = chat_farm_max_vcpus()
+            target = outstanding if not cap else min(outstanding, cap)
+            if target <= vcpus:
+                return
+            ws.ensure_capacity(
+                target,
+                reason=f"chat queue pressure ({outstanding} turns "
+                f"outstanding, {vcpus} vcpus)")
+            self._last_grow = now
+            with self._lock:
+                self._stats["farm_growths"] += 1
+        except Exception:  # noqa: BLE001 - growth never eats a turn
+            pass
+
+    def _collect_batch(self, turns: list, head: dict) -> list:
+        """Hot-burst coalescing: the run of consecutive non-command
+        turns from the SAME sender behind ``head`` in this lane.
+
+        Every message is still understood + recorded (that happened
+        at intake, in arrival order); the batch runs ONE brain turn
+        answering the discussion, quoting what it answers. Commands
+        never merge (each keeps its own handling); different
+        senders never merge (their lanes run in parallel instead).
+        Only turns that OPTED IN (``coalesce=True`` — the runtime's
+        message turns, which carry the message as ``args[0]``)
+        merge: a turn with no message arg (a bare closure, a
+        test turn) must never be folded into a batch. Off with
+        ``NM_CHAT_COALESCE=0``. Returns the follower turns
+        (excluding the head), or [] when nothing merges."""
+        if not chat_coalesce_enabled():
+            return []
+        if not head.get("coalesce"):
+            return []
+        if head.get("command"):
+            return []
+        if head.get("kind") not in ("text", "media"):
+            return []
+        if not head.get("args"):
+            return []
+        idx = next((i for i, t in enumerate(turns) if t is head), None)
+        if idx is None:
+            return []
+        sender = head.get("sender", "")
+        followers = []
+        for turn in turns[idx + 1:]:
+            if turn.get("command"):
+                break
+            if not turn.get("coalesce"):
+                break
+            if turn.get("kind") not in ("text", "media"):
+                break
+            if not turn.get("args"):
+                break
+            if turn.get("sender", "") != sender:
+                break
+            followers.append(turn)
+        return followers
+
+    def _kick(self, lane: tuple[str, str]) -> None:
+        """Start the next turn for a lane on the farm (or re-kick after
         one finishes).  Runs on a short-lived dispatcher thread so the
         submitting thread (often an adapter thread) never blocks."""
         def _run() -> None:
             while True:
                 with self._lock:
-                    turns = self._queues.get(chat_key)
+                    turns = self._queues.get(lane)
                     if not turns:
-                        self._active.pop(chat_key, None)
-                        self._queues.pop(chat_key, None)
+                        self._active.pop(lane, None)
+                        self._queues.pop(lane, None)
                         return
-                    turn = turns[0]
+                    turn = self._pick_next(turns)
+                    followers = self._collect_batch(turns, turn)
+                    if followers:
+                        # Fold the followers into the head's turn:
+                        # they are answered by the batch reply, so
+                        # they leave the lane queue now. On failure
+                        # they are re-queued below — never silently
+                        # dropped. The head's args become the batch
+                        # (a list); the runtime's _process handles a
+                        # list as one coalesced turn.
+                        for follower in followers:
+                            try:
+                                turns.remove(follower)
+                            except ValueError:
+                                pass
+                        turn["_batch_followers"] = followers
+                        turn["args"] = (
+                            [t["args"][0] for t in [turn, *followers]],)
+                with self._lock:
+                    self._lane_started[lane] = (
+                        str(turn.get("kind") or ""), time.time())
                 try:
                     self._execute_turn(turn)
                 except Exception as exc:  # noqa: BLE001 - turn failure is data
                     _record_failure("workspace.vcpu_spawn.router", exc)
-                    _record_error(exc, {"chat_key": chat_key})
+                    _record_error(exc, {"chat_key": lane[0]})
                     if not turn["future"].done():
                         turn["future"].set_exception(exc)
                     with self._lock:
                         self._stats["failed"] += 1
+                    # A failed batch must not eat its followers:
+                    # they never ran, so they go back at the front
+                    # of the lane in order (the idempotency scope
+                    # dedupes any intake a partial batch already
+                    # applied). The running dispatcher loop picks
+                    # them up on its next pass. The head's own turn
+                    # failed honestly (its future carries the
+                    # exception).
+                    followers = turn.pop("_batch_followers", [])
+                    if followers:
+                        with self._lock:
+                            queue = self._queues.setdefault(lane, [])
+                            for follower in reversed(followers):
+                                queue.insert(0, follower)
                 finally:
                     with self._lock:
-                        turns = self._queues.get(chat_key)
+                        self._lane_started.pop(lane, None)
+                        turns = self._queues.get(lane)
                         if turns and turns and turns[0] is turn:
                             turns.pop(0)
                         elif turns:
@@ -1981,7 +2239,15 @@ class ConversationRouter:
                                 turns.remove(turn)
                             except ValueError:
                                 pass
-        threading.Thread(target=_run, name=f"nm-spawn-router-{chat_key[:12]}",
+                # Growth is evaluated at submit time, but a burst is
+                # submitted in milliseconds — the 1s cooldown means
+                # only the first growth lands, and the farm then sits
+                # small for the whole drain. Re-evaluate after every
+                # turn completes, while the queue is still deep, so
+                # the farm keeps scaling to the outstanding load.
+                # Cooldown-gated (1s) and best-effort, never a turn.
+                self._maybe_grow_farm()
+        threading.Thread(target=_run, name=f"nm-spawn-router-{lane[0][:12]}",
                          daemon=True).start()
 
     def _execute_turn(self, turn: dict[str, Any]) -> None:
@@ -2011,13 +2277,19 @@ class ConversationRouter:
         else:  # pragma: no cover - loop always breaks or raises
             raise RuntimeError("unreachable")
         elapsed = time.perf_counter() - started
+        kind = str(turn.get("kind") or (
+            "command" if turn.get("command") else "text"))
         try:
             metrics = self.metrics or spawn_metrics()
             metrics.observe("vcpu_spawn_turn_seconds", elapsed)
+            metrics.observe(f"vcpu_spawn_turn_seconds_{kind}", elapsed)
             metrics.observe("vcpu_spawn_turn_queue_wait_seconds", waited)
+            metrics.observe(
+                f"vcpu_spawn_turn_queue_wait_seconds_{kind}", waited)
             metrics.incr("vcpu_spawn_turns_total", 1,
                          owner="yes" if turn["owner"] else "no",
-                         mode="envelope" if turn["envelope"] is not None else "callable")
+                         mode="envelope" if turn["envelope"] is not None else "callable",
+                         kind=kind)
             metrics.set_gauge("vcpu_spawn_chat_queue_depth",
                               float(self.queue_depth(turn["chat_key"])), chat="chat")
         except Exception:  # noqa: BLE001
@@ -2026,6 +2298,20 @@ class ConversationRouter:
             self._stats["completed"] += 1
         if not turn["future"].done():
             turn["future"].set_result(result)
+        # A coalesced batch answers its followers too: their futures
+        # resolve with the batch result. A follower left pending would
+        # hang its submitter forever — the batch ate its turn, so the
+        # batch's result is its answer. (On failure _kick re-queues
+        # the followers instead, and their futures stay pending until
+        # they run for real.)
+        followers = turn.pop("_batch_followers", [])
+        for follower in followers:
+            fut = follower.get("future")
+            if fut is not None and not fut.done():
+                fut.set_result(result)
+        with self._lock:
+            # The followers completed as part of this batch turn.
+            self._stats["completed"] += len(followers)
 
     def _run_callable(self, turn: dict[str, Any]) -> Any:
         fn = turn["fn"]
@@ -2048,10 +2334,22 @@ class ConversationRouter:
     # ── reporting ───────────────────────────────────────────────────
     def status(self) -> dict[str, Any]:
         with self._lock:
+            per_chat: dict[str, int] = {}
+            per_lane: dict[str, int] = {}
+            for (chat_key, sender), turns in self._queues.items():
+                per_chat[chat_key] = per_chat.get(chat_key, 0) + len(turns)
+                per_lane[f"{chat_key}|{sender or ''}"] = len(turns)
+            now = time.time()
+            lanes_running = {
+                f"{c}|{s or ''}": round(now - started, 1)
+                for (c, s), (_kind, started) in self._lane_started.items()}
             return {
-                "active_chats": len(self._active),
+                "active_chats": len({c for (c, _s) in self._active}),
+                "active_lanes": len(self._active),
+                "lanes_running": lanes_running,
                 "queued_turns": self.queue_depth(),
-                "per_chat": {k: len(v) for k, v in self._queues.items()},
+                "per_chat": per_chat,
+                "per_lane": per_lane,
                 "stats": dict(self._stats),
             }
 

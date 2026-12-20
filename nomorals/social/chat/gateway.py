@@ -738,6 +738,71 @@ class ChatGateway:
             pass
         return out
 
+    def preferred_telegram_sender(
+            self, chat: ChatRef | str) -> str | None:
+        """The Telegram platform a reply to ``chat`` should go out
+        on (double-send-still): one sender per chat, bot-first.
+
+        Bot-first among the RUNNING adapters, in
+        ``TELEGRAM_BOT_PREFERENCE`` order; the userbot covers only
+        when the bots are proven down (the sustained detector
+        verdict) and the userbot fallback is enabled. A bot
+        candidate is a target only when the detector proves it UP:
+        a running-but-unproven adapter (never started, suspect,
+        stale verdict) must never take a reply another surface
+        could send — a wrong redirect is silence, a missed one is
+        at worst a double the answer-claim suppress catches. No
+        detector means no opinion on a bot candidate. Returns None
+        when the helper has no opinion — a non-Telegram chat, no
+        Telegram adapter running, or the ``NM_TELEGRAM_BOT_FIRST``
+        kill-switch off — and the caller keeps the message's own
+        platform. It never raises, and it never decides
+        reachability: whether the preferred sender can actually
+        post in this room (a group the bot never joined, a DM the
+        bot cannot open) is the caller's gate.
+        """
+        try:
+            from .bot_down import TELEGRAM_BOT_PREFERENCE
+
+            ref = (chat if isinstance(chat, ChatRef)
+                   else ChatRef.parse(str(chat)))
+            platform = str(getattr(ref, "platform", "") or "")
+            if platform not in ("telegram-bot",
+                                "telegram-personal", "telegram"):
+                return None
+            if not bool(getattr(self, "bot_first", True)):
+                return None
+            running = set(self._snapshot_adapters())
+            if not running:
+                return None
+            detector = getattr(self, "bot_down", None)
+            if detector is not None:
+                try:
+                    if detector.bots_down():
+                        if not bool(getattr(
+                                self, "userbot_fallback", True)):
+                            return None
+                        return ("telegram"
+                                if "telegram" in running else None)
+                except Exception:  # noqa: BLE001 - verdict fault: preference order decides
+                    pass
+            for cand in TELEGRAM_BOT_PREFERENCE:
+                if cand not in running:
+                    continue
+                if cand == "telegram":
+                    return cand
+                # A bot takes a reply only on a proven-up verdict.
+                if detector is None:
+                    return None
+                try:
+                    if detector.verdict(cand) == "up":
+                        return cand
+                except Exception:  # noqa: BLE001 - unproven: no opinion
+                    return None
+            return None
+        except Exception:  # noqa: BLE001 - no opinion on a probe fault
+            return None
+
     def _window_snapshot(self, limit: int = 50) -> list[dict[str, Any]]:
         """Per-sender windows by pending count, most-full first."""
         with self._locks_guard:
