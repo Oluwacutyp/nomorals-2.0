@@ -59,7 +59,7 @@ is a ratchet):
   an earlier test in the same process (the slice-166 combined-run
   failure mode); a fresh-subprocess-only check would never see it
   and would be useless against the trap. The subprocess leg (one
-  fresh interpreter importing all 17 modules, ``NM_HOME`` A then B,
+  fresh interpreter importing all 18 modules, ``NM_HOME`` A then B,
   plus the ``mock.patch.object`` leg) proves the constants are lazy
   by construction and really follow the current home -- the
   laziness proof, not just the ``__dict__`` check. The subprocess
@@ -106,10 +106,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PKG = REPO_ROOT / "nomorals"
 TESTS_DIR = REPO_ROOT / "tests"
 
-#: (relpath -> names) The 22 lazy constants in 17 modules, verified
+#: (relpath -> names) The 23 lazy constants in 18 modules, verified
 #: against slice 168's inventory (docs/CAPS_SWEEP_SLICE168.md) by a
 #: live re-scan in this slice's probe (proto_extract.py:
-#: CONSTANTS MATCH SLICE-168 INVENTORY: True).
+#: CONSTANTS MATCH SLICE-168 INVENTORY: True) -- plus slice 197's
+#: ``SANDBOX_ROOT`` (nomorals/tools/sandbox_code.py), the last
+#: import-time home constant in nomorals/tools/.
 LAZY_CONSTANTS: dict[str, frozenset[str]] = {
     "nomorals/books/outline.py": frozenset({"MAX_ORGANIC_CHAPTERS", "MAX_ORGANIC_WORDS"}),
     "nomorals/commerce/price_history.py": frozenset({"_DEFAULT_DB"}),
@@ -123,6 +125,7 @@ LAZY_CONSTANTS: dict[str, frozenset[str]] = {
     "nomorals/matching/questionnaire.py": frozenset({"_DEFAULT_DB"}),
     "nomorals/social/profiles.py": frozenset({"_DEFAULT_DB"}),
     "nomorals/social/voice_notes.py": frozenset({"_DEFAULT_DB", "_DEFAULT_VAULT"}),
+    "nomorals/tools/sandbox_code.py": frozenset({"SANDBOX_ROOT"}),
     "nomorals/travel/groups.py": frozenset({"_DEFAULT_DIR"}),
     "nomorals/travel/itinerary.py": frozenset({"TRIP_DB", "TRIP_VAULT_DIR"}),
     "nomorals/travel/watchers.py": frozenset({"_DEFAULT_DB"}),
@@ -147,6 +150,10 @@ EXPECTED_PATH: dict[tuple[str, str], tuple[str, str]] = {
     ("nomorals/social/profiles.py", "_DEFAULT_DB"): ("social", "profiles.db"),
     ("nomorals/social/voice_notes.py", "_DEFAULT_DB"): ("social", "voice_notes.db"),
     ("nomorals/social/voice_notes.py", "_DEFAULT_VAULT"): ("social", "voice_notes"),
+    # SANDBOX_ROOT is a top-level dir under the home, not a
+    # <subdir>/<filename> pair: the empty subdir keeps the worker's
+    # ``NM_HOME / subdir / filename`` shape (NM_HOME / "" / "sandbox").
+    ("nomorals/tools/sandbox_code.py", "SANDBOX_ROOT"): ("", "sandbox"),
     ("nomorals/travel/groups.py", "_DEFAULT_DIR"): ("community", "group_trips"),
     ("nomorals/travel/itinerary.py", "TRIP_DB"): ("travel", "trips.db"),
     ("nomorals/travel/itinerary.py", "TRIP_VAULT_DIR"): ("travel", "vault"),
@@ -834,7 +841,7 @@ class TestLazyConstantsGuard(unittest.TestCase):
     def test_lazy_constants_follow_home_in_fresh_interpreter(self):
         """Fresh interpreter: constants are lazy and follow NM_HOME.
 
-        One subprocess imports all 17 modules under NM_HOME=A, reads
+        One subprocess imports all 18 modules under NM_HOME=A, reads
         every constant (absent from ``__dict__``, value under A),
         switches to NM_HOME=B (values move to B, still absent), and
         proves ``mock.patch.object`` leaves laziness intact after

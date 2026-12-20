@@ -55,13 +55,17 @@ def test_code_session_dot_is_not_the_shared_workdir(tmp_path):
     assert Path(r["workdir"]) != (tmp_path / "work").resolve()
 
 
-def test_session_dir_helper_contained(tmp_path, monkeypatch):
+def test_session_dir_helper_contained(tmp_path):
     import nomorals.tools.sandbox_code as sc
 
-    monkeypatch.setattr(sc, "SANDBOX_ROOT", tmp_path)
-    for name in ("..", ".", "../..", "..\\.."):
-        d = sc._session_dir(name)
-        assert d.parent == (tmp_path / "work").resolve(), name
+    # Slice 197: SANDBOX_ROOT is a PEP 562 lazy constant now, so the
+    # old monkeypatch.setattr here would freeze it process-wide
+    # (slice 166 trap). mock.patch.object deletes the override on
+    # exit and restores laziness -- same assertions, same strength.
+    with mock.patch.object(sc, "SANDBOX_ROOT", tmp_path):
+        for name in ("..", ".", "../..", "..\\.."):
+            d = sc._session_dir(name)
+            assert d.parent == (tmp_path / "work").resolve(), name
 
 
 def test_named_session_state_still_persists(tmp_path):

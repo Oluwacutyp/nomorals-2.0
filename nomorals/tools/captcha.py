@@ -40,6 +40,7 @@ from ..core.errors import ToolError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
 from ..core.http import http_urlopen
+from ..core.paths import nm_path
 
 __all__ = [
     "CaptchaKind",
@@ -527,8 +528,15 @@ def _rate_limit_path(settings: Any = None) -> str:
             return str(settings.resolve("data/captcha/rate_limit.json"))
         except Exception:  # noqa: BLE001
             pass
-    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or os.path.join(
-        os.path.expanduser("~"), ".config", "nomorals", "captcha")
+    # Slice 198: the no-settings fallback used to be the hardcoded
+    # ~/.config/nomorals/captcha (which ignored NM_HOME and never even
+    # honoured XDG_CONFIG_HOME). It is the same state the settings leg
+    # already stores under $NM_HOME/data/captcha/ (same filenames and
+    # formats), so the fallback now resolves there too. An explicit
+    # NOMORALS_CAPTCHA_DIR still wins. The old location is NOT
+    # migrated: state there stays readable via NOMORALS_CAPTCHA_DIR.
+    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or str(
+        nm_path("data", "captcha"))
     return os.path.join(root, "rate_limit.json")
 
 
@@ -1164,8 +1172,15 @@ def _audit_path(settings: Any = None) -> str:
             return str(settings.resolve("data/captcha/audit.jsonl"))
         except Exception:  # noqa: BLE001
             pass
-    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or os.path.join(
-        os.path.expanduser("~"), ".config", "nomorals", "captcha")
+    # Slice 198: the no-settings fallback used to be the hardcoded
+    # ~/.config/nomorals/captcha (which ignored NM_HOME and never even
+    # honoured XDG_CONFIG_HOME). It is the same state the settings leg
+    # already stores under $NM_HOME/data/captcha/ (same filenames and
+    # formats), so the fallback now resolves there too. An explicit
+    # NOMORALS_CAPTCHA_DIR still wins. The old location is NOT
+    # migrated: state there stays readable via NOMORALS_CAPTCHA_DIR.
+    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or str(
+        nm_path("data", "captcha"))
     return os.path.join(root, "audit.jsonl")
 
 
@@ -1306,8 +1321,15 @@ def _budget_path(settings: Any = None) -> str:
             return str(settings.resolve("data/captcha/budget.json"))
         except Exception:  # noqa: BLE001
             pass
-    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or os.path.join(
-        os.path.expanduser("~"), ".config", "nomorals", "captcha")
+    # Slice 198: the no-settings fallback used to be the hardcoded
+    # ~/.config/nomorals/captcha (which ignored NM_HOME and never even
+    # honoured XDG_CONFIG_HOME). It is the same state the settings leg
+    # already stores under $NM_HOME/data/captcha/ (same filenames and
+    # formats), so the fallback now resolves there too. An explicit
+    # NOMORALS_CAPTCHA_DIR still wins. The old location is NOT
+    # migrated: state there stays readable via NOMORALS_CAPTCHA_DIR.
+    root = os.environ.get("NOMORALS_CAPTCHA_DIR") or str(
+        nm_path("data", "captcha"))
     return os.path.join(root, "budget.json")
 
 

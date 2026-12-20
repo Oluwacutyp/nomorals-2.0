@@ -32,13 +32,47 @@ from typing import Any
 from ..core.errors import ToolError
 from ..core.ids import new_short_id
 from ..core.limits import register_cap
+from ..core.paths import nm_path
 from ..core.policy import Capability
 from .shell import SandboxLimits, detect_backend, run_sandboxed
 
-__all__ = ["CodeInterpreter", "register", "SANDBOX_ROOT"]
+__all__ = ["CodeInterpreter", "register", "SANDBOX_ROOT"]  # noqa: F822 -- SANDBOX_ROOT is PEP 562 lazy (slice 197), served by __getattr__ below
 
-#: Sessions live under the NM home; each is an isolated working directory.
-SANDBOX_ROOT = Path(os.environ.get("NM_SANDBOX_ROOT", str(Path.home() / ".nomorals" / "sandbox")))
+
+def _sandbox_root() -> str:
+    """Default sandbox root, resolved lazily through the home seam.
+
+    The old import-time ``SANDBOX_ROOT`` froze
+    ``~/.nomorals/sandbox`` regardless of ``NM_HOME``, so a bare
+    ``CodeInterpreter()`` — and the ``/py`` chat drive, which
+    constructs it bare — read/wrote the real home even in an
+    isolated-home drive. ``nm_path`` reads ``NM_HOME`` at call
+    time, so a home set or moved after import is still honoured.
+    ``NM_SANDBOX_ROOT`` still wins when set (the old precedence,
+    now read at access time instead of import time). A test that
+    reassigns ``SANDBOX_ROOT`` still wins. Patch sites must use
+    ``mock.patch`` (which deletes the override on exit): a
+    save/restore assignment or ``monkeypatch.setattr`` writes the
+    captured lazy value back as a permanent override and freezes
+    the root for the rest of the process (slice 166).
+    """
+    overridden = globals().get("SANDBOX_ROOT")
+    if overridden is not None:
+        return str(overridden)
+    explicit = os.environ.get("NM_SANDBOX_ROOT")
+    if explicit:
+        return explicit
+    return str(nm_path("sandbox"))
+
+
+def __getattr__(name: str) -> str:  # PEP 562 — lazy sandbox root
+    if name == "SANDBOX_ROOT":
+        return _sandbox_root()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 _SAFE_SESSION = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_TIMEOUT = 300.0
@@ -79,7 +113,10 @@ def _session_path(root: Path, session: str) -> Path:
 
 
 def _session_dir(session: str) -> Path:
-    return _session_path(SANDBOX_ROOT, session)
+    # _sandbox_root(), not SANDBOX_ROOT: the lazy PEP 562 value is a
+    # module __getattr__ and is only served to attribute access from
+    # outside the module -- a bare global read here would NameError.
+    return _session_path(_sandbox_root(), session)
 
 
 def _transform_last_expression(code: str) -> str | None:
@@ -152,7 +189,10 @@ class CodeInterpreter:
     """Stateful, sandboxed Python execution with result capture."""
 
     def __init__(self, root: str | os.PathLike[str] | None = None) -> None:
-        self.root = Path(root) if root else SANDBOX_ROOT
+        # Path(_sandbox_root()): keeps self.root a Path, as before --
+        # the lazy SANDBOX_ROOT itself is a str (the slices 179-181
+        # lazy-constant shape; the guard pins the str value).
+        self.root = Path(root) if root else Path(_sandbox_root())
         self.max_timeout = MAX_TIMEOUT
 
     def _dir(self, session: str) -> Path:

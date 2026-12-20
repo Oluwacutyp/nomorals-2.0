@@ -463,11 +463,31 @@ def _module_present(module: str) -> bool:
 
 
 def _hf_hub_dir() -> Path:
-    env = (os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME") or "").strip()
-    if env:
-        base = Path(env).expanduser()
-        return base if base.name == "hub" else base / "hub"
-    return Path.home() / ".cache" / "huggingface" / "hub"
+    """Mirror huggingface_hub's own hub-cache resolution (detection only).
+
+    huggingface_hub 2.7.0 ``constants.py:160-190`` (installed source):
+    ``HF_HUB_CACHE`` is the cache dir itself, used verbatim, falling
+    back to the legacy ``HUGGINGFACE_HUB_CACHE`` (also verbatim);
+    otherwise the default cache is ``$HF_HOME/hub``, where ``HF_HOME``
+    is the env var, else ``$XDG_CACHE_HOME/huggingface``, else
+    ``~/.cache/huggingface``. The only caller is ``_hub_weights()`` —
+    detection only; downloads land wherever the libraries put them.
+    (An empty env value counts as unset here, as everywhere in this
+    file; the library would join an empty ``XDG_CACHE_HOME`` into a
+    relative path, which is not a contract worth mirroring.)
+    """
+    for var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        value = (os.environ.get(var) or "").strip()
+        if value:
+            return Path(os.path.expandvars(os.path.expanduser(value)))
+    hf_home = (os.environ.get("HF_HOME") or "").strip()
+    if hf_home:
+        home = Path(os.path.expandvars(os.path.expanduser(hf_home)))
+    else:
+        xdg = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+        base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+        home = base / "huggingface"
+    return home / "hub"
 
 
 def _hub_weights(repo: str, min_bytes: int = 1_000_000) -> bool:
@@ -584,8 +604,48 @@ def _detect_parakeet() -> bool:
     return _detect_engine("parakeet", "onnx_asr", ("istupakov/parakeet-tdt-0.6b-v3-onnx",))
 
 
+def _pywhispercpp_models_dirs() -> tuple[Path, ...]:
+    """Candidate pywhispercpp model dirs, newest first (detection only).
+
+    pywhispercpp 1.5.1: ``MODELS_DIR = Path(user_data_dir('pywhispercpp'))
+    / 'models'`` — ``$XDG_DATA_HOME/pywhispercpp/models`` when
+    ``XDG_DATA_HOME`` is set (platformdirs honours only an absolute
+    value), else ``~/.local/share/pywhispercpp/models``. Import the
+    library's own ``MODELS_DIR`` when the library is importable;
+    older releases used ``~/.cache/pywhispercpp/models``, kept here
+    as a fallback only.
+    """
+    dirs: list[Path] = []
+    try:
+        from pywhispercpp.constants import MODELS_DIR
+        dirs.append(Path(MODELS_DIR))
+    except Exception:  # noqa: BLE001 - library absent or unimportable
+        pass
+    xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    if xdg and Path(xdg).is_absolute():
+        dirs.append(Path(xdg) / "pywhispercpp" / "models")
+    else:
+        dirs.append(Path.home() / ".local" / "share" / "pywhispercpp" / "models")
+    dirs.append(Path.home() / ".cache" / "pywhispercpp" / "models")
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for d in dirs:
+        if d not in seen:
+            seen.add(d)
+            unique.append(d)
+    return tuple(unique)
+
+
 def _detect_whisper_cpp() -> bool:
-    return _module_present("pywhispercpp") and any(Path.home().glob(".cache/pywhispercpp/models/*.bin")) if Path.home().joinpath(".cache/pywhispercpp").exists() else _module_present("pywhispercpp") and _hub_weights("ggerganov/whisper.cpp", 10_000_000)
+    if not _module_present("pywhispercpp"):
+        return False
+    for models_dir in _pywhispercpp_models_dirs():
+        try:
+            if any(models_dir.glob("*.bin")):
+                return True
+        except OSError:
+            continue
+    return _hub_weights("ggerganov/whisper.cpp", 10_000_000)
 
 
 def _detect_chatterbox() -> bool:
