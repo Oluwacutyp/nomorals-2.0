@@ -76,7 +76,20 @@ def workdir(tmp_path):
 
 def _render(ops, workdir, *, clip_fn=_mp4, **kwargs):
     clip = clip_fn(workdir)
-    ops.add_format(_test_format())
+    # The QA-path renders cut moving footage, and the WatchVideo organ
+    # can only pass a cut it can measure. With the plain "cut"
+    # transition the only spike at a boundary is the effect-cycle
+    # handoff, which at the 2.0 s beat measures 1.42x the video's
+    # median frame change against the 1.8 bar — the same ratio the
+    # same footage with NO cuts at all peaks at (1.42x), so no
+    # threshold separates cut from no-cut there (slice 220). The
+    # "flash" transition is the format's own supported way to make a
+    # cut visible: a white blink at each beat, which measures ~10x
+    # with the threshold untouched. The solid-red control keeps
+    # "cut": a blink would give it frame variation and flip its
+    # verdict from qa_unavailable to fail.
+    ops.add_format(_test_format(
+        transitions="flash" if clip_fn is _testsrc else "cut"))
     return ops.apply_format(str(clip), "testcut",
                             beats=[1.0, 2.0, 3.0], **kwargs)
 
@@ -274,7 +287,13 @@ class _RuntimeRig(unittest.TestCase):
         for patcher in self._patchers:
             patcher.start()
         seed_ops = _REAL_TRENDOPS(context=self.context)
-        seed_ops.add_format(_test_format())
+        # flash transition: the one test in this rig asserts the QA
+        # verdict is a real pass, and with the plain "cut" transition
+        # the 2.0 s beat measures 1.42x against the 1.8 bar (slice
+        # 220) — the blink at each beat is what makes the cut
+        # measurable. No solid-red control lives in this rig, so
+        # nothing here needs the plain transition.
+        seed_ops.add_format(_test_format(transitions="flash"))
 
     def tearDown(self) -> None:
         for patcher in self._patchers:

@@ -115,7 +115,16 @@ def workdir(tmp_path):
 class TestWatchRealRender:
     def test_real_cut_passes(self, ops, workdir):
         clip = _testsrc(workdir)
-        ops.add_format(_test_format())
+        # flash transition: with the plain "cut" transition the only
+        # spike at a boundary is the effect-cycle handoff, which at
+        # the 2.0 s beat measures 1.42x the video's median frame
+        # change against the 1.8 bar — the same ratio the same
+        # footage with NO cuts at all peaks at (1.42x), so no
+        # threshold separates cut from no-cut there (slice 220). The
+        # blink at each beat is the format's own supported way to
+        # make a cut visible; it measures ~10x with the threshold
+        # untouched, and the no-cut control below still fails.
+        ops.add_format(_test_format(transitions="flash"))
         result = ops.apply_format(str(clip), "testcut",
                                   beats=[1.0, 2.0, 3.0])
         assert result["ok"] is True
@@ -307,6 +316,16 @@ class _ChatRig(unittest.TestCase):
         workdir = Path(self.tmp.name) / "footage"
         workdir.mkdir()
         clip = _testsrc(workdir)
+        # The seeded "cut" format stays for the silent test below (a
+        # blink would give solid-red footage frame variation and flip
+        # it from qa_unavailable to fail), so this test re-registers
+        # the same slug with the flash transition: with the plain
+        # "cut" transition the 2.0 s beat measures 1.42x against the
+        # 1.8 bar (slice 220) and the reply carries no QA pass line.
+        # save() is an upsert, so the re-registration replaces the
+        # seeded format for this test only.
+        TrendOps(context=self.context).add_format(
+            _test_format(transitions="flash"))
         reply = self._apply(str(clip))
         text = str(getattr(reply, "text", "") or "")
         assert "cut to Test cut" in text
