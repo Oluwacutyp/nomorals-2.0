@@ -154,7 +154,7 @@ class TestOneMessageDelivery:
             "title": "Midnight City", "artist": "M83"}
         return engine
 
-    def test_version_send_is_one_message_card(self, monkeypatch):
+    def test_version_send_is_one_message_card(self, monkeypatch, tmp_path):
         # EVERY play stage uses one message card — a version send
         # (reverb / nightcore / slowed / sped-up, /play R, button
         # taps) is its own one-message card with that version's
@@ -162,22 +162,35 @@ class TestOneMessageDelivery:
         # the send at all.
         from nomorals.audio import edit
 
+        # The mocked render output must name the track it claims
+        # to be (see the note on the download path below).
         monkeypatch.setattr(
             edit, "apply_fx",
             lambda *a, **k: {"ok": True,
-                             "output": "/tmp/real-reverb.wav"})
+                             "output": "/tmp/Midnight City (Reverb version).wav"})
         rt = _handler()
         chat = _chat()
         engine = self._engine()
+        # The landed file's NAME is its identity evidence:
+        # the song verdict reads the filename as the title when no
+        # tags exist, and "real-reverb" names a different track, so
+        # the send is refused. This name says it IS the version.
         engine.download.return_value = {
-            "ok": True, "path": "/tmp/real-reverb.wav",
+            "ok": True, "path": "/tmp/Midnight City (Reverb version).wav",
             "title": "Midnight City (Reverb version)", "artist": "M83"}
         engine._enqueue.return_value = {
             "title": "Midnight City (Reverb version)",
             "artist": "M83", "kind": "file", "duration": 0.0}
+        # The render needs a real source file on disk:
+        # render_variant refuses a nonexistent file before the
+        # mocked apply_fx ever runs, so the version send needs a
+        # landed file, not just a path string. Content is
+        # irrelevant — apply_fx is mocked — only existence matters.
+        landed = tmp_path / "real.mp3"
+        landed.write_bytes(b"\x00" * 64)
         line, sent = rt._play_send_rendered(
             engine, {"title": "Midnight City", "artist": "M83"},
-            "/tmp/real.mp3", "reverb", chat,
+            str(landed), "reverb", chat,
             "Midnight City", "M83")
         assert sent is True
         calls = rt.gateway.send_file.call_args_list
@@ -185,14 +198,20 @@ class TestOneMessageDelivery:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Devon music engine 💥" in caption
-        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
+        # The header is the design-system double-struck
+        # header (music_card.BRAND_LINE through
+        # design.header), not plain ASCII — pin the
+        # rendered line, 💥 markers included.
+        assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in caption
+        # The title is a name in script now, not
+        # fullwidth — pin the rendered script title.
+        assert "ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒞𝒾𝓉𝓎" in caption
         # A version carries no buttons of its own (a tap can never
         # recurse) — the card is the whole message.
         assert "buttons" not in calls[0].kwargs
-        # The version rides in the fullwidth title line.
-        assert "Ｒｅｖｅｒｂ ｖｅｒｓｉｏｎ" in line
-        assert "Devon music engine" in line
+        # The version rides in the script title line.
+        assert "ℛℯ𝓋ℯ𝓇𝒷 𝓋ℯ𝓇𝓈𝒾ℴ𝓃" in line
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in line
 
     def test_text_card_never_blocks_audio(self):
         # The text-art card is pure text — there is no render to
@@ -210,7 +229,7 @@ class TestOneMessageDelivery:
         assert len(calls) == 1, calls
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
-        assert "Devon music engine" in line
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in line
 
 
 # ── Telegram: Bot API audio carries the dressed caption ────────────
