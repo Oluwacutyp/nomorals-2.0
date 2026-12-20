@@ -24,6 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from nomorals.agents.dayrecord import render_day, today_key
 from nomorals.agents.partner.runtime_media import RuntimeMediaMixin
@@ -49,6 +50,7 @@ from nomorals.social.engagement import (
 )
 from nomorals.social.series import SeriesStore, render_calendar
 from nomorals.storage.db import Database
+from tests.frozen_clock import MIDDAY_TS
 
 
 def _tmp(testcase: unittest.TestCase) -> Path:
@@ -388,18 +390,33 @@ class RunsTests(unittest.TestCase):
 
     def test_show_frames_the_ticket_or_says_so_plainly(self):
         rt, _db, _tmp = _rt(self)
-        rows = rt._runs_board()["rows"]
-        if not rows:
-            shown = _text(rt._control_runs("1"))
-            self.assertIn("isn't on the board", shown)
-            self.assertNotIn("_Powered by peacethefirst_", shown)
-            return
-        ordinal = rows[0]["ordinal"]
-        shown = _text(rt._control_runs(str(ordinal)))
-        _assert_card(self, shown, f"Ticket #{ordinal}")
-        from nomorals.agents.ticket_board import render_ticket
+        # The ticket detail embeds live clock values — the
+        # liveness line's age_s is round(now - recorded_at, 1) —
+        # so the board build behind the shown render and the board
+        # build behind the raw render read the clock at different
+        # instants and differ whenever a 0.1 s rounding boundary
+        # falls between them. The comparison is only meaningful on
+        # one frozen instant: the board capture and both renders
+        # read MIDDAY_TS (tests.frozen_clock), and the line-for-line
+        # comparison stands at full strength. Production is
+        # untouched — the ticket still shows live ages there.
+        # Unlike slice 201's tap-vs-typed pair, where both renders
+        # were fresh, the raw render here re-renders a row baked by
+        # an earlier board build — so the freeze must cover that
+        # build too, not just the two renders.
+        with mock.patch("time.time", return_value=MIDDAY_TS):
+            rows = rt._runs_board()["rows"]
+            if not rows:
+                shown = _text(rt._control_runs("1"))
+                self.assertIn("isn't on the board", shown)
+                self.assertNotIn("_Powered by peacethefirst_", shown)
+                return
+            ordinal = rows[0]["ordinal"]
+            shown = _text(rt._control_runs(str(ordinal)))
+            from nomorals.agents.ticket_board import render_ticket
 
-        raw = render_ticket(rows[0])
+            raw = render_ticket(rows[0])
+        _assert_card(self, shown, f"Ticket #{ordinal}")
         _assert_lines_verbatim(self, raw, shown)
 
     def test_stop_receipt_stays_a_plain_outcome_line(self):
