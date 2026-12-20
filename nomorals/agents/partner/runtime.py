@@ -13963,7 +13963,24 @@ class PartnerRuntime(
         if command is None:
             # Unknown slash: a did-you-mean card when configured
             # (plain text keeps the "" contract — conversation).
-            if text.strip().startswith("/") and message is not None:
+            # But NOT when the inner dispatch already answered:
+            # a button stamp (draft/cardtap — the stamp is one
+            # "word", not a catalog kind, so parse_control returns
+            # None for it) or a plugin-claimed kind routes in the
+            # inner dispatch and produces a reply, and a
+            # send-during-dispatch answer ("") is an answer too.
+            # Overwriting either with the unknown card made every
+            # /draft:<action>:<id> review tap a dead tap. Only a
+            # dispatch that produced nothing at all falls through
+            # to the card — a genuinely unknown slash still gets
+            # it (the inner dispatch returns "" for one).
+            _answered = (
+                (isinstance(reply, str) and reply.strip())
+                or (not isinstance(reply, str)
+                    and str(getattr(reply, "text", "") or "").strip())
+                or _control_deliveries.get() > delivered_before)
+            if not _answered and text.strip().startswith("/") \
+                    and message is not None:
                 with contextlib.suppress(Exception):
                     unknown = self._help_unknown_reply(
                         text, chat_key, message)

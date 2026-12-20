@@ -85,7 +85,8 @@ class _FakeSocialManager:
         return self
 
     def publish(self, content: str, platforms: Any = None,
-                actor: str = "user", confirmation: str = "") -> Any:
+                actor: str = "user", confirmation: str = "",
+                identity: Any = None) -> Any:
         self.published.append((content, platforms))
         return SimpleNamespace(
             posted=["x"], failed=[], error="",
@@ -233,6 +234,18 @@ class CallbackRouteTests(_RuntimeHarness):
         reply = self._run(f"/draft:post:{draft_id}")
         self.assertIn("posted to 1", self._text(reply))
         self.assertEqual(self._status(draft_id), POSTED)
+
+    def test_genuinely_unknown_command_still_gets_unknown_card(self) -> None:
+        # The stamp fix must not weaken the unknown-command
+        # behaviour: a slash word that is neither a catalog kind
+        # nor a button stamp still answers with the did-you-mean
+        # card — the inner dispatch returns "" for it, so the
+        # wrapper's unknown branch is the only answer.
+        reply = self._run("/stauts")
+        text = self._text(reply)
+        self.assertIn("UNKNOWN COMMAND", text)
+        self.assertIn("did you mean", text)
+        self.assertIn("/status", text)
 
 
 class BoardTests(_RuntimeHarness):
