@@ -237,6 +237,15 @@ class AgentContext:
                 self.db.close()
             except Exception as exc:  # noqa: BLE001
                 _log.debug("db close: %s", exc)
+            # The LinkedIn builder installed by build_context closes
+            # over this db — now closed, it could only raise "database
+            # is closed" (slice 215). Clear it when it is this
+            # context's own, so the adapter refuses as unwired again.
+            try:
+                from ..connectors.wiring import clear_linkedin_social_adapter as _clear_li
+                _clear_li(self)
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("linkedin builder clear: %s", exc)
         self.bus.stop()
 
     def __enter__(self) -> AgentContext:

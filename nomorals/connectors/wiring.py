@@ -19,7 +19,7 @@ from ..core.logging_setup import get_logger
 _log = get_logger(__name__)
 
 __all__ = ["wire_streaming_adapters", "spotify_linked", "spotify_connector",
-           "wire_linkedin_social_adapter"]
+           "wire_linkedin_social_adapter", "clear_linkedin_social_adapter"]
 
 
 def wire_streaming_adapters(context: Any) -> dict[str, str]:
@@ -105,11 +105,43 @@ def wire_linkedin_social_adapter(context: Any) -> bool:
                                context=context, actor="social-linkedin")
             return create_connector("linkedin", vault)
 
+        # The builder closes over this context's db, so it goes stale
+        # the moment the context closes its db (slice 215: a closed
+        # context's builder raised "database is closed" instead of
+        # the adapter's unwired refusal). Tag it with its context so
+        # AgentContext.close() can clear exactly this builder.
+        _builder._linkedin_context = context  # type: ignore[attr-defined]
         set_connector_builder(_builder)
         return True
     except Exception as exc:  # noqa: BLE001 - social wiring is optional
         _log.debug("linkedin social adapter wiring failed: %s", exc)
         return False
+
+
+def clear_linkedin_social_adapter(context: Any) -> bool:
+    """Clear the installed LinkedIn builder when it is ``context``'s own.
+
+    Called by ``AgentContext.close()`` once the context's db is closed:
+    a builder closes over its context's db, so after the close it can
+    only raise "database is closed" — the adapter would then report a
+    connector that "could not be opened" instead of the honest unwired
+    refusal. Only clears when the installed builder is tagged with
+    this very context; a newer context's builder is left alone.
+    Returns True when a builder was cleared.
+    """
+    try:
+        from ..social.adapters.linkedin import (
+            set_connector_builder,
+            wired_connector_builder,
+        )
+        builder = wired_connector_builder()
+        if builder is not None and \
+                getattr(builder, "_linkedin_context", None) is context:
+            set_connector_builder(None)
+            return True
+    except Exception as exc:  # noqa: BLE001 - social wiring is optional
+        _log.debug("linkedin social adapter clear failed: %s", exc)
+    return False
 
 
 def spotify_linked(context: Any) -> bool:
