@@ -52,6 +52,8 @@ if _TESTS_DIR not in sys.path:
 
 from test_artifact_command import _FakeTools, _msg, _RecordingGateway  # noqa: E402
 
+from tests.frozen_clock import MIDDAY_TS  # noqa: E402
+
 _OWNER_ID = "5478650254"
 
 
@@ -603,8 +605,18 @@ class RunsTapTests(_Rig):
     def test_open_tap_matches_typed(self) -> None:
         board = self._run("/runs")
         m_ord = self._ordinal(self._text(board), "board-keeper")
-        tapped = self._tap(f"runs {m_ord}")
-        typed = self._run(f"/runs {m_ord}")
+        # The ticket detail embeds live clock values — the
+        # liveness line's age_s and heartbeat_age_s are both
+        # round(now, 1) — so the tap render and the typed render
+        # read the clock at different instants and differ whenever
+        # a 0.1s rounding boundary falls between them. The
+        # comparison is only meaningful on one frozen instant:
+        # both renders read MIDDAY_TS (tests.frozen_clock), and
+        # the byte-exact assertion stands. Production is
+        # untouched — the ticket still shows live ages there.
+        with mock.patch("time.time", return_value=MIDDAY_TS):
+            tapped = self._tap(f"runs {m_ord}")
+            typed = self._run(f"/runs {m_ord}")
         self.assertEqual(self._text(tapped[0]), self._text(typed))
 
 

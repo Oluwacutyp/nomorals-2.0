@@ -230,7 +230,7 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,334,827 non-blank, non-comment lines of Python across 6,029 files
+around. 2,334,829 non-blank, non-comment lines of Python across 6,029 files
 (1,521,795 lines in `nomorals/` across 3,382 files), with 54,496 test
 functions in 2,607 test files. Measured 2026-12-19 on `tmp/slice200-rebase` (rebase of `feat/games-classes-improve-slice200` onto main e0222db3) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
