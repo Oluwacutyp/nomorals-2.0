@@ -485,13 +485,31 @@ def test_group_plain_text_answered_once_across_surfaces(split_homes):
 
 def test_group_command_answered_once_across_surfaces(split_homes):
     """A slash command in a TELEGRAM group, seen by both surfaces:
-    the shared command claim lets exactly one surface answer."""
+    exactly one surface answers — the bot. The userbot's copy
+    arrives first, but rule (3) defers it on unknown bot presence
+    (the bot may be in the room, so the claim race must not let
+    the userbot answer a group command while the bot is there —
+    gapfix192/e6a9545e, pinned in
+    test_arbitration_rule3_unknown_presence.py), and the bot's
+    copy then claims and answers. The userbot's deferral resolves
+    on the bot's proven answer, so the sweep never fails over
+    into a second reply. (Re-pinned slice 213: the old pin
+    asserted the pre-gapfix192 race outcome — the userbot
+    answering — which rule (3) deliberately ended; the command
+    was never unanswered, it was answered once, by the bot.)"""
     (rt_a, ad_a, _ctx_a), (rt_b, ad_b, _ctx_b) = split_homes
     rt_b._process_inner(_group_msg("telegram", "/ping", "810"))
+    assert _texts(ad_b["telegram"]) == []
+    assert rt_b._peer_deferral().pending_count() == 1
     rt_a._process_inner(_group_msg("telegram-personal", "/ping", "810"))
-    assert len(_texts(ad_b["telegram"])) == 1, _texts(ad_b["telegram"])
-    assert "pong" in _texts(ad_b["telegram"])[0]
-    assert _texts(ad_a["telegram-personal"]) == []
+    assert len(_texts(ad_a["telegram-personal"])) == 1, \
+        _texts(ad_a["telegram-personal"])
+    assert "pong" in _texts(ad_a["telegram-personal"])[0]
+    assert _texts(ad_b["telegram"]) == []
+    rt_b._sweep_peer_deferrals(now=time.time() + 60)
+    assert _texts(ad_b["telegram"]) == []
+    assert len(_texts(ad_a["telegram-personal"])) == 1
+    assert rt_b._peer_deferral().pending_count() == 0
 
 
 def test_group_bot_post_observation_resolves_deferral(

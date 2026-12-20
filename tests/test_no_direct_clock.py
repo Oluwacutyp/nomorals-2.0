@@ -781,7 +781,13 @@ BASELINE: dict[str, int] = {
     # refusal. The file's other read (NOW for joins/dates) is
     # frozen; only this one stays real.
     "tests/test_telegram_communities.py": 1,
-    "tests/test_telegram_dm_loop.py": 4,
+    "tests/test_telegram_dm_loop.py": 5,  # Slice 213: the re-pinned
+    # S5 sweeps the userbot's deferral at +60 s (the same injected-
+    # time shape as the DM test's sweep at :466 and the error
+    # test's at :533) — the sweep must read the deferral's expiry
+    # against the real registration instant, so the call stays
+    # real; the other 4 reads are the fixture seeds + those two
+    # sweeps.
     "tests/test_telegramdb_provision.py": 4,
     "tests/test_ten_packages_product.py": 1,
 # Grandfathered (slice 147): snapshot retention is judged on
