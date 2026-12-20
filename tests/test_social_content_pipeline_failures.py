@@ -34,6 +34,15 @@ Verdict notes (full grounds in the tail-50 SURVEY.md):
   and the batch message falsely said "unscheduled" for
   queue-scheduled drafts. Fix: check the queue state and
   re-schedule only when not already scheduled.
+  RE-PINNED (slice 210): the durable-scheduler shim arms
+  BEFORE the draft's state moves, so a scheduler offering
+  neither schedule_once nor add is refused before
+  queue.schedule ever runs -- a schedule failure now leaves
+  the queue schedule untouched (no queue schedule at all,
+  drafts stay in review) instead of queueing first. The
+  test pins that: zero queue.schedule calls, every draft
+  pending_review with scheduled_time None, batch still
+  completing with its intended windows on the result rows.
 - 546: _past_winners db failure -> None, the genuine
   no-winners value; the novelty input is simply off.
 - 553: _past_winners unusable row -> skip; an unreadable
@@ -213,9 +222,16 @@ def test_467_scoring_failure_observed_neutral_50(
 
 def test_518_schedule_post_failure_keeps_queue_schedule(
         monkeypatch, tmp_path):
-    """CONVERT: the fallback must not re-schedule a draft that
-    schedule_post already queued (its first action), which made
-    scheduled_for stay 0 and the message claim "unscheduled"."""
+    """RE-PINNED (slice 210): schedule_post now arms BEFORE the
+    draft's state moves (the durable-scheduler shim,
+    drafts.schedule_post): a scheduler that offers neither
+    schedule_once nor add is refused before queue.schedule ever
+    runs, so a schedule failure leaves the queue schedule
+    untouched -- no queue schedule at all, every draft still in
+    review -- instead of the old shape where schedule_post queued
+    first and the fallback re-scheduled. The pipeline still
+    completes and the batch still carries its intended windows
+    on the result rows; only the queue records no schedule."""
     before = _snap()
     q = _queue(tmp_path)
     calls = []
@@ -235,14 +251,23 @@ def test_518_schedule_post_failure_keeps_queue_schedule(
                             scheduler=NoOnce())
     n = len(res.drafts)
     assert n >= 5
-    # One queue schedule per draft (inside schedule_post); the
-    # fallback saw the draft already scheduled and did not raise.
-    assert len(calls) == n
+    # Arm-before-state: the refusal happens before queue.schedule
+    # ever runs -- the queue schedule is untouched, not re-done.
+    assert len(calls) == 0
+    assert all(q.get(d.draft_id).status == "pending_review"
+               for d in res.drafts)
+    assert all(q.get(d.draft_id).scheduled_time is None
+               for d in res.drafts)
+    # The batch still completes and still carries its intended
+    # windows on the result rows; the queue is what holds no
+    # schedule. (The message's window times come from those
+    # result rows, so "unscheduled" still does not appear.)
     assert all(d.scheduled_for > 0 for d in res.drafts)
     assert "unscheduled" not in res.message
+    assert "ready for review" in res.message
     d0 = q.get(res.drafts[0].draft_id)
-    assert d0 is not None and d0.status == "scheduled"
-    assert abs(d0.scheduled_time - res.drafts[0].scheduled_for) < 1.0
+    assert d0 is not None and d0.status == "pending_review"
+    assert d0.scheduled_time is None
 
     q2 = _queue(_sub(tmp_path))
     calls2 = []

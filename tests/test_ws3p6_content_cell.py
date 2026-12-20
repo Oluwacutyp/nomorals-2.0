@@ -9,8 +9,9 @@ Pins, per the pass brief:
 (d) a series collects a draft + a short + a scheduled post and the
     calendar board renders all three kinds together;
 (e) the _draft_post_fn remainder is closed — the poster is wired,
-    a posterless fire fails loudly, and a scheduler without
-    schedule_once is refused before any state moves;
+    a posterless fire fails loudly, and a scheduler with neither
+    schedule_once nor add is refused before any state moves,
+    while a durable add-scheduler arms (slice 210 re-pin);
 (f) the /calendar command is catalogued owner-only (the P5 pin
     shape); P4/P5 suites run in the adjoining battery.
 """
@@ -58,7 +59,7 @@ from tests.frozen_clock import MIDDAY_TS
 #: board renders past events too (no lower bound on the timeline,
 #: only the 14-day horizon); DraftQueue.schedule stores when_ts
 #: with no time validation, and schedule_post refuses a scheduler
-#: without schedule_once before the timestamp is ever used.
+#: with neither shape before the timestamp is ever used.
 #: No production file touched; no grandfathered reads.
 
 
@@ -428,18 +429,54 @@ def test_scheduled_fire_posts_through_the_wired_poster(
     assert queue.get(draft.id).status == "posted"
 
 
-def test_schedule_post_refuses_a_scheduler_without_schedule_once(queue):
-    class _DurableShape:
-        def add(self, *args, **kwargs):  # the durable scheduler's API
-            raise AssertionError("must not be called")
+def test_schedule_post_refuses_a_scheduler_with_neither_shape(queue):
+    """RE-PINNED (slice 210): the durable-scheduler shim made
+    ``add`` a second valid scheduler shape, so "without
+    schedule_once" is no longer a refusal -- the LIVE runtime
+    scheduler has no schedule_once. What is still refused,
+    before any state moves, is a scheduler offering NEITHER
+    shape. The durable branch is pinned by the control half
+    below: add arms the job, and only then does the queue move."""
+    class _NeitherShape:
+        pass
 
     draft = queue.create_draft("stays in review", platforms=["x"])
     queue.propose(draft.id)
-    with pytest.raises(RuntimeError, match="schedule_once"):
-        schedule_post(_DurableShape(), queue, draft.id,
+    with pytest.raises(RuntimeError, match="neither schedule_once"):
+        schedule_post(_NeitherShape(), queue, draft.id,
                       MIDDAY_TS + 3600)
-    # Refused BEFORE any state moved.
+    # Refused BEFORE any state moved -- arm-before-state.
     assert queue.get(draft.id).status == "pending_review"
+    assert queue.get(draft.id).scheduled_time is None
+
+    # Control half: a scheduler WITH the durable shape arms.
+    class _DurableShape:
+        def __init__(self):
+            self.adds = []
+
+        def list_jobs(self):
+            return []
+
+        def add(self, name, spec, kind, payload, routine=False):
+            self.adds.append((name, spec, kind, payload, routine))
+            return {"id": "job-1", "name": name}
+
+    armed = _DurableShape()
+    draft2 = queue.create_draft("arms through add", platforms=["x"])
+    queue.propose(draft2.id)
+    job = schedule_post(armed, queue, draft2.id, MIDDAY_TS + 3600)
+    assert job == {"id": "job-1", "name": f"draft post {draft2.id}"}
+    assert len(armed.adds) == 1
+    name, spec, kind, payload, routine = armed.adds[0]
+    assert name == f"draft post {draft2.id}"
+    assert spec.startswith("at ")
+    assert kind == "tool"
+    assert payload == {"tool": drafts_module.DRAFT_POST_TOOL,
+                       "args": {"draft_id": draft2.id,
+                                "platforms": []}}
+    assert routine is True
+    assert queue.get(draft2.id).status == "scheduled"
+    assert queue.get(draft2.id).scheduled_time == MIDDAY_TS + 3600
 
 
 def test_post_scheduled_draft_names_its_states(queue):
