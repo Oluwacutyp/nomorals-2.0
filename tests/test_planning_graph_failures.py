@@ -16,7 +16,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,10 +34,20 @@ from nomorals.planning import graph as G
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    home = tmp_path / "home"
+    monkeypatch.setenv("NM_HOME", str(home))
     pf.clear_failures()
     yield
-    pf.clear_failures()
+    # Slice 184: the home-resolution tests delete NM_HOME (that is what
+    # they pin: the no-home degrade path), and this teardown runs before
+    # monkeypatch undoes the deletion — so a bare clear_failures() here
+    # resolved the store to the real home and deleted
+    # ~/.nomorals/failures/planning.json. Re-point at the isolated home
+    # first, in a fresh MonkeyPatch context so the test's deletion is
+    # still what the outer fixture teardown sees; assertions unchanged.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NM_HOME", str(home))
+        pf.clear_failures()
 
 
 def _entries(n, prefix="site"):
@@ -569,3 +581,43 @@ def test_excluded_pert_inner_does_not_record(monkeypatch):
     assert res["node_ids"] == [a.node_id, m.node_id, b.node_id]
     assert res["unestimated"] == 1
     assert pf.recent_failures() == []
+
+
+# ---- Slice 184 guard: the home-resolution tests must not touch the real home ----
+
+def test_home_resolution_tests_never_touch_real_home():
+    """Slice 184: the two home-resolution tests delete ``NM_HOME`` (that is
+    what they pin) and the autouse fixture's teardown used to clear the
+    ledger against whatever home was left — the real one. Runs both tests
+    in a subprocess with ``NM_HOME`` unset and asserts
+    ``~/.nomorals/failures/planning.json`` is byte-identical (or still
+    absent) afterwards. Fails on pristine base, where each test's teardown
+    unlinked the real-home journal."""
+    from nomorals.core.paths import nm_path
+
+    real = nm_path("failures", "planning.json", env={})
+    before = real.read_bytes() if real.is_file() else None
+    before_mtime = real.stat().st_mtime_ns if before is not None else None
+    env = {k: v for k, v in os.environ.items() if k != "NM_HOME"}
+    with tempfile.TemporaryDirectory() as tmp:
+        # -q's "2 passed" summary does not render when stdout is piped,
+        # so count via junitxml instead of parsing stdout.
+        junit = os.path.join(tmp, "guard_sub.xml")
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             f"--junitxml={junit}",
+             "tests/test_planning_graph_failures.py::test_store_save_home_resolution_failure_never_raises_and_counts",
+             "tests/test_planning_graph_failures.py::test_ledger_record_home_resolution_failure_degrades_to_memory"],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, (
+            result.stdout[-2000:] + result.stderr[-2000:])
+        suites = ET.parse(junit).getroot()
+        ran = sum(int(s.get("tests", 0)) for s in suites.iter("testsuite"))
+        bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0))
+                  for s in suites.iter("testsuite"))
+        assert ran == 2 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
+    after = real.read_bytes() if real.is_file() else None
+    assert after == before
+    if before is not None:
+        assert real.stat().st_mtime_ns == before_mtime

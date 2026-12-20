@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..integrations.naija_shopping import NaijaShoppingEngine
 
 __all__ = ["register", "init_deals_tool", "init_deal_hunter"]
@@ -52,9 +53,12 @@ def _build_engine() -> NaijaShoppingEngine:
 
     db = getattr(_lazy_context, "db", None) if _lazy_context else None
     if db is None:
-        # Standalone engine DB under the nomorals home.
+        # Slice 195: the shopping DB lives under the data home
+        # (``$NM_HOME/shopping.db``), resolved at call time — the old
+        # ``~/.nomorals`` literal ignored NM_HOME. Same file as the
+        # price-history tool's shopping DB (slice 194).
         import os
-        home = os.path.expanduser("~/.nomorals")
+        home = str(nm_home())
         os.makedirs(home, exist_ok=True)
         db = Database(os.path.join(home, "shopping.db"))
     browser = BrowserSession(name="deals")
@@ -83,8 +87,9 @@ def _build_hunter() -> Any:
 
     db = getattr(_lazy_context, "db", None) if _lazy_context else None
     if db is None:
+        # Slice 195: same home-seam default as _build_engine.
         import os as _os
-        home = _os.path.expanduser("~/.nomorals")
+        home = str(nm_home())
         _os.makedirs(home, exist_ok=True)
         db = Database(_os.path.join(home, "shopping.db"))
     try:

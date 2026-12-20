@@ -44,12 +44,20 @@ from typing import Any
 
 __all__ = ["CommerceStore", "default_commerce_path"]
 
+from ..core.paths import nm_home
 from . import limits
 
 
 def default_commerce_path(home: Path | str | None = None) -> Path:
-    """The durable commerce file under a home (``<home>/data/commerce.json``)."""
-    base = Path(home) if home is not None else Path.home()
+    """The durable commerce file under a home (``<home>/data/commerce.json``).
+
+    With no home given, the data home (``$NM_HOME``, default
+    ``~/.nomorals``) — slice 194: the old ``Path.home()`` default
+    pointed at ``~/data/`` regardless of ``NM_HOME``. No caller in
+    the tree depends on the old location: every production caller
+    passes an explicit home.
+    """
+    base = Path(home) if home is not None else nm_home()
     return base / "data" / "commerce.json"
 
 

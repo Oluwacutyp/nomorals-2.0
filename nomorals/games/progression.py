@@ -149,12 +149,18 @@ def describe_level_up(new_level: int) -> str:
 # ── awarding ─────────────────────────────────────────────────────────────────
 
 def award_xp(store: Any, player: Any, amount: int,
-             reason: str = "") -> tuple[int, list[int]]:
+             reason: str = "", *, defer: bool = True) -> tuple[int, list[int]]:
     """Add XP to a player's profile. Returns (new_level, levels_gained).
 
     ``levels_gained`` holds every level crossed (usually 0-1 entries;
     several on a big award).  Never raises — progression must never
-    break a game finish.
+    break a game finish — UNLESS ``defer=False``: a caller that
+    settles inside a transaction — the engine's settle (slice 190)
+    — passes ``defer=False`` so a failed award aborts the settle
+    (rollback, retry) instead of queuing a background replay that
+    the retry's own inline award would double (24 instead of 12).
+    With the default ``defer=True`` the never-raises contract is
+    unchanged.
 
     The increment is a single atomic UPDATE (``PlayerStore.add_xp``),
     so two games finishing at once can't lose one award — the old
@@ -173,19 +179,23 @@ def award_xp(store: Any, player: Any, amount: int,
         prof = store.get(player.key, name=player.name,
                          platform=player.platform)
     except Exception:  # noqa: BLE001
+        if not defer:
+            raise
         return 1, []
     old_xp = max(0, int(prof.xp))
     old_level = level_for_xp(old_xp)
     add_xp = getattr(store, "add_xp", None)
     try:
         if callable(add_xp):
-            new_xp = add_xp(player.key, amount)
+            new_xp = add_xp(player.key, amount, defer=defer)
         else:  # pragma: no cover — legacy stores without add_xp
             prof.xp = max(0, int(prof.xp) + amount)
             prof.updated_at = time.time()
             store._upsert(prof)
             new_xp = prof.xp
     except Exception:  # noqa: BLE001
+        if not defer:
+            raise
         return old_level, []
     if new_xp is None:
         # Deferred write / re-read failure: the XP lands later via

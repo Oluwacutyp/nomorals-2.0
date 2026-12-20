@@ -39,6 +39,7 @@ from ..commerce.price_history import (
     format_watches,
     parse_price_request,
 )
+from ..core.paths import nm_home
 from ..core.policy import Capability
 
 __all__ = ["register", "build_fetcher", "init_price_history_tool"]
@@ -77,7 +78,10 @@ def _build_engine() -> Any:
 
     db = getattr(_lazy_context, "db", None) if _lazy_context else None
     if db is None:
-        home = os.path.expanduser("~/.nomorals")
+        # Slice 194: the shopping DB lives under the data home
+        # (``$NM_HOME/shopping.db``), resolved at call time — the old
+        # ``~/.nomorals`` literal ignored NM_HOME.
+        home = str(nm_home())
         os.makedirs(home, exist_ok=True)
         db = Database(os.path.join(home, "shopping.db"))
     browser = BrowserSession(name="price_history")
@@ -99,7 +103,8 @@ def _build_hunter() -> Any:
 
     db = getattr(_lazy_context, "db", None) if _lazy_context else None
     if db is None:
-        home = os.path.expanduser("~/.nomorals")
+        # Slice 194: same home-seam default as _build_engine.
+        home = str(nm_home())
         os.makedirs(home, exist_ok=True)
         db = Database(os.path.join(home, "shopping.db"))
     try:

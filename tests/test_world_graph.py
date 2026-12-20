@@ -1,7 +1,10 @@
 """Tests for the live world-graph planning substrate (#89). All offline."""
 
 import os
+import subprocess
+import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -168,7 +171,13 @@ def test_sync_from_memory_with_fake_memory():
     assert "deadline" in types and "schedule" in types
 
 
-def test_sync_from_memory_never_raises():
+def test_sync_from_memory_never_raises(tmp_path, monkeypatch):
+    """Slice 185: isolated — the default-manager import failure is
+    recorded in the planning failure journal, which resolves its home
+    through NM_HOME (``nomorals/core/failure_store.py::home_dir``);
+    without this the entry lands in the real home's
+    ``failures/planning.json`` on every plain run."""
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     g = _graph()
     assert g.sync_from_memory(object()) == 0  # no recall method
     assert g.sync_from_memory(None) in (0,) or True  # default manager may not exist
@@ -212,7 +221,12 @@ def test_chat_add_link_disrupt_show():
     assert "Lagos flight" in out and "2pm meeting" in out
 
 
-def test_chat_breaks_path_clear_and_bad_input():
+def test_chat_breaks_path_clear_and_bad_input(tmp_path, monkeypatch):
+    """Slice 185: isolated — ``control_graph("sync")`` calls
+    ``sync_from_memory()`` with no manager, whose default-manager
+    import failure is recorded in the planning failure journal (see
+    ``test_sync_from_memory_never_raises``)."""
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     g = WorldGraph(db_path=os.path.join(tempfile.mkdtemp(), "g.db"))
     assert "node not found" in control_graph("show nope", graph=g)
     assert "node not found" in control_graph("disrupt nope", graph=g)
@@ -232,9 +246,92 @@ def test_chat_breaks_path_clear_and_bad_input():
     assert "🌐" in control_graph("", graph=g)
 
 
-def test_chat_never_raises_on_garbage():
+def test_chat_never_raises_on_garbage(tmp_path, monkeypatch):
+    """Slice 185: isolated — the ``"sync"`` tail calls
+    ``sync_from_memory()`` with no manager, whose default-manager
+    import failure is recorded in the planning failure journal (see
+    ``test_sync_from_memory_never_raises``)."""
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     g = WorldGraph(db_path=os.path.join(tempfile.mkdtemp(), "g.db"))
     for tail in ["", "add", "link", "disrupt", "clear", "show", "breaks", "path",
                  "sync", "frobnicate", "add badtype x", None]:
         out = control_graph(tail, graph=g)
         assert isinstance(out, str) and out
+
+
+def test_default_db_path_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 183: the world-graph default follows NM_HOME via the seam.
+
+    At base ``_default_db_path()`` built the path from
+    ``os.path.expanduser("~")``, ignoring ``NM_HOME`` entirely, so a
+    bare ``WorldGraph()`` rewrote the real home's
+    ``planning/world_graph.db`` even in an isolated home (the
+    neighbour runs proved it: 884,736 -> 892,928 B under isolated
+    ``NM_HOME``). The default is resolved at call time through
+    ``nm_path``, so a home set after import is still honoured.
+    """
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.planning.graph import _default_db_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    assert _default_db_path() == str(nm_path("planning", "world_graph.db"))
+    assert _default_db_path().startswith(str(home))
+    g = WorldGraph()
+    assert g.add_node("schedule", "slice-183 pin flight") is not None
+    assert (home / "planning" / "world_graph.db").exists()
+
+    # A home moved after import is followed (call-time resolution).
+    moved = tmp_path / "nmhome2"
+    monkeypatch.setenv("NM_HOME", str(moved))
+    assert _default_db_path() == str(moved / "planning" / "world_graph.db")
+    g2 = WorldGraph()
+    assert g2.add_node("schedule", "slice-183 pin flight 2") is not None
+    assert (moved / "planning" / "world_graph.db").exists()
+
+    # Explicit db_path still wins.
+    explicit = str(tmp_path / "explicit.db")
+    g3 = WorldGraph(db_path=explicit)
+    assert g3.add_node("schedule", "explicit") is not None
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert _default_db_path() == os.path.expanduser(
+        "~/.nomorals/planning/world_graph.db")
+    # NOMORALS_HOME was never honoured by the graph default; the seam
+    # (NM_HOME, default ~/.nomorals) is the contract, not the legacy var.
+    monkeypatch.setenv("NOMORALS_HOME", str(tmp_path / "legacy"))
+    assert _default_db_path() == os.path.expanduser(
+        "~/.nomorals/planning/world_graph.db")
+
+
+def test_sync_from_memory_tests_never_touch_real_home():
+    """Slice 185 guard (slice-182/184 shape): the three
+    sync-from-memory tests record a default-manager import failure in
+    the planning failure journal; with their ``NM_HOME`` isolation a
+    subprocess run of them with ``NM_HOME`` unset must leave the
+    real-home journal byte-identical-or-absent (same bytes and mtime).
+    Fails at base, where the entries land in the real home."""
+    journal = Path.home() / ".nomorals" / "failures" / "planning.json"
+    before = (journal.read_bytes(), journal.stat().st_mtime) if journal.exists() else None
+    env = {k: v for k, v in os.environ.items() if k != "NM_HOME"}
+    root = Path(__file__).resolve().parents[1]
+    # The subprocess must import this checkout, not whatever editable
+    # install the ambient environment points at (slice-181 trap).
+    env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
+    nodeids = [
+        "tests/test_world_graph.py::test_sync_from_memory_never_raises",
+        "tests/test_world_graph.py::test_chat_breaks_path_clear_and_bad_input",
+        "tests/test_world_graph.py::test_chat_never_raises_on_garbage",
+    ]
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", *nodeids, "-q", "-p", "no:cacheprovider"],
+        cwd=root, env=env, capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    after = (journal.read_bytes(), journal.stat().st_mtime) if journal.exists() else None
+    assert after == before, (
+        f"real-home planning journal changed across the subprocess run: "
+        f"{before} -> {after}")

@@ -95,7 +95,9 @@ class PlanningService:
     (SQLite / storage sidecars), so a fresh instance shares state
     with chat, CLI and the scheduler. ``home`` is accepted for
     symmetry with the sibling services; the organs resolve their own
-    default paths (``NOMORALS_HOME`` / ``~/.nomorals``). Tests inject
+    default paths through the home seam (``NM_HOME``; the
+    estimates/congestion organs still honour legacy ``NOMORALS_HOME``
+    when set; ``~/.nomorals`` when unset). Tests inject
     organs (``graph=``, ``route_planner=``, ``estimate_store=``,
     ``monitor=``) to stay hermetic.
     """

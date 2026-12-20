@@ -442,7 +442,14 @@ class BlackjackGame(MultiGame):
         if purse is None or player.is_ai:
             return None
         if s.get("wager_settled"):
-            return (int(s.get("wager_net", 0)), "blackjack wager")
+            # the guard remembers the reason too (slice 189): a
+            # retried settle — the group estate's credit survives a
+            # rollback, so the retry short-circuits here — must
+            # re-issue the original reason, not the generic one.
+            # Rooms settled before this landed have no wager_why
+            # and fall back to the old generic reason.
+            return (int(s.get("wager_net", 0)),
+                    s.get("wager_why") or "blackjack wager")
         escrow = int(s.get("escrow", 0))
         if not s.get("done"):
             # table closed mid-hand: the stake comes back whole
@@ -450,18 +457,20 @@ class BlackjackGame(MultiGame):
                 purse.credit(player, escrow, "blackjack bet refund")
             s["wager_settled"] = True
             s["wager_net"] = 0
+            s["wager_why"] = "blackjack bet refunded — table closed"
             return (0, "blackjack bet refunded — table closed")
         credit, net = self._wager_math(room)
         if credit > 0:
             purse.credit(player, credit, "blackjack payout")
-        s["wager_settled"] = True
-        s["wager_net"] = net
         if net > 0:
             why = f"blackjack paid {credit} on {escrow} staked"
         elif net == 0:
             why = "blackjack push — stake returned"
         else:
             why = "blackjack wager lost"
+        s["wager_settled"] = True
+        s["wager_net"] = net
+        s["wager_why"] = why
         return (net, why)
 
     def wager_leave(self, room, player):
@@ -476,6 +485,9 @@ class BlackjackGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
+        # the leave refunds the stake: a later settle that hits
+        # the guard re-issues this reason (slice 189).
+        s["wager_why"] = "blackjack bet refunded"
         return (f"{player.name}'s 🪙 {escrow} blackjack bet "
                 "was refunded.")
 
@@ -848,7 +860,10 @@ class RouletteGame(MultiGame):
         if purse is None or player.is_ai:
             return None
         if s.get("wager_settled"):
-            return (int(s.get("wager_net", 0)), "roulette wager")
+            # the guard remembers the reason too (slice 189) —
+            # see the blackjack early return for why.
+            return (int(s.get("wager_net", 0)),
+                    s.get("wager_why") or "roulette wager")
         if s.get("night"):
             # night mode: each bettor settles their own escrow.
             # Per-player settled guard — the engine may call settle
@@ -856,9 +871,13 @@ class RouletteGame(MultiGame):
             # the same escrow twice.
             settled = set(s.get("night_settled") or [])
             if player.key in settled:
+                # the per-player reason rides with the per-player
+                # guard (slice 189): a retried night settle
+                # re-issues it instead of the generic reason.
+                why = ((s.get("night_why") or {}).get(player.key)
+                       or "roulette night wager")
                 return (int((s.get("night_payout") or {})
-                            .get(player.key, 0)),
-                        "roulette night wager")
+                            .get(player.key, 0)), why)
             escrow = int((s.get("night_escrow") or {})
                          .get(player.key, 0))
             if not s.get("done"):
@@ -866,6 +885,8 @@ class RouletteGame(MultiGame):
                     purse.credit(player, escrow, "roulette bet refund")
                 settled.add(player.key)
                 s["night_settled"] = sorted(settled)
+                s.setdefault("night_why", {})[player.key] = \
+                    "roulette bet refunded — table closed"
                 return (0, "roulette bet refunded — table closed")
             net = int((s.get("night_payout") or {})
                       .get(player.key, 0))
@@ -880,6 +901,7 @@ class RouletteGame(MultiGame):
                 why = "roulette night wager lost"
             else:
                 why = "roulette night — no wager"
+            s.setdefault("night_why", {})[player.key] = why
             return (net, why)
         escrow = int(s.get("escrow", 0))
         if not s.get("done"):
@@ -888,13 +910,12 @@ class RouletteGame(MultiGame):
                 purse.credit(player, escrow, "roulette bet refund")
             s["wager_settled"] = True
             s["wager_net"] = 0
+            s["wager_why"] = "roulette bet refunded — table closed"
             return (0, "roulette bet refunded — table closed")
         net = int(s.get("payout", 0))
         credit = escrow + net
         if credit > 0:
             purse.credit(player, credit, "roulette payout")
-        s["wager_settled"] = True
-        s["wager_net"] = net
         if net > 0:
             why = (f"roulette paid {credit} on a "
                    f"{int(s.get('amount', 0))} bet")
@@ -902,6 +923,9 @@ class RouletteGame(MultiGame):
             why = "roulette wager lost"
         else:
             why = "roulette — no wager"
+        s["wager_settled"] = True
+        s["wager_net"] = net
+        s["wager_why"] = why
         return (net, why)
 
     def wager_leave(self, room, player):
@@ -916,6 +940,9 @@ class RouletteGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
+        # the leave refunds the stake: a later settle that hits
+        # the guard re-issues this reason (slice 189).
+        s["wager_why"] = "roulette bet refunded"
         return (f"{player.name}'s 🪙 {escrow} roulette bet "
                 "was refunded.")
 
@@ -1162,7 +1189,10 @@ class SlotsGame(MultiGame):
         if purse is None or player.is_ai:
             return None
         if s.get("wager_settled"):
-            return (int(s.get("wager_net", 0)), "slots wager")
+            # the guard remembers the reason too (slice 189) —
+            # see the blackjack early return for why.
+            return (int(s.get("wager_net", 0)),
+                    s.get("wager_why") or "slots wager")
         escrow = int(s.get("escrow", 0))
         if not s.get("done"):
             # table closed mid-wager: the stake comes back whole
@@ -1170,13 +1200,12 @@ class SlotsGame(MultiGame):
                 purse.credit(player, escrow, "slots bet refund")
             s["wager_settled"] = True
             s["wager_net"] = 0
+            s["wager_why"] = "slots bet refunded — table closed"
             return (0, "slots bet refunded — table closed")
         net = int(s.get("payout", 0))
         credit = escrow + net
         if credit > 0:
             purse.credit(player, credit, "slots payout")
-        s["wager_settled"] = True
-        s["wager_net"] = net
         if net > 0:
             why = (f"slots paid {int(s.get('mult', 0))}x on "
                    f"{int(s.get('bet', 0))}")
@@ -1186,6 +1215,9 @@ class SlotsGame(MultiGame):
             why = "slots wager lost"
         else:
             why = "slots — no wager"
+        s["wager_settled"] = True
+        s["wager_net"] = net
+        s["wager_why"] = why
         return (net, why)
 
     def wager_leave(self, room, player):
@@ -1200,6 +1232,9 @@ class SlotsGame(MultiGame):
         s["escrow"] = 0
         s["wager_settled"] = True
         s["wager_net"] = 0
+        # the leave refunds the stake: a later settle that hits
+        # the guard re-issues this reason (slice 189).
+        s["wager_why"] = "slots bet refunded"
         return (f"{player.name}'s 🪙 {escrow} slots bet "
                 "was refunded.")
 

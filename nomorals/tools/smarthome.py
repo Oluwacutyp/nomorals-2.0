@@ -28,6 +28,7 @@ from typing import Any
 
 from ..core.errors import NoMoralsError
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..core.policy import Capability
 
 __all__ = ["register", "init_smarthome", "smarthome", "smarthome_sync"]
@@ -70,7 +71,10 @@ def _build_integration() -> Any:
     db = getattr(_lazy_context, "db", None) if _lazy_context else None
     if db is None:
         import os
-        home = os.path.expanduser("~/.nomorals")
+        # Slice 196: was ``os.path.expanduser("~/.nomorals")`` (frozen)
+        # — the smart-home DB ignored NM_HOME, the deals/price-history
+        # shape. It now resolves through the home seam.
+        home = str(nm_home())
         os.makedirs(home, exist_ok=True)
         db = Database(os.path.join(home, "smarthome.db"))
     try:

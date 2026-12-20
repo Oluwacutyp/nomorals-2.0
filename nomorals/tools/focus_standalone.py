@@ -38,7 +38,11 @@ def _home_of(context: Any, params: dict) -> Path | None:
             getattr(settings, "home", None)
     if home:
         return Path(str(home))
-    env = os.environ.get("NOMORALS_HOME")
+    # Slice 196: was ``NOMORALS_HOME`` only — NM_HOME was never
+    # consulted, so the tool raised "needs a home" with NM_HOME set.
+    # Legacy name still wins when set (matching health/form.py); NM_HOME
+    # is the fallback. Neither set still returns None (the tool raises).
+    env = os.environ.get("NOMORALS_HOME") or os.environ.get("NM_HOME")
     return Path(env) if env else None
 
 

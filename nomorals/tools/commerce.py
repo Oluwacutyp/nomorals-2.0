@@ -31,6 +31,7 @@ import os
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home, nm_path
 from ..core.policy import Capability
 
 __all__ = ["register"]
@@ -45,8 +46,10 @@ def _store_manager() -> Any:
 
 def _recovery(db_path: str = "") -> Any:
     from ..commerce.cart_recovery import CartRecovery
-    path = db_path or os.path.expanduser(
-        "~/.nomorals/commerce/cart_recovery.db")
+    # Slice 194: the default resolves through the home seam at call
+    # time (``$NM_HOME/commerce/cart_recovery.db``), not a frozen
+    # ``~/.nomorals`` literal.
+    path = db_path or str(nm_path("commerce", "cart_recovery.db"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     return CartRecovery(db_path=path)
 
@@ -382,7 +385,10 @@ def register(registry: Any) -> None:
                           "besttimes"):
                 from ..commerce.commands import handle_store_commerce
 
-                home = os.path.expanduser("~/.nomorals")
+                # Slice 194: the /store surface's home resolves
+                # through the seam (``$NM_HOME``), not a frozen
+                # ``~/.nomorals`` literal.
+                home = str(nm_home())
                 reply = handle_store_commerce(
                     _commerce_tail(action, kwargs), home=home)
                 return {"ok": True, "reply": reply}

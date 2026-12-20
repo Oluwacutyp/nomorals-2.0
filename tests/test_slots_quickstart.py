@@ -137,7 +137,13 @@ class SlotsQuickstartDmTests(unittest.TestCase):
         # "quest:slots-generic-wins-1" — a win is Ada's first of the
         # season here, so every winning line is 80 above the bare
         # payout; losses (300) and draws (500) complete no quest.
-        self.assertIn(total, (300, 500, 780, 1380, 2380, 20380))
+        # The full set, from THEME_MULTS (2, 3, 3, 5, 3, 10, 100)
+        # on a 200 stake: 🍒 2x -> 780, 🍋/🍊/⭐ 3x -> 980,
+        # 🔔 5x -> 1380, 7️⃣ 10x -> 2380, and 💎 100x -> 20400 —
+        # the diamonds line also takes the progressive pot, which
+        # on this fresh table is exactly this spin's 20-coin
+        # contribution, so 20380 is NOT reachable (slice 186).
+        self.assertIn(total, (300, 500, 780, 980, 1380, 2380, 20400))
 
     def test_open_table_rebets_and_spins(self):
         room, _ = self.engine.start("test:qs2", "slots", ADA, kind="dm")
@@ -245,13 +251,29 @@ class SlotsQuickstartGroupTests(unittest.TestCase):
         self.assertIn("game:slots", entries[1]["reason"])
         credit = sum(e["amount"] for e in entries[2:])
         self.assertEqual(self.econ().balance(KEY, "111"), 800 + credit)
-        self.assertIn(credit, (0, 200, 400, 1000, 2000, 20000))
+        # the settle credit is escrow + net = the payout alone
+        # (wager_settle, casino.py): loss 0, two-match 200, and on
+        # a 200 stake 🍒 2x -> 400, 🍋/🍊/⭐ 3x -> 600, 🔔 5x ->
+        # 1000, 7️⃣ 10x -> 2000, 💎 100x -> 20000 — the full set
+        # from THEME_MULTS (2, 3, 3, 5, 3, 10, 100). The 3x lines
+        # were missing from this enumeration (slice 187): the
+        # slice-107 author read the `rules` text, which never
+        # mentions 3x symbols, and missed THEME_MULTS. The
+        # diamonds line stays 20000 — the progressive pot is NOT
+        # an estate credit: _record_jackpot pays it into the
+        # personal wallet (see below), so no pot coin lands here.
+        self.assertIn(credit, (0, 200, 400, 600, 1000, 2000, 20000))
         # the games wallet never moves for a group wager — but a win
         # is Ada's first slots win of the season, so First Blood
         # (+80 quest coins, journaled "quest:slots-generic-wins-1")
         # lands in the personal wallet: quest coins, not wager money.
         # The estate journal above still holds exactly the wager legs.
-        self.assertIn(self.engine.store.get_for(ADA).coins, (0, 80))
+        # A diamonds triple adds the progressive pot on top: on this
+        # fresh table the pot is exactly this spin's 20-coin
+        # contribution, paid by _record_jackpot into the personal
+        # wallet (journaled "jackpot:slots"), so a 💎 win lands
+        # 80 + 20 = 100 personal coins (slice 187).
+        self.assertIn(self.engine.store.get_for(ADA).coins, (0, 80, 100))
         self.assertIsNone(self.engine.live(KEY))
 
     def test_group_open_table_forced_win_pays_the_estate(self):

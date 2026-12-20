@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -94,8 +95,18 @@ GraphEdge = PlanningGraphEdge
 
 
 def _default_db_path() -> str:
-    home = os.path.expanduser("~")
-    return os.path.join(home, ".nomorals", "planning", "world_graph.db")
+    """Default world-graph DB, resolved lazily through the home seam.
+
+    The old ``os.path.expanduser("~")`` build ignored ``NM_HOME``
+    entirely, so a bare ``WorldGraph()`` — and every caller that
+    constructs it bare (``control_graph``, the commitments sync,
+    the morning-briefing disruption provider) — read/wrote the
+    real home's ``planning/world_graph.db`` even in an isolated
+    home (slice 183). ``nm_path`` reads ``NM_HOME`` at call time,
+    so a home set after import is still honoured; with ``NM_HOME``
+    unset the default is byte-identical (``~/.nomorals``).
+    """
+    return str(nm_path("planning", "world_graph.db"))
 
 
 def _is_termux() -> bool:

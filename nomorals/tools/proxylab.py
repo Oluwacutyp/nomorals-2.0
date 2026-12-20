@@ -50,6 +50,7 @@ from urllib.parse import urlparse
 from ..core.errors import ToolError
 from ..core.http import ProxyExhaustedError
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..core.policy import Capability
 from ..storage.kv import KVStore
 from .proxylab_failures import record_failure
@@ -1687,8 +1688,11 @@ class ProxyLab:
     def __init__(self, context: Any) -> None:
         self.context = context
         settings = getattr(context, "settings", None)
-        home = str(getattr(settings, "home", "~/.nomorals")) if settings \
-            else "~/.nomorals"
+        # Slice 196: the settings.home fallback was the frozen literal
+        # "~/.nomorals" — a context without settings put the proxy pool
+        # under the real home. It now resolves through the home seam.
+        home = str(getattr(settings, "home", str(nm_home()))) \
+            if settings else str(nm_home())
         self.store = ProxyStore(Path(os.path.expanduser(home)) / "proxies")
         from .proxysources import SourceRegistry
         self.registry = SourceRegistry(self.store.dir / "sources.json")

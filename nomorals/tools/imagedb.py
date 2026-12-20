@@ -114,6 +114,7 @@ from typing import Any
 
 from ..core.errors import http_status_of
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..core.http import HttpClient
 from nomorals.tools.imagedb_failures import record_failure
 
@@ -800,10 +801,11 @@ def _resolve_image(context: Any, ref: str, client: HttpClient) -> tuple[Path | N
         # media dir is a literal "~" folder under the CWD (Path does
         # not expand "~" on its own). On Windows that literal folder
         # would also be created next to the process, not under the
-        # user's profile.
+        # user's profile. Slice 196: the fallback literal ignored
+        # NM_HOME; it now resolves through the home seam.
         home = os.path.expanduser(
             str(getattr(getattr(context, "settings", None), "home",
-                        "~/.nomorals")))
+                        str(nm_home()))))
         media_dir = Path(home)
         media_dir = media_dir / "media" / "inbound"
         media_dir.mkdir(parents=True, exist_ok=True)

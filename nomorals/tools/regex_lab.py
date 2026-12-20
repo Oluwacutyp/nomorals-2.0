@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..core.paths import nm_home
 from ..core.policy import Capability
 from .paper_reader import _home_from_context, _llm_from_context
 
@@ -2183,7 +2184,9 @@ def generate_regex(description: str, positives: list[str],
 # ── store + sessions + links ──────────────────────────────────────────
 
 def _default_home(home: Any) -> Path:
-    return Path(home) if home else Path.home() / ".nomorals"
+    # Slice 196: was ``Path.home() / ".nomorals"`` (frozen) — the
+    # no-path store ignored NM_HOME. Resolved through the home seam.
+    return Path(home) if home else nm_home()
 
 
 class RegexLabStore:

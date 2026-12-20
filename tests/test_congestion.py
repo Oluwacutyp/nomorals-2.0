@@ -208,3 +208,50 @@ def test_in_memory_monitor():
     assert r is not None
     m.acquire("ep", "a1")
     assert m.queue_depth("ep") == 1
+
+
+def test_default_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 183: the congestion default follows NM_HOME via the seam.
+
+    At base ``_default_db()`` fell back to
+    ``os.path.expanduser("~/.nomorals")``, ignoring ``NM_HOME``
+    entirely, so a bare ``ContentionMonitor()`` wrote the real home's
+    ``planning/congestion.db`` even in an isolated home. Legacy
+    ``NOMORALS_HOME`` still wins when set (slice-162 shape); the
+    seam covers the rest.
+    """
+    import os
+
+    from nomorals.core.paths import nm_path
+    from nomorals.planning.congestion import _default_db
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    monkeypatch.delenv("NOMORALS_HOME", raising=False)
+    assert _default_db() == str(nm_path("planning", "congestion.db"))
+    assert _default_db().startswith(str(home))
+    m = ContentionMonitor()
+    assert m.register("slice-183-pin-key", kind="api_key", capacity=4) is not None
+    assert (home / "planning" / "congestion.db").exists()
+
+    # A home moved after import is followed (call-time resolution).
+    moved = tmp_path / "nmhome2"
+    monkeypatch.setenv("NM_HOME", str(moved))
+    assert _default_db() == str(moved / "planning" / "congestion.db")
+
+    # Legacy NOMORALS_HOME still wins when set.
+    legacy = tmp_path / "legacy"
+    monkeypatch.setenv("NOMORALS_HOME", str(legacy))
+    assert _default_db() == str(legacy / "planning" / "congestion.db")
+
+    # Explicit db_path still wins.
+    monkeypatch.delenv("NOMORALS_HOME", raising=False)
+    explicit = str(tmp_path / "explicit.db")
+    m2 = ContentionMonitor(db_path=explicit)
+    assert m2.register("slice-183-pin-key", kind="api_key", capacity=4) is not None
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert _default_db() == os.path.expanduser(
+        "~/.nomorals/planning/congestion.db")

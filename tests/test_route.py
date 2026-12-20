@@ -256,3 +256,44 @@ def test_format_route_shows_times_and_cost():
     out = format_route(result)
     assert "⏱️" in out and "💰" in out
     assert "→" in out  # per-stop arrival times
+
+
+def test_cost_model_default_path_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 183: the cost-model default follows NM_HOME via the seam.
+
+    At base ``CostModel._default_path`` built the path from
+    ``os.path.expanduser("~/.nomorals/...")``, ignoring ``NM_HOME``
+    entirely, so a bare ``CostModel()`` / ``RoutePlanner()`` wrote the
+    real home's ``planning/cost_model.db`` even in an isolated home.
+    The default is resolved at call time through ``nm_path``.
+    """
+    import os
+
+    from nomorals.core.paths import nm_path
+
+    home = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(home))
+    assert CostModel._default_path("") == str(
+        nm_path("planning", "cost_model.db"))
+    assert CostModel._default_path("").startswith(str(home))
+    assert CostModel._default_path("termux") == ":memory:"
+    c = CostModel()
+    assert c.record_actual(_stop("a"), _stop("b"), 42.0) is True
+    assert (home / "planning" / "cost_model.db").exists()
+
+    # A home moved after import is followed (call-time resolution).
+    moved = tmp_path / "nmhome2"
+    monkeypatch.setenv("NM_HOME", str(moved))
+    assert CostModel._default_path("") == str(
+        moved / "planning" / "cost_model.db")
+
+    # Explicit db_path still wins (and RoutePlanner honours it too).
+    explicit = str(tmp_path / "explicit.db")
+    c2 = CostModel(db_path=explicit)
+    assert c2.record_actual(_stop("a"), _stop("b"), 42.0) is True
+    assert os.path.exists(explicit)
+
+    # Default location unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME")
+    assert CostModel._default_path("") == os.path.expanduser(
+        "~/.nomorals/planning/cost_model.db")

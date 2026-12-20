@@ -6,7 +6,11 @@ propose-vs-agree duality, group isolation, and the /gtrip chat surface.
 """
 
 import ast
+import os
+import subprocess
+import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -301,7 +305,13 @@ def test_chat_full_flow(tmp_path):
         assert "Lagos Trip" in out
 
 
-def test_chat_never_raises():
+def test_chat_never_raises(monkeypatch, tmp_path):
+    # Slice 182: isolated home — control_gtrip() with no context takes
+    # the bare GroupTripStore() default, whose construction creates
+    # ~/.nomorals/community/group_trips/test_g1.db in the real home
+    # (schema only, no rows are ever written by these garbage tails).
+    # Point NM_HOME at a throwaway home; assertions unchanged.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     # garbage input on every subcommand → error strings, never exceptions
     chat = _group_chat()
     for tail in ["", "poll", "vote", "expense xyz", "settle", "budget",
@@ -311,9 +321,51 @@ def test_chat_never_raises():
         assert isinstance(out, str) and out
 
 
-def test_chat_usage():
+def test_chat_usage(monkeypatch, tmp_path):
+    # Slice 182: isolated home — see test_chat_never_raises: the bare
+    # /gtrip drive writes test_g1.db under the real home without this.
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "nmhome"))
     out = control_gtrip("help", chat=_group_chat(), sender="Ada")
     assert "/gtrip new" in out and "/gtrip settle" in out
+
+
+def test_chat_default_path_never_touches_real_home():
+    """Slice 182: the two bare-default /gtrip tests must not write to
+    the real home DB. Runs them in a subprocess with NM_HOME unset and
+    asserts ``~/.nomorals/community/group_trips/test_g1.db`` is
+    byte-identical (or still absent) afterwards. Fails on pristine
+    base, where both tests constructed a bare GroupTripStore and its
+    construction created the 77,824-byte DB file (schema only, no
+    rows) in the real home."""
+    from nomorals.core.paths import nm_path
+
+    real_db = nm_path("community", "group_trips", "test_g1.db", env={})
+    before = real_db.read_bytes() if real_db.is_file() else None
+    before_mtime = real_db.stat().st_mtime_ns if before is not None else None
+    env = {k: v for k, v in os.environ.items() if k != "NM_HOME"}
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with tempfile.TemporaryDirectory() as tmp:
+        # -q's "2 passed" summary does not render when stdout is piped,
+        # so count via junitxml instead of parsing stdout.
+        junit = os.path.join(tmp, "guard_sub.xml")
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             f"--junitxml={junit}",
+             "tests/test_group_travel.py::test_chat_never_raises",
+             "tests/test_group_travel.py::test_chat_usage"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, (
+            result.stdout[-2000:] + result.stderr[-2000:])
+        suites = ET.parse(junit).getroot()
+        ran = sum(int(s.get("tests", 0)) for s in suites.iter("testsuite"))
+        bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0))
+                  for s in suites.iter("testsuite"))
+        assert ran == 2 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
+    after = real_db.read_bytes() if real_db.is_file() else None
+    assert after == before
+    if before is not None:
+        assert real_db.stat().st_mtime_ns == before_mtime
 
 
 def test_default_dir_honours_nm_home(tmp_path, monkeypatch):

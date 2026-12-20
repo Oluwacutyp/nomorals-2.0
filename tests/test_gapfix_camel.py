@@ -8,6 +8,7 @@ No wall-clock reads: every "now" comes from tests.frozen_clock.
 from __future__ import annotations
 
 import io
+from unittest import mock
 
 import pytest
 
@@ -526,3 +527,84 @@ def test_default_db_honours_nm_home(tmp_path, monkeypatch):
     monkeypatch.delenv("NM_HOME", raising=False)
     unset = ph._DEFAULT_DB
     assert unset.endswith(".nomorals/commerce/price_history.db")
+
+
+def test_tools_price_history_shopping_db_honours_nm_home(
+        tmp_path, monkeypatch):
+    """Slice 194: the price-history tool's shopping DB follows NM_HOME.
+
+    ``_build_engine``/``_build_hunter`` defaulted the shopping DB to
+    ``~/.nomorals/shopping.db`` (``os.path.expanduser("~/.nomorals")``)
+    whenever no lazy context supplied one, regardless of NM_HOME.
+    Both now resolve the home through the seam at call time. The
+    collaborators are mocked so the pin proves the resolved path,
+    not the engine/hunter construction.
+    """
+    import nomorals.tools.price_history as tph
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    nmhome = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+    monkeypatch.setattr(tph, "_lazy_context", None)
+
+    with mock.patch("nomorals.storage.db.Database") as mock_db, \
+            mock.patch("nomorals.tools.browser.BrowserSession"), \
+            mock.patch("nomorals.integrations.expose.make_naija_shopping"), \
+            mock.patch("nomorals.accounts.vault.open_vault"), \
+            mock.patch("nomorals.accounts.manager.AccountManager"), \
+            mock.patch("nomorals.integrations.naija_deals.NaijaDealHunter"):
+        tph._build_engine()
+        assert mock_db.call_args[0][0] == str(nmhome / "shopping.db")
+        tph._build_hunter()
+        assert mock_db.call_args[0][0] == str(nmhome / "shopping.db")
+        # Default location is unchanged when NM_HOME is unset.
+        monkeypatch.delenv("NM_HOME", raising=False)
+        tph._build_engine()
+        assert mock_db.call_args[0][0] == str(
+            fakehome / ".nomorals" / "shopping.db")
+
+
+def test_tools_deals_shopping_db_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 195: the deals tool's shopping DB follows NM_HOME.
+
+    ``_build_engine``/``_build_hunter`` defaulted the shopping DB to
+    ``~/.nomorals/shopping.db`` (``os.path.expanduser("~/.nomorals")``)
+    whenever no lazy context supplied one, regardless of NM_HOME —
+    the same shape slice 194 fixed in ``tools/price_history.py``.
+    Both now resolve the home through the seam at call time. The
+    collaborators are mocked so the pin proves the resolved path,
+    not the engine/hunter construction. The DB is the SAME file the
+    price-history tool uses, so the two tools must agree on it
+    under one NM_HOME.
+    """
+    import nomorals.tools.deals as deals
+    import nomorals.tools.price_history as tph
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    nmhome = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+    monkeypatch.setattr(deals, "_lazy_context", None)
+    monkeypatch.setattr(tph, "_lazy_context", None)
+
+    with mock.patch("nomorals.storage.db.Database") as mock_db, \
+            mock.patch("nomorals.tools.browser.BrowserSession"), \
+            mock.patch("nomorals.integrations.expose.make_naija_shopping"), \
+            mock.patch("nomorals.accounts.vault.open_vault"), \
+            mock.patch("nomorals.accounts.manager.AccountManager"), \
+            mock.patch("nomorals.integrations.naija_deals.NaijaDealHunter"):
+        deals._build_engine()
+        assert mock_db.call_args[0][0] == str(nmhome / "shopping.db")
+        deals._build_hunter()
+        assert mock_db.call_args[0][0] == str(nmhome / "shopping.db")
+        # Same file as the price-history tool under one NM_HOME.
+        tph._build_engine()
+        assert mock_db.call_args[0][0] == str(nmhome / "shopping.db")
+        # Default location is unchanged when NM_HOME is unset.
+        monkeypatch.delenv("NM_HOME", raising=False)
+        deals._build_engine()
+        assert mock_db.call_args[0][0] == str(
+            fakehome / ".nomorals" / "shopping.db")

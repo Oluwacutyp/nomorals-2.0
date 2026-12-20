@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ...core.paths import nm_path
+
 __all__ = ["available", "fast_hash_fn", "backend_name"]
 
 _HERE = Path(__file__).parent
@@ -28,7 +30,9 @@ _checked = False
 
 def _candidates() -> list[Path]:
     out = [_HERE / _SONAME]
-    cache = Path(os.path.expanduser("~/.nomorals/cache"))
+    # Slice 196: was a frozen ``~/.nomorals/cache`` literal — the cache
+    # ignored NM_HOME. It now resolves through the home seam.
+    cache = nm_path("cache")
     out.append(cache / _SONAME)
     return out
 
@@ -37,7 +41,7 @@ def _build_out() -> Path:
     """Where a fresh build lands: the runtime cache (outside the repo tree),
     falling back to beside the source when the cache dir is not writable."""
     try:
-        cache = Path(os.path.expanduser("~/.nomorals/cache"))
+        cache = nm_path("cache")
         cache.mkdir(parents=True, exist_ok=True)
         return cache / _SONAME
     except OSError:

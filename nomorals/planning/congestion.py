@@ -32,6 +32,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
+
+from ..core.paths import nm_home
 from .failures import record_failure
 
 _log = logging.getLogger("nomorals.planning.congestion")
@@ -97,7 +99,10 @@ def _lease_live(expires_at: float | None, now: float) -> bool:
 
 
 def _default_db() -> str:
-    base = os.environ.get("NOMORALS_HOME", os.path.expanduser("~/.nomorals"))
+    # Legacy NOMORALS_HOME still wins when set; otherwise the home
+    # seam (NM_HOME, default ~/.nomorals) — the old expanduser fallback
+    # ignored NM_HOME entirely (slice 183).
+    base = os.environ.get("NOMORALS_HOME") or str(nm_home())
     return os.path.join(base, "planning", "congestion.db")
 
 

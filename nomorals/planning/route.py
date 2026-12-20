@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_path
 from .failures import record_failure
 
 _log = get_logger(__name__)
@@ -343,7 +344,12 @@ class CostModel:
                              or "com.termux" in os.environ.get("HOME", "")))
         if termux:
             return ":memory:"
-        return os.path.expanduser("~/.nomorals/planning/cost_model.db")
+        # The old ``os.path.expanduser("~/.nomorals/...")`` build
+        # ignored ``NM_HOME`` entirely (slice 183); ``nm_path`` reads
+        # it at call time, so a home set after import is still
+        # honoured, and with ``NM_HOME`` unset the default is
+        # byte-identical (``~/.nomorals``).
+        return str(nm_path("planning", "cost_model.db"))
 
     # — learning —
 

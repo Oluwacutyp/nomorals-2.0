@@ -337,3 +337,99 @@ def test_store_commerce_verbs_registered_owner_only():
         "sale", "sales", "loyalty", "customers", "stock", "sell",
         "digest", "order", "besttimes",
     } == COMMERCE_VERBS
+
+
+# ── slice 194: commerce defaults honour NM_HOME ──────────────────────
+
+
+def test_default_commerce_path_honours_nm_home(tmp_path, monkeypatch):
+    """Slice 194: ``default_commerce_path()`` follows NM_HOME.
+
+    The no-arg default was ``Path.home() / "data" / "commerce.json"``,
+    so an isolated-home drive still pointed at the real home's
+    ``~/data/``. It now resolves through the home seam, so the
+    default is ``$NM_HOME/data/commerce.json`` (``~/.nomorals/data/…``
+    when NM_HOME is unset). No caller in the tree depends on the old
+    ``~/data/…`` location: every production caller passes an explicit
+    home (``commands.py``, ``dunning.py``, ``standalone.py``), and no
+    test calls the function with no argument.
+    """
+    from nomorals.commerce.store import default_commerce_path
+    from nomorals.core.paths import nm_home
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    nmhome = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+    assert default_commerce_path() == nmhome / "data" / "commerce.json"
+    assert default_commerce_path() == nm_home() / "data" / "commerce.json"
+    # An explicit home still wins over the default.
+    assert (default_commerce_path(tmp_path)
+            == tmp_path / "data" / "commerce.json")
+    # A post-import NM_HOME move is followed (call-time resolution).
+    moved = tmp_path / "nmhome_moved"
+    monkeypatch.setenv("NM_HOME", str(moved))
+    assert default_commerce_path() == moved / "data" / "commerce.json"
+    # Default location is unchanged when NM_HOME is unset.
+    monkeypatch.delenv("NM_HOME", raising=False)
+    assert (default_commerce_path()
+            == fakehome / ".nomorals" / "data" / "commerce.json")
+
+
+def test_tools_commerce_defaults_honour_nm_home(tmp_path, monkeypatch):
+    """Slice 194: the ``tools/commerce`` defaults follow NM_HOME.
+
+    ``_recovery()`` defaulted the cart-recovery DB to
+    ``~/.nomorals/commerce/cart_recovery.db`` regardless of NM_HOME,
+    and the ``commerce`` tool's organ actions (products/pay/…) built
+    their home the same way (``os.path.expanduser("~/.nomorals")``).
+    Both now resolve through the home seam at call time.
+    """
+    from nomorals.core.paths import nm_path
+    from nomorals.tools import commerce as tcommerce
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    nmhome = tmp_path / "nmhome"
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+
+    # _recovery(): default DB under NM_HOME, file created there.
+    rec = tcommerce._recovery()
+    assert rec.db_path == str(nm_path("commerce", "cart_recovery.db"))
+    assert (nmhome / "commerce" / "cart_recovery.db").exists()
+    assert not (fakehome / ".nomorals").exists()
+    # An explicit db_path still wins.
+    explicit = tmp_path / "explicit_recovery.db"
+    assert tcommerce._recovery(str(explicit)).db_path == str(explicit)
+    assert explicit.exists()
+
+    # The commerce tool's organ actions write under NM_HOME too.
+    # (Driven through a bare fake registry: the real
+    # ``ToolRegistry.call`` gates on capabilities and refuses this
+    # actor in this cell, so it never reaches the home resolution.)
+    fns = {}
+
+    def _register(name, **kwargs):
+        def deco(fn):
+            fns[name] = fn
+            return fn
+        return deco
+
+    registry = SimpleNamespace(context=SimpleNamespace(), register=_register)
+    tcommerce.register(registry)
+    out = fns["commerce"](
+        action="products", sub="add", product_id="pin-1",
+        name="Pin yam", price_minor=100)
+    assert out["ok"] is True, out
+    assert "product added: Pin yam" in out["reply"], out
+    assert (nmhome / "data" / "commerce.json").exists()
+    assert not (fakehome / ".nomorals" / "data" / "commerce.json").exists()
+    assert not (fakehome / "data" / "commerce.json").exists()
+
+    # Unset default: the recovery DB falls back under ~/.nomorals.
+    monkeypatch.delenv("NM_HOME", raising=False)
+    rec2 = tcommerce._recovery()
+    assert rec2.db_path == str(
+        fakehome / ".nomorals" / "commerce" / "cart_recovery.db")

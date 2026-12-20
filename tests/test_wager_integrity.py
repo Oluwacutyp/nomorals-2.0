@@ -19,6 +19,8 @@ import random
 import unittest
 from pathlib import Path
 
+from nomorals.core.errors import StorageError
+from nomorals.games import settlement as settlement_mod
 from nomorals.games.engine import GameEngine, render_game_over_card
 from nomorals.games.games.base import Room
 from nomorals.games.games.casino import (
@@ -245,6 +247,64 @@ class CasinoDmTests(unittest.TestCase):
         settle = card_of(out)
         self.assertIn("roulette bet refunded — table closed", settle)
         self.assertEqual(engine.store.get_for(ADA).coins, 100)
+
+    def test_roulette_night_settle_reap_repays_the_winner(self):
+        # Slice 193: a roulette night settle aborted mid-flight
+        # (watchdog reap at the settlement flip) used to lose the
+        # winner's payout on retry — night_settled / night_payout
+        # were outside slice 188's guard snapshot, so the retry's
+        # wager_settle short-circuited on the rolled-back credit
+        # while the card still printed the right reason (Ada 1070
+        # instead of 1090, no payout row). The retry must re-pay
+        # exactly once: Ada 1090 (1000 - 10 + 20 payout + 80 First
+        # Blood quest), Bob 990, one payout row, reasons intact.
+        engine, db, _sent = make_engine()
+        engine.store.add_coins(ADA, 1000, reason="seed funding")
+        engine.store.add_coins(BOB, 1000, reason="seed funding")
+        room, _panel = engine.start("test:night", "roulette", ADA,
+                                    kind="dm", variant="night",
+                                    players=[ADA, BOB])
+        self.assertTrue(room.state.get("night"))
+        out = engine.move("test:night", "bet red", ADA, kind="dm")
+        self.assertIn("taken from your balance", out[0])
+        out = engine.move("test:night", "bet black", BOB, kind="dm")
+        self.assertIn("taken from your balance", out[0])
+        # force the spin red: Random(2).randint(0, 36) == 3.
+        room = engine._rooms["test:night"]
+        room.state["fair"] = None
+        room._rng_instance = random.Random(2)
+        orig_mark_applied = settlement_mod.SettlementStore.mark_applied
+        calls = {"n": 0}
+
+        def _reap_once(self, room_id, receipts):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise StorageError(
+                    "transaction was rolled back by the "
+                    "stale-transaction watchdog; the transaction "
+                    "was lost")
+            return orig_mark_applied(self, room_id, receipts)
+
+        settlement_mod.SettlementStore.mark_applied = _reap_once
+        try:
+            out = engine.move("test:night", "spin", ADA, kind="dm")
+        finally:
+            settlement_mod.SettlementStore.mark_applied = \
+                orig_mark_applied
+        self.assertEqual(calls["n"], 2)
+        settle = settle_text(out)
+        self.assertIn("Ada: +10 🪙 "
+                      "(roulette night paid 20 on 10 staked)", settle)
+        self.assertIn("Bob: -10 🪙 (roulette night wager lost)", settle)
+        self.assertEqual(engine.store.get_for(ADA).coins, 1090)
+        self.assertEqual(engine.store.get_for(BOB).coins, 990)
+        self.assertEqual(
+            [r for r in wallet_rows(db, ADA.key)
+             if r[1] == "game:roulette roulette payout"],
+            [(20, "game:roulette roulette payout")])
+        self.assertEqual(
+            [r for r in wallet_rows(db, BOB.key)
+             if "payout" in r[1]], [])
 
     def test_craps_buyin_and_quit_cashout(self):
         engine, db, _sent = make_engine()

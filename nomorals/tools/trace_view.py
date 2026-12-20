@@ -72,6 +72,7 @@ from typing import Any
 
 from ..core.errors import ToolError
 from ..core.limits import register_cap, take
+from ..core.paths import nm_path
 from ..core.policy import Capability
 from ..storage.conversations import ConversationLog
 from ..storage.rowstore import attached_rows
@@ -863,8 +864,11 @@ def write_trace_page(html_text: str, name: str, *,
         raise ValueError(
             "page name must be a bare name (letters, digits, -/_): "
             + repr(name))
+    # Slice 196: the no-``out_dir`` default was ``Path.home() /
+    # ".nomorals" / "traces"`` (frozen) — it ignored NM_HOME. It now
+    # resolves through the home seam.
     base = (Path(out_dir) if out_dir is not None
-            else Path.home() / ".nomorals" / "traces")
+            else nm_path("traces"))
     base.mkdir(parents=True, exist_ok=True)
     path = base / (name + ".html")
     path.write_text(html_text, encoding="utf-8")

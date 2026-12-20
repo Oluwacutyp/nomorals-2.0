@@ -3753,8 +3753,9 @@ class TestLayering(unittest.TestCase):
         targets = {t for t, _ in imported_nomorals(tree, parts)}
         self.assertIn("nomorals.os.snapshots", targets)
         self.assertIn("nomorals.core.live_kernel", targets)
-        # The :52 leg still runs, against an isolated HOME — the
-        # same drive as
+        # The :52 leg still runs, against an isolated HOME + NM_HOME
+        # (slice 196: the leg follows NM_HOME through the home seam) —
+        # the same drive as
         # tests/test_hardware_mesh_standalone.py's
         # test_devon_os_tool_no_live_kernel_is_honest.
         import os
@@ -3767,6 +3768,13 @@ class TestLayering(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="layering-devon-os-")
         old_home = os.environ.get("HOME")
         os.environ["HOME"] = home
+        # Slice 196: the snapshots leg now resolves through the home
+        # seam (nm_home), so it follows NM_HOME, not HOME — isolate
+        # NM_HOME at the same fresh dir, or a shared NM_HOME from an
+        # outer isolated run would leak snapshots into the count (0
+        # -> 1) assertions below. Restored alongside HOME.
+        old_nm_home = os.environ.get("NM_HOME")
+        os.environ["NM_HOME"] = home
         try:
             result = devon_os_sync(action="status")
             self.assertFalse(result["ok"])
@@ -3786,6 +3794,10 @@ class TestLayering(unittest.TestCase):
                 del os.environ["HOME"]
             else:
                 os.environ["HOME"] = old_home
+            if old_nm_home is None:
+                del os.environ["NM_HOME"]
+            else:
+                os.environ["NM_HOME"] = old_nm_home
         # No production static importer below L5: the tools
         # registry loads the module dynamically by dotted name
         # (registry.py:3452 import_module f"{__package__}.{name}",

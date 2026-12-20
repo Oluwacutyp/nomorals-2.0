@@ -20,6 +20,7 @@ from typing import Any
 from ..core.errors import NotFound, ToolError, ValidationError
 from ..core.limits import register_cap
 from ..core.logging_setup import get_logger
+from ..core.paths import nm_home
 from ..core.policy import Capability
 from ..core.text import approx_token_count
 
@@ -174,8 +175,10 @@ def safe_media_path(context: Any, path: str | os.PathLike[str],
     if candidate.is_absolute():
         resolved = candidate.resolve()
         # allowlist: ONLY data/media (H-23 — the whole ~/.nomorals/data
-        # tree was previously allowlisted).
-        home = Path(os.path.expanduser("~/.nomorals")).resolve()
+        # tree was previously allowlisted). Slice 196: the root was a
+        # frozen ``~/.nomorals`` literal — media under an isolated
+        # NM_HOME was rejected. It now resolves through the home seam.
+        home = nm_home().resolve()
         media_roots = [home / "data" / "media"]
         for root in media_roots:
             try:

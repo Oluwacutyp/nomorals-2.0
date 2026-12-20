@@ -25,6 +25,7 @@ from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..core.errors import StorageError
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .failures import record_failure
@@ -1249,7 +1250,8 @@ class PlayerStore:
         return [Profile.from_row(r) for r in rows]
 
     # ── writes ───────────────────────────────────────────────────────────────
-    def add_xp(self, player_key: str, amount: int) -> int | None:
+    def add_xp(self, player_key: str, amount: int,
+               *, defer: bool = True) -> int | None:
         """Atomically add XP. Returns the new XP total.
 
         Returns ``None`` — never ``0`` — when the write was deferred
@@ -1262,11 +1264,29 @@ class PlayerStore:
 
         Single UPDATE — two concurrent awards can't lose one.  Creates
         the row first if the player is new.
+
+        ``defer`` (default True) keeps the long-standing behaviour:
+        a write that cannot land now is retried in the background.
+        A caller that settles inside a transaction — the engine's
+        settle (slice 190) — passes ``defer=False``: the increment
+        is relative, so a background replay PLUS the retry's own
+        inline award applies the XP twice (24 instead of 12). With
+        ``defer=False`` the failure raises instead, and the
+        settle's abort-and-retry awards the XP exactly once.
         """
         amount = max(0, int(amount))
         with self._lock:
             self.get(player_key)  # ensure the row exists
             if not self._add_xp_once(player_key, amount):
+                if not defer:
+                    # Exactly-once-or-loud (slice 190): the XP did
+                    # not land and no replay was queued — the caller
+                    # retries the whole settle instead of letting a
+                    # background replay double-award the XP.
+                    raise StorageError(
+                        "game_players add_xp did not land for "
+                        f"{player_key}: refusing to defer a "
+                        "no-defer XP award")
                 # the writer is held: the XP lands in the
                 # background instead of holding the reply for
                 # the full lock timeout (and being silently lost
@@ -1369,17 +1389,41 @@ class PlayerStore:
 
     def record_outcome(self, player: Player, *, won: bool | None,
                        game: str, points: int = 0, coins: int = 0,
-                       score: int = 0) -> Profile:
+                       score: int = 0, defer: bool = True) -> Profile:
         """Update one player's ledger after a finished game.
 
         ``won=None`` is a draw / participation-only outcome.  Streaks and
         best-streaks are maintained here so no game can forget to.
+
+        ``defer`` (default True) keeps the long-standing behaviour:
+        a failed read or write is replayed on a background thread.
+        A caller that settles inside a transaction — the engine's
+        settle (slice 190) — passes ``defer=False``: a deferred
+        outcome write captures the profile as the failed attempt
+        saw it, which already includes that attempt's (rolled-back)
+        wager credit, and the background replay persists the
+        snapshot absolutely with no wallet row — resurrecting the
+        rolled-back credit, so the retry's credit pays it a second
+        time (110 instead of 100), and the outcome/XP land twice
+        as well.  With ``defer=False`` the failure is loud instead,
+        and the settle's abort-and-retry re-applies the outcome
+        exactly once.
         """
         with self._lock:
             prof = self.get(player.key, name=player.name,
                             platform=player.platform,
                             username=getattr(player, "username", ""))
             if prof._read_failed:
+                if not defer:
+                    # Exactly-once-or-loud (slice 190): the read
+                    # failed, so nothing was written and no replay
+                    # was queued — the caller retries the whole
+                    # settle instead of letting a background replay
+                    # double-apply the outcome.
+                    raise StorageError(
+                        "game_players read failed for "
+                        f"{player.key}: refusing to defer a "
+                        "no-defer outcome")
                 # The read failed: this profile is a fabrication, and
                 # persisting it would zero the real row (2026-12-04:
                 # a level-27 profile came back level 1 this way).
@@ -1397,7 +1441,7 @@ class PlayerStore:
                 return prof
             self._apply_outcome(prof, won=won, game=game, points=points,
                                 coins=coins, score=score)
-            self._write(prof)
+            self._write(prof, defer=defer)
             return prof
 
     def _gift_ref_seen(self, player_key: str, reason: str) -> bool:
@@ -1454,7 +1498,25 @@ class PlayerStore:
         return self._write_once(
             prof, ledger=[(amount, reason)] if reason else [])
 
-    def add_coins(self, player: Player, amount: int, reason: str = "") -> int:
+    def add_coins(self, player: Player, amount: int, reason: str = "",
+                  *, defer: bool = True) -> int:
+        """Credit ``amount`` coins to ``player``.
+
+        ``defer`` (default True) keeps the long-standing behaviour:
+        a credit whose profile read failed is replayed on a
+        background thread and the call returns as if it landed.
+        A caller that settles money inside a transaction — the
+        wager purse (slice 190) — passes ``defer=False``: a wager
+        credit must land in the caller's transaction or raise, never
+        drift to a background thread.  A deferred wager credit
+        lands AFTER the settle commits, so the settle's own
+        assertions (and the player) see the money missing — and
+        when the settle's later ``record_outcome`` write lands
+        first, the replay's staleness guard drops the credit
+        entirely, so the money never arrives at all.  With
+        ``defer=False`` the failure is loud instead, and the
+        engine's settle-abort retry re-pays exactly once.
+        """
         with self._lock:
             prof = self.get(player.key, name=player.name,
                             platform=player.platform,
@@ -1466,6 +1528,16 @@ class PlayerStore:
                 # double-send. Return the balance as it stands.
                 return prof.coins
             if prof._read_failed:
+                if not defer:
+                    # Exactly-once-or-loud (slice 190): the read
+                    # failed, so nothing was written and no replay
+                    # was queued — the caller retries the whole
+                    # credit instead of finding out later that the
+                    # money never landed.
+                    raise StorageError(
+                        "game_players read failed for "
+                        f"{player.key}: refusing to defer a "
+                        "no-defer coin credit")
                 # Fabrication: crediting it would zero the real
                 # balance (same shape as the 2026-12-04 clobber).
                 # Replay the credit onto the real row instead.
@@ -1480,7 +1552,8 @@ class PlayerStore:
                 return prof.coins
             prof.coins = max(0, prof.coins + amount)
             prof.updated_at = time.time()
-            self._write(prof, ledger=[(amount, reason)] if reason else [])
+            self._write(prof, ledger=[(amount, reason)] if reason else [],
+                        defer=defer)
             return prof.coins
 
     def spend_coins(self, player: Player, amount: int,
@@ -1767,7 +1840,8 @@ class PlayerStore:
             return False
 
     def _write(self, p: Profile,
-               ledger: list[tuple[int, str]] | None = None) -> None:
+               ledger: list[tuple[int, str]] | None = None,
+               *, defer: bool = True) -> None:
         """Write one profile plus optional wallet rows in a single DB
         transaction. Caller must hold ``self._lock`` (``_upsert`` takes
         it; the write methods above already hold it).
@@ -1775,8 +1849,21 @@ class PlayerStore:
         A write that cannot land now (a held writer) is retried in
         the background until it lands — the reply is never held for
         it, and the credit is never silently lost.
+
+        ``defer=False`` (slice 190, wager credits only): the
+        background retry is refused — a write that cannot land
+        raises instead.  A deferred wager write lands after its
+        settle commits, so the settle closes with the money missing
+        (and the replay can be dropped as stale by a later write),
+        while the settle's own abort-and-retry is the recovery that
+        actually re-pays exactly once.  Every other caller keeps
+        the default: their writes have no transaction to abort into.
         """
         if not self._write_once(p, ledger):
+            if not defer:
+                raise StorageError(
+                    "game_players upsert did not land for "
+                    f"{p.key}: refusing to defer a no-defer write")
             self._retry_write_later(
                 "game_players upsert",
                 lambda: self._write_once(p, ledger, _retry=True))

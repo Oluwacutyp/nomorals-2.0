@@ -559,6 +559,19 @@ class PokerGame(MultiGame):
             purse.credit(player, cash, "poker cash-out")
         net = cash - int(s["buyin"][player.key])
         s.setdefault("wager_settled", {})[player.key] = net
+        # the reason rides with the per-player guard (slice 189):
+        # it is computed here — the one place both wager_settle
+        # and wager_leave cash out through — so a second settle
+        # that hits the guard re-issues it instead of the
+        # generic "poker wager".
+        buyin = int(s["buyin"][player.key])
+        if net > 0:
+            why = f"poker cashed out {cash} on a {buyin} buy-in"
+        elif net == 0:
+            why = "poker — buy-in walked away even"
+        else:
+            why = "poker buy-in lost at the table"
+        s.setdefault("wager_why", {})[player.key] = why
         return cash, net
 
     def wager_settle(self, room, player):
@@ -568,18 +581,14 @@ class PokerGame(MultiGame):
             return None
         settled = s.get("wager_settled", {})
         if player.key in settled:
-            return (int(settled[player.key]), "poker wager")
+            return (int(settled[player.key]),
+                    (s.get("wager_why") or {}).get(player.key)
+                    or "poker wager")
         if player.key not in s.get("buyin", {}):
             return None
-        cash, net = self._cash_out(room, player, purse)
-        buyin = int(s["buyin"][player.key])
-        if net > 0:
-            why = f"poker cashed out {cash} on a {buyin} buy-in"
-        elif net == 0:
-            why = "poker — buy-in walked away even"
-        else:
-            why = "poker buy-in lost at the table"
-        return (net, why)
+        _cash, net = self._cash_out(room, player, purse)
+        return (net, (s.get("wager_why") or {}).get(player.key)
+                or "poker wager")
 
     def wager_leave(self, room, player):
         s = room.state
@@ -1518,6 +1527,19 @@ class CrapsGame(MultiGame):
             purse.credit(player, cash, "craps cash-out")
         net = cash - int(s["buyin"][player.key])
         s.setdefault("wager_settled", {})[player.key] = net
+        # the reason rides with the per-player guard (slice 189):
+        # computed here — the one place both wager_settle and
+        # wager_leave cash out through — so a second settle that
+        # hits the guard re-issues it instead of the generic
+        # "craps wager".
+        buyin = int(s["buyin"][player.key])
+        if net > 0:
+            why = f"craps cashed out {cash} on a {buyin} buy-in"
+        elif net == 0:
+            why = "craps — buy-in walked away even"
+        else:
+            why = "craps buy-in lost at the table"
+        s.setdefault("wager_why", {})[player.key] = why
         return cash, net
 
     def wager_settle(self, room, player):
@@ -1527,18 +1549,14 @@ class CrapsGame(MultiGame):
             return None
         settled = s.get("wager_settled", {})
         if player.key in settled:
-            return (int(settled[player.key]), "craps wager")
+            return (int(settled[player.key]),
+                    (s.get("wager_why") or {}).get(player.key)
+                    or "craps wager")
         if player.key not in s.get("buyin", {}):
             return None
-        cash, net = self._cash_out(room, player, purse)
-        buyin = int(s["buyin"][player.key])
-        if net > 0:
-            why = f"craps cashed out {cash} on a {buyin} buy-in"
-        elif net == 0:
-            why = "craps — buy-in walked away even"
-        else:
-            why = "craps buy-in lost at the table"
-        return (net, why)
+        _cash, net = self._cash_out(room, player, purse)
+        return (net, (s.get("wager_why") or {}).get(player.key)
+                or "craps wager")
 
     def wager_leave(self, room, player):
         s = room.state

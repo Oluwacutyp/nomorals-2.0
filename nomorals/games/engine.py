@@ -24,11 +24,13 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ..core.errors import StorageError
 from ..core.ids import new_id
 from ..core.logging_setup import get_logger
 from .ai import GameMind
 from .economy import GameEconomy, ShopItem
-from .games.base import GAME_COMMANDS, MultiGame, Room, parse_command
+from .games.base import (GAME_COMMANDS, MultiGame, Room, parse_command,
+                         table_purse)
 from .players import AI_PLAYER, Leaderboard, Player, PlayerStore
 from .purse import BoundPurse, StorePurseBackend
 from .engine_failures import record_failure
@@ -2748,6 +2750,112 @@ class GameEngine:
             msgs.append(self._points_line(
                 int(pts), dict(spent), mode, int(stats.unspent)))
 
+    def _snapshot_wager_guard(self, room: Room) -> None:
+        """Remember the wager-settle guard as it stands before a
+        finish, so a settle abort can unwind exactly what the
+        aborted attempt marked (slice 188). The guard has two
+        shapes — a bool + net for the casino games, a per-player
+        dict for poker/craps — so the dict shape is copied, never
+        aliased: the attempt mutates it in place. The reason
+        (``wager_why``, slice 189) rides with the guard: it is
+        part of the settled state, so an unwind that drops the
+        attempt's net must drop its reason too, and a pre-finish
+        guard (e.g. from a leave) keeps the reason it settled
+        with. Roulette night mode has a third shape (slice 193):
+        a per-player settled list (``night_settled``), the
+        per-player payout figures (``night_payout``, computed at
+        spin time and only read by the settle) and the per-player
+        reasons (``night_why``, mutated in place) — the list is
+        copied too, so the snapshot can never alias room state.
+        """
+        snap: dict[str, Any] = {}
+        for key in ("wager_settled", "wager_net", "wager_why",
+                    "night_settled", "night_payout", "night_why"):
+            if key in (room.state or {}):
+                val = room.state[key]
+                if isinstance(val, dict):
+                    snap[key] = dict(val)
+                elif isinstance(val, list):
+                    snap[key] = list(val)
+                else:
+                    snap[key] = val
+        room._wager_guard_snapshot = snap
+
+    def _clear_wager_guard_snapshot(self, room: Room) -> None:
+        """Drop the pre-finish wager-guard snapshot: the finish
+        resolved (settled, or all retries exhausted and the room
+        stays live for the recovery sweep, which snapshots fresh)."""
+        vars(room).pop("_wager_guard_snapshot", None)
+
+    def _unwind_aborted_wager_settle(self, room: Room) -> None:
+        """Restore the wager-settle guard to its pre-finish state
+        after a settle abort (slice 188).
+
+        A settle attempt marks ``state["wager_settled"]`` the
+        moment it credits the purse — but the credit only becomes
+        durable when the settle transaction commits. When the
+        stale-transaction watchdog (or any fault) rolls the
+        transaction back, the credit is gone while the in-memory
+        guard still says settled, so the retry's ``wager_settle``
+        short-circuits and never re-pays: a slots rebet retried
+        to 80 coins instead of 1080, its reply reading "slots
+        wager" instead of the real reason. Restoring the guard
+        lets the retry re-credit exactly once.
+
+        Only for a purse whose credits ride the rolled-back
+        transaction (the games wallet): the group estate journals
+        to JSON outside it, so its credit SURVIVED the rollback
+        and re-crediting would double-pay — its guard stays put.
+        The reason is restored with the guard (slice 189): the
+        snapshot carries ``wager_why`` too, so an aborted
+        attempt's reason cannot outlive its net, and a pre-finish
+        guard keeps the reason it settled with. A finish called
+        without the snapshot (a direct ``_finish_inner`` caller)
+        is a no-op here. The restore COPIES the snapshot's dicts
+        (slice 191): the old ``room.state.update(snap)`` installed
+        the snapshot's own dict objects into ``room.state``, and
+        the next attempt's ``_cash_out`` mutates that dict in
+        place (``setdefault("wager_settled", {})[key] = net``) —
+        corrupting the snapshot, so a SECOND abort's unwind
+        restored the aborted attempt's own guard and the retry
+        short-circuited without re-paying (a poker quit-cashout
+        retried to 300 instead of 500). Only the per-player dict
+        shape (poker/craps) bites: the casino bool+net shape has
+        no in-place mutation. Roulette night mode (slice 193) has
+        the same hole in its own shape: the attempt marks
+        ``night_settled`` and ``night_why`` the moment it credits
+        each bettor, and neither was snapshotted at all, so a
+        reaped night settle retried to the pre-payout balance
+        (Ada 1070 instead of 1090, the 20-coin payout row absent)
+        while the card still printed the right reason. The
+        unwind therefore covers ``night_settled`` /
+        ``night_payout`` / ``night_why`` too — the payout figures
+        ride along so a persisted aborted state can never lose
+        them, and the list shape is copied like the dicts (the
+        night settle reassigns the list rather than mutating it,
+        but the copy discipline is what keeps the snapshot true
+        across a second abort)."""
+        snap = getattr(room, "_wager_guard_snapshot", None)
+        if not isinstance(snap, dict):
+            return
+        purse = table_purse(room)
+        if purse is None or not getattr(
+                purse, "credits_join_settle_transaction", False):
+            return
+        room.state.pop("wager_settled", None)
+        room.state.pop("wager_net", None)
+        room.state.pop("wager_why", None)
+        room.state.pop("night_settled", None)
+        room.state.pop("night_payout", None)
+        room.state.pop("night_why", None)
+        for key, val in snap.items():
+            if isinstance(val, dict):
+                room.state[key] = dict(val)
+            elif isinstance(val, list):
+                room.state[key] = list(val)
+            else:
+                room.state[key] = val
+
     def _finish(self, room: Room, extra: str | None = None) -> list[str]:
         """Close a room: final message + ledger credits + persistence.
 
@@ -2762,6 +2870,12 @@ class GameEngine:
         # a quit/finishing move actually closes the table instead
         # of flaking open. The settlement ledger's replay path
         # keeps a re-finish from double-paying.
+        # Snapshot the wager-settle guard before the first attempt
+        # (slice 188): an aborted attempt marks it in memory while
+        # its credit rolls back with the transaction, and the retry
+        # must unwind exactly that (see
+        # _unwind_aborted_wager_settle).
+        self._snapshot_wager_guard(room)
         msgs: list[str] = []
         rematch_mem = fair_mem = None
         for _attempt in range(3):
@@ -2804,6 +2918,12 @@ class GameEngine:
                         _log.exception("game finish failed: %s", room.game)
                         room.status = "active"
                         room._settle_aborted = True
+                        # the aborted attempt's wager credit rolled
+                        # back with the transaction — unwind its
+                        # in-memory guard so the retry re-pays
+                        # (slice 188; a no-op for purses whose
+                        # credits survive a rollback).
+                        self._unwind_aborted_wager_settle(room)
                         msgs = ["⚠ the settle failed — nothing was paid. "
                                 "the table stays open; the settle will "
                                 "retry on its own."]
@@ -2817,7 +2937,9 @@ class GameEngine:
             # active (see _finish_inner): it stays live so the
             # recovery sweep can re-finish it. Do NOT pop it, do
             # NOT remember it as a finished table.
+            self._clear_wager_guard_snapshot(room)
             return msgs
+        self._clear_wager_guard_snapshot(room)
         with self._lock:
             self._rooms.pop(room.chat_key, None)
             self._by_id.pop(room.id, None)
@@ -3061,6 +3183,24 @@ class GameEngine:
                         except Exception as e:  # noqa: BLE001
                             record_failure(
                                 "_finish_inner:wager_settle", e)
+                            if settle_cm is not None:
+                                # A wager credit that failed inside
+                                # the atomic settle must abort the
+                                # settle instead of committing with
+                                # the money unmoved (slice 190): the
+                                # old fallback closed the table with
+                                # "wager held" while the escrow stayed
+                                # on it — a roulette quit-refund
+                                # whose credit timed out read
+                                # "refunded" while the purse stayed 10
+                                # short.  Re-raising takes the
+                                # transaction's abort path (rollback,
+                                # guard unwind, retry), which re-pays
+                                # exactly once.  Without a transaction
+                                # in force there is no abort to take,
+                                # so the legacy fallback still closes
+                                # the table.
+                                raise
                             wager_net = (
                                 0, "wager held — settle errored, the "
                                    "escrow stays on the table")
@@ -3155,7 +3295,20 @@ class GameEngine:
                     prof_after = self.store.record_outcome(
                         p, won=won, game=room.game, points=points,
                         coins=0 if wager_net is not None else coins,
-                        score=score)
+                        score=score,
+                        # Exactly-once-or-loud (slice 190): inside
+                        # the atomic settle a failed outcome write
+                        # must abort the attempt (rollback, retry),
+                        # not queue a background replay — the replay
+                        # captures the profile as this attempt saw
+                        # it, which already includes this attempt's
+                        # (rolled-back) wager credit, and persists
+                        # it absolutely with no wallet row, so the
+                        # retry's credit pays twice (110, not 100)
+                        # and the outcome lands twice. Without a
+                        # transaction in force there is no abort to
+                        # take, so the replay stays the recovery.
+                        defer=(settle_cm is None))
                     msgs.append(f"{p.name}: {coins:+} 🪙 "
                                 f"({coin_why})")
                     # the receipt this settle will be remembered by:
@@ -3451,7 +3604,16 @@ class GameEngine:
                             amount = int(round(amount * (1.0 + pct)))
                         new_level, gained = award_xp(
                             self.store, p, amount,
-                            reason=f"{room.game}:{'win' if won else 'loss' if won is False else 'draw'}")
+                            reason=f"{room.game}:{'win' if won else 'loss' if won is False else 'draw'}",
+                            # Exactly-once-or-loud (slice 190): inside
+                            # the atomic settle a failed XP award must
+                            # abort the attempt, not queue a background
+                            # replay — the increment is relative, so
+                            # the replay PLUS the retry's own award
+                            # applies the XP twice (24, not 12).
+                            # Without a transaction in force the
+                            # replay stays the recovery.
+                            defer=(settle_cm is None))
                         # Did the XP actually apply? A deferred
                         # add_xp lands later via retry; the persisted
                         # total tells us. (CR-1: award_xp already
@@ -3530,6 +3692,17 @@ class GameEngine:
                             "points_granted": int(pts)})
                     except Exception as e:  # noqa: BLE001
                         record_failure("_finish_inner:xp_award", e)
+                        # A no-defer XP award (slice 190) must NOT be
+                        # swallowed here: the award is a settle write
+                        # that has to land exactly once, and this
+                        # handler would otherwise let the attempt
+                        # commit with the XP silently lost. Re-raise
+                        # so the transaction's abort path (rollback,
+                        # retry) re-awards it. Every other XP failure
+                        # stays fail-soft, as before.
+                        if isinstance(e, StorageError) and \
+                                "no-defer XP award" in str(e):
+                            raise
                     # first win of the day (onboarding, slice 4): a
                     # flat +50 XP / +100 coins while the 7-day boost
                     # is active, once per calendar day. claim_*
@@ -3591,8 +3764,13 @@ class GameEngine:
             # the plan row stays 'planned', and the recovery sweep
             # re-runs this finish once the fault clears. The
             # wrapper sees _settle_aborted and keeps the room live.
+            # Unwind BEFORE the persist (slice 188): the aborted
+            # attempt's wager credit rolled back with the
+            # transaction, so the persisted guard must not claim it
+            # settled — the retry (or the recovery sweep) re-pays.
             room.status = "active"
             room._settle_aborted = True
+            self._unwind_aborted_wager_settle(room)
             self._persist(room)
             return (["⚠ the settle failed — nothing was paid. "
                      "the table stays open; the settle will retry "
@@ -3750,13 +3928,21 @@ class GameEngine:
                 _log.debug("ghost record failed", exc_info=True)
         # post-game suggestion (A2/C3): the recommender reads the
         # player's real play history and names the next game —
-        # one line per human, after the card. Fail-soft.
+        # one line per human, after the card. Fail-soft. Seeded
+        # per player (slice 192): the suggestion is part of the
+        # settle text, so an unseeded pick among tied candidates
+        # made the settle text differ run to run. One recommender
+        # per player keeps each suggestion a pure function of that
+        # player's state; the last-suggested exclusion still
+        # rotates the pick across successive games.
         if game is not None and not settle_replay:
             try:
-                from .recommender import GameRecommender
-                rec = GameRecommender(self.db)
+                from .recommender import GameRecommender, stable_seed_for_player
                 for p in [x for x in room.players if not x.is_ai]:
                     prof = self.store.get_for(p)
+                    rec = GameRecommender(
+                        self.db,
+                        seed=stable_seed_for_player(p.key))
                     sug = rec.recommend(prof, sorted(self.games),
                                         player_key=p.key)
                     if sug:

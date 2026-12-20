@@ -26,6 +26,7 @@ from ..books.union_catalog import (
     parse_catalog_request,
     register_source,
 )
+from ..core.paths import nm_home
 from ..core.policy import Capability
 
 __all__ = ["register"]
@@ -119,7 +120,11 @@ def register(registry: Any) -> None:
             path = str(kwargs.get("path", "") or "").strip()
             if not path:
                 home = _home_of(context)
-                base = (Path(home) if home else Path.home() / ".nomorals")
+                # Slice 196: the no-home default was ``Path.home() /
+                # ".nomorals"`` (frozen) — the export ignored NM_HOME
+                # when no settings home was available. It now resolves
+                # through the home seam.
+                base = (Path(home) if home else nm_home())
                 path = str(base / "data" / "union_catalog.jsonl")
             receipt = catalog.export_aac(path)
             return {"ok": True, **receipt}

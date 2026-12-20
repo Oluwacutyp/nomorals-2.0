@@ -18,13 +18,13 @@ resources=<resource budgets snapshot, when a live kernel is attached>.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 # Slice 114: live_kernel lives in core (L1) — the holder moved out of
 # os.kernel (L6) so this L4 tool can read the live kernel without an
 # upward import. os.kernel re-exports it; do not "fix" this back.
 from ..core.live_kernel import live_kernel
+from ..core.paths import nm_home
 from ..core.policy import Capability
 
 __all__ = ["register", "devon_os", "devon_os_sync"]
@@ -51,7 +51,9 @@ def _no_kernel() -> dict[str, Any]:
 def _snapshot_manager() -> Any:
     from ..os.snapshots import SnapshotManager
 
-    home = Path.home() / ".nomorals"
+    # Slice 196: was ``Path.home() / ".nomorals"`` (frozen) — snapshot
+    # home/DB ignored NM_HOME. Resolved through the home seam.
+    home = nm_home()
     return SnapshotManager(home=home, db_path=home / "nomorals.db")
 
 

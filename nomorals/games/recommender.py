@@ -8,6 +8,7 @@ nag about the same game twice in a row.
 """
 from __future__ import annotations
 
+import hashlib
 import random
 import time
 from typing import Any
@@ -17,7 +18,28 @@ from ..storage.kv import KVStore
 
 _log = get_logger(__name__)
 
-__all__ = ["GameRecommender", "GAME_CLUSTERS"]
+__all__ = ["GameRecommender", "GAME_CLUSTERS", "stable_seed_for_player"]
+
+
+def stable_seed_for_player(player_key: str) -> int:
+    """Deterministic per-player seed for a post-game recommender.
+
+    The suggestion line is part of the settle text, and a non-wager
+    settle is pinned byte-identical for identical play (slice 192):
+    the same player, same history and same last-suggested game must
+    get the same suggestion on every run. An unseeded
+    ``random.Random`` picks among tied candidates from OS entropy,
+    so the settle text rolled dice between runs (rps / auction /
+    market for one numberguess loss). The seed is a stable SHA-256
+    of the player key — never ``hash()``, which is salted per
+    process — so variety across players survives, and variety
+    across successive games survives through the last-suggested
+    exclusion in :meth:`GameRecommender.recommend`; only the
+    per-run dice roll is gone.
+    """
+    return int.from_bytes(
+        hashlib.sha256(str(player_key or "").encode("utf-8")
+                       ).digest()[:8], "little")
 
 #: mechanic clusters — games that scratch the same itch.
 #: Every entry is a real engine game name (``engine.games``):
