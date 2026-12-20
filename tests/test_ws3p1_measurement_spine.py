@@ -148,6 +148,26 @@ def _sched_ctx(tmp_path, db):
     return ctx, registry
 
 
+def _call_with_scheduler_grant(ctx, registry, tool, **kwargs):
+    """Call ``tool`` with the scheduler's own grant for it.
+
+    The registry defaults to actor ``'system'`` with no
+    capabilities, so a bare ``registry.call`` is denied by the
+    policy for any tool with a declared capability
+    (``social_metrics_refresh`` declares ``net.out``). Production
+    scheduled callers pass ``capabilities=self.grant_for_tool(tool)``
+    (``nomorals/agents/scheduler.py:5701``); this helper does the
+    same thing on the rig's own context, so the grant is
+    production's minimal grant by construction — exactly the
+    tool's declared capability, looked up live, never ``all()`` —
+    and the policy still gates the call.
+    """
+    from nomorals.agents.scheduler import Scheduler
+
+    return registry.call(
+        tool, capabilities=Scheduler(ctx).grant_for_tool(tool), **kwargs)
+
+
 class TestEnsureJobs:
     def test_metrics_job_registers_routine_and_idempotent(self, tmp_path):
         from nomorals.agents.scheduler import Scheduler
@@ -204,12 +224,16 @@ class TestEnsureJobs:
 
 class TestJobEndToEnd:
     def test_tool_registered_and_directly_callable(self, tmp_path):
-        _ctx, registry = _sched_ctx(tmp_path, _db())
+        ctx, registry = _sched_ctx(tmp_path, _db())
         registry.register_builtins()
         assert registry.get("social_metrics_refresh") is not None
         failed = {f["module"] for f in registry._failed_modules}
         assert "nomorals.tools.social" not in failed
-        out = registry.call("social_metrics_refresh")
+        # The direct call runs with the scheduler's own grant for
+        # the tool — the same minimal grant production scheduled
+        # callers pass — not a bare call with no capabilities.
+        out = _call_with_scheduler_grant(ctx, registry,
+                                         "social_metrics_refresh")
         assert out.ok, out
         assert out.value["ok"] is True
         assert out.value["considered"] == 0
