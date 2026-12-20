@@ -38,7 +38,7 @@ from nomorals.goals.surface import (
     run_sync,
 )
 from nomorals.skills.filebook import FileSkillLibrary
-from nomorals.social.drafts import DraftQueue, render_review_batch
+from nomorals.social.drafts import DraftQueue, render_review_page
 from nomorals.social.engagement import (
     EngagementStore,
 )
@@ -189,8 +189,20 @@ class DraftsTests(unittest.TestCase):
                                platforms=["telegram"])
         listed = _text(rt._control_drafts(""))
         _assert_card(self, listed, "Drafts")
-        raw = render_review_batch(rt._queue.pending())
+        # The board's plain text is the paged render, not the
+        # morning digest: render_review_page (page 1 of 1, full
+        # detail) is the helper the board cards — render_review_batch
+        # is the digest's own render ("N drafts need review") and its
+        # header/footer no longer match the board's. The verbatim
+        # proof stands at full strength: header, full-detail draft
+        # row, and page/count footer must all ride inside the card.
+        pending = rt._queue.pending()
+        raw = render_review_page(
+            [(n, draft) for n, draft in enumerate(pending, 1)],
+            page=1, pages=1, total=len(pending))
         _assert_lines_verbatim(self, raw, listed)
+        self.assertIn("📝 <b>DRAFTS — PAGE 1 OF 1 (1 TO REVIEW)</b>",
+                      listed)
         self.assertIn("open one: /drafts show <n>", listed)
 
     def test_show_frames_the_review_card(self):
