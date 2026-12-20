@@ -164,7 +164,12 @@ class TestWeeklyContentJob:
         sched = Scheduler(ctx)
         sched.notifier = _SchedNotifier()
         out = ensure_weekly_content_jobs(sched)
+        # The 5-key shape is the deliberate contract
+        # (nomorals/social/jobs.py:75-85, built from ensure_job's
+        # created|updated|unchanged status): the pin asserts the
+        # whole dict exactly, new keys included.
         assert out == [{"name": "weekly content", "scheduled": True,
+                        "already_scheduled": False, "status": "created",
                         "job_id": out[0]["job_id"]}]
         rows = [j for j in sched.list_jobs()
                 if j.get("name") == "weekly content"]
@@ -179,8 +184,12 @@ class TestWeeklyContentJob:
             ("weekly content",))["routine"]
         assert not routine  # the batch report is the point — not routine
         again = ensure_weekly_content_jobs(sched)
-        assert again == [{"name": "weekly content",
-                          "already_scheduled": True}]
+        # Idempotency, pinned exactly too: the second call reports
+        # the already-registered status, same job id, no new row.
+        assert again == [{"name": "weekly content", "scheduled": False,
+                          "already_scheduled": True,
+                          "status": "unchanged",
+                          "job_id": out[0]["job_id"]}]
         assert len([j for j in sched.list_jobs()
                     if j.get("name") == "weekly content"]) == 1
 
