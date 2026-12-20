@@ -132,23 +132,36 @@ class SpawnIdentityTests(unittest.TestCase):
 
     def test_resume_mints_a_fresh_identity(self):
         db = _db()
+        event = threading.Event()
         fake = _FakeAgent([("fail", "first try died"),
-                           ("ok", {"done": True})])
+                           ("block", event)])
         store, _path = _identities()
         manager = _manager(db, fake, _FakeNotifier(), store)
-        run = manager.spawn(role="tester",
-                            goal="cover the new retry path")
-        failed = manager.wait(run.id, timeout=10)
-        self.assertEqual(failed.status, "failed")
-        self.assertIsNone(store.get(run.identity_id))
-        resumed = manager.resume(run.id)
-        self.assertNotEqual(resumed.identity_id, run.identity_id)
-        self.assertTrue(resumed.identity_id.startswith("ident_"))
-        self.assertIsNotNone(store.get(resumed.identity_id))
-        done = manager.wait(run.id, timeout=10)
-        self.assertEqual(done.status, "completed")
-        self.assertIsNone(store.get(resumed.identity_id))
-        manager.shutdown(wait=False)
+        try:
+            run = manager.spawn(role="tester",
+                                goal="cover the new retry path")
+            failed = manager.wait(run.id, timeout=10)
+            self.assertEqual(failed.status, "failed")
+            self.assertIsNone(store.get(run.identity_id))
+            resumed = manager.resume(run.id)
+            self.assertNotEqual(resumed.identity_id, run.identity_id)
+            self.assertTrue(resumed.identity_id.startswith("ident_"))
+            # The resumed run is still live (the worker blocks on
+            # `event`), so the fresh identity is live in the store
+            # while the task runs — the same live-while-running
+            # contract test_spawn_mints_task_identity pins for spawn.
+            # (An instant-ok resumed worker finishes — and retires
+            # its identity — inside resume(), before this assertion
+            # could ever observe it; see docs/CAPS_SWEEP_SLICE217.md.)
+            self.assertEqual(manager.get_run(run.id).status, "running")
+            self.assertIsNotNone(store.get(resumed.identity_id))
+            event.set()
+            done = manager.wait(run.id, timeout=10)
+            self.assertEqual(done.status, "completed")
+            self.assertIsNone(store.get(resumed.identity_id))
+        finally:
+            event.set()
+            manager.shutdown(wait=False)
 
     def test_collect_names_the_identity(self):
         db = _db()
