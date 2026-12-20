@@ -19,10 +19,12 @@ import unittest
 from nomorals.agents.delegation import DelegationStore
 from nomorals.agents.outcome_cases import (
     CaseError,
+    OutcomeCase,
     OutcomeCaseStore,
     StaleCaseGeneration,
 )
 from nomorals.agents.outcome_steward import (
+    MissionsAdapter,
     OutcomeSteward,
     ensure_outcome_steward_job,
     inspect_case,
@@ -220,6 +222,24 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report["opened"], 1)
         case = self.steward.cases.list_cases()[0]
         self.assertEqual(case.reason, "orphaned")
+
+    def test_orphaned_case_without_heartbeat_reports_never(self):
+        # Slice 202: collect()'s liveness evidence for a mission
+        # that never heartbeated reads "heartbeat age never", not
+        # the epoch (~1.79e9 s).
+        mission = _mission(self.missions, status=MissionStatus.RUNNING,
+                           goal="never heartbeated")
+        case = OutcomeCase(id="case-ghost", domain="missions",
+                           kind="mission", subject="ghost",
+                           subject_key=f"mission:{mission.id}",
+                           reason="orphaned",
+                           detail={"mission_id": mission.id,
+                                   "status": "running"})
+        items = MissionsAdapter(self.db).collect(case, MIDDAY_TS)
+        summaries = [it.summary for it in items
+                     if it.source == "missions.liveness"]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("heartbeat age never", summaries[0])
 
     def test_genuine_failure_and_done_open_no_case(self):
         _mission(self.missions, status=MissionStatus.FAILED,

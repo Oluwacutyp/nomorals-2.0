@@ -103,19 +103,33 @@ def mission_liveness(mission: "Mission",
     The single source of truth shared by ``MissionStore.reconcile`` and
     ``MissionRunner.self_heal``: a worker counts as alive when its process
     is alive *or* its heartbeat is fresh. Returns ``{"alive",
-    "heartbeat_age_s", "process_alive"}``. Never raises.
+    "heartbeat_age_s", "process_alive"}`` — ``heartbeat_age_s`` is
+    ``None`` when the mission never heartbeated (no timestamp to age
+    from; the old epoch fallback read ~1.79e9 s) and a rounded float
+    otherwise. Never raises.
     """
     limit = stale_after if stale_after is not None else _stale_heartbeat_after()
     hb = (mission.state or {}).get("heartbeat") or {}
     try:
-        age = max(0.0, time.time() - float(hb.get("at") or 0.0))
+        at = float(hb.get("at"))
     except (TypeError, ValueError):
-        age = float("inf")
+        at = None
+    if at is None or at <= 0:
+        # No heartbeat ever recorded (missing, zero, or malformed
+        # timestamp): there is no age to report. The verdict still
+        # treats the age as infinite — a never-heartbeated worker is
+        # never alive on age — but the struct carries None, the same
+        # "never happened" the ticket's _age() already returns for a
+        # missing timestamp (run_ticket.py) and health() already
+        # returns for a never-taken checkpoint.
+        age: float | None = None
+    else:
+        age = max(0.0, time.time() - at)
     pid = hb.get("pid")
     process_alive = _process_alive(pid) if isinstance(pid, int) and pid > 0 else False
     return {
-        "alive": bool(process_alive or age <= limit),
-        "heartbeat_age_s": round(age, 1),
+        "alive": bool(process_alive or (age is not None and age <= limit)),
+        "heartbeat_age_s": None if age is None else round(age, 1),
         "process_alive": process_alive,
     }
 

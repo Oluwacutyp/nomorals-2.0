@@ -15,15 +15,18 @@ import unittest
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from nomorals.cmdline.commands.missions import _acceptance_from_args
 from nomorals.core.errors import NotFound, ValidationError
 from nomorals.missions import (
     ACCEPTANCE_STATE_KEY,
+    Mission,
     MissionRunner,
     MissionStatus,
     MissionStore,
     mission_acceptance,
+    mission_liveness,
     normalize_acceptance,
     set_acceptance,
     wired_runner,
@@ -33,6 +36,7 @@ from nomorals.os.mission_state import current_state
 from nomorals.storage.artifacts import ArtifactStore
 from nomorals.storage.blob import BlobStore
 from nomorals.storage.db import Database
+from tests.frozen_clock import MIDDAY_TS
 
 
 def make_db():
@@ -412,6 +416,67 @@ class HealthTests(unittest.TestCase):
         before = self.store.get(mid).to_dict()
         self.runner.health()
         self.assertEqual(self.store.get(mid).to_dict(), before)
+
+
+class MissionLivenessTests(unittest.TestCase):
+    """mission_liveness (slice 202): a mission that never
+    heartbeated has no heartbeat age — None, not the epoch.
+
+    The clock is frozen (mock.patch on the "time.time" string —
+    no direct clock read, so the ratchet baseline is untouched)
+    so the old epoch-age rendering is deterministic: on the old
+    code the no-heartbeat age reads exactly MIDDAY_TS (~1.79e9).
+    """
+
+    def setUp(self):
+        self.db = make_db()
+        self.addCleanup(self.db.close)
+        self.store = MissionStore(self.db)
+        self.runner = make_runner(self.db, store=self.store)
+        self.runner._plan = lambda mission: []  # stub: no agent ever built
+
+    def test_no_heartbeat_age_is_none(self):
+        with mock.patch("time.time", return_value=MIDDAY_TS):
+            live = mission_liveness(Mission(goal="ghost"))
+        self.assertIsNone(live["heartbeat_age_s"])
+        self.assertFalse(live["alive"])
+        self.assertFalse(live["process_alive"])
+
+    def test_heartbeated_age_unchanged(self):
+        # Same numbers, same rounding as before the fix.
+        with mock.patch("time.time", return_value=MIDDAY_TS):
+            for age, expected in ((10, 10.0), (90, 90.0)):
+                mission = Mission(
+                    goal="beating",
+                    state={"heartbeat": {"at": MIDDAY_TS - age,
+                                         "pid": 999999}})
+                live = mission_liveness(mission)
+                self.assertEqual(live["heartbeat_age_s"], expected)
+                self.assertTrue(live["alive"])
+
+    def test_zero_or_malformed_heartbeat_age_is_none(self):
+        # "at" 0.0 is the old fallback's own sentinel, and a
+        # malformed "at" never was a heartbeat either — both read
+        # None, never the epoch.
+        with mock.patch("time.time", return_value=MIDDAY_TS):
+            for at in (0, 0.0, -5, "not-a-time", None):
+                mission = Mission(goal="ghost",
+                                  state={"heartbeat": {"at": at}})
+                self.assertIsNone(
+                    mission_liveness(mission)["heartbeat_age_s"],
+                    f"at={at!r}")
+
+    def test_no_heartbeat_health_entry_age_is_none_and_stuck(self):
+        # runner.health() carries the same None — its
+        # checkpoint_age_seconds is already None when never
+        # checkpointed — and the mission still counts as stuck.
+        m = self.store.create_new("ghost")
+        self.store.set_status(m.id, MissionStatus.RUNNING)
+        h = self.runner.health()
+        by_id = {e["id"]: e for e in h["active"]}
+        self.assertIsNone(by_id[m.id]["heartbeat_age_seconds"])
+        self.assertTrue(by_id[m.id]["stuck"])
+        self.assertEqual(h["stuck"], [m.id])
 
 
 class SelfHealTests(unittest.TestCase):

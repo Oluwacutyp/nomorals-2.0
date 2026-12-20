@@ -2016,7 +2016,8 @@ class MissionRunner:
         Returns ``{"active", "stuck", "stuck_after_seconds"}``; each active
         entry carries ``id``/``mission_id``, ``name``, ``status``,
         ``checkpoint_age_seconds`` (None when never checkpointed),
-        ``heartbeat_age_seconds``, ``stuck`` and the ``stall`` record.
+        ``heartbeat_age_seconds`` (None when never heartbeated),
+        ``stuck`` and the ``stall`` record.
         Read-only: never mutates a mission.
         """
         threshold = (STUCK_AFTER_SECONDS if stuck_after_seconds is None
@@ -2030,7 +2031,9 @@ class MissionRunner:
             point = self.store.latest_checkpoint(mission.id)
             cp_age = (now - point.created_at) if point is not None else None
             hb_age = mission_liveness(mission)["heartbeat_age_s"]
-            hb_fresh = hb_age <= threshold
+            # None when never heartbeated: not fresh, never compared
+            # against the threshold (same guard as cp_fresh below).
+            hb_fresh = hb_age is not None and hb_age <= threshold
             cp_fresh = cp_age is not None and cp_age <= threshold
             is_stuck = (
                 mission.status in (MissionStatus.RUNNING, MissionStatus.PAUSED)

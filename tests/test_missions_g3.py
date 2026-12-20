@@ -161,6 +161,9 @@ class ReconcileTests(unittest.TestCase):
         self.assertTrue(rec["changed"])
         self.assertEqual(rec["status"], MissionStatus.FAILED)
         self.assertIn("no heartbeat ever recorded", rec["reason"])
+        # Slice 202: no heartbeat ever means no age to report —
+        # fmt_duration(None) reads "unknown", not the epoch (~1.79e9 s).
+        self.assertIn("no heartbeat for unknown", rec["reason"])
 
     def test_live_process_stays_running_despite_stale_heartbeat(self):
         # a stale heartbeat with a LIVE process is a long step, not death

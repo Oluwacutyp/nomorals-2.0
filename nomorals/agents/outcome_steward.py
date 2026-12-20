@@ -255,15 +255,21 @@ class MissionsAdapter:
                                        limit=200):
             live = mission_liveness(mission)
             if not live["alive"]:
+                # No heartbeat ever: the age key is omitted — the
+                # case detail renders each value verbatim, so a None
+                # would print as "None" (slice 202).
+                detail: dict[str, Any] = {
+                    "mission_id": mission.id,
+                    "status": mission.status,
+                    "process_alive": live["process_alive"]}
+                if live["heartbeat_age_s"] is not None:
+                    detail["heartbeat_age_s"] = live["heartbeat_age_s"]
                 out.append(Candidate(
                     domain=self.domain, kind="mission",
                     subject=mission.name or mission.goal[:60],
                     subject_key=f"mission:{mission.id}",
                     reason="orphaned",
-                    detail={"mission_id": mission.id,
-                            "status": mission.status,
-                            "heartbeat_age_s": live["heartbeat_age_s"],
-                            "process_alive": live["process_alive"]}))
+                    detail=detail))
         for mission in self.store.list(status=MissionStatus.FAILED,
                                        limit=200):
             if _is_liveness_failure(mission):
@@ -327,10 +333,12 @@ class MissionsAdapter:
                                   summary=summary,
                                   establishes=establishes))
         live = mission_liveness(mission)
+        hb_age = live["heartbeat_age_s"]
+        hb_text = f"{hb_age}s" if hb_age is not None else "never"
         items.append(EvidenceItem(
             source="missions.liveness",
             summary=(f"runner alive={live['alive']}; "
-                     f"heartbeat age {live['heartbeat_age_s']}s; "
+                     f"heartbeat age {hb_text}; "
                      f"process alive={live['process_alive']} "
                      "(liveness is context, never an outcome)")))
         if status == MissionStatus.FAILED \

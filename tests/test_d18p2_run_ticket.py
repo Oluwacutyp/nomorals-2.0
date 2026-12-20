@@ -32,6 +32,7 @@ from nomorals.agents.run_ticket import (
     ticket_coverage,
     ticket_for,
 )
+from nomorals.agents.ticket_board import _fmt
 from nomorals.browser.jobs import BrowserRunRecordStore
 from nomorals.core.jobs import JobRegistry
 from nomorals.core.proof_grade import DELEGATION_UNMAPPED_REASON
@@ -211,6 +212,17 @@ class MissionTicketTests(unittest.TestCase):
         ticket = ticket_for(f"mission:{self.mission.id}", self.db)
         self.assertEqual(ticket["acceptance"], {"criteria": ["x"]})
         self.assertEqual(ticket["sources"]["acceptance"], "missions")
+
+    def test_mission_without_heartbeat_omits_heartbeat_age(self):
+        # Slice 202: this fixture mission never heartbeated, so
+        # the ticket's liveness carries no heartbeat age — the old
+        # code rendered the epoch itself (~1.79e9 s). The render
+        # drops the absent field, the same way _age() already
+        # renders a missing job heartbeat (run_ticket.py:603).
+        ticket = ticket_for(f"mission:{self.mission.id}", self.db)
+        self.assertIsNone(ticket["liveness"]["heartbeat_age_s"])
+        self.assertNotIn("heartbeat_age_s",
+                         _fmt(ticket["liveness"]))
 
     def test_cancelled_mission_cancel_state(self):
         self.mission.status = "cancelled"
