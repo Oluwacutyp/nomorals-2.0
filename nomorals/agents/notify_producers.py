@@ -85,6 +85,9 @@ EXCLUSION_REASONS = (
     "engine-hop",          # engine-internal publish forwarding to a
                            # producer site inventoried at its notifier hop
     "scoreboard",          # games scoreboard bookkeeping
+    "local-store",         # publish-shaped call that persists a record
+                           # to a local store (snapshot/namespace), never
+                           # reaching the Notifier
 )
 
 
@@ -330,13 +333,25 @@ def scan_publish_sites(root: str | Path) -> list[ScannedSite]:
 # Generated from the scan on current main (Doc 15 Pass 1) and pinned
 # by tests/test_d15p1_report_candidates.py.  Posture is re-derived
 # from the AST by the test; class/reason are the human census.
+# Slice 216 re-censused the drift since Pass 1: 41 new publish-shaped
+# call sites (30 producers, 11 excluded), and the 3 Scheduler._execute
+# rows went stale when the method was renamed _execute_claimed — the
+# replacement rows carry the same class/posture.  Totals are now
+# 104 producers + 84 excluded = 191 sites.
+# Rebase of slice 216 onto main added one more: the weekly red-team
+# tick in nomorals/tools/scheduling.py publishes holes to the owner
+# through the notifier (job / unhinted, AST-derived — the module's
+# class is job, shared with its other producer row).  Totals are
+# now 105 producers + 84 excluded = 192 sites.
 
 PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/agents/arena/core.py", "Arena._choked_review_push._wrapped", 0, "notify", "system", "hinted"),
+    ProducerSite("nomorals/agents/arena_researcher/loop.py", "ArenaResearcher.tick", 0, "publish", "research", "hinted"),
     ProducerSite("nomorals/agents/betdesk/signals.py", "SignalEngine.publish", 0, "publish", "trading", "unhinted"),
     ProducerSite("nomorals/agents/cognition.py", "CognitiveLoop._tick_train", 0, "publish", "system", "hinted"),
     ProducerSite("nomorals/agents/delegation_manager.py", "DelegationManager._notify", 0, "notify", "partner", "unhinted"),
     ProducerSite("nomorals/agents/directives.py", "DirectivesAgent._notify", 0, "publish", "partner", "unhinted"),
+    ProducerSite("nomorals/agents/marketdesk/signals.py", "SignalEngine.publish", 0, "publish", "trading", "unhinted"),
     ProducerSite("nomorals/agents/monitor.py", "MonitorAgent._note_check", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/agents/monitor.py", "MonitorAgent._note_error", 0, "publish", "system", "hinted"),
     ProducerSite("nomorals/agents/monitor.py", "MonitorAgent._note_error", 1, "publish", "system", "hinted"),
@@ -356,6 +371,8 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/agents/ops_alerts.py", "ops_alerts", 0, "notify", "system", "hinted"),
     ProducerSite("nomorals/agents/partner/runtime.py", "PartnerRuntime._report_update_recovery", 0, "publish", "partner", "hinted"),
     ProducerSite("nomorals/agents/partner/runtime.py", "PartnerRuntime._report_boot_mission_resume", 0, "publish", "partner", "hinted"),
+    ProducerSite("nomorals/agents/partner/runtime.py", "PartnerRuntime.start._notify_owner", 0, "publish", "partner", "unhinted"),
+    ProducerSite("nomorals/agents/partner/runtime_games.py", "RuntimeGamesMixin._game_send_failed", 0, "publish", "partner", "unhinted"),
     ProducerSite("nomorals/agents/partner/runtime_live.py", "RuntimeLiveMixin._maybe_fence_update", 0, "notify", "partner", "unhinted"),
     ProducerSite("nomorals/agents/partner/runtime_live.py", "RuntimeLiveMixin._maybe_fence_update", 1, "notify", "partner", "unhinted"),
     ProducerSite("nomorals/agents/partner/runtime_reach.py", "RuntimeReachMixin._takeover_notifier._notify", 0, "publish", "partner", "hinted"),
@@ -367,9 +384,12 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/agents/research_digest.py", "ResearchPipeline.run", 0, "notify", "research", "hinted"),
     ProducerSite("nomorals/agents/research_loop.py", "ResearchLoop._notify", 0, "publish", "research", "hinted"),
     ProducerSite("nomorals/agents/researcher.py", "ResearchAgent.run_cycle", 0, "publish", "research", "hinted"),
-    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute", 0, "publish", "job", "unhinted"),
-    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute", 1, "publish", "job", "hinted"),
-    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute", 2, "publish", "job", "unhinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._note_tick_query_failure", 0, "publish", "job", "unhinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._dependency_ok", 0, "publish", "job", "hinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._finish_detached", 0, "publish", "job", "hinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute_claimed", 0, "publish", "job", "unhinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute_claimed", 1, "publish", "job", "hinted"),
+    ProducerSite("nomorals/agents/scheduler.py", "Scheduler._execute_claimed", 2, "publish", "job", "unhinted"),
     ProducerSite("nomorals/agents/scheduler.py", "Scheduler._run_message", 0, "publish", "job", "unhinted"),
     ProducerSite("nomorals/agents/search/jobs.py", "_deliver", 0, "notify", "research", "unhinted"),
     ProducerSite("nomorals/agents/swarm_board.py", "run_swarm_board_tick_once", 0, "publish", "system", "unhinted"),
@@ -387,14 +407,22 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/agents/watchers.py", "AlertEngine.handle", 1, "publish", "system", "hinted"),
     ProducerSite("nomorals/agents/watchers.py", "AlertEngine.flush_digest", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/agents/workflow/runner.py", "run_workflow_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/autonomy/presence.py", "deliver_pending_surfaces.notify_fn", 0, "publish", "system", "hinted"),
     ProducerSite("nomorals/backup/report.py", "_publish", 0, "publish", "system", "forwarding"),
     ProducerSite("nomorals/backup/report.py", "_publish", 1, "publish", "system", "forwarding"),
     ProducerSite("nomorals/books/reading_engine.py", "StoryReadingEngine._announce", 0, "publish", "media", "unhinted"),
+    ProducerSite("nomorals/commerce/price_history.py", "run_price_history_tick_once", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/connectors/checkpoints.py", "request_human_action", 0, "notify", "system", "hinted"),
     ProducerSite("nomorals/finance/alerts.py", "ensure_alerts_job._run._notify", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/finance/digest.py", "compose_weekly_digest", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/finance/tools.py", "register.finance_alert._notify", 0, "publish", "finance", "unhinted"),
     ProducerSite("nomorals/health/drift.py", "run_health_drift_tick_once._send", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/identity/service.py", "run_identity_expiry_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/learn/jobs.py", "run_learn_due_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/legacy/jobs.py", "run_legacy_watch_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/legal/jobs.py", "run_portfolio_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/legal/jobs.py", "run_regulatory_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/media/film_sources.py", "run_offer_reconcile_tick_once", 0, "publish", "media", "unhinted"),
     ProducerSite("nomorals/missions/progress.py", "MissionMilestones.on_started", 0, "publish", "mission", "unhinted"),
     ProducerSite("nomorals/missions/progress.py", "MissionMilestones._on_step", 0, "publish", "mission", "unhinted"),
     ProducerSite("nomorals/missions/progress.py", "MissionMilestones.on_stalled", 0, "publish", "mission", "hinted"),
@@ -402,10 +430,23 @@ PRODUCER_SITES: tuple[ProducerSite, ...] = (
     ProducerSite("nomorals/missions/render_driver.py", "_notify_once", 0, "publish", "mission", "unhinted"),
     ProducerSite("nomorals/missions/runner.py", "MissionRunner._escalate", 0, "publish", "mission", "hinted"),
     ProducerSite("nomorals/missions/runner.py", "MissionRunner._escalate", 1, "publish", "mission", "unhinted"),
+    ProducerSite("nomorals/research/paper_records.py", "run_paper_feed_tick_once", 0, "publish", "research", "unhinted"),
+    ProducerSite("nomorals/reviews/jobs.py", "run_weekly_review_tick_once", 0, "publish", "briefing", "unhinted"),
+    ProducerSite("nomorals/security/av_sweep.py", "run_av_sweep_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/security/breach.py", "run_breach_watch_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/social/chat/whatsapp_digest.py", "run_group_digest_tick_once", 0, "publish", "briefing", "unhinted"),
+    ProducerSite("nomorals/sources/watchtower.py", "run_watchtower_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/tools/autonomy.py", "register._immune_sampler_tool", 0, "publish", "system", "hinted"),
+    ProducerSite("nomorals/tools/autonomy.py", "_route_brain_event", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/tools/scheduling.py", "register._redteam_tick._go", 0, "publish", "job", "unhinted"),
+    ProducerSite("nomorals/tools/scheduling.py", "register._tick._run._go", 0, "publish", "job", "unhinted"),
     ProducerSite("nomorals/training/continual_driver.py", "_run_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/training/distill_driver.py", "_run_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/travel/refresh.py", "run_airport_refresh_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/travel/tracking.py", "run_flight_track_tick_once", 0, "publish", "system", "unhinted"),
+    ProducerSite("nomorals/travel/watchers.py", "run_price_watch_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/triggers/actions.py", "default_notify", 0, "notify", "system", "unhinted"),
+    ProducerSite("nomorals/visuals/idle.py", "run_visual_idle_tick_once", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/wisdom/chat_session.py", "ChatPracticeSession._send", 0, "publish", "system", "unhinted"),
     ProducerSite("nomorals/workspace/inbox.py", "Inbox._notify", 0, "publish", "system", "forwarding"),
     ProducerSite("nomorals/workspace/inbox.py", "Inbox._notify", 1, "publish", "system", "forwarding"),
@@ -416,6 +457,7 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/agents/betdesk/desk.py", "BettingDesk.run_signals", 0, "publish", "engine-hop"),
     ExcludedSite("nomorals/agents/cognition.py", "CognitiveLoop.tick", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/agents/evolution.py", "register.evolve_git", 0, "publish", "git"),
+    ExcludedSite("nomorals/agents/marketdesk/desk.py", "MarketsDesk.run_signals", 0, "publish", "engine-hop"),
     ExcludedSite("nomorals/agents/morning_pulse.py", "_emit_bus", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/agents/partner/runtime.py", "PartnerRuntime._publish_startup_card", 0, "publish", "card-host"),
     ExcludedSite("nomorals/agents/partner/runtime.py", "PartnerRuntime._open_restart_card", 0, "publish", "card-host"),
@@ -424,10 +466,12 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/agents/partner/runtime_expression.py", "RuntimeExpressionMixin._skillbook_card", 0, "publish", "card-host"),
     ExcludedSite("nomorals/agents/partner/runtime_expression.py", "RuntimeExpressionMixin._delegation_card", 0, "publish", "card-host"),
     ExcludedSite("nomorals/agents/partner/runtime_expression.py", "RuntimeExpressionMixin._pack_open", 0, "publish", "card-host"),
+    ExcludedSite("nomorals/agents/partner/runtime_expression.py", "RuntimeExpressionMixin._plugin_card", 0, "publish", "card-host"),
     ExcludedSite("nomorals/agents/partner/runtime_search.py", "RuntimeSearchMixin._control_novel", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/agents/pumpdesk/desk.py", "PumpDesk.watch_cycle", 0, "publish", "engine-hop"),
     ExcludedSite("nomorals/agents/scheduler.py", "Scheduler._emit_bus", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/agents/shorts_publisher.py", "_deliver_one", 0, "publish", "platform-publisher"),
+    ExcludedSite("nomorals/agents/watcher.py", "WatchLoop._emit_tick_event", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/autonomy/coordinator.py", "IdleCoordinator._maintenance_cycle", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/autonomy/idle.py", "IdleMonitor._emit_stage", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/autonomy/idle.py", "IdleMonitor.check_once", 0, "publish", "event-bus"),
@@ -455,6 +499,7 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/documents/index.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/documents/parsers.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/games/table.py", "sync_table_card", 0, "publish", "card-host"),
+    ExcludedSite("nomorals/games/table.py", "sync_table_card_queued", 0, "publish", "card-host"),
     ExcludedSite("nomorals/hub/server.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/integrations/mqtt_client.py", "MQTTBridge.publish", 0, "publish", "mqtt"),
     ExcludedSite("nomorals/integrations/mqtt_client.py", "MQTTBridge.publish_discovery", 0, "publish", "mqtt"),
@@ -463,9 +508,14 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/integrations/mqtt_client.py", "MQTTBridge._serve_once._on_connect", 0, "publish", "mqtt"),
     ExcludedSite("nomorals/llm/guardrails.py", "Guardrails._journal", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/llm/prompt_compiler.py", "_journal", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/media/contentops/studio.py", "StudioRunner.publish_video", 0, "publish", "platform-publisher"),
+    ExcludedSite("nomorals/media/mocap/kinect_bridge.py", "BvhPlaybackProducer.load_take", 0, "publish", "local-store"),
+    ExcludedSite("nomorals/media/mocap/kinect_bridge.py", "BvhPlaybackProducer.add_frame", 0, "publish", "local-store"),
     ExcludedSite("nomorals/mesh/node.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/mesh/tasks.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/missions/runner.py", "MissionRunner._emit_bus", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs.py", "emit", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/organs.py", "emit", 1, "publish", "event-bus"),
     ExcludedSite("nomorals/os/mission_state.py", "_emit_transition", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/os/replay.py", "_emit_redrive", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/os/session.py", "SessionStore.create", 0, "publish", "event-bus"),
@@ -481,9 +531,11 @@ EXCLUDED_SITES: tuple[ExcludedSite, ...] = (
     ExcludedSite("nomorals/stream/hub.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/stream/server.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/sync/engine.py", "_emit", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/sync/producers.py", "publish_from_context", 0, "publish", "local-store"),
     ExcludedSite("nomorals/tools/registry.py", "ToolRegistry._emit_tool_call", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/triggers/engine.py", "_emit", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/voice/livekit_call.py", "LiveKitCallSession._journal", 0, "publish", "event-bus"),
+    ExcludedSite("nomorals/voice/livekit_call.py", "LiveKitVideoSession._journal", 0, "publish", "event-bus"),
     ExcludedSite("nomorals/wisdom/practice.py", "_emit", 0, "publish", "event-bus"),
 )
 

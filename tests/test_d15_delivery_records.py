@@ -621,14 +621,18 @@ class ProducerCensusTests(unittest.TestCase):
     def test_census_validates_clean_and_unmoved(self) -> None:
         self.assertEqual(validate_inventory(REPO_ROOT), [])
         summary = census_summarize()
-        # No Notifier producer was added by this pass — the records
-        # are registry writes at the hand-off seams, not alerts —
-        # so the census stands exactly where the d15 fix pinned it,
-        # and the mechanical enforcement accepts every new call
-        # site. The three _journal event-bus exclusions (guardrails,
-        # prompt_compiler, livekit_call) bring excluded to 73.
-        self.assertEqual(summary["producers"], 77)
-        self.assertEqual(summary["excluded"], 73)
+        # Slice 216 re-censused the drift since the d15 fix: 41 new
+        # publish-shaped call sites classified (30 producers, 11
+        # excluded), and the 3 Scheduler._execute rows went stale
+        # when the method was renamed _execute_claimed — replaced by
+        # rows with the same class/posture, so no live entry moved.
+        # The four _journal event-bus exclusions (guardrails,
+        # prompt_compiler, livekit_call, livekit_video) bring
+        # excluded to 84.  The rebase onto main added one more
+        # producer: the weekly red-team tick publish in
+        # nomorals/tools/scheduling.py, so producers are 105.
+        self.assertEqual(summary["producers"], 105)
+        self.assertEqual(summary["excluded"], 84)
 
 
 if __name__ == "__main__":

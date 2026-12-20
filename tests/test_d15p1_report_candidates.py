@@ -109,12 +109,14 @@ class TestProducerInventory:
 
     def test_census_counts(self):
         summary = census.summarize()
-        # the census reproduced from code on current main: 150
-        # publish-shaped call sites = 77 producers + 73 excluded.
-        assert summary["producers"] == 77
-        assert summary["excluded"] == 73
+        # the census reproduced from code on current main: 192
+        # publish-shaped call sites = 105 producers + 84 excluded
+        # (slice 216 re-census of the drift since the d15 fix, plus
+        # the red-team tick producer the rebase onto main surfaced).
+        assert summary["producers"] == 105
+        assert summary["excluded"] == 84
         assert summary["by_posture"] == {
-            "hinted": 30, "unhinted": 40, "forwarding": 7}
+            "hinted": 34, "unhinted": 64, "forwarding": 7}
         # the bypass is the unhinted + hints-dependent-forwarding set
         assert summary["by_class"]["mission"] == 7
         assert summary["by_class"]["internal"] == 3
