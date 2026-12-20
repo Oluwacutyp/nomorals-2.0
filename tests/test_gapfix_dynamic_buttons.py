@@ -109,7 +109,12 @@ class TestPulseButtons:
         kb = adaptive_buttons_for(
             output_kind="pulse", payload={"proposals": [INIT_A, INIT_B]})
         assert kb is not None
-        assert len(kb) == 2
+        # Two decision rows (one per listed proposal) plus the Home
+        # row _with_home appends — every pushed screen gets a way
+        # back. The trailing row is pinned as the Home row, so a
+        # stray extra row could not satisfy this count.
+        assert len(kb) == 3
+        assert kb[-1] == [adaptive_buttons.HOME_BUTTON]
         flat = [data for row in kb for _label, data in row]
         assert f"approve {INIT_A}" in flat
         assert f"deny {INIT_A}" in flat
@@ -527,7 +532,12 @@ class TestGridPacking:
             payload={"job": "day derivation", "ok": False,
                      "attempt": "run:1.0"})
         assert kb is not None
-        assert [len(row) for row in kb] == [2, 1]
+        # Two action rows (Jobs/Status, Re-run) plus the Home row
+        # _with_home appends — every pushed screen gets a way back.
+        # The trailing row is pinned as the Home row, so a stray
+        # extra row could not satisfy this shape.
+        assert [len(row) for row in kb] == [2, 1, 1]
+        assert kb[-1] == [adaptive_buttons.HOME_BUTTON]
 
     def test_search_keyboard_packs_two_per_row(self):
         kb = adaptive_buttons_for(
