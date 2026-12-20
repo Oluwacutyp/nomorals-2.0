@@ -385,7 +385,7 @@ class _FakeManager:
         self.published = []
 
     def publish(self, content, platforms=None, actor="user",
-                confirmation=""):
+                confirmation="", identity: Any = None):
         self.published.append((content, platforms))
         return SimpleNamespace(posted=["x"], failed=[], results=[])
 
