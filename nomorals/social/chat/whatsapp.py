@@ -3804,9 +3804,14 @@ class WhatsAppAdapter(ChatAdapter):
         # the card thumbnail; the card is text art now, so the
         # caption itself is the signal.) Computed here, before the
         # offline enqueue, so a queued-then-flushed card replays as
-        # a document too.
+        # a document too. Audio only: for every other kind the
+        # caption is the follow-up's body (see the ride-along
+        # comment below), so `dressed` must not fire there — a
+        # captioned image/video/voice/video-note otherwise rides
+        # its caption on the media and the follow-up degrades to
+        # the bare pointer.
         dressed = kind == "audio" and bool((caption or "").strip())
-        send_kind = "document" if dressed else kind
+        send_kind = "document" if (kind == "audio" and dressed) else kind
         # Keyboard placement (the form policy decides, see the
         # docstring): ON the media only when the media can head an
         # interactive message and the policy keeps the native form;
