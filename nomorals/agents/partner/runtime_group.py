@@ -21871,24 +21871,47 @@ class RuntimeGroupMixin:
                     f"{surface.economy.balance(key, user_id)}.",
                     [[("⛏️ Mine", "mine"), ("🛠️ Work", "work")]])
             if item_id == "dj_request":
-                from ...community.parties import grant_dj_request_token
-                grant_dj_request_token(key, user_id,
-                                       store=dj_manager.store)
-                if dj_track:
-                    party = dj_manager.store.live(key)
-                    if party is not None:
-                        track = dj_manager.request_track(
-                            party, user_id, dj_track)
-                        if track is not None:
-                            return (f"🎧 DJ Request bought — "
-                                    f"**{track['title']}** jumps the "
-                                    "party queue!")
-                    return ("🎧 DJ Request bought and banked — your "
-                            "next /party request jumps the queue. "
-                            "(That track couldn't be queued just now; "
-                            "the token is safe.)")
-                return ("🎧 DJ Request bought — your next track "
-                        "request jumps the party queue!")
+                # The buy is paid (buy_status charged above), so
+                # this handler never raises: any failure falls back
+                # to banking the token — the removed
+                # _gshop_dj_request's shape.  The track queues
+                # with priority=True, so the paid jump never
+                # depends on the token round-tripping through the
+                # store; the token is only banked when the track
+                # does NOT queue (no party, queue refused, no
+                # title), so one purchase is one jump, never two.
+                try:
+                    if dj_track:
+                        party = dj_manager.store.live(key)
+                        if party is not None:
+                            track = dj_manager.request_track(
+                                party, user_id, dj_track, priority=True)
+                            if track is not None:
+                                return (f"🎧 DJ Request bought — "
+                                        f"**{track['title']}** jumps the "
+                                        "party queue!")
+                    from ...community.parties import grant_dj_request_token
+                    grant_dj_request_token(key, user_id,
+                                           store=dj_manager.store)
+                    if dj_track:
+                        return ("🎧 DJ Request bought and banked — your "
+                                "next /party request jumps the queue. "
+                                "(That track couldn't be queued just now; "
+                                "the token is safe.)")
+                    return ("🎧 DJ Request bought — your next track "
+                            "request jumps the party queue!")
+                except Exception:  # noqa: BLE001 - a paid buy is never lost
+                    try:
+                        from ...community.parties import PartyStore, _party_root
+
+                        root = _party_root(self.context)
+                        store = PartyStore(root / "parties") \
+                            if root else PartyStore()
+                        store.grant_dj_token(key, user_id)
+                    except Exception:  # noqa: BLE001 - best effort only
+                        pass
+                    return ("🎧 DJ Request banked — your next /party "
+                            "request jumps the queue.")
             if item_id == "pinned_message":
                 surface.grant_pin(key, user_id)
                 return ("📌 Pinned Message bought — your next "

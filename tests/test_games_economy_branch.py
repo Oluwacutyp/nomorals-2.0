@@ -1019,6 +1019,93 @@ def test_gshop_dj_request_asks_for_arg_without_arg(tmp_path):
     assert mgr.store.dj_token_count(_GKEY, "55") == 1
 
 
+def test_gshop_dj_request_jumps_queue_without_token_roundtrip(tmp_path):
+    # Slice 204: the live inline handler queued the track WITHOUT
+    # priority=True, so the jump depended on the banked token
+    # round-tripping through the store (request_track spends it via
+    # take_dj_token).  When the grant never lands, the buyer paid
+    # 50 sparks for a jump that never happens — the reply still
+    # claims "jumps the party queue!" while the track sits behind
+    # a voted rival.  priority=True makes the jump unconditional.
+    # The token count is unchanged either way: on the success path
+    # no token is banked (the queue IS the value), exactly as the
+    # removed _gshop_dj_request did.
+    import time
+    from unittest import mock
+
+    from nomorals.community import parties as parties_mod
+    from nomorals.community.parties import _party_manager
+
+    rt, surface, _ = _gshop_rig(tmp_path)
+    _gfund(surface)
+    before = surface.economy.balance(_GKEY, "55")
+    mgr = _party_manager(rt.context)
+    party = mgr.create_party(_GKEY, "Friday Party", time.time() + 60,
+                             host="host1")
+    assert party is not None and mgr.start_party(party)
+    rival = mgr.request_track(party, "99", "Rival Song")
+    assert rival is not None
+    assert mgr.vote_track(party, "55", rival["id"])
+    assert mgr.vote_track(party, "77", rival["id"])
+    with mock.patch.object(parties_mod, "grant_dj_request_token",
+                           lambda *a, **k: 0):
+        out = rt._control_gshop("buy dj_request Midnight City", _gmsg())
+    assert "jumps the party queue!" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 50
+    party = mgr.store.live(_GKEY)
+    mine = [t for t in party.queue if t.get("by") == "55"]
+    assert len(mine) == 1
+    assert mine[0].get("priority") is True, \
+        "the paid track must jump the queue even when the token grant never lands"
+    assert party.queue_ranked()[0].get("by") == "55"
+    assert mgr.store.dj_token_count(_GKEY, "55") == 0
+
+
+def test_gshop_dj_request_never_loses_paid_buy_to_failure(tmp_path):
+    # Slice 204: the live inline handler had no try/except at all,
+    # so a raise from the token-banking step (or the queue attempt)
+    # escaped _control_gshop AFTER the 50 sparks were charged —
+    # the buyer paid and got no reply and no token.  The fallback
+    # is the removed _gshop_dj_request's shape: re-grant the token
+    # via a fresh store (best effort) and return the banked reply.
+    import time
+    from unittest import mock
+
+    from nomorals.community import parties as parties_mod
+    from nomorals.community.parties import _party_manager
+
+    def _boom(*a, **k):
+        raise RuntimeError("token store exploded")
+
+    # Leg 1: the banking step itself raises (no live party).
+    rt, surface, _ = _gshop_rig(tmp_path)
+    _gfund(surface)
+    before = surface.economy.balance(_GKEY, "55")
+    with mock.patch.object(parties_mod, "grant_dj_request_token", _boom):
+        out = rt._control_gshop("buy dj_request Midnight City", _gmsg())
+    assert out is not None and "banked" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 50
+    mgr = _party_manager(rt.context)
+    assert mgr.store.dj_token_count(_GKEY, "55") == 1, \
+        "the fallback must still bank the paid token"
+
+    # Leg 2: the queue attempt raises (live party) — same fallback.
+    # (Fresh subdir: leg 1 already banked one token in tmp_path.)
+    rt, surface, _ = _gshop_rig(tmp_path / "leg2")
+    _gfund(surface)
+    before = surface.economy.balance(_GKEY, "55")
+    mgr = _party_manager(rt.context)
+    party = mgr.create_party(_GKEY, "Friday Party", time.time() + 60,
+                             host="host1")
+    assert party is not None and mgr.start_party(party)
+    with mock.patch.object(parties_mod.PartyManager, "request_track",
+                           side_effect=RuntimeError("queue exploded")):
+        out = rt._control_gshop("buy dj_request Midnight City", _gmsg())
+    assert out is not None and "banked" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 50
+    assert mgr.store.dj_token_count(_GKEY, "55") == 1
+
+
 def test_gshop_nickname_change_asks_for_arg_without_arg(tmp_path):
     # Slice 176: the slice-159 leftover — ``nickname_change``
     # shares the same _ARG_PROMPTS pending-ask branch.  A bare
