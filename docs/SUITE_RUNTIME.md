@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-19, branch `tmp/slice204-rebase` (rebase of `feat/games-classes-improve-slice204` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)
+- **Date:** 2026-12-19, branch `tmp/slice205-rebase` (rebase of `feat/games-classes-improve-slice205` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)
 - **Test files:** 2,612 (`tests/test_*.py`)
 - **Test functions:** 54,553 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,337,263 non-blank, non-comment lines across
+- **Python in repo:** 2,337,297 non-blank, non-comment lines across
   6,032 files (1,522,852 lines in `nomorals/` across 3,383 files)
 - **Tool census:** 1086 tools (measured live 2026-12-19 on slices 170-181 merged onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195
   with numpy/Pillow installed): 1086 names, 1086 schemas, 0 failed

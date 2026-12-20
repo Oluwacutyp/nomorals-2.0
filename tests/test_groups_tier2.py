@@ -190,13 +190,37 @@ def test_party_rehearsals_then_real_economy(tmp_path):
     assert parties[3].economy_credited == {"ada": 10}
 
 
-def test_party_request_cap(tmp_path):
+def test_party_request_unlimited_by_default(monkeypatch, tmp_path):
+    # No hard cap on track requests: the per-member flood cap is an
+    # opt-in knob (NM_PARTY_TRACK_REQUEST_LIMIT, 0 = unlimited, the
+    # default) — see TRACK_REQUEST_LIMIT / track_request_limit() in
+    # parties.py.  (Was test_party_request_cap, pinned to the hard
+    # ``TRACK_REQUEST_LIMIT = 5`` that the 5fbfcce6 dead-things
+    # revival (2026-12-11) made env-driven defaulting to 0, and that
+    # slice 33 (4657173c) registered as a live re-read cap. Slice 205.)
+    monkeypatch.delenv("NM_PARTY_TRACK_REQUEST_LIMIT", raising=False)
     mgr = _party_manager(tmp_path)
     party = mgr.create_party("g1", "Cap Night", 2_000_000_000.0, host="ada")
     mgr.start_party(party)
+    queued = [mgr.request_track(party, "ada", f"Song {i}")
+              for i in range(10)]
+    assert all(t is not None for t in queued)  # no cap by default —
+    # the old 6th request queues too, and so do the 7th–10th
+    assert not any("request cap reached" in t for t in party.outbox)
+    # Negative control — the knob still bounds when a group sets it:
+    # with the limit at 5, the 6th request is refused, with the cap
+    # line in the party outbox.  (If the knob were dead, this leg
+    # would fail; if the hard cap were still in force, the leg
+    # above would.)
+    monkeypatch.setenv("NM_PARTY_TRACK_REQUEST_LIMIT", "5")
+    mgr2 = _party_manager(tmp_path / "knob")
+    party2 = mgr2.create_party("g1", "Cap Night", 2_000_000_000.0,
+                               host="ada")
+    mgr2.start_party(party2)
     for i in range(5):
-        assert mgr.request_track(party, "ada", f"Song {i}") is not None
-    assert mgr.request_track(party, "ada", "Song 6") is None  # flood cap
+        assert mgr2.request_track(party2, "ada", f"Song {i}") is not None
+    assert mgr2.request_track(party2, "ada", "Song 6") is None
+    assert any("request cap reached (5)" in t for t in party2.outbox)
 
 
 # ── group economy ────────────────────────────────────────────────────────
@@ -241,12 +265,31 @@ def test_unverified_member_earns_nothing(tmp_path):
     assert econ.balance("g1", "ghost") == 0
 
 
-def test_earn_caps_enforced(tmp_path):
+def test_earn_unlimited_by_default(tmp_path):
+    # No hard daily earn cap: earn caps are opt-in per-group limits
+    # (``earn_daily``/``earn_weekly`` in the group limits, None =
+    # unlimited, the default) — see GroupEconomy.award; the old
+    # EARN_CAPS = {"daily": 200, "weekly": 800} is a legacy shape
+    # only.  (Was test_earn_caps_enforced, pinned to the hard 200
+    # daily cap that 1bd0b35d "uncapped economy" (2026-12-11)
+    # replaced with the opt-in limits. Slice 205.)
     econ = _verified_economy(tmp_path)
     assert econ.award("g1", "ada", 200, "at the cap") is not None
-    assert econ.award("g1", "ada", 1, "over the cap") is None  # daily cap 200
-    assert econ.balance("g1", "ada") == 200
-    assert any(f["kind"] == "earn_cap_daily" for f in econ.flags("g1"))
+    assert econ.award("g1", "ada", 1, "over the cap") is not None
+    assert econ.balance("g1", "ada") == 201
+    assert not any(f["kind"] == "earn_cap_daily"
+                   for f in econ.flags("g1"))
+    # Negative control — the knob still bounds when a group sets it:
+    # with earn_daily at 200, the 201st spark is refused and flagged.
+    # (If the knob were dead, this leg would fail; if the hard cap
+    # were still in force, the leg above would.)
+    econ2 = _verified_economy(tmp_path / "knob")
+    assert econ2.set_limit("g1", "earn_daily", 200) is not None
+    assert econ2.award("g1", "ada", 200, "at the cap") is not None
+    assert econ2.award("g1", "ada", 1, "over the cap") is None
+    assert econ2.balance("g1", "ada") == 200
+    assert any(f["kind"] == "earn_cap_daily"
+               for f in econ2.flags("g1"))
 
 
 def test_quest_claim_once_per_period(tmp_path):

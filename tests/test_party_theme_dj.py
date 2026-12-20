@@ -658,13 +658,40 @@ def test_gshop_theme_vote_casts_double_via_shop(tmp_path: Path) -> None:
     assert mgr.theme_standings(_GKEY)[0]["weight"] == 4
 
 
-def test_gshop_theme_vote_refuses_without_arg(tmp_path: Path) -> None:
+def test_gshop_theme_vote_asks_for_arg_without_arg(tmp_path: Path) -> None:
+    # A bare ``buy party_theme_vote`` is NOT a refusal: the shop asks
+    # for the theme (pending ask) and the buyer's plain-text reply
+    # completes the buy — see _control_gshop's _ARG_PROMPTS branch.
+    # The buy must still take no sparks until the theme arrives.
+    # (Was test_gshop_theme_vote_refuses_without_arg, pinned to the
+    # superseded "needs …" refusal wording: the pending-ask branch
+    # landed in the be5cebec merge (2026-12-12) and slice 159
+    # (dd03db25) removed the dead refusal branch and re-pinned the
+    # sibling tails in test_games_economy_branch.py; this tail in
+    # test_party_theme_dj.py was never updated. Slice 205.)
     rt, surface, _ = _gshop_rig(tmp_path)
     _gfund(surface)
     before = surface.economy.balance(_GKEY, "55")
     out = rt._control_gshop("buy party_theme_vote", _gmsg())
-    assert "needs" in out, out
+    assert "which party theme gets your double vote?" in out, out
+    assert "/gshop buy party_theme_vote <your answer>" in out, out
+    assert "needs" not in out, out  # the old refusal wording is gone
+    ask = surface._extras(_GKEY).get("pending_ask") or {}
+    assert ask.get("kind") == "gshop_arg", ask
+    assert ask.get("item_id") == "party_theme_vote", ask
+    assert ask.get("by") == "55", ask
     assert surface.economy.balance(_GKEY, "55") == before
+    # The prompt is completable, not a dead end: the buyer's
+    # plain-text reply finishes the pending buy.
+    out = rt._resolve_pending_ask(surface, _GKEY,
+                                  _gmsg(text="Afrobeats"))
+    assert out is not None and "Double vote" in out, out
+    assert surface.economy.balance(_GKEY, "55") == before - 40
+    mgr = _party_manager(rt.context)
+    standings = mgr.theme_standings(_GKEY)
+    assert standings and standings[0]["name"] == "Afrobeats"
+    assert standings[0]["weight"] == 2
+    assert not (surface._extras(_GKEY).get("pending_ask") or {})
 
 
 def test_gshop_dj_request_banks_token_without_party(tmp_path: Path) -> None:
