@@ -156,8 +156,13 @@ class TestEnsureJobs:
         ctx, _registry = _sched_ctx(tmp_path, _db())
         sched = Scheduler(ctx)
         out = ensure_social_metrics_jobs(sched)
+        # The 5-key shape is the deliberate contract
+        # (nomorals/social/jobs.py:88-98, built from ensure_job's
+        # created|updated|unchanged status): the pin asserts the
+        # whole dict exactly, new keys included.
         assert out == [{"name": "social metrics refresh",
-                        "scheduled": True, "job_id": out[0]["job_id"]}]
+                        "scheduled": True, "already_scheduled": False,
+                        "status": "created", "job_id": out[0]["job_id"]}]
         rows = [j for j in sched.list_jobs()
                 if j.get("name") == "social metrics refresh"]
         assert len(rows) == 1
@@ -170,8 +175,12 @@ class TestEnsureJobs:
             "tool": "social_metrics_refresh", "args": {}}
         assert payload_row["routine"]  # a chore, not a report
         again = ensure_social_metrics_jobs(sched)
+        # Idempotency, pinned exactly too: the second call reports
+        # the already-registered status, same job id, no new row.
         assert again == [{"name": "social metrics refresh",
-                          "already_scheduled": True}]
+                          "scheduled": False, "already_scheduled": True,
+                          "status": "unchanged",
+                          "job_id": out[0]["job_id"]}]
         assert len([j for j in sched.list_jobs()
                     if j.get("name") == "social metrics refresh"]) == 1
 
@@ -183,7 +192,13 @@ class TestEnsureJobs:
         sched = Scheduler(ctx)
         ensure_social_metrics_jobs(sched)
         out = ensure_weekly_content_jobs(sched)
+        # Same 5-key contract as the weekly-content registrar's own
+        # pin (tests/test_mediaorgans_wiring.py:167-173,
+        # nomorals/social/jobs.py:75-85, built from ensure_job's
+        # created|updated|unchanged status): the pin asserts the
+        # whole dict exactly, new keys included.
         assert out == [{"name": "weekly content", "scheduled": True,
+                        "already_scheduled": False, "status": "created",
                         "job_id": out[0]["job_id"]}]
 
 
