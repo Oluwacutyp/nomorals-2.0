@@ -166,11 +166,19 @@ class CareersTapTests(_Rig):
 
     def test_board_harvest(self) -> None:
         payloads = self._payloads(self._run("/careers"))
+        # The board's own buttons, then the runtime's next-step
+        # row: the related commands' help pages + Home, appended
+        # by PartnerRuntime._help_next_step to every actionable
+        # control reply (buttons-everywhere rule, 2026-12-07) —
+        # navigation, not board buttons. The harvest pins the
+        # whole keyboard exactly, footer included.
         self.assertEqual(
             payloads,
             ["careers stages"]
             + [f"careers move {app.id}"
-               for app in (self.a, self.b, self.c, self.d)])
+               for app in (self.a, self.b, self.c, self.d)]
+            + ["help goals", "help artifact", "help status",
+               "menu"])
 
     def test_move_tap_lands_typed_state(self) -> None:
         picker = self._tap(f"careers move {self.a.id}")
@@ -215,14 +223,18 @@ class IdeasTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/ideas")),
             ["ideas show 1", "ideas develop 1",
-             "ideas show 2", "ideas develop 2"])
+             "ideas show 2", "ideas develop 2",
+             # + the next-step row (see the careers harvest).
+             "help goals", "help careers", "help drafts", "menu"])
 
     def test_show_tap_matches_typed(self) -> None:
         tapped = self._tap("ideas show 1")
         typed = self._run("/ideas show 1")
         self.assertEqual(self._text(tapped[0]), self._text(typed))
         self.assertEqual(self._payloads(tapped[0]),
-                         ["ideas develop 1"])
+                         ["ideas develop 1",
+                          "help goals", "help careers", "help drafts",
+                          "menu"])
 
     def test_develop_tap_lands_a_record_like_typed(self) -> None:
         from nomorals.agents.idea_development import IdeaDevelopment
@@ -265,7 +277,9 @@ class DayTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/day")),
             [f"day make {self.today}", f"day skip {self.today}",
-             f"day export {self.today}", "day yesterday"])
+             f"day export {self.today}", "day yesterday",
+             # + the next-step row (see the careers harvest).
+             "help drafts", "help goals", "help artifact", "menu"])
 
     def test_skip_tap_and_typed_alternate_the_same_state(self) -> None:
         self.assertFalse(self.store.skipped(self.today))
@@ -323,10 +337,15 @@ class CalendarTapTests(_Rig):
         self._seed()
         self.assertEqual(self._payloads(self._run("/calendar")),
                          ["calendar series Alpha",
-                          "calendar series Beta"])
+                          "calendar series Beta",
+                          # + the next-step row (see careers).
+                          "help drafts", "help day", "help shorts",
+                          "menu"])
         self.assertEqual(self._payloads(self._run("/calendar series")),
                          ["calendar series Alpha",
-                          "calendar series Beta"])
+                          "calendar series Beta",
+                          "help drafts", "help day", "help shorts",
+                          "menu"])
 
     def test_open_tap_matches_typed(self) -> None:
         self._seed()
@@ -378,7 +397,9 @@ class RepurposeTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/repurpose")),
             ["repurpose post 1 short", "repurpose post 1 thread",
-             "repurpose post 2 short", "repurpose post 2 thread"])
+             "repurpose post 2 short", "repurpose post 2 thread",
+             # + the next-step row (see the careers harvest).
+             "help drafts", "help day", "help calendar", "menu"])
 
     def test_repurpose_tap_lands_typed_state(self) -> None:
         self._seed_posted("a posted thought about gold")
@@ -431,7 +452,14 @@ class EngageTapTests(_Rig):
 
     def test_board_harvest(self) -> None:
         payloads = self._payloads(self._run("/engage"))
-        self.assertEqual(len(payloads), 32)
+        # 8 items x 4 verbs, then the next-step row (see the
+        # careers harvest) — the count pin names the footer
+        # explicitly below, so four stray engage buttons could
+        # never satisfy it.
+        self.assertEqual(len(payloads), 36)
+        self.assertEqual(
+            payloads[-4:],
+            ["help drafts", "help content", "help decode", "menu"])
         for idx in range(1, 9):
             for verb in ("show", "reply", "ignore", "done"):
                 self.assertIn(f"engage {verb} {idx}", payloads)
@@ -496,7 +524,9 @@ class CasesTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/cases")),
             ["cases 1", "cases verify 1", "cases ack 1",
-             "cases 2", "cases verify 2", "cases ack 2"])
+             "cases 2", "cases verify 2", "cases ack 2",
+             # + the next-step row (see the careers harvest).
+             "help notify", "help mission", "help decode", "menu"])
 
     def test_open_tap_matches_typed(self) -> None:
         tapped = self._tap("cases 1")
@@ -638,7 +668,10 @@ class WorldmodelTapTests(_Rig):
         world.assert_fact("codebase:lang", "python", kind="observed",
                           source="probe")
         self.assertEqual(self._payloads(self._run("/worldmodel")),
-                         ["worldmodel codebase", "worldmodel runtime"])
+                         ["worldmodel codebase", "worldmodel runtime",
+                          # + the next-step row (see careers).
+                          "help runs", "help craft", "help delegate",
+                          "menu"])
         tapped = self._tap("worldmodel runtime")
         typed = self._run("/worldmodel runtime")
         self.assertEqual(self._text(tapped[0]), self._text(typed))
@@ -682,7 +715,10 @@ class GlossaryTapTests(_Rig):
     def test_board_harvest(self) -> None:
         payloads = self._payloads(self._run("/glossary"))
         self.assertEqual(sorted(payloads),
-                         ["glossary list home", "glossary list legal"])
+                         ["glossary list home", "glossary list legal",
+                          # + the next-step row (see careers).
+                          "help craft", "help decode", "help translate",
+                          "menu"])
 
     def test_list_tap_matches_typed_and_carries_del(self) -> None:
         tapped = self._tap("glossary list legal")
@@ -690,7 +726,10 @@ class GlossaryTapTests(_Rig):
         self.assertEqual(self._text(tapped[0]), self._text(typed))
         self.assertEqual(self._payloads(tapped[0]),
                          ["glossary del legal owner bank",
-                          "glossary del legal domain court"])
+                          "glossary del legal domain court",
+                          # + the next-step row (see careers).
+                          "help translate", "help craft", "help decode",
+                          "menu"])
 
     def test_del_tap_lands_typed_state(self) -> None:
         self._tap("glossary del legal owner bank")
@@ -723,7 +762,10 @@ class NotifyDecisionsTapTests(_Rig):
         self._seed_decision("watch:two.example")
         self.assertEqual(self._payloads(self._run("/notify decisions")),
                          ["notify why decision 1",
-                          "notify why decision 2"])
+                          "notify why decision 2",
+                          # + the next-step row (see careers).
+                          "help cases", "help proactive", "help decode",
+                          "menu"])
         tapped = self._tap("notify why decision 1")
         typed = self._run("/notify why decision 1")
         self.assertEqual(self._text(tapped[0]), self._text(typed))
@@ -770,7 +812,9 @@ class ExploreTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/explore")),
             ["explore run", "explore trends", "explore candidates",
-             "explore niches"])
+             "explore niches",
+             # + the next-step row (see the careers harvest).
+             "help download", "help video", "help steal", "menu"])
 
     def test_view_taps_match_typed(self) -> None:
         for payload, typed in (
@@ -796,7 +840,9 @@ class ExploreTapTests(_Rig):
         self.assertEqual(
             self._payloads(self._run("/explore niches")),
             ["explore adopt 1", "explore dismiss 1",
-             "explore adopt 2", "explore dismiss 2"])
+             "explore adopt 2", "explore dismiss 2",
+             # + the next-step row (see the careers harvest).
+             "help download", "help video", "help steal", "menu"])
         self._tap("explore adopt 1")
         # Adoption settles the gold proposal off the proposed
         # list — silver is re-read at its fresh board position.

@@ -254,7 +254,14 @@ class BoardTests(_RuntimeHarness):
         self.assertIn("eta draft two for the board", text)
         self.assertIn("open one: /drafts show <n>", text)
         rows = reply.buttons
-        self.assertTrue(all(len(row) <= 2 for row in rows))
+        # The board's own rows stay grid-packed at most two wide;
+        # the trailing row is the runtime's next-step row
+        # (related help pages + Home, one 4-wide row by design —
+        # PartnerRuntime._help_next_step), not a board row.
+        self.assertTrue(all(len(row) <= 2 for row in rows[:-1]))
+        self.assertEqual(
+            [data for _label, data in rows[-1]],
+            ["help goals", "help careers", "help decode", "menu"])
         flat = [data for row in rows for _, data in row]
         self.assertIn(f"draft:post:{first}", flat)
         self.assertIn(f"draft:discard:{first}", flat)
@@ -275,7 +282,14 @@ class BoardTests(_RuntimeHarness):
         flat = [data for row in reply.buttons for _, data in row]
         self.assertIn(f"draft:post:{second}", flat)
         self.assertIn(f"draft:discard:{second}", flat)
-        self.assertTrue(all(len(row) <= 2 for row in reply.buttons))
+        # The card's own rows stay at most two wide; the trailing
+        # row is the runtime's next-step row (see the board test
+        # above), not a card row.
+        self.assertTrue(
+            all(len(row) <= 2 for row in reply.buttons[:-1]))
+        self.assertEqual(
+            [data for _label, data in reply.buttons[-1]],
+            ["help goals", "help careers", "help decode", "menu"])
 
     def test_text_path_posts_and_discards_by_number(self) -> None:
         first = self._seed("kappa draft stays or goes")
