@@ -47,8 +47,8 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**54,547 test functions across 2,612 test files** (measured 2026-12-19 on
-`tmp/slice202-rebase` (rebase of `feat/games-classes-improve-slice202` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**54,551 test functions across 2,612 test files** (measured 2026-12-19 on
+`tmp/slice203-rebase` (rebase of `feat/games-classes-improve-slice203` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -230,8 +230,8 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,337,106 non-blank, non-comment lines of Python across 6,032 files
-(1,522,815 lines in `nomorals/` across 3,383 files), with 54,547 test functions in 2,612 test files. Measured 2026-12-19 on `tmp/slice202-rebase` (rebase of `feat/games-classes-improve-slice202` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195) with
+around. 2,337,192 non-blank, non-comment lines of Python across 6,032 files
+(1,522,839 lines in `nomorals/` across 3,383 files), with 54,551 test functions in 2,612 test files. Measured 2026-12-19 on `tmp/slice203-rebase` (rebase of `feat/games-classes-improve-slice203` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -258,7 +258,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 54,547 test functions (measured 2026-12-19 on `tmp/slice202-rebase` (rebase of `feat/games-classes-improve-slice202` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 54,551 test functions (measured 2026-12-19 on `tmp/slice203-rebase` (rebase of `feat/games-classes-improve-slice203` onto main 87a025d6a6cdebc328d9dee573353fa1fb8dc195)); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 

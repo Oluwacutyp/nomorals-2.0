@@ -3,7 +3,6 @@
 import os
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -74,10 +73,14 @@ def test_timeline_sorted():
 
 
 def test_needs_attention_window():
+    # Slice 203: seeds frozen to MIDDAY_TS and the window judged
+    # against the injected now — the 60d pin no longer depends on
+    # the real clock (slice 173's frozen "Later" seed would have
+    # entered the real 60d window on 2027-03-03).
     p = _portfolio()
-    p.track_obligation("", "Soon", time.time() + 30 * 86400)
-    p.track_obligation("", "Later", time.time() + 200 * 86400)
-    attn = p.needs_attention(days=60)
+    p.track_obligation("", "Soon", MIDDAY_TS + 30 * 86400)
+    p.track_obligation("", "Later", MIDDAY_TS + 200 * 86400)
+    attn = p.needs_attention(days=60, now=MIDDAY_TS)
     assert len(attn) == 1
     contract, obls = attn[0]
     assert any("Soon" in o.description for o in obls)
@@ -117,21 +120,102 @@ def test_due_alerts():
     assert "Overdue" in alerts[0]
 
 
-def test_check_all_host_entry():
+def test_timeline_now_seam():
+    """Slice 203: timeline() takes an injectable now (the organ's
+    Obligation.overdue/due_within shape: now=None means the live
+    clock). Frozen now pins days_left; a different now moves it, so
+    the seam is live, not vacuous. Fails on base: timeline() takes
+    no now argument."""
     p = _portfolio()
-    p.track_obligation("", "Soon", time.time() + 5 * 86400)
-    alerts = check_all(p, days=14)
+    p.track_obligation("", "Pay rent", MIDDAY_TS + 10 * 86400)
+    p.track_obligation("", "File taxes", MIDDAY_TS + 90 * 86400)
+    events = p.timeline(now=MIDDAY_TS)
+    assert [e.days_left for e in events] == [10, 90]
+    moved = p.timeline(now=MIDDAY_TS + 5 * 86400)
+    assert [e.days_left for e in moved] == [5, 85]
+    # Unset now still works (live clock): order/descriptions only,
+    # no clock read in the test.
+    live = p.timeline()
+    assert [e.description for e in live] == ["Pay rent", "File taxes"]
+
+
+def test_needs_attention_now_seam():
+    """Slice 203: needs_attention() takes an injectable now. The
+    60d window is judged against the injected instant, so the
+    window pin no longer depends on the real clock (slice 173's
+    2027-03-03 time bomb). Fails on base: no now argument."""
+    p = _portfolio()
+    p.track_obligation("", "Soon", MIDDAY_TS + 30 * 86400)
+    p.track_obligation("", "Later", MIDDAY_TS + 200 * 86400)
+    attn = p.needs_attention(days=60, now=MIDDAY_TS)
+    assert len(attn) == 1
+    assert any("Soon" in o.description for _, obls in attn for o in obls)
+    # Live seam: 150 days later the "Later" item is inside the window.
+    later = p.needs_attention(days=60, now=MIDDAY_TS + 150 * 86400)
+    descs = [o.description for _, obls in later for o in obls]
+    assert "Soon" in descs and "Later" in descs
+
+
+def test_due_alerts_now_seam():
+    """Slice 203: due_alerts() (and check_all(), its scheduler host
+    entry point) take an injectable now, threaded to
+    needs_attention() and to Obligation.overdue(now=...). Fails on
+    base: no now argument."""
+    p = _portfolio()
+    p.track_obligation("", "Due item", MIDDAY_TS + 5 * 86400)
+    p.track_obligation("", "Overdue item", MIDDAY_TS - 86400)
+    alerts = p.due_alerts(days=14, now=MIDDAY_TS)
+    assert len(alerts) == 2
+    assert any("due in 5 day(s)" in a for a in alerts)
+    assert any(a.startswith("⏰ Overdue") for a in alerts)
+    # Live seam: on the due day itself the item reads "today".
+    today = p.due_alerts(days=14, now=MIDDAY_TS + 5 * 86400)
+    assert any("due today" in a for a in today)
+    assert check_all(p, days=14, now=MIDDAY_TS) == alerts
+
+
+def test_attention_text_now_seam():
+    """Slice 203: attention_text() takes an injectable now, threaded
+    to needs_attention() and to Obligation.overdue(now=...). Fails
+    on base: no now argument."""
+    p = _portfolio()
+    p.track_obligation("", "Renew domain", MIDDAY_TS + 20 * 86400)
+    p.track_obligation("", "Overdue item", MIDDAY_TS - 86400)
+    text = p.attention_text(60, now=MIDDAY_TS)
+    assert "Renew domain — in 20d" in text
+    assert "Overdue item — OVERDUE" in text
+    # Live seam: 20 days later the domain reads "due today".
+    assert "Renew domain — due today" in p.attention_text(
+        60, now=MIDDAY_TS + 20 * 86400)
+
+
+def test_check_all_host_entry():
+    # Slice 203: frozen seed + injected now — the "Soon" item is
+    # judged due-soon against the injected instant, so the test
+    # exercises the due-soon alert path deterministically (slice
+    # 173: frozen, it read overdue against the real clock).
+    p = _portfolio()
+    p.track_obligation("", "Soon", MIDDAY_TS + 5 * 86400)
+    alerts = check_all(p, days=14, now=MIDDAY_TS)
     assert len(alerts) == 1
+    assert "in 5 day(s)" in alerts[0]
 
 
 def test_summary_and_attention_text():
+    # Slice 203: frozen seed + injected now for the attention text
+    # — "Renew domain" is judged upcoming against the injected
+    # instant (slice 173: frozen, it read overdue against the real
+    # clock). summary() stays on the live clock: it is a chat
+    # render, and the overdue seed is still inside its 60d window
+    # (needs_attention keeps anything due before the cutoff).
     p = _portfolio()
     assert "empty" in p.summary()
-    p.track_obligation("", "Renew domain", time.time() + 20 * 86400)
+    p.track_obligation("", "Renew domain", MIDDAY_TS + 20 * 86400)
     s = p.summary()
     assert "portfolio" in s.lower()
-    attn = p.attention_text(60)
+    attn = p.attention_text(60, now=MIDDAY_TS)
     assert "Renew domain" in attn
+    assert "in 20d" in attn
     assert DISCLAIMER in attn
 
 
@@ -247,9 +331,11 @@ def test_control_contracts_plain_run_creates_no_real_home_db(tmp_path):
     portfolio, and construction creates the DB file even when no row
     is written — proven at base with a fresh HOME, where
     ``test_control_contracts_summary`` alone created
-    ``~/.nomorals/legal/portfolio.db``. Runs the 19 non-guard tests in
+    ``~/.nomorals/legal/portfolio.db``. Runs the 23 non-guard tests in
     a subprocess under a fresh HOME with NM_HOME unset and asserts no
-    DB file appears under that home. Fails on pristine base."""
+    DB file appears under that home. Fails on pristine base.
+    (Slice 203: 19 -> 23 — the 4 now-seam pin tests added by this
+    slice run in the same subprocess; same strength, count only.)"""
     import subprocess
     import xml.etree.ElementTree as ET
 
@@ -284,7 +370,7 @@ def test_control_contracts_plain_run_creates_no_real_home_db(tmp_path):
         ran = sum(int(s.get("tests", 0)) for s in suites.iter("testsuite"))
         bad = sum(int(s.get("failures", 0)) + int(s.get("errors", 0))
                   for s in suites.iter("testsuite"))
-        assert ran == 19 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
+        assert ran == 23 and bad == 0, f"subprocess ran={ran} failures+errors={bad}"
     # Only the portfolio DB is asserted here: the failure journal
     # (``failures/legal.json``) is also written under a fresh home by
     # test_ensure_schedule_never_raises, but that is the legal failure
@@ -356,12 +442,15 @@ def test_default_db_honours_nm_home(monkeypatch, tmp_path):
     assert default == str(home / "legal" / "portfolio.db")
     p = ContractPortfolio()
     oid = p.track_obligation("", "NM_HOME probe item",
-                             time.time() + 86400)
+                             MIDDAY_TS + 86400)
     assert oid
     assert (home / "legal" / "portfolio.db").is_file()
-    # The item tracked under the isolated home is what the tick
-    # reports — the seeded-sample shape, read from the isolated DB.
-    assert p.due_alerts()
+    # Slice 203: the tick is judged against the injected now, so the
+    # probe item reads due-tomorrow deterministically (slice 173:
+    # frozen, it read overdue against the real clock).
+    alerts = p.due_alerts(now=MIDDAY_TS)
+    assert alerts
+    assert "in 1 day(s)" in alerts[0]
     # An explicit db_path still wins over the default.
     explicit = tmp_path / "explicit" / "e.db"
     ContractPortfolio(db_path=str(explicit))

@@ -642,12 +642,18 @@ class ContractPortfolio:
             record_failure("portfolio.ContractPortfolio.obligations", exc)
             return []
 
-    def timeline(self, *, include_done: bool = False) -> list[TimelineEvent]:
-        """All upcoming obligations/dates across all contracts, sorted."""
+    def timeline(self, *, include_done: bool = False,
+                 now: float | None = None) -> list[TimelineEvent]:
+        """All upcoming obligations/dates across all contracts, sorted.
+
+        ``now`` injects the instant ``days_left`` is judged against
+        (default: the live clock) — the organ's ``now=`` seam shape
+        (cf. ``Obligation.overdue`` / ``due_within``).
+        """
         if not self._ok:
             return []
         try:
-            now = _now()
+            now = _now() if now is None else now
             names = {c.id: c.name for c in self.list_contracts()}
             names.setdefault("", "Personal")
             events = []
@@ -664,16 +670,21 @@ class ContractPortfolio:
             record_failure("portfolio.ContractPortfolio.timeline", exc)
             return []
 
-    def needs_attention(self, days: float = 60) -> list[tuple[Contract, list[Obligation]]]:
+    def needs_attention(self, days: float = 60,
+                        now: float | None = None) -> list[tuple[Contract, list[Obligation]]]:
         """Contracts with obligations due within ``days`` (or overdue).
 
         Contract-less obligations (personal deadlines tracked without a
         contract) surface under a synthetic "Personal" contract.
+
+        ``now`` injects the instant the ``days`` window is judged
+        against (default: the live clock) — the organ's ``now=`` seam
+        shape (cf. ``Obligation.overdue`` / ``due_within``).
         """
         if not self._ok:
             return []
         try:
-            now = _now()
+            now = _now() if now is None else now
             cutoff = now + days * 86400
             contracts = {c.id: c for c in self.list_contracts()}
             personal = Contract(id="", name="Personal", contract_type="")
@@ -1196,8 +1207,13 @@ class ContractPortfolio:
         lines.append(DISCLAIMER)
         return "\n".join(lines)
 
-    def attention_text(self, days: float = 60) -> str:
-        attention = self.needs_attention(days)
+    def attention_text(self, days: float = 60,
+                       now: float | None = None) -> str:
+        """``now`` injects the instant the wording is judged against
+        (default: the live clock) — threaded to ``needs_attention``
+        and ``Obligation.overdue(now=...)``."""
+        now = _now() if now is None else now
+        attention = self.needs_attention(days, now=now)
         if not attention:
             return (f"✅ Nothing needs attention in the next {int(days)} days.\n\n"
                     + DISCLAIMER)
@@ -1206,10 +1222,10 @@ class ContractPortfolio:
             lines.append("")
             lines.append(c.headline())
             for o in obls:
-                if o.overdue():
+                if o.overdue(now=now):
                     when = "OVERDUE"
                 else:
-                    d = max(0, int((o.due_at - _now()) // 86400))
+                    d = max(0, int((o.due_at - now) // 86400))
                     when = "due today" if d == 0 else f"in {d}d"
                 lines.append(f"  • {o.description[:90]} — {when}")
         lines.append("")
@@ -1218,16 +1234,23 @@ class ContractPortfolio:
 
     # — proactive check (scheduler host entry point) —
 
-    def due_alerts(self, days: float = 14) -> list[str]:
-        """Neutral date reminders for the scheduler. Information only."""
+    def due_alerts(self, days: float = 14,
+                   now: float | None = None) -> list[str]:
+        """Neutral date reminders for the scheduler. Information only.
+
+        ``now`` injects the instant the alerts are judged against
+        (default: the live clock) — threaded to ``needs_attention``
+        and ``Obligation.overdue(now=...)``.
+        """
+        now = _now() if now is None else now
         alerts = []
-        for c, obls in self.needs_attention(days):
+        for c, obls in self.needs_attention(days, now=now):
             for o in obls:
-                if o.overdue():
+                if o.overdue(now=now):
                     alerts.append(
                         f"⏰ Overdue: {c.name} — {o.description[:100]}")
                 else:
-                    d = max(0, int((o.due_at - _now()) // 86400))
+                    d = max(0, int((o.due_at - now) // 86400))
                     when = "today" if d == 0 else f"in {d} day(s)"
                     alerts.append(
                         f"⏰ {c.name}: {o.description[:100]} — due {when}")
@@ -1243,11 +1266,16 @@ class ContractPortfolio:
 
 
 def check_all(portfolio: ContractPortfolio | None = None,
-              days: float = 14) -> list[str]:
-    """Host entry point: run the portfolio check once, return alerts."""
+              days: float = 14,
+              now: float | None = None) -> list[str]:
+    """Host entry point: run the portfolio check once, return alerts.
+
+    ``now`` injects the instant the check is judged against
+    (default: the live clock) — threaded to ``due_alerts``.
+    """
     try:
         p = portfolio or ContractPortfolio()
-        return p.due_alerts(days)
+        return p.due_alerts(days, now=now)
     except Exception:  # noqa: BLE001
         _log.debug("portfolio check_all failed", exc_info=True)
         return []
