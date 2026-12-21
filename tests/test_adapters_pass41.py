@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -157,14 +158,25 @@ class _FakeBridge:
 
 
 def _wa_connected(bridge):
+    # Slice 226: isolate the outbox per rig adapter. The default
+    # relative outbox shares one Baileys burst-guard state file
+    # (data/chat/outbox/whatsapp_baileys_guard.json) across pytest
+    # processes, so a burst of sends in one test trips the 5-in-60s
+    # guard in the next test that sends.
+    tmp = tempfile.TemporaryDirectory()
     adapter = WhatsAppAdapter(host="127.0.0.1", port=bridge.port,
-                              outbox_enabled=False)
+                              outbox_enabled=False,
+                              outbox_dir=str(Path(tmp.name) / "outbox"))
     adapter._sock = socket.create_connection(("127.0.0.1", bridge.port),
                                              timeout=5)
     reader = threading.Thread(target=adapter._reader_loop,
                               args=(lambda m: None,), daemon=True)
     reader.start()
     adapter.connected.set()
+    # Keep the per-adapter tmp outbox alive as long as the adapter
+    # lives; the TemporaryDirectory finalizer removes it when the
+    # adapter is collected.
+    adapter._test_outbox_tmpdir = tmp
     return adapter
 
 

@@ -22,8 +22,10 @@ so the helpers live here rather than pretending to share.
 """
 
 import contextlib
+import tempfile
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -126,6 +128,17 @@ def _make_wa_adapter(bridge, **kw):
 
     from nomorals.social.chat.whatsapp import WhatsAppAdapter
 
+    tmp = None
+    if "outbox_dir" not in kw:
+        # Slice 226: isolate the outbox per rig adapter. The
+        # default relative outbox shares one Baileys burst-guard
+        # state file (data/chat/outbox/whatsapp_baileys_guard.json)
+        # across pytest processes, so a burst of sends in one
+        # test trips the 5-in-60s guard in the next test that
+        # sends — the dressed-audio tests flake back-to-back on
+        # it. A caller-passed outbox_dir is respected.
+        tmp = tempfile.TemporaryDirectory()
+        kw["outbox_dir"] = str(Path(tmp.name) / "outbox")
     adapter = WhatsAppAdapter(host="127.0.0.1", port=bridge.port, **kw)
     sock = _socket.create_connection(("127.0.0.1", bridge.port), timeout=5)
     adapter._sock = sock
@@ -135,6 +148,11 @@ def _make_wa_adapter(bridge, **kw):
         daemon=True)
     reader.start()
     adapter.connected.set()
+    if tmp is not None:
+        # Keep the per-adapter tmp outbox alive as long as the
+        # adapter lives; the TemporaryDirectory finalizer removes
+        # it when the adapter is collected.
+        adapter._test_outbox_tmpdir = tmp
     return adapter, handler_msgs
 
 

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
 from nomorals.social.chat.whatsapp import (
@@ -80,6 +81,18 @@ class FakeBridge:
 
 
 def make_adapter(bridge, **kw):
+    tmp = None
+    if "outbox_dir" not in kw:
+        # Slice 226: isolate the outbox per rig adapter. The
+        # default relative outbox shares one Baileys burst-guard
+        # state file (data/chat/outbox/whatsapp_baileys_guard.json)
+        # across pytest processes, so a burst of sends in one
+        # test trips the 5-in-60s guard in the next test that
+        # sends — this file's own runs flake back-to-back. A
+        # caller-passed outbox_dir is respected (outbox rebuild
+        # tests share one on purpose).
+        tmp = tempfile.TemporaryDirectory()
+        kw["outbox_dir"] = str(Path(tmp.name) / "outbox")
     adapter = WhatsAppAdapter(host="127.0.0.1", port=bridge.port, **kw)
     sock = socket.create_connection(("127.0.0.1", bridge.port), timeout=5)
     adapter._sock = sock
@@ -88,6 +101,11 @@ def make_adapter(bridge, **kw):
         target=adapter._reader_loop, args=(handler_msgs.append,), daemon=True)
     reader.start()
     adapter.connected.set()
+    if tmp is not None:
+        # Keep the per-adapter tmp outbox alive as long as the
+        # adapter lives; the TemporaryDirectory finalizer removes
+        # it when the adapter is collected.
+        adapter._test_outbox_tmpdir = tmp
     return adapter, handler_msgs
 
 
