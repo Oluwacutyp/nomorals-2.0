@@ -171,12 +171,21 @@ class TestMusicCard:
         # the message text — header, dividers, the title in
         # fullwidth flash, the artist line, a kaomoji. No image,
         # no render, nothing to fail.
+        # Slice 231: re-pinned — the header and artist ride the
+        # design system (double-struck header, script names), so
+        # the plain-text pins never matched the live render; the
+        # styled forms are the settled contract (pinned literally
+        # by test_design_system.py, test_music_card_fix.py and
+        # test_gapfix_music_engine_v2.py, all passing).
         from nomorals.media.music_card import render_music_text_card
 
         card = render_music_text_card("Midnight City", "M83")
-        assert "Devon music engine 💥" in card
-        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in card
-        assert "M83" in card
+        assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in card
+        # Slice 231: the title is a name in script, not fullwidth
+        # — "fullwidth" in this test's name is stale too, kept so
+        # the test id stays stable; the script form is the pin.
+        assert "ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒞𝒾𝓉𝓎" in card
+        assert "ℳ83" in card
         assert "(^～^;ゞ" in card
         assert "✦" in card
 
@@ -191,11 +200,17 @@ class TestMusicCard:
             "Going Past Any Reasonable Cover Width At All",
             "Some Artist With An Equally Long Name")
         assert "…" in card
-        assert "Some Artist With An Equally Long Name" in card
+        # Slice 231: re-pinned — the artist line is a name in
+        # script, so the plain name never appears in the card;
+        # the script form is the pin (see the header re-pin
+        # above for why).
+        assert "𝒮ℴ𝓂ℯ 𝒜𝓇𝓉𝒾𝓈𝓉 𝒲𝒾𝓉𝒽 𝒜𝓃 ℰ𝓆𝓊𝒶𝓁𝓁𝓎 ℒℴ𝓃ℊ 𝒩𝒶𝓂ℯ" in card
         assert len(card) < 1024
         card2 = render_music_text_card("", "")
-        assert "ａｕｄｉｏ" in card2  # the fallback, in fullwidth
-        assert "Devon music engine 💥" in card2
+        # Slice 231: the fallback is a name in script too, not
+        # fullwidth — same re-pin as the title above.
+        assert "𝒶𝓊𝒹𝒾ℴ" in card2  # the fallback, in script
+        assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in card2
 
     def test_play_delivery_is_one_message_with_text_card(self, tmp_path):
         # Owner correction 2026-11-30: one message carries the /play
@@ -216,10 +231,17 @@ class TestMusicCard:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Devon music engine 💥" in caption
-        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
+        # Slice 231: re-pinned to the double-struck header the
+        # caption actually carries (see the header re-pin above).
+        assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in caption
+        # Slice 231: the title in the caption is a name in script,
+        # not fullwidth — same re-pin as the card title above.
+        assert "ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒞𝒾𝓉𝓎" in caption
         assert "Midnight City" in line
-        assert "Devon music engine" in line
+        # Slice 231: ``line`` IS the caption (the styled card +
+        # extras), so the plain header never appears in it —
+        # the double-struck header is the pin here too.
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in line
 
     def test_registry_delivery_is_one_message_with_text_card(self):
         # Owner correction 2026-11-30: the registry path is one
@@ -237,10 +259,33 @@ class TestMusicCard:
         assert calls[0].kwargs.get("kind") == "audio"
         assert "thumb" not in calls[0].kwargs
         caption = calls[0].kwargs.get("caption") or ""
-        assert "Devon music engine 💥" in caption
-        assert "Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ" in caption
+        # Slice 231: re-pinned to the double-struck header the
+        # caption actually carries (see the header re-pin above).
+        assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in caption
+        # Slice 231: the title in the caption is a name in script,
+        # not fullwidth — same re-pin as the card title above.
+        assert "ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒞𝒾𝓉𝓎" in caption
         assert "Midnight City" in line
-        assert "Devon music engine" in line
+        # Slice 231: ``line`` IS the caption (the styled card +
+        # extras), so the plain header never appears in it —
+        # the double-struck header is the pin here too.
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in line
+
+    def test_card_header_is_double_struck_not_plain(self):
+        # Slice 231 negative control: the re-pin above is not
+        # vacuous — the card carries the design system's
+        # double-struck header and script artist, and the plain
+        # forms are absent. If production ever rendered the
+        # header or artist plain again, this fails; if the
+        # re-pin were dropped, the header pins above would fail
+        # instead. No clock read is added.
+        from nomorals.media.music_card import render_music_text_card
+
+        card = render_music_text_card("Midnight City", "M83")
+        assert "𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼" in card
+        assert "Devon music engine 💥" not in card
+        assert "ℳ83" in card
+        assert "M83" not in card
 
 
 # ── M2: one shared progress mechanism ──────────────────────────────
