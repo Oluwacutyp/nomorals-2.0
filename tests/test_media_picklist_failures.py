@@ -13,13 +13,46 @@ contains no record_failure call at all).
 Each test pins the degraded behavior AND the NOT-recording property
 (ledger empty after the trigger). No except blocks at all in this file
 — the stubs raise, the code under test catches.
+
+Ledger isolation (slice 243): the NOT-recording pin reads the SHARED
+media ledger (``nomorals/media/failures.py``), which loads once per
+process from ``$NM_HOME/failures/media.json`` (default
+``~/.nomorals``) — so the entries the suite itself recorded in the
+real home (``dj_live._wait_track``) failed all 11 tests in a plain
+run while an isolated run passed 11/11. The autouse fixture below
+points ``NM_HOME`` at a scratch home and resets the ledger's
+in-memory state before every test (the same seam as
+``test_media_motion_studio_core_failures.py``, which shares this
+ledger), so ``_silent()`` still proves exactly what it always meant:
+this file's own runs record nothing. Teardown re-points ``NM_HOME``
+inside a fresh ``MonkeyPatch`` context first (slice 184): fixture
+teardown runs before ``monkeypatch`` undoes the env, so a bare clear
+could otherwise resolve the store to the real home.
 """
 
 from unittest import mock
 
+import pytest
+
 from nomorals.media import failures as mf
 from nomorals.media import picklist as pl
 from nomorals.media.picklist import PickCache, PickEntry
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("NM_HOME", str(home))
+    mf._ledger.clear()
+    mf._total = 0
+    mf._loaded = False
+    yield
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("NM_HOME", str(home))
+        mf.clear_failures()
+    mf._ledger.clear()
+    mf._total = 0
+    mf._loaded = False
 
 
 def _silent():
