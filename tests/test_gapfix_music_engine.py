@@ -33,6 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from nomorals.core.http import HttpClient as _RealHttpClient
 from nomorals.social.chat.base import ChatRef, SendResult
 
 TREE = Path(__file__).resolve().parents[1]
@@ -94,6 +95,25 @@ class _LocalHTTPServer:
 
     def url(self, name: str) -> str:
         return f"http://127.0.0.1:{self.port}/{name}"
+
+
+def _loopback_client_factory(*args, **kw):
+    """A real HttpClient with the SSRF guard relaxed for loopback,
+    for the rig's own 127.0.0.1 server only — the same seam
+    tests/test_downloads_pass53.py::_real_client_factory uses for
+    the same _download_direct (slice 233). The construction is
+    identical to production's except for allow_private_ips=True,
+    and the factory is only ever installed by a test's mock.patch
+    around its own download call: production code never sees it,
+    so the guard's default (block loopback/private) is unchanged
+    everywhere else. See TestDownloadLoopbackSeam.
+
+    ``_RealHttpClient`` is bound at module level (same shape as
+    tests/test_downloads_pass53.py::_real_client_factory): the
+    factory must keep the real class even while mock.patch
+    replaces nomorals.core.http.HttpClient — importing it inside
+    the factory would resolve to the mock itself."""
+    return _RealHttpClient(*args, allow_private_ips=True, **kw)
 
 
 def _handler():
@@ -365,9 +385,14 @@ class TestSharedProgressSink:
         assert tracker.snapshot()["bytes_received"] == 100
 
     def test_music_bytes_already_flow_on_base(self, tmp_path):
-        """CONTROL (passes on base): the music byte path exists —
-        a bound tracker fed from a real local download carries
-        the file's bytes. The sink is what makes it shared."""
+        """The music byte path exists — a bound tracker fed from a
+        real local download carries the file's bytes. The sink is
+        what makes it shared. The download runs through the
+        loopback-client seam (slice 233): the rig's own 127.0.0.1
+        server needs the SSRF guard relaxed for that one call,
+        exactly as tests/test_downloads_pass53.py does for the same
+        _download_direct — production's default still blocks
+        loopback (see TestDownloadLoopbackSeam)."""
         from nomorals.core.progress_events import ProgressTracker, bind_tracker
         from nomorals.tools import media as tools_media
 
@@ -375,7 +400,9 @@ class TestSharedProgressSink:
         tracker = ProgressTracker(op_id="t4",
                                   min_render_interval_s=0.0)
         with _LocalHTTPServer(tmp_path) as srv, \
-                bind_tracker(tracker):
+                bind_tracker(tracker), \
+                mock.patch("nomorals.core.http.HttpClient",
+                           side_effect=_loopback_client_factory):
             result = tools_media.download(
                 srv.url("song.wav"), tmp_path,
                 progress_event=lambda d, t: tracker.report_bytes(d, t))
@@ -396,7 +423,9 @@ class TestSharedProgressSink:
         sink = tracker_progress_sink(min_interval_s=0.0,
                                      min_pct_step=0.0)
         with _LocalHTTPServer(tmp_path) as srv, \
-                bind_tracker(tracker):
+                bind_tracker(tracker), \
+                mock.patch("nomorals.core.http.HttpClient",
+                           side_effect=_loopback_client_factory):
             result = tools_media.download(
                 srv.url("song.wav"), tmp_path, progress_event=sink)
         assert result.get("bytes") == 65536
@@ -439,6 +468,110 @@ class TestSharedProgressSink:
                 progress_event=sink)
         assert out.ok is True
         assert tracker.snapshot()["bytes_received"] == 1024
+
+
+# ── Slice 233: the SSRF loopback seam ─────────────────────────────
+
+
+class TestDownloadLoopbackSeam:
+    """The guard still fires (slice 233). The two tests above fetch
+    the rig's own 127.0.0.1 server through the loopback-client seam
+    because production's SSRF guard deliberately blocks loopback —
+    and these pins prove the guard is still doing that job for
+    every call that does NOT go through the seam: a loopback URL, a
+    non-loopback private IP, and a loopback server that redirects
+    to a private IP are all refused with an SSRF block. No
+    production file is touched by this slice, so the guard here is
+    pinned, not re-proven by a diff."""
+
+    def test_loopback_blocked_without_the_seam(self, tmp_path):
+        import pytest
+
+        from nomorals.core.errors import NoMoralsError
+        from nomorals.tools import media as tools_media
+
+        (tmp_path / "song.wav").write_bytes(_wav_bytes())
+        with _LocalHTTPServer(tmp_path) as srv, \
+                pytest.raises(NoMoralsError, match="SSRF block"):
+            tools_media.download(srv.url("song.wav"), tmp_path)
+
+    def test_private_ip_blocked_without_the_seam(self, tmp_path):
+        import pytest
+
+        from nomorals.core.errors import NoMoralsError
+        from nomorals.tools import media as tools_media
+
+        # 10.255.255.1 is unroutable here; the guard fires before
+        # any connect is attempted, so no network is needed.
+        with pytest.raises(NoMoralsError, match="SSRF block"):
+            tools_media.download("http://10.255.255.1/x.wav", tmp_path)
+
+    def test_redirect_to_private_ip_blocked(self, tmp_path):
+        import pytest
+
+        from nomorals.core.errors import NoMoralsError
+        from nomorals.core.http import HttpClient
+        from nomorals.tools import media as tools_media
+
+        (tmp_path / "song.wav").write_bytes(_wav_bytes())
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                self.send_response(302)
+                self.send_header(
+                    "Location", "http://10.255.255.1/x.wav")
+                self.end_headers()
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        thread = threading.Thread(target=server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        try:
+            url = (f"http://127.0.0.1:{server.server_address[1]}"
+                   "/song.wav")
+            # Hop 1 is loopback, so the guard refuses the chain
+            # before the redirect is ever followed.
+            with pytest.raises(NoMoralsError, match="SSRF block"):
+                tools_media.download(url, tmp_path)
+            # And the redirect target itself is blocked by the
+            # guard's per-hop check: HttpClient.request re-runs
+            # _check_ssrf on every hop (core/http.py), so a hop
+            # landing on a private IP is refused even if hop 1
+            # had passed.
+            with pytest.raises(NoMoralsError, match="SSRF block"):
+                HttpClient()._check_ssrf("http://10.255.255.1/x.wav")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_resumed_download_answered_with_200_reports_true_total(
+            self, tmp_path):
+        """Slice 233, second layer: the rig serves from the same
+        directory the download lands in, so the destination file
+        already exists at full size and the client resumes with
+        ``Range: bytes=65536-`` — which the rig's server ignores,
+        answering 200 with the whole file. The transfer rewrites
+        from zero, so the reported total must be the
+        Content-Length (65536), not start_byte + Content-Length
+        (131072, the old total — the percentage then capped at
+        50). A 206 answer keeps start_byte + remaining, unchanged."""
+        from nomorals.tools import media as tools_media
+
+        (tmp_path / "song.wav").write_bytes(_wav_bytes())
+        seen: list[tuple[int, int | None]] = []
+        with _LocalHTTPServer(tmp_path) as srv, \
+                mock.patch("nomorals.core.http.HttpClient",
+                           side_effect=_loopback_client_factory):
+            result = tools_media.download(
+                srv.url("song.wav"), tmp_path,
+                progress_event=lambda d, t: seen.append((d, t)))
+        assert result.get("bytes") == 65536
+        assert seen, "no progress event was reported"
+        assert seen[-1] == (65536, 65536), seen
+        assert all(total == 65536 for _, total in seen), seen
 
 
 # ── M2: the video ack ──────────────────────────────────────────────

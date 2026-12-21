@@ -669,9 +669,22 @@ class HttpClient:
                                 merged.pop("Content-Type", None)
                             continue
                     if destination is not None:
-                        total = start_byte + int(raw.headers.get("Content-Length") or 0)
                         mode = "ab" if start_byte and raw.status == 206 else "wb"
                         written = start_byte if mode == "ab" else 0
+                        # The total must match the bytes this transfer
+                        # will actually write: on a 206 the server
+                        # resumes from start_byte, so the total is
+                        # start_byte + the remaining length; on a 200
+                        # the server ignored the Range and the file is
+                        # rewritten from zero, so the total is just
+                        # the Content-Length. Adding start_byte
+                        # unconditionally (the old order) doubled the
+                        # total on a 200-after-Range, so the progress
+                        # percentage could never reach 100 (slice 233:
+                        # a 65536-byte file re-downloaded over itself
+                        # reported (65536, 131072) and pct 50).
+                        total = written + int(
+                            raw.headers.get("Content-Length") or 0)
                         with destination.open(mode) as handle:
                             while chunk := raw.read(256 * 1024):
                                 if self.max_body_bytes and written + len(chunk) > self.max_body_bytes:
