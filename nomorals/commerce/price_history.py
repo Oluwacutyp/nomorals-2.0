@@ -684,6 +684,19 @@ def _render_chart_pil(
     lo -= int(span * 0.05)
     hi += int(span * 0.05)
     span = hi - lo
+    if span == 0:
+        # Flat series (every point the same price, or a single
+        # point): the 5% pad int-truncates to 0, so the recomputed
+        # span is 0 and _y divides by zero. Pad symmetrically
+        # around the level instead — 5% of the level itself, at
+        # least 1 minor — so the flat line renders mid-chart.
+        # Only a flat series reaches here: any non-zero hi - lo
+        # survives the pad above with span > 0, so varied series
+        # render exactly as before.
+        pad = max(1, int(abs(hi) * 0.05))
+        lo -= pad
+        hi += pad
+        span = hi - lo
 
     def _x(i: int, n: int) -> float:
         return left + (plot_w * i / max(n - 1, 1))
@@ -1090,7 +1103,14 @@ class PriceHistoryStore:
                 points, title=w.product_ref,
                 target_minor=w.target_minor,
                 currency=w.last_currency or w.currency)
-        except Exception:  # noqa: BLE001 - a failed chart is None
+        except (ImportError, ValueError, OSError):
+            # A failed chart is None — but only for a renderer that
+            # is unavailable, an empty render, or an IO failure.
+            # Anything else (a code bug — e.g. the flat-series
+            # ZeroDivisionError this used to hide) now surfaces
+            # instead of silently dropping the chart. The caller
+            # handles None explicitly, and the hook around it never
+            # eats chat, so a surfaced bug is logged, not fatal.
             _log.debug("price chart failed", exc_info=True)
             return None
 

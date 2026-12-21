@@ -368,6 +368,61 @@ def test_chart_pil_fallback(store, clock, monkeypatch):
     assert Image.open(io.BytesIO(chart.png)).size == (1000, 600)
 
 
+def test_chart_flat_series_renders(store, clock, monkeypatch):
+    # Flat series (every point the same price): the PIL y-scale
+    # span used to int-truncate to 0 and divide by zero, and
+    # chart_for swallowed it into None. A flat line is a
+    # legitimate chart — it renders, mid-chart.
+    w = store.watch("iPhone 15", "amazon")
+    _plant(store, w.id, {
+        "amazon": [(5, 100000), (3, 100000), (0, 100000)],
+    }, clock)
+
+    def _no_mpl(*args, **kwargs):
+        raise ImportError("no matplotlib here")
+
+    import nomorals.commerce.price_history as ph
+    monkeypatch.setattr(ph, "_render_chart_matplotlib", _no_mpl)
+    chart = store.chart_for(w.id)
+    assert chart is not None
+    assert chart.rung == "pil"
+    assert chart.series == ["amazon"]
+    assert chart.n_points == 3
+    assert chart.started_at == "2026-10-09"
+    from PIL import Image
+    img = Image.open(io.BytesIO(chart.png))
+    assert img.size == (1000, 600)
+    assert img.format == "PNG"
+    # The flat line is really drawn, in the series colour.
+    assert _colour_present(chart.png, "#1f77b4")
+
+
+def test_chart_single_point_renders(store, clock, monkeypatch):
+    # A single point has no span at all — the same divide-by-zero
+    # and the same swallow. It renders as one dot.
+    w = store.watch("iPhone 15", "amazon")
+    _plant(store, w.id, {
+        "amazon": [(0, 100000)],
+    }, clock)
+
+    def _no_mpl(*args, **kwargs):
+        raise ImportError("no matplotlib here")
+
+    import nomorals.commerce.price_history as ph
+    monkeypatch.setattr(ph, "_render_chart_matplotlib", _no_mpl)
+    chart = store.chart_for(w.id)
+    assert chart is not None
+    assert chart.rung == "pil"
+    assert chart.series == ["amazon"]
+    assert chart.n_points == 1
+    assert chart.started_at == "2026-10-14"
+    from PIL import Image
+    img = Image.open(io.BytesIO(chart.png))
+    assert img.size == (1000, 600)
+    assert img.format == "PNG"
+    assert _colour_present(chart.png, "#1f77b4")
+
+
 def test_chart_empty_raises():
     with pytest.raises(ValueError):
         render_price_chart([], title="x")
