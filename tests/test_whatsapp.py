@@ -421,17 +421,50 @@ class SelfChatLidTests(unittest.TestCase):
         self.assertNotIn("self_chat", msgs[0].meta)
 
     def test_lid_self_chat_unknown_when_bridge_reports_no_lid(self):
-        """Safe default pinned: a bridge that reports no ``lid``
-        (older build, or the account has none) leaves @lid chats
-        persist-only — the adapter never guesses an identity."""
+        """No LID known, no self-chat claim — but a command still
+        dispatches. Re-pinned (slice 227): the original pin
+        expected persist-only here, but the probe text ``/help``
+        is a registered command, and the own_message command
+        branch (``whatsapp.py`` second carve-out, the 2026-11-08
+        truth fix) delivers ANY own_message whose text parses
+        as a registered command as an owner turn — own_message
+        itself is proof the owner typed it, so no identity
+        needs guessing, and silencing it would reintroduce
+        exactly the dead silence the truth fix closed (a
+        command typed in the self-chat on an old bridge going
+        unanswered). The probe proves the safe default itself
+        holds: ``_is_self_chat`` is False with no LID known,
+        and the delivered turn carries ``owner_command`` — never
+        ``self_chat``. The adapter never guesses the identity;
+        it answers the explicit summons. The persist-only half
+        of the safe default is pinned for non-command text by
+        the negative control below."""
         adapter, msgs = self._adapter(
             {"type": "status", "state": "open", "user": self.OWNER})
         self.assertEqual(adapter.user_lid, "")
+        self.assertFalse(adapter._is_self_chat(self.LID, "dm"))
         adapter._dispatch(self._own(self.LID), msgs.append)
+        self.assertEqual(len(msgs), 1)
+        self.assertTrue(msgs[0].incoming)
+        self.assertEqual(msgs[0].meta.get("from_owner"), True)
+        self.assertEqual(msgs[0].meta.get("owner_command"), True)
+        self.assertNotIn("self_chat", msgs[0].meta)
+        self.assertNotIn("own_message", msgs[0].meta)
+
+    def test_lid_self_chat_unknown_no_lid_plain_text_stays_persist_only(self):
+        """Negative control for the re-pin above: with no LID
+        known, non-command text in an @lid chat stays
+        persist-only — the safe default holds for everything
+        except an explicit registered command."""
+        adapter, msgs = self._adapter(
+            {"type": "status", "state": "open", "user": self.OWNER})
+        self.assertEqual(adapter.user_lid, "")
+        adapter._dispatch(self._own(self.LID, text="hi"), msgs.append)
         self.assertEqual(len(msgs), 1)
         self.assertFalse(msgs[0].incoming)
         self.assertEqual(msgs[0].meta.get("own_message"), True)
         self.assertNotIn("self_chat", msgs[0].meta)
+        self.assertNotIn("owner_command", msgs[0].meta)
 
     def test_own_send_echo_in_lid_self_chat_stays_persist_only(self):
         """Devon's reply into the LID self-chat echoes back as an
