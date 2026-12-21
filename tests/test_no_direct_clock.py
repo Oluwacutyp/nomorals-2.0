@@ -262,7 +262,7 @@ BASELINE: dict[str, int] = {
     "tests/test_game_identity_username.py": 1,
     "tests/test_games_ai.py": 2,
     "tests/test_games_dm.py": 1,
-    "tests/test_games_economy_branch.py": 9,
+    "tests/test_games_economy_branch.py": 11,  # slice204 dj_request party-start reads (live handler clock)
     "tests/test_games_f2.py": 3,
     "tests/test_games_games_base_failures.py": 1,
     "tests/test_games_hardening.py": 3,
