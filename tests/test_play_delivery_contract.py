@@ -302,7 +302,12 @@ def test_blocked_on_a_sent_from_c_report_names_block(caplog):
     engine.queue.return_value = []
     engine.download.side_effect = [
         {"ok": False, "reason": "This video is DRM protected"},
-        {"ok": True, "path": "/tmp/yt-real.mp3",
+        # Slice 238 (slice-222 pattern): the mocked landed file's name
+        # must name the track it claims to be — "/tmp/yt-real.mp3"
+        # names a different track ("yt-real"), so the song-identity
+        # verdict (full_track_verdict) rejects it and the send never
+        # happens.  This name passes the verdict as unverified.
+        {"ok": True, "path": "/tmp/Lifestyle (YA MAN).mp3",
          "title": "Lifestyle (YA MAN)"},
     ]
     with caplog.at_level(
@@ -313,7 +318,7 @@ def test_blocked_on_a_sent_from_c_report_names_block(caplog):
             chat, match=MATCH, query="lifestyle (YA MAN) by Ayo Maff")
     assert engine.download.call_count == 2
     rt.gateway.send_file.assert_called_once()
-    assert "/tmp/yt-real.mp3" in rt.gateway.send_file.call_args[0]
+    assert "/tmp/Lifestyle (YA MAN).mp3" in rt.gateway.send_file.call_args[0]
     assert sent is True
     # Success reports the delivery, nothing else…
     assert out == _LIFESTYLE_LINE
@@ -574,8 +579,10 @@ def test_e2e_namesake_chain_pick_real_match_sent():
         source_name="YouTube search (yt-dlp)")
     attempts = ["soundcloud-search — ok (7)", "youtube-search — ok (3)"]
     rt, chat, engine = _e2e_handler(sc_res, None, None)
+    # Slice 238 (slice-222 pattern): see test_blocked_on_a_sent_from_c
+    # — the mocked landed file must name the track, not "yt-real".
     engine.download.return_value = {
-        "ok": True, "path": "/tmp/yt-real.mp3", "title": "Lifestyle (YA MAN)"}
+        "ok": True, "path": "/tmp/Lifestyle (YA MAN).mp3", "title": "Lifestyle (YA MAN)"}
     with mock.patch("nomorals.media.resolver.SourceResolver") as SR, \
             mock.patch("nomorals.media.playback.PlaybackEngine",
                        return_value=engine):
@@ -588,5 +595,5 @@ def test_e2e_namesake_chain_pick_real_match_sent():
     attempted = [c[0][0]["path"] for c in engine.download.call_args_list]
     assert attempted == [YT_REAL["path"]]
     rt.gateway.send_file.assert_called_once()
-    assert "/tmp/yt-real.mp3" in rt.gateway.send_file.call_args[0]
+    assert "/tmp/Lifestyle (YA MAN).mp3" in rt.gateway.send_file.call_args[0]
     assert job.result.get("text") == _LIFESTYLE_LINE
