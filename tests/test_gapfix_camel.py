@@ -532,10 +532,31 @@ def test_tick_publishes_drop_once(tmp_path, clock):
 
 
 def test_ensure_job_idempotent():
+    # Slice 235: ``ensure_job``'s documented contract
+    # (``nomorals/scheduler/ensure.py:197``,
+    # ``status`` is ``created`` | ``updated`` | ``unchanged``)
+    # returns a status dict, never the stored job — the first call
+    # is ``created``, the second ``unchanged``, same id, so
+    # ``first == second`` can never hold. This producer returns
+    # ``ensure_job``'s duck-path dict directly (it builds no 5-key
+    # registrar dict like slices 218/221), so the pins are the
+    # full 6-key dicts: name/spec/id/status/already_scheduled/
+    # scheduled, as probed on base.
     sched = _FakeScheduler()
     first = ensure_price_history_job(sched)
     second = ensure_price_history_job(sched)
-    assert first == second
+    assert first == {
+        "name": "price history tick", "spec": "0 7 * * *",
+        "id": "job-0", "status": "created",
+        "already_scheduled": False, "scheduled": True,
+    }
+    assert second == {
+        "name": "price history tick", "spec": "0 7 * * *",
+        "id": "job-0", "status": "unchanged",
+        "already_scheduled": True, "scheduled": False,
+    }
+    assert first["id"] == second["id"]
+    assert first != second
     assert len(sched.jobs) == 1
     assert sched.jobs[0]["spec"] == "0 7 * * *"
     # A stale spec is replaced, not duplicated.
