@@ -8,7 +8,6 @@ import json
 import os
 import tempfile
 import unittest
-import urllib.request
 from types import SimpleNamespace
 from unittest import mock
 
@@ -151,7 +150,7 @@ class DetectTests(unittest.TestCase):
 # ── backend contracts ────────────────────────────────────────────────────────
 
 def _stub_http(create_resp: bytes, poll_resps: list[bytes]):
-    """Fake urlopen: in.php then res.php polls."""
+    """Fake http_urlopen: in.php then res.php polls."""
     calls = []
 
     class FakeResp:
@@ -167,7 +166,7 @@ def _stub_http(create_resp: bytes, poll_resps: list[bytes]):
         def __exit__(self, *a):
             return False
 
-    def fake_urlopen(req, timeout=None):
+    def fake_http(req, timeout=None):
         url = req.full_url if hasattr(req, "full_url") else str(req)
         calls.append(url)
         if "/in.php" in url:
@@ -175,7 +174,7 @@ def _stub_http(create_resp: bytes, poll_resps: list[bytes]):
         body = poll_resps.pop(0) if poll_resps else b'{"status":0,"request":"CAPCHA_NOT_READY"}'
         return FakeResp(body)
 
-    return fake_urlopen, calls
+    return fake_http, calls
 
 
 class ServiceBackendTests(unittest.TestCase):
@@ -203,7 +202,7 @@ class ServiceBackendTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="SITEKEY",
                                   page_url="https://example.com/login")
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         self.assertEqual("TOKEN-ABC", result.token)
@@ -219,7 +218,7 @@ class ServiceBackendTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(cap.CaptchaKind.RECAPTCHA_V3,
                                   sitekey="K", page_url="https://e.com/",
                                   action="login", min_score=0.7)
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         create_url = next(u for u in calls if "/in.php" in u)
@@ -234,7 +233,7 @@ class ServiceBackendTests(unittest.TestCase):
         backend = cap.ServiceBackend(sleeper=lambda s: None)
         ch = cap.CaptchaChallenge(cap.CaptchaKind.IMAGE_CAPTCHA,
                                   image_bytes=b"\x89PNG fake")
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         self.assertEqual("ab12", result.text)
@@ -246,7 +245,7 @@ class ServiceBackendTests(unittest.TestCase):
         backend = cap.ServiceBackend(sleeper=lambda s: None)
         ch = cap.CaptchaChallenge(cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="K", page_url="https://e.com/")
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             with self.assertRaises(cap.CaptchaError):
                 backend.solve(ch)
 
@@ -256,7 +255,7 @@ class ServiceBackendTests(unittest.TestCase):
         backend = cap.ServiceBackend(sleeper=lambda s: None)
         ch = cap.CaptchaChallenge(cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="K", page_url="https://e.com/")
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             with self.assertRaises(cap.CaptchaError):
                 backend.solve(ch)
 
@@ -335,7 +334,7 @@ class AuditTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="SITEKEY",
                                   page_url="https://example.com/login")
-        with mock.patch.object(urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             cap.solve(ch, backend="service")
         entries = self._entries()
         self.assertEqual(1, len(entries))
@@ -451,7 +450,7 @@ class InlineImageTests(unittest.TestCase):
             def read(self):
                 return fake_png
 
-        with mock.patch.object(cap.urllib.request, "urlopen",
+        with mock.patch.object(cap, "http_urlopen",
                                return_value=_Resp()):
             found = cap.detect(IMAGE_HTML, "https://example.com/form",
                                fetch_bytes=True)
@@ -460,7 +459,7 @@ class InlineImageTests(unittest.TestCase):
         self.assertEqual(fake_png, imgs[0].image_bytes)
 
     def test_fetch_bytes_failure_leaves_empty_bytes(self):
-        with mock.patch.object(cap.urllib.request, "urlopen",
+        with mock.patch.object(cap, "http_urlopen",
                                side_effect=OSError("down")):
             found = cap.detect(IMAGE_HTML, "https://example.com/form",
                                fetch_bytes=True)
@@ -469,7 +468,7 @@ class InlineImageTests(unittest.TestCase):
         self.assertEqual(b"", imgs[0].image_bytes)
 
     def test_default_detect_stays_pure_no_network(self):
-        with mock.patch.object(cap.urllib.request, "urlopen",
+        with mock.patch.object(cap, "http_urlopen",
                                side_effect=AssertionError("no net")):
             found = cap.detect(IMAGE_HTML, "https://example.com/form")
         imgs = [c for c in found if c.kind == cap.CaptchaKind.IMAGE_CAPTCHA]
@@ -512,7 +511,7 @@ class AudioCaptchaTests(unittest.TestCase):
             def read(self):
                 return self._body
 
-        def fake_urlopen(req, timeout=30):
+        def fake_http(req, timeout=30):
             url = req.full_url
             if url.endswith("/in.php?") or "/in.php?" in url:
                 posted["in"] = url
@@ -525,7 +524,7 @@ class AudioCaptchaTests(unittest.TestCase):
             page_url="https://example.com/",
             image_bytes=b"FAKEAUDIO" * 100)
         backend = cap.ServiceBackend(api_key="K", sleeper=lambda s: None)
-        with mock.patch.object(cap.urllib.request, "urlopen", fake_urlopen):
+        with mock.patch.object(cap, "http_urlopen", fake_http):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         self.assertEqual("spoken words", result.text)
@@ -659,7 +658,7 @@ class NewProviderDetectTests(unittest.TestCase):
 # ── service backend: new task types, proxy, error classes ────────────────────
 
 class _FakeHTTP:
-    """Minimal urlopen double: canned in.php / res.php bodies."""
+    """Minimal http_urlopen double: canned in.php / res.php bodies."""
 
     def __init__(self, in_body: bytes, res_bodies: list[bytes]):
         self.in_body = in_body
@@ -698,7 +697,7 @@ class NewTaskTypeTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(
             kind=cap.CaptchaKind.ARKOSE, sitekey="PUBKEY-1",
             page_url="https://example.com/signup")
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         url = self._in_url(fake)
@@ -723,7 +722,7 @@ class NewTaskTypeTests(unittest.TestCase):
             kind=cap.CaptchaKind.GEETEST, sitekey="CAPTCHAID-1",
             page_url="https://example.com/",
             metadata={"variant": "v4"})
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         url = self._in_url(fake)
@@ -738,7 +737,7 @@ class NewTaskTypeTests(unittest.TestCase):
             page_url="https://example.com/",
             metadata={"variant": "v3", "gt": "GT-1",
                       "challenge": "CH-1"})
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             result = backend.solve(ch)
         self.assertTrue(result.ok)
         url = self._in_url(fake)
@@ -751,7 +750,7 @@ class NewTaskTypeTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(
             kind=cap.CaptchaKind.RECAPTCHA_V2, sitekey="K",
             page_url="https://example.com/")
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             backend.solve(ch)
         url = self._in_url(fake)
         self.assertIn("proxytype=SOCKS5", url)
@@ -762,7 +761,7 @@ class NewTaskTypeTests(unittest.TestCase):
         backend = _service_backend(proxy="socks5://127.0.0.1:1080")
         ch = cap.CaptchaChallenge(kind=cap.CaptchaKind.IMAGE_CAPTCHA,
                                   image_bytes=b"\x89PNG fake")
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             backend.solve(ch)
         url = self._in_url(fake)
         self.assertNotIn("proxy=", url)
@@ -787,7 +786,7 @@ class SolverErrorClassTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(kind=cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="K",
                                   page_url="https://example.com/")
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             with self.assertRaises(cap.CaptchaError) as ctx:
                 backend.solve(ch)
         self.assertIn("zero balance", str(ctx.exception).lower())
@@ -803,7 +802,7 @@ class SolverErrorClassTests(unittest.TestCase):
         ch = cap.CaptchaChallenge(kind=cap.CaptchaKind.RECAPTCHA_V2,
                                   sitekey="K",
                                   page_url="https://example.com/")
-        with mock.patch.object(cap.urllib.request, "urlopen", fake):
+        with mock.patch.object(cap, "http_urlopen", fake):
             with self.assertRaises(cap.CaptchaError) as ctx:
                 backend.solve(ch)
         self.assertIn("busy", str(ctx.exception).lower())
