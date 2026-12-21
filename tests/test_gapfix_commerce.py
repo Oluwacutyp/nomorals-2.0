@@ -280,6 +280,33 @@ def test_ticket_open_reply_close(tmp_path):
 # ── tool family: same organs, agent surface ─────────────────────────
 
 
+def _call_with_scheduler_grant(registry, tool, tmp_path, **kwargs):
+    """Call ``tool`` with the grant production passes.
+
+    ``ToolRegistry.call`` with no capabilities runs deny-closed: the
+    rig's bare registry carries no grant, so the policy denies the
+    tool's effect (``actor 'system' lacks 'network'`` — ``commerce``
+    declares ``capability="network"``,
+    ``nomorals/tools/commerce.py:257``). Production scheduled callers
+    pass ``capabilities=self.grant_for_tool(tool)``
+    (``nomorals/agents/scheduler.py:5701``) — minimal mode: exactly
+    the tool's declared capability, looked up live in the registry,
+    never ``all()``. This helper does the same on a minimal scheduler
+    context pointing at the rig's own registry, so the grant is
+    production's minimal grant by construction — and the policy still
+    gates the call.
+    """
+    from nomorals.agents.scheduler import Scheduler
+
+    ctx = SimpleNamespace(
+        db=None,
+        settings=SimpleNamespace(home_path=tmp_path,
+                                 workspace_dir=str(tmp_path)),
+        extras={}, tools=registry)
+    return registry.call(
+        tool, capabilities=Scheduler(ctx).grant_for_tool(tool), **kwargs)
+
+
 def _tool_call(monkeypatch, tmp_path, **kwargs):
     """Call the registered `commerce` tool with home redirected to tmp."""
     monkeypatch.setattr(
@@ -287,11 +314,9 @@ def _tool_call(monkeypatch, tmp_path, **kwargs):
         lambda p: str(tmp_path) if p.startswith("~") else p)
     from nomorals.tools.registry import ToolRegistry
 
-    from nomorals.core.policy import CapabilitySet
-
     registry = ToolRegistry().register_builtins()
-    outcome = registry.call(
-        "commerce", capabilities=CapabilitySet.of("network"), **kwargs)
+    outcome = _call_with_scheduler_grant(registry, "commerce", tmp_path,
+                                         **kwargs)
     assert outcome.ok, outcome.error
     return outcome.value
 

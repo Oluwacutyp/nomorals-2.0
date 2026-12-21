@@ -639,9 +639,31 @@ def _sched_ctx(tmp_path):
     return ctx, registry
 
 
+def _call_with_scheduler_grant(ctx, registry, tool, **kwargs):
+    """Call ``tool`` with the scheduler's own grant for it.
+
+    The registry defaults to actor ``'system'`` with no
+    capabilities, so a bare ``registry.call`` is denied by the
+    policy for any tool with a declared capability
+    (``price_sources`` declares ``capability="network"``,
+    ``nomorals/tools/finance.py``). Production scheduled callers
+    pass ``capabilities=self.grant_for_tool(tool)``
+    (``nomorals/agents/scheduler.py:5701``); this helper does the
+    same thing on the rig's own context, so the grant is
+    production's minimal grant by construction — exactly the
+    tool's declared capability, looked up live, never ``all()`` —
+    and the policy still gates the call.
+    """
+    from nomorals.agents.scheduler import Scheduler
+
+    return registry.call(
+        tool, capabilities=Scheduler(ctx).grant_for_tool(tool), **kwargs)
+
+
 def test_price_sources_tool_surface(tmp_path):
-    _ctx, registry = _sched_ctx(tmp_path)
-    outcome = registry.call("price_sources", action="status")
+    ctx, registry = _sched_ctx(tmp_path)
+    outcome = _call_with_scheduler_grant(
+        ctx, registry, "price_sources", action="status")
     assert outcome.ok, getattr(outcome, "error", outcome)
     payload = getattr(outcome, "value", None) or outcome.data
     rows = {r["source"] for r in payload["sources"]}
