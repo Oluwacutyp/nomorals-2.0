@@ -568,7 +568,22 @@ def test_bot_present_game_no_room_one_reply_bot_only(
     """The game command with no live room, end to end: the
     userbot stands down; the bot defers and fails over at +4s
     — one game list (the room is claimed, so no §33 refusal),
-    from the bot only, and the +9s sweep adds nothing."""
+    from the bot only, and the +9s sweep adds nothing.
+
+    Re-pinned (slice 230): the old pin asserted the literal
+    "games — start one with /game", which no current render
+    contains — list_games() now heads the list "games — 51
+    total, start one with /game <name>:" (the computed total,
+    pinned by test_games_slice1.py / test_deadthings_games.py),
+    and the delivered reply rides the reader (the 7k-char
+    list paginates to a 4-page document, the same long-reply
+    treatment the /help test in this file documents), so
+    "/game <name>" arrives HTML-escaped inside <code> tags.
+    The failover DOES answer with the game list — page 1 of
+    the document IS the list — so the pin is re-aimed at the
+    markers the current render actually carries, at the same
+    strength: the total header and a real game row, plus the
+    exactly-one-reply shape unchanged."""
     (rt_bot, ad_bot, _c_b, _t_b), (rt_user, ad_user, _c_u, _t_u) = \
         split_telegram
     _stamp_bot_present(rt_bot, rt_user)
@@ -585,12 +600,38 @@ def test_bot_present_game_no_room_one_reply_bot_only(
     bot_texts = _texts(ad_bot["telegram-bot"])
     assert _texts(ad_user["telegram"]) == []
     assert len(bot_texts) >= 1, bot_texts
-    assert "games — start one with /game" in " ".join(bot_texts), \
-        bot_texts
+    joined = " ".join(bot_texts)
+    # The game list, as the reader renders it: the computed-total
+    # header and a real game row, both on page 1 of the document.
+    assert "total, start one with" in joined, bot_texts
+    assert "/game wordchain" in joined, bot_texts
+    assert "— easy —" in joined, bot_texts
     rt_bot._sweep_peer_deferrals(now=time.time() + 9.0)
     rt_user._sweep_peer_deferrals(now=time.time() + 9.0)
     assert _texts(ad_user["telegram"]) == []
     assert _texts(ad_bot["telegram-bot"]) == bot_texts
+
+
+def test_bot_present_game_no_room_list_header_raw(split_telegram):
+    """Negative control for the re-pin above: the list the
+    failover serves, at the unit level — _control_game("") on
+    the bot runtime returns the game list headed, literally,
+    "games — 51 total, start one with /game <name>:". If
+    production ever stopped serving a list (or dropped the
+    total header), this fails while the re-pinned end-to-end
+    test above would still be meaningful — the re-pin is not
+    vacuous."""
+    (rt_bot, _ad_b, _c_b, _t_b), (_rt_u, _ad_u, _c_u, _t_u) = \
+        split_telegram
+    _stamp_bot_present(rt_bot, _rt_u)
+    reply = rt_bot._control_game("", TG_GROUP_KEY_BOT,
+                                 kind="group")
+    text = reply.text if hasattr(reply, "text") else str(reply)
+    assert text.startswith(
+        "games — 51 total, start one with /game <name>:"), \
+        text[:200]
+    assert "/game wordchain" in text
+    assert "/game mafia" in text
 
 
 def test_bot_present_game_live_room_one_reply_bot_only(
