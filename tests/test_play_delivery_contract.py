@@ -34,21 +34,24 @@ from nomorals.media.resolver import ResolvedAudio
 
 # The delivered caption since the one-card fix (2026-12-01): the
 # designed card + the typed-fallback hint + the lyrics hint + the
-# house footer. Pinned literally — this is what the owner sees on
-# the file message.
+# save hint + the house footer. Pinned literally — this is what the
+# owner sees on the file message. (Slice 237: re-pinned from the
+# stale plain render — plain header, fullwidth title, plain artist —
+# to the design system's styled card, plus the save-hint line
+# production now appends before the footer.)
 _LIFESTYLE_LINE = (
-    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "💥 Devon music engine 💥\n"
-    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "♪ Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ） ♫\n"
-    "🎤 Ayo Maff\n"
-    "(^～^;ゞ ♪\n"
-    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "\n"
-    "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
-    "or type /play Lifestyle (YA MAN) reverb\n"
-    "📜 Lyrics: tap below, or type /play lyrics Lifestyle (YA MAN)\n"
-    "Powered by peacethefirst")
+    '✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n'
+    '💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n'
+    '✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n'
+    '♪ ℒ𝒾𝒻ℯ𝓈𝓉𝓎𝓁ℯ (𝒴𝒜 ℳ𝒜𝒩) ♫\n'
+    '🎤 𝒜𝓎ℴ ℳ𝒶𝒻𝒻\n'
+    '(^～^;ゞ ♪\n'
+    '✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n'
+    '\n'
+    '🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, or type /play Lifestyle (YA MAN) reverb\n'
+    '📜 Lyrics: tap below, or type /play lyrics Lifestyle (YA MAN)\n'
+    '💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply /save to this song\n'
+    'Powered by peacethefirst')
 
 
 # ── fixtures / helpers ────────────────────────────────────────────────
@@ -430,6 +433,30 @@ def test_template_filename_replaced_by_real_identity(tmp_path):
     # artist the source knew rides along, never dropped.
     assert caption == _LIFESTYLE_LINE
     assert out == caption
+
+
+def test_card_header_is_double_struck_not_plain():
+    # Negative control (slice 237): the delivered Lifestyle line is
+    # the design system's styled card, not the stale plain render.
+    # If production ever rendered plain again, this fails — the
+    # re-pin above is not vacuous.
+    rt = _handler()
+    chat = _chat()
+    engine = mock.Mock()
+    engine.queue.return_value = []
+    engine.download.return_value = {
+        "ok": True, "path": "/tmp/real.mp3", "title": "Lifestyle (YA MAN)"}
+    out, sent = rt._play_send_with_fallthrough(
+        engine, dict(REAL), [], SEARCH_ATTEMPTS, chat,
+        match=MATCH, query="lifestyle (YA MAN) by Ayo Maff")
+    assert sent is True
+    assert '💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥' in out
+    assert '♪ ℒ𝒾𝒻ℯ𝓈𝓉𝓎𝓁ℯ (𝒴𝒜 ℳ𝒜𝒩) ♫' in out
+    assert '🎤 𝒜𝓎ℴ ℳ𝒶𝒻𝒻' in out
+    assert '💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply /save to this song' in out
+    assert '💥 Devon music engine 💥' not in out
+    assert '♪ Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ） ♫' not in out
+    assert '🎤 Ayo Maff' not in out
 
 
 def test_good_filename_sent_as_is(tmp_path):
