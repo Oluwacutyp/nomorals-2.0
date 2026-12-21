@@ -46,7 +46,7 @@ from nomorals.social.chat.base import (
 from nomorals.social.chat.gateway import ChatGateway
 from nomorals.social.drafts import detect_explicit_post
 
-_TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or None
+_TEST_TMPDIR = os.environ.get("NM_TEST_TMPDIR") or tempfile.gettempdir()
 
 OWNER_ID = "4242"
 PERSONAL_BOT_ID = 888
