@@ -25,9 +25,16 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
     # GroupStore's default dir is frozen at import from the real
     # HOME — point it at the test dir so groups never leak into (or
-    # read from) the operator's real themed groups.
+    # read from) the operator's real themed groups. It must sit
+    # UNDER the context's community_dir: since slice 16,
+    # _control_cgroup roots its store at
+    # <community_dir>/themed_groups, so a bare GroupStore() only
+    # sees the verbs' groups when _DATA_DIR is that same dir
+    # (before: tmp_path/"themed_groups", while the verbs wrote to
+    # tmp_path/"community"/"themed_groups" — every _new_group died
+    # on an empty list_groups()).
     monkeypatch.setattr("nomorals.community.groups._DATA_DIR",
-                        tmp_path / "themed_groups")
+                        tmp_path / "community" / "themed_groups")
     yield
 
 
@@ -290,7 +297,14 @@ def test_video_download_sends_the_file(tmp_path, monkeypatch):
         platform="telegram", chat_id="12345", key=key)
 
     def _fetch(url, want="video", quality="best", context=None,
-               swarm=False):
+               swarm=False, dest_dir=None, **_kw):
+        # Signature tracks production fetch_media as called by
+        # download_service._run_fetch: dest_dir arrived after this
+        # fake was written, and the TypeError it raised turned the
+        # whole job into a download failure (no file sent). The
+        # remaining _run_fetch kwargs (timeout, gif_*, format_spec,
+        # page_url, swarm_min_bytes) are accepted and ignored — the
+        # fake returns a canned result and uses none of them.
         return FetchMediaResult(ok=True, path="/tmp/clip.mp4",
                                 title="Clip", kind="video",
                                 duration_s=12.0)
