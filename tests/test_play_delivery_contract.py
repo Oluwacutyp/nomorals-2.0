@@ -133,6 +133,26 @@ SEARCH_ATTEMPTS = [
 
 MATCH = ("Lifestyle (YA MAN)", "Ayo Maff")
 
+# Slice 239: the ELIGIBLE alternative the floored contract offers.
+# Exact title, empty artist field — the title-evidence fallback —
+# so pick_list_eligible admits it; NOT confident, because the
+# artist coverage is 0 < 0.5, so it is pick-list material, never
+# auto-sent. The namesake stays excluded beside it.
+REUP = {"kind": "soundcloud",
+        "path": "https://soundcloud.com/someone/lifestyle-ya-man-reup",
+        "title": "Lifestyle (YA MAN) [reup]", "artist": ""}
+
+# The honest blocked report when the only alternative is excluded
+# by the pick-list relevance floor (slice 239): no pick list, no
+# token. Pinned byte-exact from the live run — any list appended
+# to it, or any change to the blocked line, fails this pin.
+_BLOCKED_NO_PICK_LINE = "couldn't download “Lifestyle (YA MAN)” from any source.\n1 match blocked.\n<blockquote expandable>⚠ found “Lifestyle (YA MAN)” — Ayo Maff on SoundCloud — but couldn't download it (This video is DRM protected).</blockquote>"
+
+# The pick-list row the eligible re-upload renders as (slice 239):
+# styled by the design system, so pinned byte-exact from the live
+# run, never typed from memory.
+_REUP_PICK_ROW = '1. ℒ𝒾𝒻ℯ𝓈𝓉𝓎𝓁ℯ (𝒴𝒜 ℳ𝒜𝒩) [𝓇ℯ𝓊𝓅] [SoundCloud]'
+
 
 @pytest.fixture(autouse=True)
 def _clean_pick_cache():
@@ -214,6 +234,15 @@ def test_matcher_no_artist_in_query_title_alone_decides():
 
 
 def test_blocked_match_namesake_not_sent_picklist_offered():
+    # Slice 239: re-pinned to the floored contract. The namesake
+    # ("Ya Man Ain't Me" by Cover Crew) is a DIFFERENT song by a
+    # contradicting artist — it shares only the "(YA MAN)"
+    # parenthetical and names neither the requested title's head
+    # word nor the requested artist — so the pick-list relevance
+    # floor (owner report 2026-12-06, picklist.py:825) keeps it off
+    # the list. The test's name is historical: no pick list is
+    # offered for the namesake anymore; the true outcome is the
+    # honest blocked report, pinned here byte-exact.
     rt = _handler()
     chat = _chat()
     engine = mock.Mock()
@@ -233,10 +262,60 @@ def test_blocked_match_namesake_not_sent_picklist_offered():
     assert "SoundCloud" in out
     assert "DRM" in out
     assert "couldn't download" in out
-    # The namesake is offered as a CHOICE, not sent as the delivery.
-    assert "Ya Man Ain't Me" in out
-    assert re.search(r"pick:[0-9a-f]{8}", out)
+    # The namesake is NOT offered as a choice: the floor excludes
+    # it, so there is no pick list and no pick: token — the whole
+    # reply is the honest blocked report, pinned exactly.
+    assert "Ya Man Ain't Me" not in out
+    assert re.search(r"pick:[0-9a-f]{8}", out) is None
+    assert out == _BLOCKED_NO_PICK_LINE
     assert "sent “" not in out
+
+
+def test_picklist_floor_excludes_namesake_not_the_list():
+    # Negative control (slice 239): the re-pin above is not
+    # vacuous — it is the FLOOR, not a dead pick-list path, that
+    # keeps the namesake out. The unit verdicts pin the floor for
+    # the exact inputs, and the same rig offers a list for the
+    # eligible re-upload while offering none for the namesake. If
+    # the floor were weakened to admit the namesake, the first half
+    # fails; if pick lists stopped working entirely, the second
+    # half fails.
+    from nomorals.media.picklist import pick_list_eligible
+
+    assert pick_list_eligible(
+        "Ya Man Ain't Me", "Cover Crew",
+        "Lifestyle (YA MAN)", "Ayo Maff") is False
+    assert pick_list_eligible(
+        "Lifestyle (YA MAN) [reup]", "",
+        "Lifestyle (YA MAN)", "Ayo Maff") is True
+    rt = _handler()
+    chat = _chat()
+    engine = mock.Mock()
+    engine.queue.return_value = []
+    engine.download.return_value = {
+        "ok": False, "reason": "This video is DRM protected"}
+    out_namesake, sent = rt._play_send_with_fallthrough(
+        engine, dict(REAL), [dict(NAMESAKE)], SEARCH_ATTEMPTS,
+        chat, match=MATCH, query="lifestyle (YA MAN) by Ayo Maff")
+    assert sent is False
+    assert "Ya Man Ain't Me" not in out_namesake
+    assert re.search(r"pick:[0-9a-f]{8}", out_namesake) is None
+    assert out_namesake == _BLOCKED_NO_PICK_LINE
+    # Same rig, second call: the first call recorded the SoundCloud
+    # URL in the durable failure memory, so clear it first (the
+    # per-test fixture does the same at setup) — otherwise the
+    # match is skipped as "link failed recently" instead of
+    # attempted and DRM-blocked.
+    from nomorals.media import download_failures as _df
+
+    _df.clear_failures()
+    out_reup, sent = rt._play_send_with_fallthrough(
+        engine, dict(REAL), [dict(REUP)], SEARCH_ATTEMPTS,
+        chat, match=MATCH, query="lifestyle (YA MAN) by Ayo Maff")
+    assert sent is False
+    assert "pick one" in out_reup
+    assert re.search(r"pick:[0-9a-f]{8}", out_reup)
+    assert _REUP_PICK_ROW in out_reup
 
 
 def test_blocked_match_without_alternatives_reports_blocks():
@@ -393,24 +472,37 @@ def test_picklist_choice_delivers_the_chosen_candidate():
     engine.queue.return_value = []
     engine._enqueue.side_effect = lambda p, k, t, **kw: {
         "kind": k, "path": p, "title": t, "artist": kw.get("artist", "")}
-    # First the blocked-match outcome that produces the pick-list...
+    # Slice 239: re-pinned to the floored contract. The first half
+    # is no longer "the blocked-match outcome that produces the
+    # pick-list" from the namesake — the floor excludes the namesake
+    # (a different song by a contradicting artist), so the list is
+    # produced by the ELIGIBLE re-upload instead, with the namesake
+    # absent from it. The owner still picks ON PURPOSE — now the
+    # offered re-upload — and the choice is still delivered.
     engine.download.return_value = {
         "ok": False, "reason": "This video is DRM protected"}
     out, _sent = rt._play_send_with_fallthrough(
-        engine, dict(REAL), [dict(NAMESAKE)], SEARCH_ATTEMPTS,
+        engine, dict(REAL), [dict(NAMESAKE), dict(REUP)], SEARCH_ATTEMPTS,
         chat, match=MATCH, query="lifestyle (YA MAN) by Ayo Maff")
+    assert engine.download.call_count == 1
+    assert engine.download.call_args[0][0]["path"] == SC_URL
+    # The list is offered — for the re-upload, never the namesake.
+    assert "pick one" in out
+    assert "Ya Man Ain't Me" not in out
+    assert _REUP_PICK_ROW in out
     token = re.search(r"pick:([0-9a-f]{8})", out).group(1)
-    # ...then the owner picks the namesake ON PURPOSE.
+    # ...then the owner picks the offered re-upload ON PURPOSE.
     engine.download.return_value = {
-        "ok": True, "path": "/tmp/namesake.mp3", "title": "Ya Man Ain't Me"}
+        "ok": True, "path": "/tmp/reup.mp3",
+        "title": "Lifestyle (YA MAN) [reup]"}
     with mock.patch("nomorals.media.playback.PlaybackEngine",
                     return_value=engine):
         ack = rt._control_play(f"pick {token} 1", chat.key)
     assert ack == ""
-    job = _wait_play_job(chat.key, "Ya Man Ain't Me")
+    job = _wait_play_job(chat.key, "Lifestyle (YA MAN) [reup]")
     rt.gateway.send_file.assert_called_once()
-    assert "/tmp/namesake.mp3" in rt.gateway.send_file.call_args[0]
-    assert "Ya Man Ain't Me" in str(job.result.get("text") or "")
+    assert "/tmp/reup.mp3" in rt.gateway.send_file.call_args[0]
+    assert "Lifestyle (YA MAN) [reup]" in str(job.result.get("text") or "")
 
 
 # ── (5) delivered identity: caption + filename ────────────────────────
