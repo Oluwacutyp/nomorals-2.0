@@ -1030,17 +1030,24 @@ def test_gshop_dj_request_jumps_queue_without_token_roundtrip(tmp_path):
     # The token count is unchanged either way: on the success path
     # no token is banked (the queue IS the value), exactly as the
     # removed _gshop_dj_request did.
-    import time
+    # Slice 229: the party's starts_at seed is MIDDAY_TS + 60, not
+    # the live clock — production only checks starts_at <= 0
+    # (create_party, parties.py:661; create_event, events.py:448)
+    # and no driven path compares it to the real clock (start_party
+    # / request_track / vote_track / queue_ranked / store.live and
+    # the dj_request handler read state, not starts_at), so the
+    # frozen seed cannot change the outcome.
     from unittest import mock
 
     from nomorals.community import parties as parties_mod
     from nomorals.community.parties import _party_manager
+    from tests.frozen_clock import MIDDAY_TS
 
     rt, surface, _ = _gshop_rig(tmp_path)
     _gfund(surface)
     before = surface.economy.balance(_GKEY, "55")
     mgr = _party_manager(rt.context)
-    party = mgr.create_party(_GKEY, "Friday Party", time.time() + 60,
+    party = mgr.create_party(_GKEY, "Friday Party", MIDDAY_TS + 60,
                              host="host1")
     assert party is not None and mgr.start_party(party)
     rival = mgr.request_track(party, "99", "Rival Song")
@@ -1068,11 +1075,15 @@ def test_gshop_dj_request_never_loses_paid_buy_to_failure(tmp_path):
     # the buyer paid and got no reply and no token.  The fallback
     # is the removed _gshop_dj_request's shape: re-grant the token
     # via a fresh store (best effort) and return the banked reply.
-    import time
+    # Slice 229: the leg-2 party's starts_at seed is MIDDAY_TS + 60
+    # (same freeze-safe shape as the jumps-queue test above —
+    # production only checks starts_at <= 0, no driven path
+    # compares it to the real clock).
     from unittest import mock
 
     from nomorals.community import parties as parties_mod
     from nomorals.community.parties import _party_manager
+    from tests.frozen_clock import MIDDAY_TS
 
     def _boom(*a, **k):
         raise RuntimeError("token store exploded")
@@ -1095,7 +1106,7 @@ def test_gshop_dj_request_never_loses_paid_buy_to_failure(tmp_path):
     _gfund(surface)
     before = surface.economy.balance(_GKEY, "55")
     mgr = _party_manager(rt.context)
-    party = mgr.create_party(_GKEY, "Friday Party", time.time() + 60,
+    party = mgr.create_party(_GKEY, "Friday Party", MIDDAY_TS + 60,
                              host="host1")
     assert party is not None and mgr.start_party(party)
     with mock.patch.object(parties_mod.PartyManager, "request_track",

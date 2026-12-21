@@ -66,6 +66,17 @@ import pytest
 #: window judged against the injected now (see
 #: docs/CAPS_SWEEP_SLICE203.md). The file reads 0 now and leaves
 #: the baseline. Pinned total 1,500/470 -> 1,495/469.
+#: Slice 213: tests/test_telegram_dm_loop.py re-pinned 4 -> 5
+#: (the S5 sweep reads the deferral's expiry against the real
+#: registration instant); the pinned sum moved to 1,496/469 but
+#: this header was never updated.
+#: Slice 229: the 2 extra reads slice 212 found in
+#: tests/test_games_economy_branch.py (slice 204's dj_request
+#: tests, both a time.time() + 60 starts_at seed) are frozen to
+#: MIDDAY_TS + 60 — production only checks starts_at <= 0 and no
+#: driven path compares it to the real clock (see
+#: docs/CAPS_SWEEP_SLICE229.md). The file stays at baseline 9;
+#: pinned total is 1,496/469, live 1,496/469.
 BASELINE: dict[str, int] = {
 # Grandfathered (slice 147): date-based sweep sharding —
 # today % parts rotates which shard runs; freezing would pin
