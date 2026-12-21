@@ -65,7 +65,8 @@ class TestWhatsAppFlushRendering:
         adapter.connected.set()
         sent: list[tuple[str, str]] = []
 
-        def _record(chat, text, *, reply_to="", buttons=None, fresh=False):
+        def _record(chat, text, *, reply_to="", buttons=None,
+                    mentions=None, fresh=False):
             sent.append((chat.chat_id, text))
             return (SendResult(ok=True, platform="whatsapp",
                                message_id="m1"), True)
@@ -505,11 +506,13 @@ class TestTelegramBotVoiceSend:
 # ── Menus: WhatsApp /help must serve the WhatsApp-native menu ──────────────
 
 class TestWhatsAppHelpMenuWiring:
-    """control.help_menu('whatsapp') renders a purpose-built,
-    text-first WhatsApp menu — but on pristine HEAD nothing in
-    production called it: the runtime's /help branch answered every
-    platform with detailed_help() (Telegram-styled catalog), so the
-    owner's "WhatsApp gets its OWN menu" rule was dead code."""
+    """WhatsApp gets its OWN menu (owner rule): bare /help on
+    WhatsApp serves the WhatsApp-authored live menu session
+    home when the surface has buttons (a real inbound
+    message), and the text-first whatsapp_menu() frame as the
+    fallback for buttonless contexts. control.help_menu
+    ('whatsapp') is that fallback — the runtime's /help branch
+    calls it whenever the session gate returns None."""
 
     def _runtime(self):
         from nomorals.agents.context import build_context
@@ -558,13 +561,41 @@ class TestWhatsAppHelpMenuWiring:
         key = "whatsapp:2348012345678@c.us"
         out = runtime.handle_control("/help", key,
                                      message=self._msg("/help", key))
-        # The WhatsApp-native menu's stable markers (XMD frame
-        # since 2026-11-05: category titles ride small-capped).
-        # DELIBERATELY RE-PINNED (presentation Phase 2, 2026-11-11):
-        # the fallback's old "_text-first — no buttons_" line is
-        # gone — F1 made buttons real, so the text form now says
-        # what it is and where the tappable menu lives.
-        assert "text-first — no buttons" not in out
+        # DELIBERATELY RE-PINNED (slice 228): bare /help on
+        # WhatsApp with a real inbound message serves the LIVE
+        # menu session home (buttons completion, 2026-11-08;
+        # paging law, 2026-11-07) — the WhatsApp-authored
+        # section tree in one message with tappable category
+        # buttons — not the text-form whatsapp_menu() frame.
+        # That frame is the fallback for buttonless contexts
+        # only (message=None), pinned by
+        # test_whatsapp_help_buttonless_gets_text_form_menu
+        # below. The old pins ("the text form of the menu",
+        # small-capped "ɢʀᴏᴜᴘs & ᴄᴏᴍᴍᴜɴɪᴛɪᴇs") are the
+        # fallback frame's markers and never appear in the
+        # session home — the session home renders the groups
+        # row in script with a tappable button instead.
+        text = out.text
+        assert "the text form of the menu" not in text
+        assert "text-first — no buttons" not in text
+        assert "ᴅᴇᴠᴏɴ — ᴄᴏᴍᴍᴀɴᴅ ᴍᴇɴᴜ" in text
+        assert "tap a category — every page lives in this one message" in text
+        assert "𝓰𝓻𝓸𝓾𝓹𝓼 & 𝓬𝓸𝓶𝓶𝓾𝓷𝓲𝓽𝓲𝓮𝓼" in text
+        assert any(("👥 groups & communities", "list groups") in row
+                   for row in out.buttons)
+
+    def test_whatsapp_help_buttonless_gets_text_form_menu(self):
+        # Negative control for the re-pin above: the
+        # WhatsApp-native text-form menu is still the live
+        # fallback — a buttonless /help (no inbound message)
+        # falls through the session gate and serves
+        # help_menu("whatsapp") exactly.
+        from nomorals.social.chat.control import whatsapp_menu
+        runtime = self._runtime()
+        key = "whatsapp:2348012345678@c.us"
+        out = runtime.handle_control("/help", key, message=None)
+        assert isinstance(out, str)
+        assert out == whatsapp_menu()
         assert "the text form of the menu" in out
         assert "ɢʀᴏᴜᴘs & ᴄᴏᴍᴍᴜɴɪᴛɪᴇs" in out
 
