@@ -6069,9 +6069,11 @@ def _infer_parameters(fn: Callable[..., Any]) -> dict[str, Any]:
     return out
 
 
-#: Python type names -> JSON Schema type names. ``_type_name`` maps only
-#: these exact simple names; anything else (``list[str]``, ``str | None``,
-#: ``Optional[str]``, …) passes through unchanged.
+#: Python type names -> JSON Schema type names. ``_type_name`` maps the
+#: exact simple names below, and collapses generic/union hints to their
+#: base type (``list[str]`` -> ``array``, ``dict[str, Any]`` -> ``object``,
+#: ``Optional[str]`` / ``str | None`` -> ``string``) — JSON Schema has no
+#: generics/unions here. Anything else passes through unchanged.
 _TYPE_ALIASES = {
     "str": "string",
     "int": "integer",

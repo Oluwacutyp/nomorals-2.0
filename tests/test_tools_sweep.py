@@ -97,7 +97,8 @@ class RegistrySweepTests(unittest.TestCase):
                     max_bytes: int = 100) -> dict:
             return {}
 
-        reg.register("fs_read", fs_read, description="read a file")
+        reg.register("fs_read", fs_read, description="read a file",
+                     capability="fs.read")
         listing = reg.prompt_listing()
         line = [ln for ln in listing.splitlines()
                 if ln.startswith("- fs_read(")][0]
@@ -134,7 +135,15 @@ class RegistrySweepTests(unittest.TestCase):
         self.assertEqual(_type_name(list), "array")
         self.assertEqual(_type_name(dict), "object")
         self.assertEqual(_type_name("str"), "string")
-        self.assertEqual(_type_name("list[str]"), "list[str]")
+        # Generic/union hints collapse to their base JSON Schema type
+        # (registry.py: "JSON Schema has no generics/unions here") —
+        # the pre-CR-7 pin of "list[str]" passthrough went stale when
+        # the Dec 12 tools-cmdline follow-up (merge 19ea1475) added
+        # the stripping; "array" is the deliberate live behaviour.
+        self.assertEqual(_type_name("list[str]"), "array")
+        self.assertEqual(_type_name("dict[str, Any]"), "object")
+        self.assertEqual(_type_name("Optional[str]"), "string")
+        self.assertEqual(_type_name("str | None"), "string")
         self.assertEqual(_type_name(""), "any")
 
         def fn(a: str, b: int, c: bool = True) -> None:
@@ -187,8 +196,13 @@ class RegistrySweepTests(unittest.TestCase):
 
     def test_close_name_suggestion(self):
         reg = ToolRegistry(FakeContext())
+        # CR-7 (strict mode, the default) rejects an empty capability
+        # at registration; the dummy lambda touches nothing real, so
+        # it declares the sanctioned public shape (capability="none"
+        # + read_only) — there is no mail capability in Capability.ALL.
         reg.register("send_email", description="x",
-                     parameters={})(lambda: None)
+                     parameters={}, capability="none",
+                     annotations={"read_only": True})(lambda: None)
         outcome = reg.call("send_emial", actor="t")
         self.assertFalse(outcome.ok)
         self.assertIn("send_email", str(outcome.error))
@@ -196,7 +210,11 @@ class RegistrySweepTests(unittest.TestCase):
     def test_idempotency_key_replays_result(self):
         reg = ToolRegistry(FakeContext())
         calls = []
-        reg.register("flip", description="x", parameters={})(lambda: calls.append(1))
+        # Same CR-7 declaration as test_close_name_suggestion: the
+        # dummy "flip" tool touches nothing real.
+        reg.register("flip", description="x", parameters={},
+                     capability="none",
+                     annotations={"read_only": True})(lambda: calls.append(1))
         reg.call("flip", actor="t", idempotency_key="k1")
         reg.call("flip", actor="t", idempotency_key="k1")
         self.assertEqual(len(calls), 1)
