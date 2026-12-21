@@ -30,14 +30,30 @@ from unittest import mock
 from nomorals.social.chat.base import ChatKind, ChatRef, MediaRef
 
 # The text-art card for Midnight City / M83, exactly as
-# render_music_text_card renders it.
+# render_music_text_card renders it — header double-struck,
+# title/artist names in script. Anchored to the live render by
+# test_caption_is_the_rendered_music_card below: the consumers
+# hand CAPTION to an adapter and assert it comes back, so only
+# that test can catch the constant going stale again.
 CAPTION = ("✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-           "💥 Devon music engine 💥\n"
+           "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
            "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-           "♪ Ｍｉｄｎｉｇｈｔ Ｃｉｔｙ ♫\n"
-           "🎤 M83\n"
+           "♪ ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒞𝒾𝓉𝓎 ♫\n"
+           "🎤 ℳ83\n"
            "(^～^;ゞ ♪\n"
            "✦•┈๑⋅⋯ ⋯⋅๑┈•✦")
+
+
+def test_caption_is_the_rendered_music_card():
+    # CAPTION is the pin for the real card, not a second copy of
+    # itself: the five consumers below hand it to an adapter and
+    # assert it comes back unchanged, so a stale CAPTION would
+    # pass by construction. This test anchors it to the production
+    # render — it fails if the render drifts or the constant goes
+    # stale again.
+    from nomorals.media.music_card import render_music_text_card
+
+    assert render_music_text_card("Midnight City", "M83") == CAPTION
 
 
 class _FakeBridge:
