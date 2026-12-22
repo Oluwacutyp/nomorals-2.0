@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 from nomorals.community.groups import GroupStore, control_cgroup
+from tests.frozen_clock import MIDDAY_TS, FrozenClock
 
 
 # ── harness ──────────────────────────────────────────────────────────────
@@ -371,18 +372,32 @@ def test_party_next_track_plays_audio_and_groups_stay_separate(tmp_path):
 
 # ── item 5: themed digest tick ───────────────────────────────────────────
 
-def test_digest_tick_publishes_busy_group_and_watermarks(tmp_path):
+def test_digest_tick_publishes_busy_group_and_watermarks(tmp_path,
+                                                         monkeypatch):
     from nomorals.community.groups import (
         run_themed_group_digest_tick_once)
 
     ctx, chat = _ctx(tmp_path), _chat()
     gid = _new_group(ctx, chat)
     store = GroupStore()
+    # Slice 252: the tick's 6h recency window is judged against the
+    # `now` it is driven at, while system_post() stamps posts at the
+    # real clock (groups._now). The old test pinned `now` to noon
+    # today (datetime.now().replace(hour=12, ...)) and seeded posts
+    # at the real clock, so in the small hours UTC the posts landed
+    # ~12h before noon — outside the window — and nothing published.
+    # The window is correct; the test pinned an inconsistent
+    # now/post-time pair. Both now come from one frozen clock here:
+    # posts are stamped at MIDDAY_TS via the groups._now seam and
+    # the tick is driven at the same MIDDAY_TS, so the pair is
+    # consistent at any real hour and the test no longer reads the
+    # wall clock at all.
+    clock = FrozenClock()
+    monkeypatch.setattr("nomorals.community.groups._now", clock.now)
     for i in range(5):
         assert store.system_post(gid, f"update {i} from the group") is not None
     # Noon today: outside quiet hours, so the gate lets it through.
-    now = datetime.now().replace(hour=12, minute=0, second=0,
-                                 microsecond=0).timestamp()
+    now = MIDDAY_TS
     summary = run_themed_group_digest_tick_once(store=store, now=now)
     assert summary["published"], summary
     assert summary["published"][0]["group"] == gid
@@ -392,6 +407,46 @@ def test_digest_tick_publishes_busy_group_and_watermarks(tmp_path):
     summary2 = run_themed_group_digest_tick_once(store=store, now=now + 60)
     assert summary2["published"] == []
     assert summary2["skipped"] >= 1
+
+
+def test_digest_tick_small_hours_posts_count_at_morning_tick(tmp_path,
+                                                            monkeypatch):
+    """Slice 252: the flaky window, on a controlled clock.
+
+    Posts made in the small hours must still count when the morning
+    tick runs: seed 5 posts at 03:00 (frozen), tick at 03:30 — the
+    quiet-hours gate holds the routine digest (skipped, and NOT
+    watermarked, so the next tick retries) — then tick at 08:00,
+    when the posts are 5h old, inside the 6h window and outside
+    quiet hours, and the digest publishes. This is the geometry the
+    old noon pin got wrong (posts 12h before the tick fell outside
+    the window); here the same window contract is asserted with
+    both clocks controlled, so it passes at any real hour.
+    """
+    from nomorals.community.groups import run_themed_group_digest_tick_once
+
+    ctx, chat = _ctx(tmp_path), _chat()
+    gid = _new_group(ctx, chat)
+    store = GroupStore()
+    clock = FrozenClock(datetime(2026, 10, 14, 3, 0, 0).timestamp())
+    monkeypatch.setattr("nomorals.community.groups._now", clock.now)
+    for i in range(5):
+        assert store.system_post(gid, f"update {i} from the group") is not None
+    # 03:30: posts are 30 min old (inside the window) but quiet
+    # hours hold the digest — skipped, and not watermarked.
+    held = run_themed_group_digest_tick_once(store=store,
+                                             now=clock.advance(1800))
+    assert held["published"] == [], held
+    assert held["skipped"] >= 1
+    # 08:00: the same posts are 5h old — inside the 6h window,
+    # outside quiet hours — so the digest publishes.
+    clock.advance(4.5 * 3600)
+    summary = run_themed_group_digest_tick_once(store=store,
+                                                now=clock.now())
+    assert summary["published"], summary
+    assert summary["published"][0]["group"] == gid
+    feed = [p.text for p in store.feed(gid, limit=50)]
+    assert any("While you were away" in t for t in feed)
 
 
 def test_digest_tick_skips_quiet_group(tmp_path):

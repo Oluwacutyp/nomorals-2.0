@@ -228,7 +228,11 @@ BASELINE: dict[str, int] = {
     "tests/test_d1921m9_marks.py": 2,
     "tests/test_d2223_stage_a.py": 3,
     "tests/test_deadthings_economy.py": 1,
-    "tests/test_deadthings_music_party.py": 9,
+    # Slice 252: 9 -> 8 — the digest-tick test's datetime.now() noon
+    # pin is frozen to MIDDAY_TS (posts stamped via the groups._now
+    # seam at the same frozen instant); the remaining 8 reads stay
+    # pinned with their reasons.
+    "tests/test_deadthings_music_party.py": 8,
     "tests/test_deep_research.py": 2,
     "tests/test_design_absorption.py": 2,
     "tests/test_design_states_boards.py": 1,
