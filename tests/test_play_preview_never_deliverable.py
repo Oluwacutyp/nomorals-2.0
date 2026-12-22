@@ -24,8 +24,11 @@ The law pinned here:
 
 import re
 import time
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest import mock
+
+import pytest
 
 from nomorals.media.picklist import PickCache
 from nomorals.media.resolver import ResolvedAudio, SourceResolver
@@ -37,10 +40,50 @@ ITUNES_PAGE = "https://music.apple.com/us/song/fear/1440857781"
 DEEZER_PREVIEW_URL = "https://cdns-preview-9.dzcdn.net/stream/fear.mp3"
 YT_URL = "https://www.youtube.com/watch?v=abcdefghijk"
 
-# The delivered line since the version-buttons pass: the song line plus
-# the typed-fallback hint (tap below, or type).
-_FEAR_LINE = ("🎵 FEAR — NF\n🎛 Versions: Reverb · Nightcore · Slowed "
-              "· Sped up — tap below, or type /play FEAR reverb")
+# The delivered line since the version-buttons pass, now the designed
+# music card (owner correction 2026-11-30 — the card is design art in
+# the message text, never an image): the fancy-font "DEVON MUSIC
+# ENGINE" header + song/artist in script + the version hint and the
+# house footer.  The old plain song line (musical-note emoji + FEAR
+# — NF) is the pre-card shape; render_music_caption is the current
+# contract.
+_FEAR_LINE = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "♪ ℱℰ𝒜ℛ ♫\n"
+    "🎤 𝒩ℱ\n"
+    "(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "\n"
+    "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
+    "or type /play FEAR reverb\n"
+    "📜 Lyrics: tap below, or type /play lyrics FEAR\n"
+    "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply /save "
+    "to this song\n"
+    "Powered by peacethefirst")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path, monkeypatch):
+    # Same seam as tests/test_download_scenarios.py (slice 244): the
+    # fall-through consults the durable download-failure memory
+    # (dead_kind_for_url) before attempting a candidate, and the
+    # real-home ledger in this cell already records these very
+    # fixture URLs as failed (the YouTube fixture URL, the
+    # archive.org fixture URL — recorded by earlier suite runs), so
+    # without per-test isolation the fall-through skips the
+    # candidates before any download is attempted and the tests see
+    # a generic failure instead of the preview/clip behaviour they
+    # pin.  The store resolves NM_HOME per call, so redirecting it
+    # per test + clearing the ledger is enough; nothing about the
+    # guard itself changes.
+    from nomorals.media import download_failures as _df
+
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 ITUNES_PAYLOAD = (
     '{"results": [{"trackName": "FEAR", "artistName": "NF",'
@@ -164,34 +207,41 @@ def test_sweep_excludes_previews_keeps_full_and_attempts():
     # The mock list must cover EVERY source in search_candidates_detailed's
     # sweep, in sweep order: an unmocked source runs live, and Mdundo did
     # (returning 8 real hits that filled the limit before YouTube).
-    with mock.patch.object(r, "_itunes_search_many",
-                           return_value=[itunes_hit]), \
-            mock.patch.object(r, "_deezer_search_many", return_value=[]), \
-            mock.patch.object(r, "_youtube_search_many",
-                              return_value=[yt_hit]), \
-            mock.patch.object(r, "_netnaija_search_many", return_value=[]), \
-            mock.patch.object(r, "_notjustok_search_many", return_value=[]), \
-            mock.patch.object(r, "_tooxclusive_search_many",
-                              return_value=[]), \
-            mock.patch.object(r, "_mp3pm_search_many", return_value=[]), \
-            mock.patch.object(r, "_mp3juice_search_many", return_value=[]), \
-            mock.patch.object(r, "_mdundo_search_many", return_value=[]), \
-            mock.patch.object(r, "_soundcloud_search_many",
-                              return_value=[]), \
-            mock.patch.object(r, "_bandcamp_search_many", return_value=[]), \
-            mock.patch.object(r, "_youtube_music_search_many",
-                              return_value=[]), \
-            mock.patch.object(r, "_archiveorg_search_many",
-                              return_value=[]), \
-            mock.patch.object(r, "_jamendo_search_many", return_value=[]), \
-            mock.patch.object(r, "_fma_search_many", return_value=[]), \
-            mock.patch.object(r, "_jiosaavn_search_many", return_value=[]), \
-            mock.patch.object(r, "_musicbrainz_search_many",
-                              return_value=[]), \
-            mock.patch.object(r, "_openverse_search_many", return_value=[]), \
-            mock.patch.object(r, "_wikimedia_search_many",
-                              return_value=[]):
-        cands, attempts = r.search_candidates_detailed("nf fear", limit=8)
+    # LoadedHitz and Audiomack joined the sweep after this test was
+    # written (slice 245): unmocked, they ran live in the sandbox and
+    # returned real hits that crowded the list before YouTube.
+    # (ExitStack, not one long `with`: CPython 3.12 refuses more
+    # than ~20 statically nested blocks in one function, and the
+    # 21-source list already exceeds that as a single `with` chain.)
+    _sweep_mocks = [
+        ("_itunes_search_many", [itunes_hit]),
+        ("_deezer_search_many", []),
+        ("_youtube_search_many", [yt_hit]),
+        ("_netnaija_search_many", []),
+        ("_notjustok_search_many", []),
+        ("_tooxclusive_search_many", []),
+        ("_loadedhitz_search_many", []),
+        ("_audiomack_search_many", []),
+        ("_mp3pm_search_many", []),
+        ("_mp3juice_search_many", []),
+        ("_mdundo_search_many", []),
+        ("_soundcloud_search_many", []),
+        ("_bandcamp_search_many", []),
+        ("_youtube_music_search_many", []),
+        ("_archiveorg_search_many", []),
+        ("_jamendo_search_many", []),
+        ("_fma_search_many", []),
+        ("_jiosaavn_search_many", []),
+        ("_musicbrainz_search_many", []),
+        ("_openverse_search_many", []),
+        ("_wikimedia_search_many", []),
+    ]
+    with ExitStack() as _stack:
+        for _name, _ret in _sweep_mocks:
+            _stack.enter_context(
+                mock.patch.object(r, _name, return_value=_ret))
+        cands, attempts = r.search_candidates_detailed(
+            "nf fear", limit=8)
     assert [c.kind for c in cands] == ["youtube"]
     joined = " | ".join(attempts)
     assert "itunes-search" in joined  # the source was still consulted
@@ -366,8 +416,19 @@ def test_fallthrough_preview_match_plus_namesake_picklist_is_clean():
     preview = {"kind": "itunes", "path": ITUNES_PAGE, "title": "FEAR",
                "artist": "NF", "duration": 213.0, "downloadable": False,
                "preview_only": True}
+    # The namesake is a genuine full-track candidate that the
+    # pick-list floor lets through but never auto-delivers: it shares
+    # the "FEAR" title token with the request and names no artist
+    # (match_confidence 0.4 — below the 0.5 confident floor — yet
+    # pick_list_eligible).  The old "Midnight Drive" / "Someone Else"
+    # namesake predates the floor (owner report 2026-12-06, slices
+    # 237–239): it shares no title token and names a contradicting
+    # artist, so the floor — deliberate, untouched here — keeps it
+    # off the list and the test saw the previews-only line instead
+    # of the pick-list.  The row wears the design system's script
+    # rendering, hence the styled assertion below.
     other = {"kind": "youtube", "path": YT_URL,
-             "title": "Midnight Drive", "artist": "Someone Else",
+             "title": "FEAR Midnight Drive Mix", "artist": "",
              "duration": 180.0}
     engine = mock.Mock()
     engine.queue.return_value = []
@@ -383,7 +444,7 @@ def test_fallthrough_preview_match_plus_namesake_picklist_is_clean():
     # The user hears the preview truth…
     assert "30-second preview" in out
     # …and the pick-list holds ONLY the genuine full-track candidate.
-    assert "Midnight Drive" in out
+    assert "ℳ𝒾𝒹𝓃𝒾ℊ𝒽𝓉 𝒟𝓇𝒾𝓋ℯ" in out
     assert "30s preview" not in out
     assert PREVIEW_URL not in out
     assert not re.search(r"\[iTunes[^\]]*\]\s*FEAR", out)
