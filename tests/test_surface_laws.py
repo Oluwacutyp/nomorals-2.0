@@ -867,6 +867,109 @@ class PresentationFlowTests(unittest.TestCase):
     def test_play_flow_whatsapp(self) -> None:
         self._assert_flow("whatsapp")
 
+    def test_delivery_fires_celebration_expression(self) -> None:
+        """Slice 253: the delivery celebration used to die on EVERY
+        delivery — ``_celebrate_delivery`` passed ``fire()`` a
+        two-argument lambda, but ``fire()`` calls ``send(ref)``
+        with one MediaRef, so the log carried "expression
+        fire(celebration) failed: ... lambda() missing 1 required
+        positional argument: 'media_ref'" and no celebration ever
+        landed. The flow now sends the track AND the celebration
+        media, with no such record."""
+        import logging
+
+        seen: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record):  # noqa: D102 - probe handler
+                seen.append(record.getMessage())
+
+        handler = _Capture()
+        handler.setLevel(logging.DEBUG)
+        logger = logging.getLogger("nomorals.social.expression")
+        logger.addHandler(handler)
+        old_level = logger.level
+        logger.setLevel(logging.DEBUG)
+        try:
+            adapter = self._drive_play("telegram")
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+        celeb = [f for f in adapter.files
+                 if not f[0].endswith(".mp3")]
+        self.assertEqual(len(celeb), 1, adapter.files)
+        self.assertIn("expression_media", celeb[0][0], celeb)
+        self.assertTrue(celeb[0][0].endswith(".gif"), celeb)
+        self.assertEqual(celeb[0][1], "")
+        bad = [m for m in seen
+               if "expression fire(celebration) failed" in m]
+        self.assertEqual(bad, [], seen)
+
+    def test_download_ledger_row_persists_with_requester(self) -> None:
+        """Slice 253: the durable job row used to lose its race
+        with its own DDL — the CREATE / ALTER / INSERT all rode
+        fire-and-forget submits the 4 write agents claim in any
+        order, so on a fresh store the INSERT could land before
+        the CREATE ("no such table") or the ALTER ("no column
+        named requester") and the row was lost; the DDL is
+        submitted once per runtime, so a lost ALTER never
+        retried and every later INSERT failed the same way. The
+        writes now ride one hash chain, so the row lands with
+        its requester on every fresh store — six fresh stores
+        here, so the old race has nowhere to hide."""
+        import logging
+
+        seen: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record):  # noqa: D102 - probe handler
+                seen.append(record.getMessage())
+
+        handler = _Capture()
+        handler.setLevel(logging.WARNING)
+        logger = logging.getLogger("nomorals.storage.db")
+        logger.addHandler(handler)
+        old_level = logger.level
+        logger.setLevel(logging.WARNING)
+        try:
+            for i in range(6):
+                context, tmp = _make_context()
+                try:
+                    gateway = ChatGateway(
+                        {name: FlowAdapter(name)
+                         for name in ("telegram", "whatsapp")},
+                        db=context.db)
+                    runtime = PartnerRuntime(
+                        context, gateway=gateway)
+                    try:
+                        job_id = f"s253-ledger-{i}"
+                        runtime._play_dl_record_start(
+                            job_id, "telegram:flow-telegram",
+                            "Ledger Song", requester="424242")
+                        runtime._play_dl_record_finish(job_id)
+                        self.assertTrue(
+                            context.db.drain(timeout=10.0))
+                        rows = context.db.query(
+                            "SELECT job_id, status, requester FROM "
+                            "play_download_jobs WHERE job_id = ?",
+                            (job_id,))
+                        self.assertEqual(len(rows), 1, rows)
+                        self.assertEqual(rows[0]["status"], "done")
+                        self.assertEqual(
+                            rows[0]["requester"], "424242")
+                    finally:
+                        runtime.stop()
+                finally:
+                    context.close()
+                    tmp.cleanup()
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+        bad = [m for m in seen
+               if "fire-and-forget write failed" in m
+               and "play_download_jobs" in m]
+        self.assertEqual(bad, [], seen)
+
 
 if __name__ == "__main__":
     unittest.main()

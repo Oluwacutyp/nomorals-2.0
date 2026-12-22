@@ -4141,7 +4141,14 @@ class RuntimeMediaMixin:
             service.fire(
                 "celebration", room=chat_key,
                 platform=str(getattr(chat, "platform", "")), settings={},
-                send=lambda _moment_chat, media_ref:
+                # fire() calls send(ref) with ONE argument — the
+                # MediaRef (expression.py: `send: Callable[[Any],
+                # Any]`; the sibling caller in runtime_expression
+                # passes `lambda ref: ...`). A two-argument lambda
+                # here used to die with "missing 1 required
+                # positional argument: 'media_ref'" on every
+                # delivery, so the celebration never fired.
+                send=lambda media_ref:
                     self._expression_send(shim, media_ref))
         except Exception as e:  # noqa: BLE001 - decoration, never fatal
             record_failure(
@@ -4215,6 +4222,36 @@ class RuntimeMediaMixin:
             self._play_dl_boot = bid
         return bid
 
+    @staticmethod
+    def _play_dl_write(db: Any, sql: str, params: Any = ()) -> None:
+        """Hand one ``play_download_jobs`` write to the DB.
+
+        The write agents claim by availability with NO FIFO order
+        (``storage.db``: ``_WriteSpace`` hands any unclaimed write
+        to any of the 4 agents, and the applying order is the
+        write-lock acquisition order, not the submit order) — so
+        the CREATE / ALTER / INSERT / UPDATE for this table must
+        ride one hash chain (``chain_table="play_download_jobs"``)
+        or a fast INSERT overtakes the CREATE (``no such table``)
+        or the ALTER (``no column named requester``) and the row
+        is lost; the DDL is submitted once per runtime, so a lost
+        ALTER never retries and every later INSERT fails the same
+        way. A DB without the chain seam (the ``_SqliteDb`` rig in
+        test_downloads_pass53, or any execute-only store) takes
+        the synchronous path, where order is trivially submit
+        order.
+        """
+        submit = getattr(db, "submit", None)
+        if submit is not None:
+            from ...storage.db import Database
+
+            if isinstance(db, Database):
+                submit(sql, params, chain_table="play_download_jobs")
+                return
+            submit(sql, params)
+            return
+        db.execute(sql, params)
+
     def _play_dl_db(self) -> Any | None:
         """The context DB with the downloads table ensured, or None.
 
@@ -4224,9 +4261,12 @@ class RuntimeMediaMixin:
         every one of those burn the full write-lock timeout (30s)
         before the reply path even started. The DDL is now
         fire-and-forget (``submit``) and enqueued at most once per
-        runtime: the actor applies it in FIFO order, so a record
-        write submitted after it lands after it. A submit that
-        raises (actor dead) still returns None, as before.
+        runtime. Ordering is NOT FIFO — the write agents claim by
+        availability — so the DDL and every record write ride one
+        hash chain (``_play_dl_write``), which is what makes a
+        record write submitted after the DDL land after it. A
+        submit that raises (actor dead) still returns None, as
+        before.
         """
         ctx = getattr(self, "context", None)
         db = getattr(ctx, "db", None) if ctx is not None else None
@@ -4235,9 +4275,8 @@ class RuntimeMediaMixin:
         if getattr(self, "_play_dl_table_submitted", False) is True:
             return db
         try:
-            submit = getattr(db, "submit", None)
-            _write = submit if submit is not None else db.execute
-            _write(
+            self._play_dl_write(
+                db,
                 "CREATE TABLE IF NOT EXISTS play_download_jobs ("
                 "job_id TEXT PRIMARY KEY, chat_key TEXT NOT NULL "
                 "DEFAULT '', title TEXT NOT NULL DEFAULT '', "
@@ -4247,12 +4286,13 @@ class RuntimeMediaMixin:
             # Stores created before the requester column existed
             # get it via a guarded ALTER (the agency_initiatives
             # lease-token precedent): the read checks the live
-            # table, the ALTER rides the actor queue after the
+            # table, the ALTER rides the same hash chain after the
             # CREATE above, so it never races the table's birth.
             cols = {r.get("name") for r in db.table_info(
                 "play_download_jobs")}
             if "requester" not in cols:
-                _write(
+                self._play_dl_write(
+                    db,
                     "ALTER TABLE play_download_jobs "
                     "ADD COLUMN requester TEXT NOT NULL DEFAULT ''")
             self._play_dl_table_submitted = True
@@ -4279,10 +4319,11 @@ class RuntimeMediaMixin:
         try:
             # Fire-and-forget: the restart ledger needs no result,
             # and a synchronous write here would burn the full
-            # write-lock timeout while the writer is held.
-            submit = getattr(db, "submit", None)
-            _write = submit if submit is not None else db.execute
-            _write(
+            # write-lock timeout while the writer is held. Chained
+            # with the DDL (see _play_dl_write) so the row can
+            # never land before its table and column exist.
+            self._play_dl_write(
+                db,
                 "INSERT OR REPLACE INTO play_download_jobs "
                 "(job_id, chat_key, title, boot_id, status, "
                 "created_at, requester) "
@@ -4292,7 +4333,8 @@ class RuntimeMediaMixin:
                  str(requester or "")[:80]))
             # Prune finished rows older than a week — the table is a
             # restart ledger, not an archive.
-            _write(
+            self._play_dl_write(
+                db,
                 "DELETE FROM play_download_jobs WHERE status != "
                 "'running' AND created_at < ?",
                 (time.time() - 7 * 24 * 3600,))
@@ -4305,9 +4347,12 @@ class RuntimeMediaMixin:
             return
         try:
             # Fire-and-forget, same reason as _play_dl_record_start.
-            submit = getattr(db, "submit", None)
-            _write = submit if submit is not None else db.execute
-            _write(
+            # Chained with the INSERT (see _play_dl_write) so the
+            # mark can never overtake the row it closes — an
+            # overtaking UPDATE would touch zero rows and leave the
+            # job "running" forever, to be misreported as lost.
+            self._play_dl_write(
+                db,
                 "UPDATE play_download_jobs SET status = 'done' "
                 "WHERE job_id = ? AND status = 'running'", (job_id,))
         except Exception as e:
@@ -4547,10 +4592,11 @@ class RuntimeMediaMixin:
                     # Fire-and-forget: the ledger mark needs no
                     # result, and a synchronous write here would
                     # burn the full write-lock timeout while the
-                    # writer is held.
-                    _submit = getattr(db, "submit", None)
-                    _write = _submit if _submit is not None else db.execute
-                    _write(
+                    # writer is held. Chained with the DDL (see
+                    # _play_dl_write) so the mark can never land
+                    # before its table exists.
+                    self._play_dl_write(
+                        db,
                         "UPDATE play_download_jobs SET status = "
                         "'lost-reported' WHERE job_id = ?",
                         (row.get("job_id"),))
