@@ -184,7 +184,13 @@ class TestRenderForms(unittest.TestCase):
             self.assertEqual(form, expected, platform)
         self.assertEqual(update_form("telegram-bot"), "edit")
         self.assertEqual(update_form("whatsapp"), "edit")
-        self.assertEqual(update_form("discord"), "supersede")
+        # Discord edits in place now: the interaction path
+        # (2026-12-07) gave it a real edit seam — the limits row
+        # (platform_limits.py:180-195) reads
+        # supports_text_edit=True and the adapter implements
+        # edit_message (discord.py:773, fetch + edit,
+        # view-carrying). The old "supersede" pin predates it.
+        self.assertEqual(update_form("discord"), "edit")
         self.assertEqual(update_form("sms"), "supersede")
 
 
@@ -274,9 +280,9 @@ class _Chat:
     key = "telegram-bot:42"
 
 
-class _DiscordChat(_Chat):
-    platform = "discord"
-    key = "discord:42"
+class _SmsChat(_Chat):
+    platform = "sms"
+    key = "sms:42"
 
 
 class TestCardHost(unittest.TestCase):
@@ -315,9 +321,17 @@ class TestCardHost(unittest.TestCase):
         self.assertEqual(back.message_id, "m2")
 
     def test_supersede_platform_never_edits(self) -> None:
-        chat = _DiscordChat()
+        # SMS is the supersede platform here: it has no text-edit
+        # seam (platform_limits: supports_text_edit defaults
+        # False), so a revision must land as a fresh send and the
+        # record must move. Discord used to play this role, but
+        # the 2026-12-07 interaction path gave it a real edit
+        # seam (edit_message, fetch + edit) — driving the
+        # supersede law there now edits in place, which is
+        # correct behaviour, not a violation.
+        chat = _SmsChat()
         card = self.host.publish(
-            _card(platform="discord", chat_key="discord:42"), chat)
+            _card(platform="sms", chat_key="sms:42"), chat)
         revised = self.host.revise(card, chat, body="v2")
         self.assertEqual(self.transport.edits, [])
         self.assertEqual(len(self.transport.sends), 2)
