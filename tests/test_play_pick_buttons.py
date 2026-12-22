@@ -234,6 +234,25 @@ def test_body_edits_picklist_final_with_buttons():
     assert _button_total(buttons) == 8
 
 
+# The dressed form of a plain final (slice 246, cluster E):
+# _play_download_bg wraps the body's final text in the designed
+# stage card (render_music_stage: fancy-font "DEVON MUSIC ENGINE"
+# header, script title, the plain text as the stage body) before
+# editing the ack — the ack never carries the bare text.  Pinned
+# literally from the live render (probe_e.py p3), verified
+# byte-for-byte against render_music_stage's output, never typed
+# from memory.  The test's law is unchanged: a plain final is
+# still not a pick-list, so it still carries no keyboard.
+_DRESSED_FINAL = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "♪ 𝒽𝒶𝓏𝒶 𝒷𝓎 𝒸ℴ𝓇𝒾𝓏ℴ ♫\n"
+    "(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
+    "couldn't download “haza by corizo” — every match was blocked.")
+
+
 def test_body_edits_plain_final_without_buttons():
     rt = _handler(_FakeAdapter())
     chat = _chat("btn-9")
@@ -247,5 +266,5 @@ def test_body_edits_plain_final_without_buttons():
     assert job.result["delivered"] is True
     assert len(rt.gateway.adapter.edits) == 1
     _mid, _text, buttons = rt.gateway.adapter.edits[0]
-    assert _text == final
+    assert _text == _DRESSED_FINAL
     assert buttons == []

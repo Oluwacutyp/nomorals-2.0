@@ -57,18 +57,27 @@ def _isolated_download_failure_home(tmp_path, monkeypatch):
 # house footer.  Pinned literally — this is what the owner sees
 # on the file message; the card module's own tests pin the card's
 # shape, this pins the whole caption end to end.
+# Re-pinned slice 246 (cluster E): the card's header went fancy-font
+# ("DEVON MUSIC ENGINE" in mathematical bold, same literal slice 245
+# pinned for FEAR/NF) and the song/artist lines went script font,
+# and the delivery now appends the Save/Similar/Preview hint line
+# after the Lyrics line — the old pin predates all three.  Verified
+# byte-for-byte from the live render (probe_e.py p1/p2), never typed
+# from memory: header codepoints identical to slice 245's _FEAR_LINE.
 _SONG_LINE = (
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "💥 Devon music engine 💥\n"
+    "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "♪ Ｓｏｎｇ ♫\n"
-    "🎤 A\n"
+    "♪ 𝒮ℴ𝓃ℊ ♫\n"
+    "🎤 𝒜\n"
     "(^～^;ゞ ♪\n"
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
     "\n"
     "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
     "or type /play Song reverb\n"
     "📜 Lyrics: tap below, or type /play lyrics Song\n"
+    "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply /save "
+    "to this song\n"
     "Powered by peacethefirst")
 
 # The dressed stage edits for "Song" (no artist: these tests drive
