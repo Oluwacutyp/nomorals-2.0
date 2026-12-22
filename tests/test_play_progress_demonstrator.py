@@ -126,15 +126,26 @@ def _chat(platform="telegram", chat_id="12345"):
 
 
 def _context(tmp_path):
+    from nomorals.core.policy import CapabilitySet
     from nomorals.storage.db import Database
     from nomorals.tools import media as tools_media
     from nomorals.tools.registry import ToolRegistry
 
     db = Database(":memory:")
     db.migrate()
+    # Owner grant (slice 244): the ToolRegistry's default grant mode
+    # is "context", so a call with no explicit capabilities runs
+    # under context.capabilities — and a bare context carries none,
+    # which made every media_download call die at the gate with
+    # "actor 'system' lacks 'net.download'" before any stage ran
+    # (registry.py _call_inner). The owner context Devon runs under
+    # carries CapabilitySet.all(); this rig context must model it,
+    # or the real-registry path this file exists to exercise can
+    # never download anything.
     ctx = SimpleNamespace(
         settings=SimpleNamespace(workspace_dir=tmp_path),
-        db=db, tools=None, extras={})
+        db=db, tools=None, extras={},
+        capabilities=CapabilitySet.all())
     registry = ToolRegistry(ctx)
     tools_media.register(registry)
     ctx.tools = registry

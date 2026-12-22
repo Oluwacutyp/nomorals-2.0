@@ -158,10 +158,32 @@ def classify_failure(exc_or_reason: object) -> str:
                ("500", "502", "503", "504", "bad gateway",
                 "service unavailable", "server error")):
             return "http_5xx"
+        # No-media outranks site-error here (slice 244): the chain's
+        # own memory already ranks it that way (downloader.py's
+        # _mem_kind: NO_MEDIA_FOUND before SITE_ERROR), and the tool's
+        # stage summary lists the stage kinds verbatim ("mixed
+        # failures across stages: site_error, no_media_found") — a
+        # summary naming no_media means a stage PROVED the URL serves
+        # no media, which is the per-URL verdict, not source
+        # hostility. The old order read the same summary as
+        # site_error, a SOURCE_DEAD_KIND, so one zero-byte URL
+        # condemned its whole kind for the song and the fall-through
+        # skipped the good next candidate. The underscore form is
+        # what the summary actually emits.
+        if ("no downloadable" in text or "no media" in text
+                or "no_media" in text):
+            return "no_media"
+        if "network_failure" in text:
+            # A transport break (reset / DNS) is a generic download
+            # error, not source hostility: the taxonomy deliberately
+            # leaves network_failure out of SOURCE_DEAD_KINDS, so a
+            # mixed summary naming it beside a site_error must not
+            # condemn the whole kind for the song (slice 244: the
+            # mid-stream reset on fail.test was read as site_error
+            # and the good next candidate was skipped).
+            return "download_error"
         if "site error" in text or "site_error" in text:
             return "site_error"
-        if "no downloadable" in text or "no media" in text:
-            return "no_media"
         return "download_error"
     except Exception:  # noqa: BLE001 — classification never raises
         return "download_error"

@@ -18,7 +18,28 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from tests.test_play_progress_demonstrator import _chat, _collect, _FakeGateway, _handler
+
+
+@pytest.fixture(autouse=True)
+def _isolated_download_failure_home(tmp_path, monkeypatch):
+    # Same seam as tests/test_play_progress_demonstrator.py (slice
+    # 244): the fall-through consults the durable download-failure
+    # memory, so scenarios reusing the fake hosts must not share one
+    # home — scenario 3 records down.test dead and scenario 6
+    # records html.test as the wrong file, and without this fixture
+    # scenario 7 then skips down.test and scenario 11 skips html.test
+    # at the dead-link guard instead of attempting them. Importing
+    # the helpers does not import the demonstrator's fixture, so this
+    # file needs its own copy.
+    from nomorals.media import download_failures as _df
+
+    monkeypatch.setenv("NM_HOME", str(tmp_path / "home"))
+    _df.clear_failures()
+    yield
+    _df.clear_failures()
 
 _FRAME = b"\xff\xfb\x90\x00"
 GOOD_BODY = _FRAME * 2048                       # 8192 B
@@ -149,8 +170,17 @@ def test_scenario_3_pick_delivers_exactly_the_chosen_candidate(tmp_path):
     chat = _chat()
     rt._ref_from_key = lambda key, _c=chat: _c
     blocked = _item("down.test", title="Song", artist="A")
-    alt1 = _item("other.test", title="Other One", artist="X")
-    alt2 = _item("good.test", title="Other Two", artist="Y")
+    # Slice 244: the alternatives must be legitimate picks under the
+    # pick-list relevance floor (picklist.py:825) — they share the
+    # requested title token ("Song") with a tail that keeps them below
+    # the confident-match floor (F1 0.4 < 0.5), and name no
+    # contradicting artist. The pre-floor "Other One" / "Other Two"
+    # titles (F1 0.0, artists X/Y) could never reach a pick list, so
+    # no offer was ever produced. The floor itself is untouched.
+    alt1 = _item("other.test", title="Song of the Other One Live",
+                 artist="")
+    alt2 = _item("good.test", title="Song of the Other Two Live",
+                 artist="")
     from nomorals.media.playback import PlaybackEngine
 
     with _no_ytdlp(), _patched_net():
@@ -166,7 +196,7 @@ def test_scenario_3_pick_delivers_exactly_the_chosen_candidate(tmp_path):
     with _no_ytdlp(), _patched_net():
         out = rt._play_pick(f"{token} 2", chat.key)
         assert out == ""  # background job owns the delivery
-        job = _collect(chat.key, title="Other Two")
+        job = _collect(chat.key, title="Song of the Other Two Live")
     assert job.result["sent"] is True
     assert len(rt.gateway.files) == 1
     # Exactly the SECOND listed candidate — the owner's tap, not a
@@ -390,9 +420,18 @@ def test_scenario_11_journal_chat_and_stream_tell_the_same_story(
         _drive(rt, chat, bad, [good], tracker=tracker)
         job = _collect(chat.key)
     assert job.result["sent"] is True
-    # Chat: the final ack state is the delivered item's own line.
-    texts = [t for _mid, t in rt.gateway.edits]
-    assert texts and texts[-1].startswith("🎵")
+    # Chat (slice 244): on success the ack is DELETED — the file
+    # message is the card (_play_download_bg) — so no ack edit
+    # carries the delivered line; the last ack edit is whatever
+    # progress render ran last ("Uploading 100%"). The delivered
+    # item's own line rides the sent file's caption instead: the ack
+    # is gone and the caption is the delivered track's card.
+    assert job.result["ack_id"] in rt.gateway.deletes
+    from nomorals.media.music_card import render_music_text_card
+
+    assert rt.gateway.files, "no file was sent"
+    assert rt.gateway.files[0][3].startswith(
+        render_music_text_card("Song", "A"))
     # Journal: the tried trail names both sources and the rejection.
     journal = "\n".join(r.message for r in caplog.records
                         if "play tried" in r.message)
