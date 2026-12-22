@@ -80,11 +80,47 @@ def test_optimal_windows_detects_peak():
 
 
 def test_optimal_windows_fallback_without_data():
+    # The fallback contract is the ORDERING, not the list order:
+    # optimal_windows returns the next n upcoming datetimes at the
+    # fallback (weekday, hour) slots, sorted by next occurrence, so
+    # a slot whose time has already passed today rolls to next week
+    # and sorts behind this week's remaining slots. Pinning
+    # FALLBACK_WINDOWS[0] as windows[0] only holds while Tuesday
+    # 09:00 is still in the future — slice 251: it failed on
+    # Tuesday 2026-12-22 after 09:00 UTC with (1, 18) == (1, 9).
     windows, from_data = optimal_windows(FakeDB([]), n=3)
     assert from_data is False
     assert len(windows) == 3
-    assert (windows[0].weekday(), windows[0].hour) == FALLBACK_WINDOWS[0]
+    assert windows == sorted(windows)  # next occurrence first
     assert all(w > datetime.now() for w in windows)
+    assert all((w.weekday(), w.hour) in FALLBACK_WINDOWS[:3]
+               for w in windows)
+
+    # The flaky time, pinned via the now= seam (no wall-clock read):
+    # Tuesday 2026-12-22 10:00 — Tuesday 09:00 has passed, so it
+    # rolls to next Tuesday and Tuesday 18:00 sorts first.
+    windows, from_data = optimal_windows(
+        FakeDB([]), n=3, now=datetime(2026, 12, 22, 10, 0))
+    assert from_data is False
+    assert windows == [datetime(2026, 12, 22, 18, 0),
+                       datetime(2026, 12, 23, 9, 0),
+                       datetime(2026, 12, 29, 9, 0)]
+
+    # Tuesday after 18:00 too: both Tuesday slots roll to next
+    # week and Wednesday 09:00 sorts first.
+    windows, _ = optimal_windows(
+        FakeDB([]), n=3, now=datetime(2026, 12, 22, 18, 30))
+    assert windows == [datetime(2026, 12, 23, 9, 0),
+                       datetime(2026, 12, 29, 9, 0),
+                       datetime(2026, 12, 29, 18, 0)]
+
+    # Same Tuesday before 09:00, and the Monday before: Tuesday
+    # 09:00 is still the nearest window and sorts first.
+    for now in (datetime(2026, 12, 22, 8, 0),
+                datetime(2026, 12, 21, 10, 0)):
+        windows, _ = optimal_windows(FakeDB([]), n=3, now=now)
+        assert (windows[0].weekday(), windows[0].hour) == (1, 9)
+        assert windows == sorted(windows)
 
 
 def test_optimal_windows_broken_db_falls_back():
