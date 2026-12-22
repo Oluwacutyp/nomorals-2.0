@@ -398,14 +398,21 @@ class ButtonHonestyTests(_RuntimeCase):
         self.assertIn("toolhub bin", flat)
 
     def test_no_button_platform_gets_numbered_fallback(self) -> None:
-        msg = self._msg("discord", kind=ChatKind.DM, chat_id="u1")
+        # The no-button platform is the Telegram userbot (MTProto):
+        # discord stopped being one when its interaction path
+        # landed (2026-12-07 — platform_limits.py's discord row
+        # now reads supports_buttons=True and the funnel's honesty
+        # path stops stripping buttons there, by design), so the
+        # old discord drive sent the buttons with the claim copy
+        # intact instead of falling back.
+        msg = self._msg("telegram", kind=ChatKind.DM, chat_id="u1")
         card = actionable(
             "Devon Hub — tap a tool below:\n\n"
             "Tap a button below to run it.",
             [[("🌐 Proxy", "toolhub proxy"),
               ("💳 BIN lookup", "toolhub bin")]])
         self.runtime._send_control_reply(msg, card)
-        sent = self.adapters["discord"].sent
+        sent = self.adapters["telegram"].sent
         self.assertEqual(len(sent), 1)
         text, buttons = sent[0]
         self.assertIsNone(buttons)
@@ -413,18 +420,21 @@ class ButtonHonestyTests(_RuntimeCase):
         self.assertIn("1 — 🌐 Proxy", text)
         self.assertIn("2 — 💳 BIN lookup", text)
         # The fallback executes: a bare "1" runs the pick's command.
-        pick = self._msg("discord", kind=ChatKind.DM, chat_id="u1",
+        pick = self._msg("telegram", kind=ChatKind.DM, chat_id="u1",
                          text="1")
         out = self.runtime._button_pick_hook(pick)
         self.assertIsNotNone(out)
         self.assertTrue(str(getattr(out, "text", out)).strip())
 
     def test_buttonless_claim_copy_is_rewritten(self) -> None:
-        msg = self._msg("discord", kind=ChatKind.DM, chat_id="u1")
+        # Same no-button platform as the fallback test (see above):
+        # discord is button-capable now, so the claim copy stays
+        # honest there by riding real buttons.
+        msg = self._msg("telegram", kind=ChatKind.DM, chat_id="u1")
         self.runtime._send_control_reply(
             msg, "Devon Hub — tap a tool below:\n\n"
                  "Tap a button below to run it.")
-        text, _buttons = self.adapters["discord"].sent[0]
+        text, _buttons = self.adapters["telegram"].sent[0]
         self.assertNotIn("tap a tool below", text.lower())
         self.assertNotIn("Tap a button below", text)
 
@@ -712,6 +722,46 @@ class FlowAdapter(RecordingAdapter):
         return {"ok": True}
 
 
+#: The live /play wire shapes (slice 247, probe-verified
+#: byte-for-byte on both platforms): the ack, the delivered
+#: caption and the ack's final edit are all the designed music
+#: card now, not the pre-card plain shapes the tests pinned —
+#: the ack is render_music_stage("fear", "nf", "⏳ looking for
+#: the track…"), the final edit is render_music_caption("FEAR",
+#: "NF", extra=<the Versions/Lyrics/Save hint lines>), and the
+#: delivered caption is that same caption with the gateway's
+#: HTML presentation on Telegram (<code> around the three
+#: commands) and plain on WhatsApp. The flow itself never
+#: stalled: the job delivers (delivered/sent True), one .mp3
+#: lands, the ack is edited 4 times — the old first assertion
+#: (ack starts with "⏳") only ever saw the dressed ack and
+#: died before the delivery checks ran.
+_ACK_STAGE = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n♪ 𝒻ℯ𝒶𝓇 ♫\n🎤 𝓃𝒻\n(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n⏳ looking for the track…")
+_CAPTION_TG = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n♪ ℱℰ𝒜ℛ ♫\n🎤 𝒩ℱ\n(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n\n🎛 Versions: Reverb · Nightcore · Slowed · "
+    "Sped up — tap below, or type <code>/play FEAR</code> reverb\n"
+    "📜 Lyrics: tap below, or type <code>/play lyrics FEAR</code>\n"
+    "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply "
+    "<code>/save</code> to this song\nPowered by peacethefirst")
+_CAPTION_WA = (
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n♪ ℱℰ𝒜ℛ ♫\n🎤 𝒩ℱ\n(^～^;ゞ ♪\n"
+    "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n\n🎛 Versions: Reverb · Nightcore · Slowed · "
+    "Sped up — tap below, or type /play FEAR reverb\n"
+    "📜 Lyrics: tap below, or type /play lyrics FEAR\n"
+    "💾 Save · ▶️ Similar · ▶️ Preview: tap below, or reply /save "
+    "to this song\nPowered by peacethefirst")
+#: The ack's final edit carries the plain caption text — the edit
+#: path applies no <code> presentation, so it is _CAPTION_WA on
+#: both platforms (probe-verified).
+_FINAL_EDIT = _CAPTION_WA
+
+
 class PresentationFlowTests(unittest.TestCase):
     """The REAL /play handler, end to end, on fake adapters for
     both platforms: ack → (progress edits) → one artifact → the ack
@@ -781,20 +831,26 @@ class PresentationFlowTests(unittest.TestCase):
     def _assert_flow(self, platform: str) -> None:
         adapter = self._drive_play(platform)
         texts = [t for t, _b in adapter.sent]
-        # The designed sequence: the ack first…
-        self.assertTrue(texts and texts[0].startswith("⏳"),
-                        f"{platform} sent: {texts}")
+        # The designed sequence: the ack first — the dressed stage
+        # card, whose stage line is the "looking for the track…"
+        # step (it no longer starts with "⏳": the card's header
+        # and song/artist lines come first).
+        self.assertTrue(texts, f"{platform} sent nothing")
+        self.assertEqual(texts[0], _ACK_STAGE,
+                         f"{platform} sent: {texts}")
         # …exactly one audio artifact, captioned with the delivery
         # line (an expression GIF may ride along; it is not the
         # artifact and carries no caption)…
         audio = [f for f in adapter.files if f[0].endswith(".mp3")]
         self.assertEqual(len(audio), 1, adapter.files)
-        self.assertEqual(audio[0][1], "🎵 FEAR — NF")
+        expected_caption = (_CAPTION_TG if platform == "telegram"
+                            else _CAPTION_WA)
+        self.assertEqual(audio[0][1], expected_caption)
         # …and the ack EDITED to its final state — never left as a
         # stale "downloading…" above two more messages.
         self.assertTrue(adapter.edits,
                         f"{platform}: the ack was never edited")
-        self.assertEqual(adapter.edits[-1][1], "🎵 FEAR — NF")
+        self.assertEqual(adapter.edits[-1][1], _FINAL_EDIT)
         # Zero receipts/narration/internal ids on ANY surface text.
         everything = "\n".join(
             texts + [e[1] for e in adapter.edits]
