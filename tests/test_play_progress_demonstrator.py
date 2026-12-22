@@ -199,6 +199,16 @@ def _drive_fallthrough(rt, chat):
         title="Song")
 
 
+# Slice 250: the delivered caption is the designed music card
+# (render_music_caption + the delivery's hint lines) — the fancy-font
+# header and script song/artist, not the pre-card plain header /
+# fullwidth song the test used to pin. Literals are the live render,
+# extracted byte-for-byte by probe_demo.py (same codepoints as slice
+# 245's _FEAR_LINE header and slice 246's glyph check).
+_CARD_HEADER = '💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥'
+_CARD_SONG = '♪ 𝒮ℴ𝓃ℊ ♫'
+
+
 def test_song_journey_shows_measured_stages_and_honest_retry(tmp_path):
     rt = _handler(tmp_path)
     chat = _chat()
@@ -240,8 +250,8 @@ def test_song_journey_shows_measured_stages_and_honest_retry(tmp_path):
     # The file's caption is the designed card for the track.
     caption = rt.gateway.files[0][3]
     assert caption.startswith("✦")
-    assert "Devon music engine 💥" in caption
-    assert "Ｓｏｎｇ" in caption
+    assert _CARD_HEADER in caption
+    assert _CARD_SONG in caption
     assert "Powered by peacethefirst" in caption
     assert rt.gateway.deletes == ["m1"]
 
