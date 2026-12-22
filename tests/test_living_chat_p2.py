@@ -316,6 +316,29 @@ class TestCardHost(unittest.TestCase):
         revised = self.host.revise(card, _Chat(), body="again")
         self.assertEqual(revised.message_id, "m2")
         self.assertEqual(len(self.transport.sends), 2)
+        # Flush the fire-and-forget durable writes before reading
+        # the record back. revise() submits TWO saves of revision 2
+        # through CardStore.save (living_cards.py:382-385) — the
+        # first from _apply_revision (:832), still carrying the old
+        # message id m1, the second from _deliver_now (:927) with
+        # the fresh-send id m2 — and the store's read-your-writes
+        # overlay reconciles by revision only (_read, :429:
+        # stored.revision < pending.revision), so if the first
+        # write lands while the second is still queued, the read
+        # serves the durable m1 row and evicts the m2 overlay:
+        # back.message_id 'm1' != 'm2' (the cluster-H flake, ~1 in
+        # 20 alone runs on base). Database.drain() is the
+        # documented seam for exactly this (db.py:1229: "a test
+        # asserting the row landed ... calls drain()"): it waits
+        # until every submitted write has applied, so the read
+        # below sees the one durable rev-2 record, at m2. No
+        # sleep, no weakened assertion — the test still proves a
+        # failed edit falls back to a fresh send with exactly one
+        # durable record, at the fresh message id.
+        db = self.store._db
+        if db is not None:
+            self.assertTrue(db.drain(timeout=5.0),
+                            "card writes did not land")
         back = self.store.get("c0ffee42")
         assert back is not None
         self.assertEqual(back.message_id, "m2")
