@@ -39,10 +39,13 @@ from ..commerce.price_history import (
     format_watches,
     parse_price_request,
 )
+from ..core.logging_setup import get_logger
 from ..core.paths import nm_home
 from ..core.policy import Capability
 
 __all__ = ["register", "build_fetcher", "init_price_history_tool"]
+
+_log = get_logger(__name__)
 
 _engine: Any = None
 _hunter: Any = None
@@ -110,12 +113,16 @@ def _build_hunter() -> Any:
     try:
         vault = open_vault(db, context=_lazy_context,
                            actor="price_history")
-    except VaultLockedError as exc:
-        raise RuntimeError(
-            "Price history needs the credential vault.\n"
-            f"{exc}\n"
-            "Or call init_price_history_tool() with a ready hunter."
-        ) from exc
+    except VaultLockedError:
+        # Slice 255: same fresh-home shape as tools/deals.py — the
+        # hunter never reads its account manager, so a locked vault
+        # must not crash the price fetcher with a bare RuntimeError.
+        # Build the hunter without one; a credentialed home still
+        # opens the vault above. No vault created, no lock bypassed.
+        _log.info(
+            "deal hunter running without the credential vault "
+            "(fresh home): price detail needs no credentials")
+        return NaijaDealHunter(None, db)
     return NaijaDealHunter(AccountManager(vault), db)
 
 

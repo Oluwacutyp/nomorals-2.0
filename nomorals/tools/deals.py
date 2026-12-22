@@ -94,11 +94,21 @@ def _build_hunter() -> Any:
         db = Database(_os.path.join(home, "shopping.db"))
     try:
         vault = open_vault(db, context=_lazy_context, actor="deals")
-    except VaultLockedError as exc:
-        raise RuntimeError(
-            f"Deal hunter needs the credential vault.\n{exc}\n"
-            "Or call init_deal_hunter() with a ready NaijaDealHunter."
-        ) from exc
+    except VaultLockedError:
+        # Slice 255: a fresh home has no vault and no owner credential
+        # at hand, so open_vault raises VaultLockedError — but the
+        # hunter never reads its account manager (no hunter method
+        # touches it; the integration's own registry factory already
+        # passes None when the context carries no manager). Raising a
+        # bare RuntimeError here crashed every hunter action on a
+        # fresh home. Build the hunter without an account manager
+        # instead; when a credential IS available the vault still
+        # opens above and the real manager is passed. No vault is
+        # created, no lock is bypassed, no credential is invented.
+        _log.info(
+            "deal hunter running without the credential vault "
+            "(fresh home): deal discovery needs no credentials")
+        return NaijaDealHunter(None, db)
     hunter = NaijaDealHunter(AccountManager(vault), db)
     _log.info("deal hunter lazily initialized")
     return hunter

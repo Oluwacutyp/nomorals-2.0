@@ -264,11 +264,21 @@ class NaijaDealHunter:
 
     def __init__(
         self,
-        account_manager: AccountManager,
+        account_manager: AccountManager | None,
         db: Database,
         *,
         store: Any = None,
     ) -> None:
+        """Build the hunter.
+
+        ``account_manager`` may be None: no hunter method reads it —
+        deal discovery, flash sales, alerts and price history run
+        off the local DB and the public web, so a home with no
+        unlocked vault (a fresh home) still hunts. The tools pass
+        the vault-backed manager when one opens and None when the
+        vault is locked; the integration's own registry factory
+        already passed None when the context carried no manager.
+        """
         self.account_manager = account_manager
         self.db = db
         self._ensure_schema()

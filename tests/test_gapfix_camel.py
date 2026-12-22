@@ -684,3 +684,87 @@ def test_tools_deals_shopping_db_honours_nm_home(tmp_path, monkeypatch):
         deals._build_engine()
         assert mock_db.call_args[0][0] == str(
             fakehome / ".nomorals" / "shopping.db")
+
+
+# ── Slice 255: _build_hunter() on a fresh home ────────────────────────
+
+def test_build_hunter_fresh_home_needs_no_vault(tmp_path, monkeypatch):
+    """Slice 255: the hunter builds on a fresh home, no RuntimeError.
+
+    A fresh home has no vault and no owner credential at hand (no
+    seal baked, no NM_VAULT_PASSPHRASE, no power key), so
+    ``open_vault`` raises VaultLockedError — and both tools used to
+    re-raise that as a bare RuntimeError, crashing every hunter
+    action (``deals`` hunt/flash/deal_alerts/price_history, the
+    price-history fetcher's URL path). The hunter never reads its
+    account manager, so the fix builds it with ``None`` instead:
+    the fresh-home hunter works end-to-end off its DB. The
+    credentialed path is unchanged (see the next test).
+    """
+    import asyncio
+
+    import nomorals.tools.deals as deals
+    import nomorals.tools.price_history as tph
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    nmhome = tmp_path / "nmhome"
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+    for var in ("NM_VAULT_PASSPHRASE", "NM_PARTNER_OWNER_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(deals, "_lazy_context", None)
+    monkeypatch.setattr(tph, "_lazy_context", None)
+    monkeypatch.setattr(deals, "_hunter", None)
+    monkeypatch.setattr(tph, "_hunter", None)
+
+    hunter = deals._build_hunter()
+    assert hunter.account_manager is None
+    hunter2 = tph._build_hunter()
+    assert hunter2.account_manager is None
+    # DB-backed hunter ops, no network, no vault.
+    assert asyncio.run(hunter.find_deals(vendors=[])) == []
+    assert asyncio.run(hunter.check_alerts()) == []
+    assert asyncio.run(
+        hunter.price_history("https://example.invalid/x")).prices == []
+    # Tool level: deals(action="deal_alerts") must answer, not raise.
+    deals._hunter = None
+    out = asyncio.run(deals.deals(action="deal_alerts"))
+    assert out == {"action": "deal_alerts", "count": 0, "alerts": []}
+    # Nothing under the fresh NM_HOME except the shopping DB the
+    # builders share with _build_engine — no vault was created.
+    assert (nmhome / "shopping.db").exists()
+
+
+def test_build_hunter_price_history_uses_vault_when_credentialed(
+        tmp_path, monkeypatch):
+    """Slice 255: with a credential at hand the vault still opens.
+
+    The fresh-home fallback must not become the always-path: when
+    NM_VAULT_PASSPHRASE opens the (legacy, passphrase-created)
+    vault, ``price_history._build_hunter`` still passes the real
+    vault-backed AccountManager, exactly as the deals side already
+    pins in test_pass74_vault_converge.py.
+    """
+    import nomorals.tools.price_history as tph
+    from nomorals.accounts.vault import CredentialVault
+    from nomorals.storage.db import Database
+
+    fakehome = tmp_path / "fakehome"
+    fakehome.mkdir()
+    nmhome = tmp_path / "nmhome"
+    nmhome.mkdir()
+    monkeypatch.setenv("HOME", str(fakehome))
+    monkeypatch.setenv("NM_HOME", str(nmhome))
+    monkeypatch.setenv("NM_VAULT_PASSPHRASE", "fresh-home-test-pw")
+    monkeypatch.delenv("NM_PARTNER_OWNER_KEY", raising=False)
+    monkeypatch.setattr(tph, "_lazy_context", None)
+    monkeypatch.setattr(tph, "_hunter", None)
+
+    db = Database(str(nmhome / "shopping.db"))
+    CredentialVault(db, master_passphrase="fresh-home-test-pw")
+    db.close()
+
+    hunter = tph._build_hunter()
+    assert hunter.account_manager is not None
+    assert hunter.account_manager.vault is not None

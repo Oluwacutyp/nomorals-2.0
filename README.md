@@ -10,7 +10,7 @@ browser-takeover frame server, Go for the WhatsApp bridge. No forced Python.
 
 ```
 python3 -m nomorals doctor     # what can this machine actually do?
-python3 -m nomorals tools      # 1086 tools, each capability-gated (census 2026-12-19 on slices 170-181 merged onto main 0e506c36892fed61a1cfe145b8aae5cf52a9dde6; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
+python3 -m nomorals tools      # 1086 tools, each capability-gated (census 2026-12-19 on slices 170-181 merged onto main a30ae12675bc82d5e51a2476322a0661c0899d5e; pinned in tests/registry_census.py, proven live by tests/test_audit_fix_policy.py, doc numbers derived by tests/test_stale_numbers.py — requires the optional deps numpy/Pillow, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals ask "hi"   # chat with the active model
 python3 -m nomorals run "research X and write a report"
 python3 -m nomorals missions --start "long goal" --budget-wall 3600
@@ -47,8 +47,8 @@ Legend (ARCHITECTURE.md §12, verbatim): ✅ implemented & tested · 🟡 implem
 status, not a claim that the full suite has been run green — a full sharded
 pytest run is still owed (see [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md)).
 
-**54,570 test functions across 2,612 test files** (measured 2026-12-19 on
-`tmp/slice254-rebase` (rebase of `feat/games-classes-improve-slice254` onto main 0e506c36892fed61a1cfe145b8aae5cf52a9dde6)); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
+**54,572 test functions across 2,612 test files** (measured 2026-12-19 on
+`tmp/slice255-rebase` (rebase of `feat/games-classes-improve-slice255` onto main a30ae12675bc82d5e51a2476322a0661c0899d5e)); `grep -rhE '^\\s*(async )?def test_' tests | wc -l`;
 `tests/test_stale_numbers.py` re-derives this and every other count
 quoted here, so a stale number fails the suite). `python3 -m pytest tests`
 — the suite runs offline by default (network calls are mocked); see `tests/taxonomy.py` for the unit/integration/live tier map and the `NM_RUN_INTEGRATION=1` gate for live tests. Suite shape is recorded in [`docs/SUITE_RUNTIME.md`](docs/SUITE_RUNTIME.md).
@@ -230,8 +230,8 @@ backups.
 ## Honest status
 
 This is a working system — past the 100,000-line target it was designed
-around. 2,338,240 non-blank, non-comment lines of Python across 6,032 files
-(1,522,964 lines in `nomorals/` across 3,383 files), with 54,570 test functions in 2,612 test files. Measured 2026-12-19 on `tmp/slice254-rebase` (rebase of `feat/games-classes-improve-slice254` onto main 0e506c36892fed61a1cfe145b8aae5cf52a9dde6) with
+around. 2,338,316 non-blank, non-comment lines of Python across 6,032 files
+(1,522,974 lines in `nomorals/` across 3,383 files), with 54,572 test functions in 2,612 test files. Measured 2026-12-19 on `tmp/slice255-rebase` (rebase of `feat/games-classes-improve-slice255` onto main a30ae12675bc82d5e51a2476322a0661c0899d5e) with
 `scripts/count_lines.py` (non-blank, non-comment lines — the method
 `scripts/count_claims.py` uses; the older 2,381,223 figure counted blank
 lines and comments too, so the two numbers are not comparable).
@@ -258,7 +258,7 @@ See [`ROADMAP.md`](ROADMAP.md).
 ## Development
 
 ```bash
-python3 -m pytest tests            # 54,570 test functions (measured 2026-12-19 on `tmp/slice254-rebase` (rebase of `feat/games-classes-improve-slice254` onto main 0e506c36892fed61a1cfe145b8aae5cf52a9dde6)); full run still owed, see docs/SUITE_RUNTIME.md)
+python3 -m pytest tests            # 54,572 test functions (measured 2026-12-19 on `tmp/slice255-rebase` (rebase of `feat/games-classes-improve-slice255` onto main a30ae12675bc82d5e51a2476322a0661c0899d5e)); full run still owed, see docs/SUITE_RUNTIME.md)
 python3 -m nomorals doctor                   # environment report
 ```
 
