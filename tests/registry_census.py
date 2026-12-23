@@ -73,7 +73,18 @@ from __future__ import annotations
 #: job ever fired it; the job fires __marketing_guardrails_tick__
 #: from marketing/tools.py). The removed tick derived False, so
 #: the needs-brain count is unchanged.
-TOOL_CENSUS = 1086
+#: 1090 after wave-2 studios added godtier_scorecard,
+#: failure_digest, verification_matrix, deep_eval (2026-12-22,
+#: measured live: 1090 tools, 0 failed modules).
+#: 1091 after wave-4 department_learning tool (2026-12-22).
+#: 1110 after wave-5 department surfaces (execbox, compat,
+#: builders_proxy, exporter, archives, museum, organs_bus,
+#: self_improvement, bench; measured live 2026-12-22: 1110 tools,
+#: 0 failed modules).
+#: 1118 after wave-7 department surfaces (codews, preferences,
+#: learning, power, anime, craftlibs, marketing, hardware;
+#: measured live 2026-12-22: 1118 tools, 0 failed modules).
+TOOL_CENSUS = 1118
 
 #: Tools whose derived needs-brain flag is set, same registry.
 #: Slice 42 fixed the voice_status derivation (it used to raise
@@ -88,7 +99,10 @@ TOOL_CENSUS = 1086
 #: (Live verification of the pin is owed on a full machine —
 #: this cell cannot build the full registry: torch-gated
 #: modules do not import here.)
-NEEDS_BRAIN_CENSUS = 83
+#: 82 measured live 2026-12-22 after wave-2 studios (1090 tools,
+#: 0 failed modules; none of the four new studio tools derives
+#: needs-brain, and the full derivation counts 82 in this cell).
+NEEDS_BRAIN_CENSUS = 82
 
 #: Chat command catalog: len(CONTROL_COMMANDS).
 #: 770 recomputed at six-branch merge 2026-12-13.

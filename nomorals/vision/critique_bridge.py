@@ -93,6 +93,14 @@ def compare_images(a: bytes | str | Path,
         changed = float(diff.get("changed_fraction") or 0.0)
         bbox = diff.get("changed_bbox_1000")
         regions = [bbox] if isinstance(bbox, dict) else []
+        try:
+            from .learning import record_vision_outcome
+
+            record_vision_outcome(
+                "critique_compare", True, backend="native",
+                detail=f"hash_distance={distance} changed={changed:.4f}")
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "ok": True,
             "hash_a": hash_a,

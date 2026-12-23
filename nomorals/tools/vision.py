@@ -52,6 +52,8 @@ __all__ = [
     "read_text",
     "register",
     "resolve_image",
+    "screen",
+    "screenshot",
     "set_room_resolver",
     "vision_capabilities",
 ]
@@ -168,6 +170,26 @@ def _audit(action: str, source: str, original_bytes: int, sent_bytes: int,
         action, source, original_bytes, sent_bytes,
         provider or "?", model or "?", usage or {},
     )
+
+
+def _record_outcome(action: str, success: bool, *, backend: str = "",
+                    detail: str = "",
+                    started: float | None = None) -> None:
+    """Feed a tool outcome into the vision learning loop (fail-open).
+
+    Success and failure both recorded — the department learns from
+    every run, local ledger plus the shared department-learning
+    contract when present.
+    """
+    try:
+        from ..vision.learning import record_vision_outcome
+
+        record_vision_outcome(
+            action, success, backend=backend, detail=detail[:300],
+            latency_ms=((time.perf_counter() - started) * 1000.0
+                        if started is not None else None))
+    except Exception:  # noqa: BLE001 - learning never breaks vision
+        pass
 
 
 # ── intake: one resolver for every image source ─────────────────────────────
@@ -591,6 +613,8 @@ def _vision_call(
     metadata = image_metadata(data)
     key = f"{action}:{metadata['sha256']}:{hashlib.sha256(cache_extra.encode()).hexdigest()[:16]}"
     if cache is not None and key in cache:
+        _record_outcome(action, True, backend="cache",
+                        detail="content-hash cache hit")
         return {**cache[key], "cached": True}
 
     payload, downscale_note = _downscale(data, max_dim)
@@ -607,6 +631,9 @@ def _vision_call(
             if strict:
                 # failed attempts are still privacy-relevant: audit, then raise
                 _audit(action, source, len(data), 0, "", "", {}, context)
+                _record_outcome(action, False, backend="router-vision",
+                                detail=f"{type(exc).__name__}: {exc}",
+                                started=started)
                 raise
             error = f"[vision unavailable: {type(exc).__name__}: {exc}]"
             description = error
@@ -614,9 +641,14 @@ def _vision_call(
         error = "[vision unavailable: no router]"
         description = error
         if strict:
+            _record_outcome(action, False, backend="router-vision",
+                            detail="no router on context",
+                            started=started)
             raise ModelError("vision called without a router on the context")
 
     _audit(action, source, len(data), len(payload), provider, model, usage, context)
+    _record_outcome(action, not error, backend=provider or "router-vision",
+                    detail=error, started=started)
     result: dict[str, Any] = {
         **metadata,
         "description": description,
@@ -904,15 +936,21 @@ def compare(
 
     composite = _side_by_side(downscaled_a, downscaled_b)
     if composite is None:
-        # no PIL: describe each separately and present both
-        desc_a = _vision_call(
-            context, downscaled_a, "Describe this image thoroughly.",
-            action="compare", source=source, cache=None, strict=strict,
-        )["description"]
-        desc_b = _vision_call(
-            context, downscaled_b, "Describe this image thoroughly.",
-            action="compare", source=source, cache=None, strict=strict,
-        )["description"]
+        # No PIL: describe each separately — in parallel lanes, never
+        # a serial queue of model calls.
+        from ..vision.department import get_pipeline
+
+        pipe = get_pipeline()
+        fut_a = pipe.submit(
+            _vision_call, context, downscaled_a,
+            "Describe this image thoroughly.", action="compare",
+            source=source, cache=None, strict=strict, key="compare-a")
+        fut_b = pipe.submit(
+            _vision_call, context, downscaled_b,
+            "Describe this image thoroughly.", action="compare",
+            source=source, cache=None, strict=strict, key="compare-b")
+        desc_a = fut_a.result()["description"]
+        desc_b = fut_b.result()["description"]
         result = {
             "description": "Image A:\n" + desc_a + "\n\nImage B:\n" + desc_b,
             "note": ("PIL unavailable — described separately instead of a "
@@ -1039,6 +1077,33 @@ def vision_capabilities(context: Any = None) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - capability probe is best-effort
             router_vision = False
     report["router_vision"] = router_vision
+    # Department corporation surface: doctor, sizing (capability
+    # invariant across profiles), metrics and the learning loop —
+    # riding the existing tool, no parallel surface.
+    try:
+        from ..vision.department import (capability_matrix, doctor,
+                                         specialist_registry,
+                                         vision_sizing)
+        from ..vision.learning import vision_learning_stats
+        from ..vision.store import get_store
+
+        doc = doctor()
+        learning = vision_learning_stats()
+        report["department"] = {
+            "doctor_ok": doc["ok"],
+            "doctor_checks": doc["checks"],
+            "specialists": [s["name"] for s in
+                            specialist_registry()["specialists"]],
+            "sizing": vision_sizing(),
+            "capability_invariant_holds":
+                capability_matrix()["capability_invariant_holds"],
+            "metrics": get_store().metrics(),
+            "learning_shared_available":
+                learning.get("shared_available"),
+            "recent_failures": learning.get("recent_failures"),
+        }
+    except Exception as exc:  # noqa: BLE001 - report stays honest
+        report["department"] = {"error": str(exc)}
     return report
 
 
@@ -1046,23 +1111,104 @@ def vision_capabilities(context: Any = None) -> dict[str, Any]:
 
 
 def _screenshot_capture(display: int = 0) -> bytes:
-    """Grab the local display. Raises ToolError when capture is unavailable."""
-    try:
-        from PIL import ImageGrab
-    except ImportError as exc:
-        raise ToolError(
-            "screenshot needs Pillow (pip install pillow); no other "
-            "capture backend is bundled"
-        ) from exc
-    import io
+    """Grab the local display via the department capture chain.
+
+    Termux/Android (termux-screenshot), mss, macOS screencapture,
+    Windows ImageGrab, Wayland grim, X11 scrot/maim/import — the
+    same capability on every host; backend choice adapts, the
+    capability never does. ``display`` is retained for callers;
+    backends capture the composited desktop (all displays) unless
+    the platform tool restricts itself. Raises ToolError naming
+    every backend tried when capture is genuinely unavailable.
+    """
+    from ..vision.screenshot import ScreenshotUnavailable, capture_screen
 
     try:
-        img = ImageGrab.grab(all_screens=True) if display < 0 else ImageGrab.grab()
-    except Exception as exc:  # noqa: BLE001 - headless, Wayland, permissions…
-        raise ToolError(f"screenshot capture failed: {exc}") from exc
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+        path = capture_screen()
+    except ScreenshotUnavailable as exc:
+        raise ToolError(str(exc)) from exc
+    try:
+        return Path(path).read_bytes()
+    finally:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def screen(
+    context: Any,
+    data: bytes,
+    focus: str = "",
+    *,
+    cache: dict[str, dict[str, Any]] | None = None,
+    source: str = "bytes",
+) -> dict[str, Any]:
+    """Screen-reader narration + verbatim OCR leg (public surface).
+
+    The ``vision_screen`` tool and ``POST /vision/screen`` both ride
+    this — one implementation, no parallel truth.  The OCR leg is
+    dropped (not dressed up) when no OCR path exists.
+    """
+    from ..vision.seer import UNTRUSTED_VISION_PREFIX
+
+    instruction = (
+        "You are a screen reader narrating an image for someone who "
+        "cannot see it. Describe the overall layout, every UI element "
+        "and its state (enabled/disabled/selected/checked), status "
+        "indicators, and anything that needs attention. Be precise "
+        "and factual; do not invent elements that are not visible."
+    )
+    if (focus or "").strip():
+        instruction += f"\nPay special attention to: {focus.strip()}"
+    result = describe(context, data, instruction, cache=cache,
+                      source=source)
+    ocr_text = ""
+    try:
+        ocr = read_text(context, data, cache=cache, source=source)
+        text = str(ocr.get("text") or "")
+        if text.startswith(UNTRUSTED_VISION_PREFIX):
+            text = text[len(UNTRUSTED_VISION_PREFIX):]
+        if not text.startswith("[vision unavailable"):
+            ocr_text = text
+    except Exception:  # noqa: BLE001 - OCR is a bonus over describe
+        _log.debug("screen OCR leg failed", exc_info=True)
+    out = dict(result)
+    out["ocr_text"] = ocr_text
+    out["analysis"] = "screen"
+    if (focus or "").strip():
+        out["focus"] = focus.strip()
+    return out
+
+
+def screenshot(
+    context: Any,
+    *,
+    confirm: bool = False,
+    prompt: str = "",
+    display: int = 0,
+    cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """PRIVILEGED display capture + describe (public surface).
+
+    Requires ``settings.partner.vision.allow_screenshot=true`` AND
+    explicit per-call ``confirm=True`` — the same gates the
+    ``vision_screenshot`` tool enforces, shared by every surface.
+    """
+    vision = _vision_settings(context)
+    if not _knob(vision, "allow_screenshot", False):
+        raise ToolError(
+            "screenshots are disabled: set "
+            "settings.partner.vision.allow_screenshot=true first"
+        )
+    if not confirm:
+        raise ToolError(
+            "screenshot needs explicit per-call confirmation "
+            "(confirm=True) — it captures whatever is on screen"
+        )
+    data = _screenshot_capture(display)
+    return describe(context, data, prompt, cache=cache,
+                    source="screenshot")
 
 
 # ── registration ─────────────────────────────────────────────────────────────
@@ -1227,44 +1373,8 @@ def register(registry: Any) -> None:
     )
     def vision_screen(path: str = "", url: str = "", focus: str = "",
                       reference: str = "") -> dict[str, Any]:
-        from ..vision.seer import UNTRUSTED_VISION_PREFIX
-
         data, source = _load(path, url, reference=reference)
-        instruction = (
-            "You are a screen reader narrating an image for someone who "
-            "cannot see it. Describe the overall layout, every UI element "
-            "and its state (enabled/disabled/selected/checked), status "
-            "indicators, and anything that needs attention. Be precise "
-            "and factual; do not invent elements that are not visible."
-        )
-        if (focus or "").strip():
-            instruction += f"\nPay special attention to: {focus.strip()}"
-        result = describe(context, data, instruction, cache=cache,
-                          source=source)
-        # Verbatim on-screen text rides alongside the description (the
-        # /look handler prints it as its own delimited OCR section).
-        # read_text is native-first and non-strict here: when no OCR
-        # path exists it returns the model's "[vision unavailable…]"
-        # marker as its text — that's not OCR, so it is dropped rather
-        # than presented as a transcription.
-        ocr_text = ""
-        try:
-            ocr = read_text(context, data, cache=cache, source=source)
-            text = str(ocr.get("text") or "")
-            if text.startswith(UNTRUSTED_VISION_PREFIX):
-                # The handler re-frames this under its own "verbatim
-                # text from the pixels" header; drop the marker line.
-                text = text[len(UNTRUSTED_VISION_PREFIX):]
-            if not text.startswith("[vision unavailable"):
-                ocr_text = text
-        except Exception:  # noqa: BLE001 - OCR is a bonus over describe
-            _log.debug("vision_screen OCR leg failed", exc_info=True)
-        out = dict(result)
-        out["ocr_text"] = ocr_text
-        out["analysis"] = "screen"
-        if (focus or "").strip():
-            out["focus"] = focus.strip()
-        return out
+        return screen(context, data, focus, cache=cache, source=source)
 
     @registry.register(
         "vision_screenshot",
@@ -1278,19 +1388,8 @@ def register(registry: Any) -> None:
     )
     def vision_screenshot(display: int = 0, confirm: bool = False,
                           prompt: str = "") -> dict[str, Any]:
-        vision = _vision_settings(context)
-        if not _knob(vision, "allow_screenshot", False):
-            raise ToolError(
-                "screenshots are disabled: set "
-                "settings.partner.vision.allow_screenshot=true first"
-            )
-        if not confirm:
-            raise ToolError(
-                "screenshot needs explicit per-call confirmation "
-                "(confirm=True) — it captures whatever is on screen"
-            )
-        data = _screenshot_capture(display)
-        return describe(context, data, prompt, cache=cache, source="screenshot")
+        return screenshot(context, confirm=confirm, prompt=prompt,
+                          display=display, cache=cache)
 
     @registry.register(
         "vision_metadata",

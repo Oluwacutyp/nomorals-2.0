@@ -7,10 +7,12 @@ Design notes:
   ``schedule_jobs`` — the ONE job store) as real cron/one-time
   ``tool`` jobs whose tool is ``__trigger_fire__``.  Reuse, not a
   parallel scheduler.  A context-less engine (tests, standalone
-  scripts) falls back to the legacy user scheduler
-  (:class:`nomorals.scheduler.scheduler.Scheduler`) — the only
-  remaining legacy construction site, kept until that engine is
-  removed.
+  scripts) builds its own minimal context (this DB, a registry
+  carrying ``__trigger_fire__``, itself stashed as the live engine)
+  and owns that canonical scheduler's loop — no production path
+  constructs the retired legacy user scheduler any more; it
+  remains only as the migration source for its old tables and for
+  its dedicated legacy tests.
 * **File/price/url sources are polled** by the engine's own thread (or by
   calling :meth:`tick` directly — tests and simple deployments do this).
   A trigger may set ``poll_s`` to override the engine's poll interval.
@@ -328,21 +330,52 @@ class TriggerEngine:
     # ── scheduler ────────────────────────────────────────────────────────
 
     #: True when :meth:`_ensure_scheduler` resolved the canonical agent
-    #: scheduler (``schedule_jobs``); False for the legacy fallback.
+    #: scheduler (``schedule_jobs``) — now every path does.
     _scheduler_canonical: bool = False
+    #: True when this engine built (and therefore owns the loop of)
+    #: its canonical scheduler: context-less engines only.  A shared
+    #: runtime scheduler is never started/stopped here.
+    _scheduler_owned: bool = False
 
-    def _canonical_scheduler(self) -> Any | None:
-        """The canonical agent scheduler for this engine, or None.
+    def _owned_context(self) -> Any:
+        """Minimal context for a context-less engine's canonical
+        scheduler: this DB, a registry carrying ``__trigger_fire__``
+        (the tool the canonical engine fires), and this engine
+        stashed live so the tool fires through it (its
+        ``send_message`` seam included)."""
+        from types import SimpleNamespace
+
+        from ..tools import scheduling as scheduling_tools
+        from ..tools.registry import ToolRegistry
+
+        ctx = SimpleNamespace(
+            db=self.db, settings=SimpleNamespace(),
+            extras={"trigger_engine": self,
+                    "trigger_send_message": self.send_message},
+            tools=None)
+        registry = ToolRegistry()
+        registry.context = ctx
+        scheduling_tools.register(registry)
+        ctx.tools = registry
+        return ctx
+
+    def _canonical_scheduler(self) -> Any:
+        """The canonical agent scheduler for this engine.
 
         Prefers the context's facade (the runtime's live scheduler,
         shared — never a second tick loop); builds one from the
-        context when the facade is not wired. None when there is no
-        context (standalone / test engines) — the caller falls back
-        to the legacy engine.
+        context when the facade is not wired; a context-less engine
+        builds an owned minimal context (see :meth:`_owned_context`)
+        and owns that scheduler's loop.  There is no legacy
+        fallback: schedule triggers live in the ONE job store.
         """
+        from ..agents.scheduler import Scheduler as AgentScheduler
+
         ctx = getattr(self, "context", None)
         if ctx is None:
-            return None
+            owned = self._owned_context()
+            self._scheduler_owned = True
+            return AgentScheduler(owned, resources=self._resources)
         facade = getattr(ctx, "scheduler_facade", None)
         if facade is not None:
             try:
@@ -351,14 +384,7 @@ class TriggerEngine:
                 agent = None
             if agent is not None:
                 return agent
-        try:
-            from ..agents.scheduler import Scheduler as AgentScheduler
-
-            return AgentScheduler(ctx)
-        except Exception as exc:  # noqa: BLE001 - fall back, loudly
-            _log.warning("TriggerEngine: canonical scheduler unavailable "
-                         "(%s) — legacy fallback", exc)
-            return None
+        return AgentScheduler(ctx, resources=self._resources)
 
     def _ensure_scheduler(self) -> Any:
         if self._scheduler is not None:
@@ -367,20 +393,8 @@ class TriggerEngine:
             self._scheduler_canonical = bool(
                 is_canonical_scheduler(self._scheduler))
             return self._scheduler
-        canonical = self._canonical_scheduler()
-        if canonical is not None:
-            self._scheduler = canonical
-            self._scheduler_canonical = True
-            return canonical
-        from ..scheduler.scheduler import Scheduler
-
-        _log.warning(
-            "TriggerEngine: no context scheduler available — schedule "
-            "triggers fall back to the legacy user scheduler "
-            "(deprecated; migrate the caller onto a context)")
-        self._scheduler = Scheduler(
-            self.db, resources=self._resources)
-        self._scheduler_canonical = False
+        self._scheduler = self._canonical_scheduler()
+        self._scheduler_canonical = True
         return self._scheduler
 
     @staticmethod
@@ -514,13 +528,12 @@ class TriggerEngine:
                          "not starting a second one")
             return
         sch = self._ensure_scheduler()
-        if not getattr(self, "_scheduler_canonical", False):
-            # Legacy engine only: its worker thread is ours to start.
-            # The canonical scheduler's loop is owned by the runtime
-            # (or the daemon sharing this DB) — starting it here would
-            # double-own the tick loop, and stopping it in stop()
-            # would kill the runtime's scheduler.
-            sch.register_action(SCHEDULER_ACTION, self._on_scheduler_fire)
+        if getattr(self, "_scheduler_owned", False):
+            # Context-less engine: we built this canonical scheduler,
+            # so its loop is ours to start/stop.  A shared runtime
+            # scheduler is never touched here — starting it would
+            # double-own the tick loop, stopping it would kill the
+            # runtime's scheduler.
             sch.start()
         self._running = True
         try:
@@ -531,7 +544,7 @@ class TriggerEngine:
             # Roll back: scheduler running + _running True with no poll
             # thread strands the engine half-alive and unrestartable.
             self._running = False
-            if not getattr(self, "_scheduler_canonical", False):
+            if getattr(self, "_scheduler_owned", False):
                 try:
                     sch.stop()
                 except Exception:  # noqa: BLE001
@@ -545,8 +558,8 @@ class TriggerEngine:
         self._running = False
         self.detach_bus()
         if self._scheduler is not None \
-                and not getattr(self, "_scheduler_canonical", False):
-            # Legacy engine only (see start()): the canonical loop
+                and getattr(self, "_scheduler_owned", False):
+            # Owned loop only (see start()): a shared canonical loop
             # belongs to the runtime, never to this engine.
             try:
                 self._scheduler.stop()

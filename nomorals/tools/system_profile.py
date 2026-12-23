@@ -10,7 +10,11 @@ faked.
 Actions: show=<full profile dict + one-screen text>;
 line=<the one-line summary>; refresh=<fresh detect + what changed
 since the last live snapshot>; gaps=<only the honest gaps>;
-live=<the background-watched live snapshot + change history>.
+live=<the background-watched live snapshot + change history>;
+cached=<fast stale-while-revalidate snapshot, never blocks behind
+a scan>; health=<department health/metrics/learning, no scan>;
+stats=<metrics + learning ledger>; apps=<installed-app inventory
+stats + count, stale-while-revalidate>.
 """
 from __future__ import annotations
 
@@ -18,14 +22,20 @@ from typing import Any
 
 from ..core.policy import Capability
 from ..system_profile import (
+    cached_system_profile,
     detect_system_profile,
     format_system_profile,
+    learning_stats,
     live_profile,
+    metrics,
+    apps_inventory,
+    system_profile_health,
 )
 
 __all__ = ["register", "system_profile", "system_profile_sync"]
 
-_ACTIONS = ("show", "line", "refresh", "gaps", "live")
+_ACTIONS = ("show", "line", "refresh", "gaps", "live",
+            "cached", "health", "stats", "apps")
 
 
 def system_profile(action: str = "show", **kwargs: Any) -> dict[str, Any]:
@@ -35,12 +45,11 @@ def system_profile(action: str = "show", **kwargs: Any) -> dict[str, Any]:
         raise ValueError(f"unknown system_profile action {action!r}; "
                          f"use one of {', '.join(_ACTIONS)}")
     if action == "line":
-        prof = detect_system_profile(
-            include_public_ip=False)
+        prof = cached_system_profile(include_public_ip=False)
         return {"ok": True, "line": prof.line,
                 "detected_kind": prof.detected_kind}
     if action == "gaps":
-        prof = detect_system_profile(include_public_ip=False)
+        prof = cached_system_profile(include_public_ip=False)
         gaps = prof.gaps()
         return {"ok": True, "gaps": gaps, "count": len(gaps)}
     if action == "refresh":
@@ -53,6 +62,25 @@ def system_profile(action: str = "show", **kwargs: Any) -> dict[str, Any]:
                 "changed": {k: {"was": v[0], "now": v[1]}
                             for k, v in changed.items()},
                 "changed_keys": sorted(changed)}
+    if action == "cached":
+        prof = cached_system_profile(
+            max_age_s=float(kwargs.get("max_age_s") or 60.0),
+            include_public_ip=False)
+        return {"ok": True, "profile": prof.to_dict(),
+                "text": format_system_profile(prof),
+                "line": prof.line, "detected_at": prof.detected_at}
+    if action == "health":
+        health = system_profile_health()
+        return {"ok": health["status"] != "degraded",
+                "health": health}
+    if action == "stats":
+        return {"ok": True, "metrics": metrics(),
+                "learning": learning_stats()}
+    if action == "apps":
+        result = apps_inventory(
+            query=str(kwargs.get("query") or ""),
+            limit=int(kwargs.get("limit") or 0))
+        return {"ok": True, **result}
     if action == "live":
         live = live_profile()
         data = live.snapshot_dict()
@@ -92,7 +120,10 @@ def register(registry: Any) -> None:
             "STUN route\"), never faked. Actions: show=<full profile + "
             "one-screen text>; line=<one-line summary>; refresh=<fresh "
             "detect + what changed>; gaps=<only the honest gaps>; "
-            "live=<background-watched snapshot + change history>. "
+            "live=<background-watched snapshot + change history>; "
+            "cached=<fast stale-while-revalidate snapshot>; "
+            "health/stats=<department metrics + learning, no scan>; "
+            "apps=<installed-app inventory>. "
             "(/sysprofile chat and `nm sysprofile` drive the same "
             "profile.)"
         ),

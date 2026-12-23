@@ -89,6 +89,24 @@ from .model_files import validate_model_file, validate_reference_audio
 
 _log = logging.getLogger(__name__)
 
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one voice outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks synthesis.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("voice", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
+
 __all__ = [
     "VoiceProfile",
     "VoiceLibrary",
@@ -3354,20 +3372,35 @@ class UniversalTTS:
         for dialogue (per-turn voices win). A lone ``[S1]`` marker is
         not a dialogue and keeps the old path.
         """
+        started = time.monotonic()
         try:
-            return self._speak_impl(tagged_text, voice_name=voice_name,
-                                    out_path=out_path, mood=mood,
-                                    mood_level=mood_level, audience=audience,
-                                    speed=speed, exaggeration=exaggeration,
-                                    language=language, auto_tags=auto_tags,
-                                    voice_map=voice_map)
-        except Exception:
+            result = self._speak_impl(tagged_text, voice_name=voice_name,
+                                      out_path=out_path, mood=mood,
+                                      mood_level=mood_level,
+                                      audience=audience,
+                                      speed=speed,
+                                      exaggeration=exaggeration,
+                                      language=language,
+                                      auto_tags=auto_tags,
+                                      voice_map=voice_map)
+        except Exception as exc:
+            record_outcome(
+                "speak", False, status="errored",
+                detail=f"backend={self._backend_name} "
+                       f"{type(exc).__name__}: {exc}",
+                latency_ms=(time.monotonic() - started) * 1000.0)
             try:
                 from ..core.error_system import heartbeat
                 heartbeat("voice", False)
             except Exception as e: # telemetry never breaks synthesis
                 record_failure('tts.UniversalTTS.speak:2951', e)
             raise
+        record_outcome(
+            "speak", True,
+            detail=f"backend={result.get('backend', '') if isinstance(result, dict) else ''} "
+                   f"bytes={result.get('bytes', 0) if isinstance(result, dict) else 0}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+        return result
 
     def _speak_impl(self, tagged_text: str, voice_name: Optional[str] = None,
                     out_path: str = "", mood: str = "", mood_level: int = 5,

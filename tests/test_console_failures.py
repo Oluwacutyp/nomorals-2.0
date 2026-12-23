@@ -120,10 +120,9 @@ def test_facade_list_commands_fallback_records(monkeypatch):
 
 def test_scan_subsystem_only_deliberate_sites_remain():
     """After conversion, the ONLY error_scan findings left in console
-    are the 7 documented deliberate sites: 6 Ctrl-C quits in the
-    watch loop (a documented way out, not a failure) and the
-    EventBuffer.drain queue.Empty idiom (the drain loop's normal
-    exit signal, raised on every drain). Line numbers are NOT
+    are the 6 documented deliberate sites: Ctrl-C quits in the
+    watch loop (a documented way out, not a failure). Wave 6 killed
+    the unbounded EventBuffer queue, so its queue.Empty site is gone. Line numbers are NOT
     asserted — record insertions above a site shift them; the
     (file, rule, context) identity is what must hold."""
     from collections import Counter
@@ -134,10 +133,7 @@ def test_scan_subsystem_only_deliberate_sites_remain():
     report = scan([str(root)])
     got = Counter((f.file.split("nomorals/console/")[-1], f.rule)
                   for f in report.findings)
-    assert got == Counter({("widgets.py", "E106"): 6,
-                           ("godconsole.py", "E103"): 1})
+    assert got == Counter({("widgets.py", "E106"): 6})
     assert all(f.rule == "E106" and "KeyboardInterrupt" in f.context
                for f in report.findings if f.file.endswith("widgets.py"))
-    drain = [f for f in report.findings if f.file.endswith("godconsole.py")]
-    assert len(drain) == 1 and drain[0].rule == "E103"
-    assert "queue.Empty" in drain[0].context
+    assert not [f for f in report.findings if f.file.endswith("godconsole.py")]

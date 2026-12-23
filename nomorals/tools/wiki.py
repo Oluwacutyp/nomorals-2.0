@@ -63,6 +63,9 @@ from ..wiki import (
 from ..wiki.nav import CANONICAL_PAGES
 from ..wiki.pages import PAGE_TYPES
 from ..wiki.store import WikiStore, wiki_path
+from ..wiki import operations as _ops
+from ..wiki.index import duplicate_pages, related_pages
+from ..wiki.learning import department_learning_stats
 from ..wiki.templates import canonical_body
 from ..core.policy import Capability
 
@@ -136,7 +139,19 @@ def register(registry: Any) -> None:
             "(slug=); action=sitemap lists every page as /wiki/<slug>; "
             "action=canonical names the canonical five pages a "
             "category still lacks (category=); action=canonical-new "
-            "scaffolds one of the five (slug=, category=). Pages "
+            "scaffolds one of the five (slug=, category=); "
+            "action=health/doctor/integrity/stats run the operations "
+            "floor (parallel QA checks, metrics, learning); "
+            "action=related/duplicates use the search index "
+            "(slug=); action=move renames a slug rewriting every "
+            "link (slug=, title=<new slug>); action=metadata "
+            "updates frontmatter (slug=, type=, category=, parent=, "
+            "summary=, tags=, subcategory=, cover=, prev=, next=); "
+            "action=audit/learning show the audit ledger and "
+            "department learning stats; action=export returns the "
+            "whole wiki; action=backup writes it to path=. "
+            "action=search also filters by type=/category=/tags=. "
+            "Pages "
             "link with [[Title]]; a link naming no page is reported, "
             "never silently dropped."
         ),
@@ -161,6 +176,8 @@ def register(registry: Any) -> None:
         cover: str = "",
         prev: str = "",
         next: str = "",
+        path: str = "",
+        limit: int = 20,
     ) -> dict[str, Any]:
         store = _store(context)
         action = (action or "list").strip().lower()
@@ -214,7 +231,10 @@ def register(registry: Any) -> None:
         if action == "search":
             if not (query or "").strip():
                 return _err("give a query: action=search query=<words>")
-            results = search_pages(store, query)
+            results = search_pages(
+                store, query, limit=max(1, int(limit or 20)),
+                type=(type or "").strip().lower(), category=category,
+                tag=_split_tags(tags)[0] if _split_tags(tags) else "")
             return {"ok": True,
                     "render": render_search_results(results, query),
                     "results": [_page_dict(p) for p in results]}
@@ -386,7 +406,105 @@ def register(registry: Any) -> None:
                 return _err(str(exc))
             return {"ok": True, "slug": page.slug, "page": _page_dict(page)}
 
+        if action in ("health", "doctor", "integrity", "stats"):
+            fn = {"health": _ops.health, "doctor": _ops.doctor,
+                  "integrity": _ops.integrity_report,
+                  "stats": _ops.metrics}[action]
+            payload = fn(store)
+            return {"ok": True, action: payload,
+                    "render": _ops.render_health(store)
+                    if action == "health" else ""}
+
+        if action == "related":
+            slug = (slug or "").strip().lower()
+            if store.get(slug) is None:
+                return _err(f"no page {slug!r}")
+            return {"ok": True, "slug": slug,
+                    "related": related_pages(
+                        store, slug, limit=max(1, int(limit or 5)))}
+
+        if action == "duplicates":
+            return {"ok": True, "duplicates": duplicate_pages(store)}
+
+        if action == "move":
+            slug = (slug or "").strip().lower()
+            if not (title or "").strip():
+                return _err("give the new slug: action=move slug=<old> "
+                            "title=<new-slug>")
+            try:
+                moved = store.move(slug, title.strip())
+            except ValueError as exc:
+                return _err(str(exc))
+            if not moved:
+                return _err(f"no page {slug!r}, or the new slug exists")
+            return {"ok": True, "slug": store.get(
+                title.strip().lower()).slug if store.get(
+                    title.strip().lower()) else title.strip().lower(),
+                "moved_from": slug}
+
+        if action == "metadata":
+            slug = (slug or "").strip().lower()
+            fields: dict[str, Any] = {}
+            if type:
+                fields["type"] = type.strip().lower()
+            if category:
+                fields["category"] = category
+            if parent:
+                fields["parent"] = parent
+            if summary:
+                fields["summary"] = summary
+            if tags:
+                fields["tags"] = _split_tags(tags)
+            if subcategory:
+                fields["subcategory"] = subcategory
+            if cover:
+                fields["cover"] = cover
+            if prev:
+                fields["prev"] = prev
+            if next:
+                fields["next"] = next
+            if order is not None:
+                fields["order"] = order
+            if not fields:
+                return _err("give a field to update: action=metadata "
+                            "slug=<slug> category=<...> ...")
+            try:
+                if not store.update_metadata(slug, **fields):
+                    return _err(f"no page {slug!r}")
+            except ValueError as exc:
+                return _err(str(exc))
+            page = store.get(slug)
+            assert page is not None
+            return {"ok": True, "slug": slug, "page": _page_dict(page)}
+
+        if action == "audit":
+            return {"ok": True,
+                    "audit": store.audit(max(1, int(limit or 50)))}
+
+        if action == "learning":
+            return {"ok": True,
+                    "learning": department_learning_stats()}
+
+        if action == "export":
+            return {"ok": True, "export": store.export_all()}
+
+        if action == "backup":
+            if not (path or "").strip():
+                return _err("give a path: action=backup path=<file>")
+            try:
+                written = store.backup(path.strip())
+            except OSError as exc:
+                return _err(f"backup failed: {exc}")
+            return {"ok": True, "backup": str(written)}
+
+        if action == "repair":
+            return {"ok": True, **_ops.repair(
+                store, fix_dangling_parents=True, rebuild_index=True)}
+
         return _err(f"unknown action {action!r} — list, read, create, "
                     "edit, search, links, backlinks, orphans, broken, "
                     "history, revert, template, import, from-memory, "
-                    "board, remove, nav, sitemap, canonical, canonical-new")
+                    "board, remove, nav, sitemap, canonical, canonical-new, "
+                    "health, doctor, integrity, stats, related, "
+                    "duplicates, move, metadata, audit, learning, "
+                    "export, backup, repair")

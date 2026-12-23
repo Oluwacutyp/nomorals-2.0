@@ -12,17 +12,30 @@ metadata, EXIF forensics, colors, quality, perceptual hashes, pixel diff,
 template matching (NCC), Haar face detection, QR decode, document layout,
 tesseract OCR transcription, and Set-of-Mark screen parsing for reliable
 visual grounding.
+
+Department (:mod:`nomorals.vision.department`): the corporation around
+the eyes — specialist registry, parallel priority-lane pipeline with a
+reserved owner lane, durable state store, learning/evolution loop
+(success AND failure recorded, local ledger + shared contract),
+metrics, circuit-breaker recovery, doctor/self-test/speed-proof, and
+a capability set that is identical on every profile kind (Termux
+included; scheduling adapts, capability never does). Standalone:
+``python -m nomorals.vision doctor|self-test|speed-proof``.
 """
 
 from . import native
 from .fusion import fuse_image_text
-from .screenshot import (capture_screen, capture_screenshot,
-                         screenshot_from_file)
+from .screenshot import (capture_capabilities, capture_screen,
+                         capture_screenshot, screenshot_from_file)
 from .seer import Seer, see, see_bytes, UNTRUSTED_VISION_PREFIX
 
 __all__ = ["Seer", "see", "see_bytes", "UNTRUSTED_VISION_PREFIX",
-           "capture_screen", "capture_screenshot", "screenshot_from_file",
-           "native", "fuse_image_text", "register"]
+           "capture_screen", "capture_screenshot", "capture_capabilities",
+           "screenshot_from_file",
+           "native", "fuse_image_text", "register",
+           "VisionPipeline", "analyze_many", "capability_matrix",
+           "department_status", "doctor", "record_vision_outcome",
+           "vision_learning_stats"]
 
 
 def register(registry) -> None:
@@ -60,3 +73,8 @@ __all__ += [
     "describe_screen",
     "SCREEN_ELEMENT_KINDS",
 ]
+
+
+from .department import (VisionPipeline, analyze_many, capability_matrix,
+                         department_status, doctor)
+from .learning import record_vision_outcome, vision_learning_stats

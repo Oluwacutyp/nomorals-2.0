@@ -37,6 +37,22 @@ __all__ = ["TriageEngine", "DUPLICATE_CLOSE_TEXT"]
 
 _log = get_logger(__name__)
 
+def _record(action: str, success: bool, *, detail: str = "",
+            status: str | None = None) -> None:
+    """Department learning hook (fail-open, true labels).
+
+    Every engine outcome teaches: success, errored failure, and
+    the denied access-path shape when GitHub is not connected.
+    Lazy import keeps the engine importable standalone.
+    """
+    try:
+        from .department import record_triage_outcome
+
+        record_triage_outcome(action, success, detail=detail,
+                              status=status)
+    except Exception:  # noqa: BLE001 - learning never breaks triage
+        _log.debug("triage learning hook failed", exc_info=True)
+
 #: The fixed closing line autocraft writes on a duplicate member.
 DUPLICATE_CLOSE_TEXT = "Closing as a duplicate of #{keep}."
 #: Model calls allowed per triage run (autocraft caps every step).
@@ -100,6 +116,9 @@ class TriageEngine:
                                             limit=limit)
         except Exception as exc:  # noqa: BLE001 - a failed sync reports
             counts["error"] = str(exc)
+            _record("sync", False,
+                    detail=f"{type(exc).__name__}: {exc}",
+                    status="errored")
             return counts
         for raw in seen:
             item = {
@@ -442,10 +461,18 @@ class TriageEngine:
                     row["classified_hash"] = row.get("text_hash")
                     self.store.save()
             self.prioritize_item(key)
-        return {"repo": repo, "synced": synced,
-                "groups": len(groups), "classified": classified,
-                "model_calls": self.model_calls,
-                "model_budget_exhausted": self.model_budget_exhausted}
+        out = {"repo": repo, "synced": synced,
+               "groups": len(groups), "classified": classified,
+               "model_calls": self.model_calls,
+               "model_budget_exhausted": self.model_budget_exhausted}
+        if synced.get("error"):
+            _record("triage", False, detail=str(synced["error"]),
+                    status="errored")
+        else:
+            _record("triage", True,
+                    detail=f"{repo}: {classified} classified, "
+                           f"{len(groups)} duplicate groups")
+        return out
 
     def queue(self, repo: str) -> list[dict[str, Any]]:
         """Open items in work-rank order, highest first.
@@ -522,8 +549,13 @@ class TriageEngine:
         if decision is None:
             raise ValueError(f"no decision {decision_id} on record")
         if decision.get("status") == "applied":
+            _record("apply_decision", True,
+                    detail="already applied (exactly-once held)")
             return {"status": "already-applied", "id": decision_id}
         if decision.get("status") != "answered":
+            _record("apply_decision", False,
+                    detail="decision not answered yet",
+                    status="pending")
             return {"status": "not-answered", "id": decision_id,
                     "reason": "answer it first — /triage answer "
                               f"{decision_id} <option>"}

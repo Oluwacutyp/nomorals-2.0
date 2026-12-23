@@ -3619,6 +3619,25 @@ class ToolRegistry:
         for _name in (
             "a2a_client", "archive", "attacker", "audio", "browser",
             "braineval",
+            "godtier",  # god-tier scorecard studio: completeness census + work queue
+            "failure_digest",  # failure-learning studio: ranked evolution targets
+            "verification",  # verification studio: verified/unverified capability matrix
+            "deep_eval",  # deep eval studio: department quality bars beyond braineval
+            "department_learning",  # wave-4: per-department learning ledger + evolution targets
+            # wave-5 department surfaces: health/metrics/learning/QA
+            "execbox", "compat", "builders_proxy", "exporter",
+            "archives", "museum", "organs_bus", "self_improvement",
+            "bench",
+            # wave-6 department surfaces
+            "property_department", "triage_department", "location_department",
+            "relay_department", "console_department", "matching_department",
+            "family_department", "studio_department", "legal_department",
+            "api_department",
+            # wave-7 department surfaces
+            "codews_department", "preferences_department",
+            "learning_department", "power_department",
+            "anime_department", "craftlibs_department",
+            "marketing_department", "hardware_department",
             "accounts",
             "backup", "build_app", "captcha", "cloudcam",  # cipher: agents.cipher (superset+vault) registers it; tools.cipher was shadowing it
             "camwall", "facemcap", "facemesh", "code_executor", "compress",
@@ -5636,14 +5655,169 @@ class ToolRegistry:
         self._idempotency_release(name, idempotency_key)
         return outcome
 
+    # ── parallel tool batches (wave 3: kill the serial batch) ─────────
+    def _batch_width(self) -> int:
+        """Profile-sized default batch width (runtune envelope/tune).
+
+        Explicit env NM_TOOL_BATCH_WORKERS wins (0 = unlimited);
+        otherwise the sizing envelope when present, else build_tune
+        threads scaled for IO-bound tool calls.  Floor 4 on every
+        profile — small machines schedule narrower, never serially,
+        and lose no capability.
+        """
+        for env_name in ("NM_TOOL_BATCH_WIDTH",
+                         "NM_TOOL_BATCH_WORKERS"):
+            env = os.environ.get(env_name, "").strip()
+            if env:
+                try:
+                    return max(0, int(env))
+                except ValueError:
+                    pass
+        settings = getattr(self.context, "settings", None) \
+            if self.context is not None else None
+        tune = None
+        extras = getattr(self.context, "extras", None) \
+            if self.context is not None else None
+        if isinstance(extras, dict):
+            tune = extras.get("tune")
+        if tune is None and settings is not None:
+            try:
+                from ..core.runtune import build_tune
+                tune = build_tune(settings)
+            except Exception:  # noqa: BLE001 - sizing never gates work
+                tune = None
+        sizing = getattr(tune, "sizing", None)
+        exact = getattr(sizing, "tool_batch_width", None)
+        if isinstance(exact, (int, float)) and exact > 0:
+            return max(1, int(exact))
+        # Defensive sizing-envelope consumption (live CPU/RAM/GPU/
+        # battery signals): method/attr/dict shapes, getattr only.
+        for name in ("sizing_envelope", "envelope", "lane_widths",
+                     "concurrency_envelope", "widths", "sizing"):
+            val = getattr(tune, name, None) if tune is not None else None
+            if val is None:
+                continue
+            try:
+                cand = val() if callable(val) else val
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(cand, dict):
+                scale = cand.get("scale", cand.get("pressure_scale"))
+                for key in ("tool_batch_width", "tool_batch",
+                            "tool_batches", "tools", "tool_call",
+                            "batch"):
+                    width = cand.get(key)
+                    if isinstance(width, dict):
+                        width = (width.get("width")
+                                 or width.get("max_concurrent")
+                                 or width.get("concurrency"))
+                    if isinstance(width, (int, float)) and width > 0:
+                        width = int(width)
+                        if isinstance(scale, (int, float)) \
+                                and 0 < scale < 1:
+                            width = max(4, round(width * float(scale)))
+                        return max(2, min(128, width))
+        threads = int(getattr(tune, "threads", 0) or 0)
+        kind = str(getattr(getattr(tune, "profile", None), "kind", "")
+                   or "").lower()
+        if not threads:
+            try:
+                from ..core.profile import resolve_profile
+                prof = resolve_profile(
+                    os.environ.get("NM_PROFILE", "").strip())
+                kind = str(getattr(prof, "kind", "") or "").lower()
+                threads = max(2, int(getattr(prof, "cpu", 0) or 0) * 2)
+            except Exception:  # noqa: BLE001
+                threads = 8
+        # Fallback mirrors runtune SizingEnvelope bases.
+        base = {"embedded": 2, "termux": 3, "mobile": 3, "vps": 8,
+                "pc": 12, "workstation": 24, "laptop": 12}.get(kind, 0)
+        width = base if base else max(2, threads)
+        return max(2, min(128, width))
+
+    def _batch_conflicts(
+            self, name: str, merged: dict[str, Any],
+            ) -> tuple[bool, frozenset[str]]:
+        """(is_write, resource keys) for one batch call.
+
+        Read-only calls (declared annotations) parallelise freely
+        except against a write to a resource they name — a read after
+        a write to the same path in one batch must still see the
+        write.  Writes serialise per named resource (path/url/session/
+        account/... args, declared leases); a write naming no resource
+        serialises against other writes of the same tool.  Shared
+        single-use authority (confirmation token, routine grant,
+        idempotency key) serialises exactly, so capability/audit/
+        idempotency semantics are identical to the serial path.
+        """
+        spec = self._tools.get(name)
+        annotations = spec.resolved_annotations() if spec else {}
+        is_write = not bool(annotations.get("read_only"))
+        keys: set[str] = set()
+        resource_args = (
+            "path", "file", "filepath", "file_path", "directory", "dir",
+            "folder", "url", "session", "account", "chat_id", "chat_key",
+            "group_id", "user_id", "target", "destination", "repo",
+            "workspace", "db", "database", "table", "key", "id",
+        )
+        for arg, value in merged.items():
+            if arg in ("actor", "capabilities", "confirmation",
+                       "idempotency_key", "routine_grant",
+                       "routine_mode", "context"):
+                continue
+            low = arg.lower()
+            if any(tok == low or tok in low for tok in resource_args) \
+                    and isinstance(value, (str, int)) and str(value):
+                norm = str(value).strip()
+                if "/" in norm or norm.startswith("~"):
+                    norm = os.path.normpath(os.path.expanduser(norm))
+                keys.add(f"res:{norm}")
+        if spec is not None and spec.lease_needs:
+            keys.update(f"lease:{n}" for n in spec.lease_needs)
+        if merged.get("idempotency_key"):
+            keys.add(f"idem:{name}:{merged['idempotency_key']}")
+            is_write = True
+        if merged.get("confirmation"):
+            keys.add(f"confirm:{merged['confirmation']}")
+            is_write = True
+        if merged.get("routine_grant") is not None:
+            keys.add(f"routine:{id(merged['routine_grant'])}")
+            is_write = True
+        if is_write and not keys:
+            keys.add(f"tool:{name}")
+        return is_write, frozenset(keys)
+
     def call_many(self, calls: list[tuple[str, dict[str, Any]]],
-                  *, max_workers: int = 1, **common: Any) -> list[Outcome[Any]]:
-        """Run several tool calls; ``max_workers > 1`` runs them in parallel
-        (Phase D) and preserves call order in the results.
-        ``max_workers=1`` is the old serial behavior. There is no hard
-        worker cap: the caller chooses ``max_workers`` (0/None is treated
-        as 1, serial)."""
-        if max_workers <= 1 or len(calls) <= 1:
+                  *, max_workers: int | None = None,
+                  priority: Any = None, owner: bool = False,
+                  **common: Any) -> list[Outcome[Any]]:
+        """Run several tool calls, parallel by default, order preserved.
+
+        Wave 3: the old default was serial (``max_workers=1``) — every
+        batch queued behind its slowest call.  Now:
+
+        * ``max_workers=None`` (default) — profile-sized width from
+          runtune (see :meth:`_batch_width`); ``0`` = unlimited width
+          (every independent call at once); explicit ``>1`` = that
+          width; explicit ``1`` = the exact old serial behaviour,
+          budget truncation included.  Caller override always wins.
+        * Independent/read-only calls run concurrently; writes
+          serialise per resource key (same path/url/session/lease),
+          and a read naming a resource waits for an earlier write to
+          it — batch order semantics per resource are preserved.
+        * Every call still goes through :meth:`call` — capability,
+          confirmation, audit and idempotency semantics are identical,
+          on pool threads carrying the caller's contextvars.
+        * Failure isolation: one call raising does not cancel its
+          siblings; the first exception (by call order) re-raises
+          after the batch settles, as the serial path would raise it.
+        * Budget: checked before dispatching further calls once work
+          has completed; undispatched calls return a typed budget
+          Err in place (results stay aligned with calls).
+        """
+        if max_workers is not None and int(max_workers) == 1 \
+                or len(calls) <= 1:
+            # Exact serial path (explicit override / single call).
             # M-14: budget is checked after EACH call in the tool loop,
             # not only at entry — a budget object on the context
             # (check() raising, or spent/check() returning False) stops
@@ -5663,23 +5837,124 @@ class ToolRegistry:
                         break
             return out
 
+        if max_workers is None:
+            width = self._batch_width()
+        elif int(max_workers) == 0:
+            width = 0  # explicit unlimited
+        else:
+            width = int(max_workers)
+        if width <= 0:
+            width = len(calls)
+        width = max(1, min(width, len(calls)))
+
+        from ..core.lanes import INTERACTIVE, STANDARD, PriorityLaneExecutor
+        lane_priority = INTERACTIVE if owner or str(
+            priority or "").strip().lower() in (
+                "owner", "interactive", "urgent", "high") else STANDARD
+
+        # Conflict keys per call (read/write resource sets).  A call is
+        # dispatchable when no running call conflicts and no earlier
+        # pending call conflicts (per-resource FIFO: a later write
+        # never overtakes an earlier write/read of the same resource).
+        meta = [self._batch_conflicts(name, {**common, **kwargs})
+                for name, kwargs in calls]
+
+        def conflicts(a: int, b: int) -> bool:
+            a_write, a_keys = meta[a]
+            b_write, b_keys = meta[b]
+            return bool(a_keys & b_keys) and (a_write or b_write)
+
         # Pool threads do not inherit the caller's contextvars, so a
         # bare ``self.call`` on a worker thread runs with an EMPTY
         # context: correlation ids (request/run/mission) vanish from
         # the tool.call events those calls emit, and replay cannot
-        # join them to their turn. Capture one context copy per call
+        # join them to their turn.  Capture one context copy per call
         # HERE, on the submitting thread (each copy is entered by
         # exactly one worker), mirroring core/jobs.py's submit.
-        captured = [(call, contextvars.copy_context()) for call in calls]
+        captured = [contextvars.copy_context() for _ in calls]
 
-        def _one(item: tuple[tuple[str, dict[str, Any]],
-                             contextvars.Context]) -> Outcome[Any]:
-            (name, kwargs), ctx = item
-            return ctx.run(self.call, name, **{**common, **kwargs})
+        def _one(idx: int) -> Outcome[Any]:
+            name, kwargs = calls[idx]
+            return captured[idx].run(
+                self.call, name, **{**common, **kwargs})
 
-        with ThreadPoolExecutor(max_workers=max(1, int(max_workers)),
-                                thread_name_prefix="tool-call") as pool:
-            return list(pool.map(_one, captured))
+        results: list[Outcome[Any] | None] = [None] * len(calls)
+        errors: dict[int, BaseException] = {}
+        pending: list[int] = list(range(len(calls)))
+        running: dict[Any, int] = {}
+        budget_error: str | None = None
+        completed = 0
+
+        def _budget_ok() -> bool:
+            nonlocal budget_error
+            if budget_error is not None:
+                return False
+            budget = getattr(self.context, "budget", None) \
+                if self.context else None
+            check = getattr(budget, "check", None) \
+                if budget is not None else None
+            if check is None:
+                return True
+            try:
+                if check() is False:
+                    raise ToolError("budget exhausted")
+            except Exception as exc:  # noqa: BLE001
+                budget_error = f"budget check failed: {exc}"
+                return False
+            return True
+
+        executor = PriorityLaneExecutor(
+            workers=width, interactive_reserve=0,
+            thread_name_prefix="tool-call")
+        try:
+            while pending or running:
+                # Dispatch every ready call up to the width.
+                if budget_error is None and completed and pending:
+                    _budget_ok()
+                dispatched = True
+                while dispatched and len(running) < width \
+                        and budget_error is None:
+                    dispatched = False
+                    for idx in list(pending):
+                        if len(running) >= width:
+                            break
+                        earlier = [j for j in pending if j < idx]
+                        if any(conflicts(idx, j) for j in earlier):
+                            continue
+                        if any(conflicts(idx, j)
+                               for j in running.values()):
+                            continue
+                        pending.remove(idx)
+                        fut = executor.submit(
+                            _one, idx, priority=lane_priority)
+                        running[fut] = idx
+                        dispatched = True
+                if not running:
+                    break
+                done = [f for f in list(running) if f.done()]
+                if not done:
+                    # Wait for the first completion (poll futures;
+                    # lanes futures are concurrent.futures.Future).
+                    from concurrent.futures import wait as _wait, \
+                        FIRST_COMPLETED
+                    done_set, _ = _wait(list(running),
+                                        return_when=FIRST_COMPLETED)
+                    done = list(done_set)
+                for fut in done:
+                    idx = running.pop(fut)
+                    completed += 1
+                    try:
+                        results[idx] = fut.result()
+                    except BaseException as exc:  # noqa: BLE001
+                        errors[idx] = exc
+        finally:
+            executor.shutdown(wait=True)
+        if budget_error is not None:
+            for idx in pending:
+                results[idx] = Err(ToolError(budget_error))
+        if errors:
+            raise errors[min(errors)]
+        return [r for r in results if r is not None]
 
 
     # ── grant inspector / simulator / dashboard ──────────────────────────

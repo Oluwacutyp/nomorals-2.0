@@ -1284,31 +1284,117 @@ def _best_effort(fn: Any, *args: Any, **kw: Any) -> dict[str, Any]:
         return {"available": False, "why": str(exc)}
 
 
-def analyze(data: bytes, *, profile_kind: str = "") -> dict[str, Any]:
+def analyze(data: bytes, *, profile_kind: str = "",
+            stage_timeout_s: float = 120.0,
+            parallel: bool = True) -> dict[str, Any]:
     """Deep native image report — no model, no network, ever.
 
-    Always present: header metadata, EXIF, colors, quality, hashes.
-    Best-effort (reported, never raised): faces, QR codes. Raises only when
-    Pillow itself is missing (:class:`NativeUnavailable`) or the bytes are
-    not an image (:class:`BadImage`).
+    Specialist stages (EXIF, colors, quality, hashes, faces, QR,
+    OCR) run **in parallel** on a lane pool sized by the runtime
+    tune for this profile — the same stages on Termux as on a
+    workstation, only the width adapts. Each stage is best-effort
+    (reported with its method or why it is unavailable, never
+    raised) and timeout-supervised: a hung backend is marked
+    unavailable instead of serialising the whole report behind it.
+    Raises only when Pillow itself is missing
+    (:class:`NativeUnavailable`) or the bytes are not an image
+    (:class:`BadImage`). Success and failure both feed the
+    department learning loop.
     """
-    _pil_image()  # fail fast with a clear error when Pillow is absent
-    if not data:
-        raise BadImage("native vision got empty image bytes")
+    import time as _time
+
+    started = _time.perf_counter()
+    try:
+        _pil_image()  # fail fast with a clear error when Pillow is absent
+        if not data:
+            raise BadImage("native vision got empty image bytes")
+        # Validate decodability once, up front: a bad image is a
+        # department-level failure, not seven stage failures.
+        load_image(data)
+    except Exception as exc:
+        _record_native("analyze", False, started, str(exc)[:300])
+        raise
+    stages: dict[str, Any] = {
+        "exif": lambda: exif_data(data),
+        "colors": lambda: color_analysis(data),
+        "quality": lambda: quality_metrics(data),
+        "hashes": lambda: {"dhash": phash(data, "dhash"),
+                           "ahash": phash(data, "ahash"),
+                           "method": "pil-dhash-ahash"},
+        "faces": lambda: detect_faces(data, profile_kind=profile_kind),
+        "qr": lambda: read_qr(data),
+        "ocr": lambda: ocr_text(data),
+    }
+    results: dict[str, Any] = {}
+    if parallel and len(stages) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import TimeoutError as _FutureTimeout
+
+        workers = _analyze_workers(profile_kind, len(stages))
+        pool = ThreadPoolExecutor(max_workers=workers,
+                                  thread_name_prefix="nm-vision-stage")
+        try:
+            futures = {name: pool.submit(_best_effort, fn)
+                       for name, fn in stages.items()}
+            for name, future in futures.items():
+                try:
+                    results[name] = future.result(
+                        timeout=max(1.0, float(stage_timeout_s)))
+                except _FutureTimeout:
+                    results[name] = {
+                        "available": False,
+                        "why": f"stage timed out after "
+                               f"{stage_timeout_s:g}s (supervised; "
+                               f"other stages unaffected)"}
+                    _record_native(f"analyze.{name}", False, started,
+                                   "stage timeout")
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    else:
+        for name, fn in stages.items():
+            results[name] = _best_effort(fn)
     report: dict[str, Any] = {
         "metadata": {**header_metadata(data), "available": True},
-        "exif": _best_effort(exif_data, data),
-        "colors": _best_effort(color_analysis, data),
-        "quality": _best_effort(quality_metrics, data),
-        "hashes": _best_effort(
-            lambda d: {"dhash": phash(d, "dhash"), "ahash": phash(d, "ahash"),
-                       "method": "pil-dhash-ahash"}, data),
-        "faces": _best_effort(detect_faces, data, profile_kind=profile_kind),
-        "qr": _best_effort(read_qr, data),
-        "ocr": _best_effort(ocr_text, data),
+        **{name: results[name] for name in stages},
         "note": "native analysis — computed on this machine, no model, no network",
+        "pipeline": {"stages": list(stages), "parallel": bool(parallel),
+                     "workers": _analyze_workers(profile_kind,
+                                                 len(stages))
+                     if parallel else 1},
     }
+    _record_native("analyze", True, started)
     return report
+
+
+def _analyze_workers(profile_kind: str, stage_count: int) -> int:
+    """Parallel stage width from the runtime tune (capability same).
+
+    Termux gets a narrower pool than a workstation — scheduling
+    adapts — but every stage still runs. Owner override:
+    ``NM_VISION_WORKERS`` (unlimited).
+    """
+    try:
+        from .department import vision_sizing
+
+        width = int(vision_sizing(profile_kind)["workers"])
+    except Exception:  # noqa: BLE001 - sizing is best-effort
+        width = 4
+    return max(1, min(stage_count, width))
+
+
+def _record_native(action: str, success: bool, started: float,
+                   detail: str = "") -> None:
+    """Record a native-vision outcome for learning (fail-open)."""
+    try:
+        import time as _time
+
+        from .learning import record_vision_outcome
+
+        record_vision_outcome(
+            action, success, backend="native", detail=detail,
+            latency_ms=(_time.perf_counter() - started) * 1000.0)
+    except Exception:  # noqa: BLE001 - learning never breaks seeing
+        pass
 
 
 # ── honest capability report ─────────────────────────────────────────────────
@@ -1393,8 +1479,19 @@ def capabilities(profile_kind: str = "") -> dict[str, Any]:
                         "install": ("pip install pyzbar (+ system zbar) or "
                                     "pip install opencv-python-headless")}
 
+    try:
+        from .screenshot import capture_capabilities
+
+        capture = capture_capabilities()
+    except Exception as exc:  # noqa: BLE001 - probe is best-effort
+        capture = {"error": str(exc)}
     return {
         "profile": kind,
+        "capture": capture,
+        "capability_rule": "identical capability set on every "
+                           "profile (termux included); scheduling "
+                           "widths and backend choice adapt, "
+                           "capability never does",
         "backends": {"pillow": pil, "numpy": numpy, "tesseract": tesseract,
                      "opencv": cv2, "pyzbar": pyzbar},
         "native": native,

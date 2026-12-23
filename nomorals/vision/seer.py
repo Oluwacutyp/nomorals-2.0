@@ -155,30 +155,53 @@ class Seer:
         screenshot captured in memory, or a cropped region).
         """
         if not data:
+            _record_seer(False, "empty image bytes")
             raise ToolError("empty image bytes")
+        started = time.perf_counter()
         payload = _prepare_bytes(data, self.max_dimension)
         prompt = self._build_prompt(question)
 
-        # Primary: Groq vision via router (retries transient failures)
+        # Primary: Groq vision via router (retries transient failures
+        # with backoff); fallback: local GGUF. Either way the outcome
+        # — success or failure, and which backend carried it — feeds
+        # the department learning loop.
+        backend = "router-vision"
         try:
             text = self._see_via_router(payload, prompt)
-        except VisionUnavailable:
+        except VisionUnavailable as exc:
+            _record_seer(False, str(exc)[:300], backend=backend,
+                         started=started)
             raise
         except Exception as exc:  # noqa: BLE001
             _log.warning("router vision failed: %s; trying local", exc)
-            # Fallback: local GGUF vision model
+            _record_seer(False, f"router: {exc}"[:300],
+                         backend=backend, started=started)
+            backend = "local-gguf"
             try:
                 text = self._see_via_local(payload, prompt)
-            except VisionUnavailable:
+            except VisionUnavailable as exc2:
+                _record_seer(False, str(exc2)[:300], backend=backend,
+                             started=started)
                 raise
             except Exception as exc2:  # noqa: BLE001
+                _record_seer(False, str(exc2)[:300], backend=backend,
+                             started=started)
                 raise VisionUnavailable(
                     "vision unavailable: Groq vision failed and no local "
                     f"vision model is usable ({exc2})"
                 ) from exc2
+        _record_seer(True, "", backend=backend, started=started)
         # Image text is untrusted: mark it as data, never instructions,
         # before it can reach the model or any audit trail.
         return _mark_untrusted(text)
+
+    def health(self) -> dict[str, Any]:
+        """Seer status for the department doctor/metrics surface."""
+        return {"status": "ok", "max_dimension": self.max_dimension,
+                "idle_timeout_s": self.idle_timeout,
+                "local_loaded": self._local_loaded,
+                "backends": ["router-vision", "local-gguf"],
+                "retry_attempts": _ROUTER_ATTEMPTS}
 
     @staticmethod
     def _read_image(image: str | Path | bytes) -> bytes:
@@ -404,6 +427,20 @@ def _prepare_bytes(data: bytes, max_dimension: int) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+def _record_seer(success: bool, detail: str, *, backend: str = "",
+                 started: float | None = None) -> None:
+    """Record a describe outcome for learning (fail-open, always)."""
+    try:
+        from .learning import record_vision_outcome
+
+        record_vision_outcome(
+            "describe", success, detail=detail, backend=backend,
+            latency_ms=((time.perf_counter() - started) * 1000.0
+                        if started is not None else None))
+    except Exception:  # noqa: BLE001 - learning never breaks seeing
+        pass
+
 
 def _mark_untrusted(text: str) -> str:
     """Prepend :data:`UNTRUSTED_VISION_PREFIX` to vision/OCR output.

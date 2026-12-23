@@ -1,63 +1,74 @@
-"""Wiki search: plain token ranking over title, tags and body.
+"""Wiki search: ranked retrieval over the inverted index.
 
-No index to build, no provider to call — the wiki is small and the
-search is honest about it. A title hit outranks a tag hit, a tag hit
-outranks a body hit, and an exact phrase outranks all three.
+The ranking contract is unchanged from the original linear search —
+a title hit outranks a tag hit, a tag hit outranks a body hit, an
+exact multi-word phrase outranks all three, and every query token
+must hit — but candidates now come from posting-list intersection
+(:mod:`nomorals.wiki.index`), so search cost tracks the answer size,
+not the corpus size, and never queues behind an index rebuild.
+Filters, prefix expansion and zero-result learning (a search that
+finds nothing is a failure outcome the department learns from —
+it usually means a missing page or a missing alias) ride along.
 """
 
 from __future__ import annotations
 
-import re
+import time
 from typing import Any
 
-__all__ = ["search_pages"]
+from .learning import record_outcome
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
-
-
-def _tokens(text: str) -> set[str]:
-    return set(_TOKEN_RE.findall(str(text or "").lower()))
+__all__ = ["search_pages", "search_with_scores"]
 
 
-def _score(page: Any, query_tokens: set[str], phrase: str) -> float:
-    title = _tokens(page.title)
-    tags = {t.lower() for t in (page.tags or [])}
-    body = _tokens(page.body)
-    score = 0.0
-    for token in query_tokens:
-        if token in title:
-            score += 3.0
-        elif token in tags:
-            score += 2.0
-        elif token in body:
-            score += 1.0
-        else:
-            return 0.0
-    haystack = f"{page.title}\n{page.body}".lower()
-    if phrase and len(query_tokens) > 1 and phrase in haystack:
-        # A multi-word phrase outranks single-token hits; a lone
-        # token must not double-count itself as a "phrase".
-        score += 5.0
-    return score
-
-
-def search_pages(store: Any, query: str, *, limit: int = 20) -> list[Any]:
+def search_pages(store: Any, query: str, *, limit: int = 20,
+                 type: str = "", category: str = "", tag: str = "",
+                 parent: str = "", prefix: bool = False) -> list[Any]:
     """Rank the pages matching ``query`` — every query token must hit.
 
     Returns best-first; an empty query or no match returns ``[]``,
-    never a fabricated page.
+    never a fabricated page.  Optional filters narrow by page
+    type/category/tag/parent; ``prefix=True`` also matches indexed
+    tokens the query token prefixes.
     """
     query = str(query or "").strip()
     if not query:
         return []
-    tokens = _tokens(query)
-    if not tokens:
-        return []
-    phrase = query.lower()
-    scored: list[tuple[float, Any]] = []
-    for page in store.list_pages():
-        score = _score(page, tokens, phrase)
-        if score > 0:
-            scored.append((score, page))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].title.lower()))
-    return [page for _, page in scored[:max(1, int(limit))]]
+    started = time.perf_counter()
+    try:
+        from .index import get_index
+
+        results = get_index(store).search(
+            query, limit=limit, type=type, category=category,
+            tag=tag, parent=parent, prefix=prefix)
+    except Exception as exc:  # noqa: BLE001 - record, then surface
+        record_outcome("search", False,
+                       detail=f"{type(exc).__name__}: {exc} query={query!r}",
+                       latency_ms=(time.perf_counter() - started) * 1000.0)
+        raise
+    record_outcome(
+        "search", bool(results),
+        detail=f"query={query!r} hits={len(results)}",
+        latency_ms=(time.perf_counter() - started) * 1000.0)
+    return results
+
+
+def search_with_scores(store: Any, query: str, *,
+                       limit: int = 20) -> list[dict[str, Any]]:
+    """Search hits with their scores, for surfaces that explain rank."""
+    from .index import get_index, tokenize
+
+    index = get_index(store)
+    pages = index.search(query, limit=limit)
+    tokens = tokenize(query)
+    out = []
+    for page in pages:
+        score = 0.0
+        for token in tokens:
+            score += index.postings.get(token, {}).get(page.slug, 0)
+        if len(tokens) > 1 and str(query).lower() in index.haystack.get(
+                page.slug, ""):
+            score += 5.0
+        out.append({"slug": page.slug, "title": page.title,
+                    "type": page.type, "score": score})
+    return out

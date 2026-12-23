@@ -52,10 +52,29 @@ import importlib.util
 import logging
 import os
 import sys
+import time
 from typing import Any, Callable, Optional
 from .failures import record_failure
 
 _log = logging.getLogger(__name__)
+
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one voice outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks transcription.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("voice", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
 
 __all__ = [
     "available_stt_backends",
@@ -472,11 +491,26 @@ class UniversalSTT:
         ``vad_filter`` and ``vad_parameters`` (Silero VAD tuning —
         ``min_silence_duration_ms=500`` is the natural-cadence default).
         """
-        backend = self._load_backend()
-        if not audio_path or not os.path.isfile(audio_path):
-            raise FileNotFoundError(
-                f"audio file not found: {audio_path!r}")
-        return backend.transcribe(audio_path, language=language, **kwargs)
+        started = time.monotonic()
+        try:
+            backend = self._load_backend()
+            if not audio_path or not os.path.isfile(audio_path):
+                raise FileNotFoundError(
+                    f"audio file not found: {audio_path!r}")
+            result = backend.transcribe(audio_path, language=language,
+                                        **kwargs)
+        except Exception as exc:  # noqa: BLE001 — learn, then propagate
+            record_outcome(
+                "transcribe", False, status="errored",
+                detail=f"{type(exc).__name__}: {exc}",
+                latency_ms=(time.monotonic() - started) * 1000.0)
+            raise
+        record_outcome(
+            "transcribe", True,
+            detail=f"backend={result.get('backend', '') if isinstance(result, dict) else ''} "
+                   f"chars={len(str(result.get('text', ''))) if isinstance(result, dict) else 0}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+        return result
 
 
 def make_session_stt(stt: Any, *,

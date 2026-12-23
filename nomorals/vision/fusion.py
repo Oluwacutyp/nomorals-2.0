@@ -224,6 +224,18 @@ def fuse_image_text(
     else:
         reason = "no model supplied — native facts only"
     claims = grounded_claims(answer, ocr_text) if answer else []
+    try:
+        from .learning import record_vision_outcome
+
+        record_vision_outcome(
+            "fusion", model_used or not reason.startswith(
+                ("describe_fn failed", "brain")),
+            backend="vision-model" if model_used else "native-facts",
+            detail=(f"kind={kind['kind']} claims={len(claims)} "
+                    f"ungrounded={sum(1 for c in claims if not c.get('grounded'))}"
+                    + (f" {reason}" if reason else ""))[:300])
+    except Exception:  # noqa: BLE001 - learning never breaks fusion
+        pass
     return FusionResult(
         document_kind=kind["kind"], ocr_text=ocr_text,
         native_report=dict(native_report), model_answer=answer,

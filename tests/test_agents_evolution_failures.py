@@ -582,3 +582,114 @@ def test_pin_evolution_mid_task_check_silent(tmp_path):
     assert out.get("commit") == ""
     assert saved_lines and "mid-task check" not in saved_lines[0]
     assert _sites() == []
+
+
+# ---- Benchmark gate evidence honesty --------------------------------------
+# Disabled / unmeasurable / crashed benchmark must be recorded as
+# UNVERIFIED, never silently as a verified pass — while still never
+# blocking the promotion or owner force/power mode.
+
+def _bench_agent(tmp_path, mode):
+    ctx = SimpleNamespace(
+        db=_StubDB(),
+        settings=SimpleNamespace(
+            evolution=SimpleNamespace(benchmark=mode)))
+    return ev.EvolutionAgent(ctx, repo_root=Path(tmp_path) / "repo")
+
+
+def test_benchmark_gate_unverified_states_are_explicit(tmp_path):
+    import nomorals.agents.benchmark as bench_mod
+
+    gate = _bench_agent(tmp_path, "off")._benchmark_gate()
+    assert gate["ok"] is None and gate["verified"] is False
+    assert gate["status"] == "disabled"
+    assert "UNVERIFIED" in gate["report"]
+
+    unmeasurable = SimpleNamespace(measurable=False, overall=None,
+                                   scores={})
+    with patch.object(bench_mod, "run_benchmark",
+                      return_value=unmeasurable):
+        gate = _bench_agent(tmp_path, "on")._benchmark_gate()
+    assert gate["ok"] is None and gate["verified"] is False
+    assert gate["status"] == "unmeasurable"
+    assert "UNVERIFIED" in gate["report"]
+
+    with patch.object(bench_mod, "run_benchmark",
+                      side_effect=_Boom("kaboom")):
+        gate = _bench_agent(tmp_path, "on")._benchmark_gate()
+    assert gate["ok"] is None and gate["verified"] is False
+    assert gate["status"] == "error"
+    assert "UNVERIFIED" in gate["report"] and "kaboom" in gate["report"]
+
+
+def _apply_agent(tmp_path, mode="on"):
+    import nomorals.agents.reasoning as reasoning_mod
+
+    ag = _bench_agent(tmp_path, mode)
+    prop = ev.EvolutionProposal(id="evo-1", instruction="do a thing",
+                                edits=[])
+    saved, outcomes = [], []
+    patches = [
+        patch.object(ag, "_load", return_value=prop),
+        patch.object(ag, "_git_clean", return_value=True),
+        patch.object(ag, "measure", return_value={}),
+        patch.object(ag, "_prime_benchmark_baseline"),
+        patch.object(ag, "_save",
+                     side_effect=lambda p: saved.append(p.verify_result)),
+        patch.object(ag, "record_outcome",
+                     side_effect=lambda *a, **k: outcomes.append(k)),
+        patch.object(ag, "git", Mock()),
+        patch.object(reasoning_mod, "ReasoningAgent",
+                     side_effect=_Boom("boom")),
+    ]
+    return ag, prop, saved, outcomes, patches
+
+
+def test_apply_unmeasurable_benchmark_applies_but_unverified(tmp_path):
+    import nomorals.agents.benchmark as bench_mod
+
+    ag, prop, saved, outcomes, patches = _apply_agent(tmp_path)
+    unmeasurable = SimpleNamespace(measurable=False, overall=None,
+                                   scores={})
+    patches += [
+        patch.object(ag, "verify", return_value=(True, "tests ok")),
+        patch.object(bench_mod, "run_benchmark",
+                     return_value=unmeasurable),
+    ]
+    for p in patches:
+        p.start()
+    try:
+        out = ag.apply("evo-1")
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    # Never blocks: the promotion still lands, test-verified.
+    assert out["applied"] is True and out["verified"] is True
+    assert prop.status == "applied"
+    # But the benchmark evidence is honestly unverified everywhere.
+    assert out["benchmark_verified"] is False
+    assert out["benchmark_status"] == "unmeasurable"
+    assert "UNVERIFIED" in out["benchmark_report"]
+    assert saved and "benchmark UNVERIFIED" in saved[-1]
+    assert outcomes and "benchmark UNVERIFIED" in outcomes[-1]["reason"]
+    assert "verified + benchmark ok" not in outcomes[-1]["reason"]
+
+
+def test_apply_force_power_mode_still_lands_labelled_unverified(tmp_path):
+    import nomorals.agents.power as power_mod
+
+    ag, prop, saved, outcomes, patches = _apply_agent(tmp_path)
+    patches.append(patch.object(
+        power_mod, "power_mode_for",
+        return_value=SimpleNamespace(active=True)))
+    for p in patches:
+        p.start()
+    try:
+        out = ag.apply("evo-1", verify=False)
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    assert out["applied"] is True and prop.status == "applied"
+    assert out["verified"] is False
+    assert out["benchmark_status"] == "skipped_force"
+    assert out["benchmark_verified"] is False

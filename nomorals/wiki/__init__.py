@@ -26,7 +26,23 @@ Attribution: patterns mined from https://github.com/storytold/craft-wiki
 from __future__ import annotations
 
 from .board import export_to_board
-from .links import backlinks_for, broken_links, orphan_pages, resolve_link
+from .index import (
+    WikiIndex,
+    build_index,
+    duplicate_pages,
+    index_stats,
+    related_pages,
+)
+from .learning import department_learning_stats
+from .links import (
+    backlinks_for,
+    broken_links,
+    build_graph,
+    graph_stats,
+    orphan_pages,
+    resolve_link,
+)
+from .operations import doctor, health, integrity_report, metrics, repair
 from .nav import (
     CANONICAL_PAGES,
     canonical_missing,
@@ -62,14 +78,25 @@ __all__ = [
     "PAGE_TYPES",
     "TEMPLATE_DESCRIPTIONS",
     "Page",
+    "WikiIndex",
     "WikiStore",
     "backlinks_for",
     "broken_links",
+    "build_graph",
+    "build_index",
     "canonical_body",
     "canonical_missing",
     "dangling_parents",
+    "department_learning_stats",
+    "doctor",
+    "duplicate_pages",
     "export_to_board",
     "flatten_tree",
+    "graph_stats",
+    "health",
+    "index_stats",
+    "integrity_report",
+    "metrics",
     "neighbors",
     "orphan_pages",
     "parse_wiki_question",
@@ -81,8 +108,10 @@ __all__ = [
     "render_html",
     "render_orphans",
     "render_page_list",
+    "related_pages",
     "render_search_results",
     "render_sitemap",
+    "repair",
     "resolve_link",
     "search_pages",
     "sidebar_tree",

@@ -24,6 +24,7 @@ from nomorals.memory.cadence import (
 )
 from nomorals.memory.embeddings import Embedder, _stem as _memory_stem
 from nomorals.memory.hybrid import rrf_fuse as memory_rrf
+from nomorals.memory.vector_backends import LegacyStoreBackend
 from nomorals.retrieval.spine import (
     HashEmbedder,
     _stem as _spine_stem,
@@ -149,6 +150,120 @@ class H14EmbedderTests(unittest.TestCase):
         # One consecutive fallback hits the threshold: next call re-probes.
         self.assertEqual(len(emb.embed("y")), 64)
         self.assertEqual(router.probe_calls, 2)
+
+
+# ── Embedder spaces: hashing and provider vectors are not comparable ─────
+
+class EmbedderSpaceTests(unittest.TestCase):
+    def test_cache_never_serves_other_space_after_recovery(self):
+        import time as _time
+
+        bus = _Bus()
+        router = _FakeEmbedRouter(fail=True)
+        emb = Embedder(provider="auto", dimensions=64, router=router,
+                       bus=bus)
+        hashing_vec = emb.embed("same text")
+        self.assertTrue(emb.last_space.startswith("hashing:"), emb.last_space)
+        self.assertNotAlmostEqual(hashing_vec[0], 0.125, places=6)
+        # Provider recovers; probe TTL expires. The same text must NOT
+        # be served its cached hashing vector (the old cache key
+        # ignored which lane produced the vector).
+        router.fail = False
+        emb._auto_probed_at = _time.time() - emb.probe_ttl_s - 1
+        semantic_vec = emb.embed("same text")
+        self.assertAlmostEqual(semantic_vec[0], 0.125, places=6)
+        self.assertTrue(emb.last_space.startswith("router:"), emb.last_space)
+        health = emb.health()
+        self.assertTrue(health["mixed_spaces"])
+        self.assertEqual(len(health["spaces_seen"]), 2)
+        self.assertEqual(health["last_space"], emb.last_space)
+        changed = [f for e, f in bus.events
+                   if e == "embedding.space_changed"]
+        self.assertEqual(len(changed), 1)
+        self.assertTrue(changed[0]["from_space"].startswith("hashing:"))
+        self.assertTrue(changed[0]["to_space"].startswith("router:"))
+
+    def test_batch_never_mixes_spaces(self):
+        router = _FakeEmbedRouter()
+        emb = Embedder(provider="auto", dimensions=64, router=router)
+        semantic = emb.embed("alpha")
+        self.assertAlmostEqual(semantic[0], 0.125, places=6)
+        # Provider dies: "alpha" is cached semantic, "beta" is new.
+        # The batch must come back in ONE space (hashing), not mixed.
+        router.fail = True
+        vecs = emb.embed_many(["alpha", "beta"])
+        self.assertTrue(emb.last_space.startswith("hashing:"))
+        reference = Embedder(provider="hashing", dimensions=64)
+        self.assertEqual(vecs[0], reference.embed("alpha"))
+        self.assertEqual(vecs[1], reference.embed("beta"))
+
+    def test_legacy_backend_filters_by_space(self):
+        db = Database(":memory:")
+        db.migrate()
+        try:
+            backend = LegacyStoreBackend(db)
+            vec = [1.0] + [0.0] * 7
+            backend.put(vec, "hash-owner", space="hashing:ngram2:8")
+            backend.put(vec, "router-owner",
+                        space="router:auto:default:256->8")
+            backend.put(vec, "legacy-owner")  # untagged, pre-tagging row
+            hashing_hits = backend.search(
+                vec, limit=10, space="hashing:ngram2:8")
+            self.assertEqual({h.owner_id for h in hashing_hits},
+                             {"hash-owner", "legacy-owner"})
+            self.assertEqual(
+                {h.owner_id: h.model for h in hashing_hits}["hash-owner"],
+                "hashing:ngram2:8")
+            router_hits = backend.search(
+                vec, limit=10, space="router:auto:default:256->8")
+            self.assertEqual({h.owner_id for h in router_hits},
+                             {"router-owner", "legacy-owner"})
+            # No space: historical unfiltered behaviour.
+            self.assertEqual(len(backend.search(vec, limit=10)), 3)
+            spaces = backend.stats_snapshot()["spaces"]
+            self.assertEqual(spaces["hashing:ngram2:8"], 1)
+            self.assertEqual(spaces["router:auto:default:256->8"], 1)
+        finally:
+            db.close()
+
+    def test_manager_tags_vectors_and_search_respects_space(self):
+        import time as _time
+
+        db = Database(":memory:")
+        db.migrate()
+        try:
+            router = _FakeEmbedRouter(fail=True)
+            emb = Embedder(provider="auto", dimensions=64, router=router)
+            mgr = MemoryManager(_Context(db), vector_backend="legacy",
+                                embedder=emb)
+            outage_id = mgr.remember("outage memory about zebras",
+                                     kind=MemoryKind.FACT)
+            model = db.query_one(
+                "SELECT model FROM embeddings WHERE owner_id = ?",
+                (outage_id,))["model"]
+            self.assertTrue(model.startswith("hashing:"), model)
+            # Provider recovers; new memories land in the router space.
+            router.fail = False
+            emb._auto_probed_at = _time.time() - emb.probe_ttl_s - 1
+            recovered_id = mgr.remember("recovered memory about quasars",
+                                        kind=MemoryKind.FACT)
+            model = db.query_one(
+                "SELECT model FROM embeddings WHERE owner_id = ?",
+                (recovered_id,))["model"]
+            self.assertTrue(model.startswith("router:"), model)
+            # Semantic search in the router space must not compare
+            # against the hashing-space vector.
+            query_vec = emb.embed("quasars")
+            hits = mgr.semantic.search(query_vec, limit=10,
+                                       space=emb.last_space)
+            owners = {h.owner_id for h in hits}
+            self.assertIn(recovered_id, owners)
+            self.assertNotIn(outage_id, owners)
+            # The outage memory is not orphaned: lexical recall finds it.
+            result = mgr.recall("zebras")
+            self.assertIn(outage_id, [r.id for r in result.records])
+        finally:
+            db.close()
 
 
 # ── H-34: FTS write paths + repair ────────────────────────────────────────
