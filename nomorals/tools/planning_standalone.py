@@ -25,7 +25,8 @@ __all__ = ["register", "planning_tool", "ACTIONS"]
 
 ACTIONS = ("status", "alerts", "graph", "route", "eta", "congestion",
            "whatif", "logistics", "montecarlo", "pert", "calibration",
-           "failures", "help")
+           "failures", "health", "qa", "speed", "demo", "learning",
+           "capabilities", "help")
 
 
 def _home_of(context: Any, params: dict) -> Path | None:
@@ -66,6 +67,14 @@ def planning_tool(action: str = "status",
     if action not in ACTIONS:
         raise ValueError(f"unknown planning action {action!r}; "
                          f"use one of {', '.join(ACTIONS)}")
+    if action in ("health", "qa", "speed", "demo", "learning",
+                  "capabilities"):
+        from ..planning import department as _dept
+        verbs = {"health": _dept.health, "qa": _dept.qa_self_check,
+                 "speed": _dept.speed_proof, "demo": _dept.demo,
+                 "learning": _dept.learning_stats,
+                 "capabilities": _dept.capability_matrix}
+        return {"ok": True, **verbs[action]()}
     svc = PlanningService(home=_home_of(context, p))
     if action == "status":
         return {"ok": True, **svc.status()}

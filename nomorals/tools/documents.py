@@ -66,7 +66,14 @@ from ..documents.expose import (
 __all__ = ["register"]
 
 _ACTIONS = ("read", "convert", "formats", "summarize", "compare",
-            "citations", "contract", "versions", "capabilities")
+            "citations", "contract", "versions", "capabilities",
+            "health", "metrics", "learning", "targets", "qa",
+            "status", "specialists", "doctor", "demo", "speed-proof",
+            "fairness", "department")
+
+_DEPARTMENT_ACTIONS = frozenset({
+    "health", "metrics", "learning", "targets", "qa", "status",
+    "specialists", "doctor", "demo", "speed-proof", "fairness"})
 
 
 def register(registry: Any) -> None:
@@ -83,7 +90,9 @@ def register(registry: Any) -> None:
             "playbook, and keep per-document version histories "
             "(snapshot/list/diff/restore/prune). "
             "action=<read|convert|formats|summarize|compare|citations|"
-            "contract|versions|capabilities>; "
+            "contract|versions|capabilities|health|metrics|learning|"
+            "targets|qa|status|specialists|doctor|demo|speed-proof|"
+            "fairness|department>; "
             "source=<path to read/convert/summarize/cite/review/"
             "snapshot>; text=<raw text to verify citations for>; "
             "target=<convert target: markdown|text|html|pdf|csv|csv_all|"
@@ -114,6 +123,12 @@ def register(registry: Any) -> None:
                        style: str = "full",
                        home: str = "") -> dict[str, Any]:
         action = (action or "read").lower()
+        if action == "department":
+            from ..documents.department import run_documents_department
+            return run_documents_department(subaction or "health")
+        if action in _DEPARTMENT_ACTIONS:
+            from ..documents.department import run_documents_department
+            return run_documents_department(action)
         if action not in _ACTIONS:
             raise ValueError(f"unknown documents action {action!r}; use "
                              f"one of {', '.join(_ACTIONS)}")

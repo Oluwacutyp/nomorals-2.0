@@ -4,7 +4,7 @@ This is how the brain reaches the character bank through the tool loop —
 she casts podcast hosts, room guests, game players, and conversation
 partners herself, in plain language, not via commands.
 
-Actions: list | cast | talk | direct | scene | podcast | arc | create | failures | learned.
+Actions: list | cast | talk | direct | scene | podcast | arc | create | failures | learned | department.
 """
 from __future__ import annotations
 
@@ -69,9 +69,17 @@ def run_characters(context: Any, action: str = "list", target: str = "",
     from ..characters.dialogue import converse
     from ..characters.ensemble import podcast_episode, run_scene
 
+    action = (action or "list").lower().strip()
+    if action == "department":
+        # Department corporation surface (wave 10): target is the
+        # department action, e.g. target="qa" / "speed-proof".
+        import json as _json
+        from ..characters.department import run_characters_department
+        return _json.dumps(
+            run_characters_department(target or "health"),
+            indent=1, sort_keys=True, default=str)
     store = _store()
     graph = _graph(store)
-    action = (action or "list").lower().strip()
 
     if action == "list":
         chars = store.all()
@@ -262,7 +270,7 @@ def run_characters(context: Any, action: str = "list", target: str = "",
         return h.report()
 
     return (f"unknown action '{action}'. "
-            "list | cast | talk | direct | scene | podcast | arc | create | failures | learned")
+            "list | cast | talk | direct | scene | podcast | arc | create | failures | learned | department")
 
 def register(registry: Any) -> None:
     context = registry.context
@@ -282,11 +290,14 @@ def register(registry: Any) -> None:
             "words description), failures (recent recorded character "
             "failures — best-effort fallbacks that fired instead of raising), "
             "learned <name> (what a character has learned from its graded "
-            "lines — journal size, grades, scorer weights, learned taste)."
+            "lines — journal size, grades, scorer weights, learned taste), "
+            "department <health|qa|metrics|learning|doctor|speed-proof|"
+            "fairness|demo|specialists|capabilities|status|self-test> "
+            "(the characters department corporation surface)."
         ),
         capability="characters.manage",
         parameters={
-            "action": "str — list|cast|talk|direct|scene|podcast|arc|create|failures|learned",
+            "action": "str — list|cast|talk|direct|scene|podcast|arc|create|failures|learned|department",
             "target": "str — character name(s), purpose, or topic",
             "text": "str — message, brief, or description",
             "n": "int — how many to cast (default 1)",

@@ -273,3 +273,6 @@ def nearest_levels(zones: _pd.DataFrame, price: float) -> dict:
         "support": below.iloc[0].to_dict() if not below.empty else None,
         "resistance": above.iloc[0].to_dict() if not above.empty else None,
     }
+
+__all__ = ["swings", "swing_points", "label_swings", "market_bias",
+           "structure_breaks", "sr_zones", "nearest_levels", "TAError"]

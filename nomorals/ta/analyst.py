@@ -376,3 +376,5 @@ def executor_check(idea: TradeIdea) -> dict:
     except Exception as exc:
         _log.debug("analyst.executor_check failed", exc_info=True)
     return {"ok": True, "reason": "idea well-formed"}
+
+__all__ = ["TradeIdea", "Analyst", "executor_check", "TAError"]

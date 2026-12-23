@@ -26,7 +26,8 @@ from ..core.limits import register_cap
 
 ACCOUNTS_ACTIONS = ("status", "list", "health", "default", "create",
                     "pending", "resume", "cancel", "rotate", "profiles",
-                    "profile", "deactivate", "delete", "identity")
+                    "profile", "deactivate", "delete", "identity",
+                    "department")
 
 
 # Registration only (slice 33): _env_cap() already reads this knob
@@ -120,6 +121,14 @@ def accounts_tool(action: str = "status",
     if action not in ACCOUNTS_ACTIONS:
         raise ValueError(f"unknown accounts action {action!r}; "
                          f"use one of {', '.join(ACCOUNTS_ACTIONS)}")
+    if action == "department":
+        # Department corporation surface (wave 10). No vault needed:
+        # health/QA/metrics/learning/proofs are machinery-only and
+        # never touch a secret. params.action selects the sub-action.
+        from ..accounts.department import run_accounts_department
+        sub = str(p.get("sub_action") or p.get("department_action")
+                  or "health")
+        return run_accounts_department(sub)
     if action == "status":
         try:
             vault = _vault(context)
@@ -452,6 +461,7 @@ def register(registry: Any) -> None:
             "probe": "bool — health: run the server-side sweep",
             "confirm": "bool — required for mutating actions",
             "active_only": "bool — list: only active accounts",
+            "sub_action": "str — department sub-action: health|qa|metrics|learning|doctor|speed-proof|fairness|demo|specialists|capabilities|status|self-test",
         },
     )
     def accounts(action: str = "status",

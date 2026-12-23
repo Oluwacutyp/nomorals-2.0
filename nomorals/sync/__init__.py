@@ -55,3 +55,36 @@ __all__ += [
     "SyncConfig", "ensure_sync_job", "build_engine", "build_session",
     "control_sync", "run_sync_tick",
 ]
+
+# Corporation organ: pipeline departments, durable ledger, metrics,
+# health, learning/evolution, parallel peer lanes, QA, standalone proof.
+from .department import (
+    PIPELINE as SYNC_PIPELINE,
+)
+from .department import (
+    SPECIALISTS as SYNC_SPECIALISTS,
+)
+from .department import (
+    health as sync_department_health,
+)
+from .department import (
+    learning_stats as sync_learning_stats,
+)
+from .department import (
+    metrics as sync_department_metrics,
+)
+from .department import (
+    qa_self_check as sync_qa_self_check,
+)
+from .department import (
+    run_sync_department,
+    self_proof as sync_self_proof,
+    sync_peers_parallel,
+)
+
+__all__ += [
+    "SYNC_PIPELINE", "SYNC_SPECIALISTS", "run_sync_department",
+    "sync_department_health", "sync_department_metrics",
+    "sync_learning_stats", "sync_peers_parallel", "sync_qa_self_check",
+    "sync_self_proof",
+]

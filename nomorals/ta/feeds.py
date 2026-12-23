@@ -295,6 +295,12 @@ def _note_ta_result(source: str, ok: bool) -> None:
         md.record_source_result(source, ok)
     except Exception:  # noqa: BLE001 - bookkeeping is never fatal
         pass
+    try:
+        from .department import record_ta_outcome
+        record_ta_outcome(f"fetch:{source}", ok,
+                          detail=f"source={source}")
+    except Exception:  # noqa: BLE001 - learning never breaks a fetch
+        pass
 
 
 def _ta_attempt_order(requested: str) -> list[str]:
@@ -404,7 +410,9 @@ def fetch_ohlcv(source: str, symbol: str, interval: str = "1h",
 def _cache_dir() -> "os.PathLike":
     import os
 
-    d = os.path.join(os.path.expanduser("~"), ".cache", "devon", "ta_feeds")
+    override = (os.environ.get("NM_TA_CACHE_DIR") or "").strip()
+    d = override or os.path.join(
+        os.path.expanduser("~"), ".cache", "devon", "ta_feeds")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -438,18 +446,35 @@ def _cache_get(key: str, ttl: int):
 
 
 def _cache_set(key: str, df: _pd.DataFrame) -> None:
+    """Atomic cache write: temp file + fsync + replace, so parallel
+    fetchers of the same series can never tear each other's frame."""
     import os
     import pickle
+    import threading
 
+    target = os.path.join(_cache_dir(), key)
+    tmp = f"{target}.tmp-{os.getpid()}-{threading.get_ident()}"
     try:
-        with open(os.path.join(_cache_dir(), key), "wb") as fh:
+        with open(tmp, "wb") as fh:
             pickle.dump(df, fh, protocol=4)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
     except Exception as e:
         _log.debug("feed cache write failed: %s", e)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _cached(source, symbol, interval, limit, ttl, fn, *args):
-    key = _cache_key(source, symbol, interval, limit)
+    # ttl <= 0 disables the cache entirely — reads AND writes
+    # (previously the write still landed, so a "disabled" cache
+    # quietly populated itself for the next caller).
+    if ttl is None or int(ttl) <= 0:
+        return fn(*args)
+    key = _cache_key(source, str(symbol).upper(), interval, limit)
     hit = _cache_get(key, ttl)
     if hit is not None:
         return hit
@@ -465,6 +490,8 @@ def cache_clear() -> int:
     d = _cache_dir()
     n = 0
     for f in os.listdir(d):
+        if not f.endswith(".pkl"):
+            continue  # only our cache entries, never neighbours
         try:
             os.remove(os.path.join(d, f))
             n += 1

@@ -15,15 +15,20 @@ Exports: :func:`detect_system_profile`, :func:`format_system_profile`,
 from __future__ import annotations
 
 from .department import (
+    PIPELINE,
     SPECIALISTS,
+    audit_trail,
     learning_stats,
     metrics,
     probe_lanes,
     qa_self_check,
     resolve_workers,
+    run_system_profile_department,
     self_proof,
+    snapshot_history,
     system_profile_health,
 )
+from .state import state_info
 from .live import LiveSystemProfile, live_profile
 from .profile import (
     SystemProfile,
@@ -47,7 +52,12 @@ def apps_inventory(query: str = "", limit: int = 0) -> dict:
 __all__ = [
     "apps",
     "apps_inventory",
+    "PIPELINE",
     "SPECIALISTS",
+    "audit_trail",
+    "run_system_profile_department",
+    "snapshot_history",
+    "state_info",
     "SystemProfile",
     "LiveSystemProfile",
     "detect_system_profile",

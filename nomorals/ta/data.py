@@ -68,6 +68,11 @@ def make_synthetic(n: int = 2000, seed: int = 42, start: str = "2022-01-01",
     Deterministic for a given ``seed`` — the standard fixture for tests and
     for exercising the pipeline with no network.
     """
+    _require_numpy()
+    _require_pandas()
+    if int(n) < 1:
+        raise TAError(f"make_synthetic needs n >= 1, got {n!r}")
+    n = int(n)
     rng = _np.random.default_rng(seed)
     if regimes and n >= 300:
         cuts = _np.linspace(0, n, 7).astype(int)
@@ -113,12 +118,22 @@ def clean_ohlcv(df: _pd.DataFrame, max_gap_bars: int = 5) -> _pd.DataFrame:
 
 def split_embargo(df: _pd.DataFrame, test_frac: float = 0.25,
                   embargo_bars: int = 20):
-    """Chronological train/test split with an embargo gap (no leakage)."""
+    """Chronological train/test split with an embargo gap (no leakage).
+
+    Parameters are validated: a ``test_frac`` outside (0, 1) or a
+    negative embargo would silently produce overlapping (leaking)
+    or empty splits dressed as honest ones — refused loudly."""
+    if not 0.0 < float(test_frac) < 1.0:
+        raise ValueError(
+            f"test_frac must be in (0, 1), got {test_frac!r}")
+    if int(embargo_bars) < 0:
+        raise ValueError(
+            f"embargo_bars must be >= 0, got {embargo_bars!r}")
     df = ensure_ohlcv(df)
     n = len(df)
-    cut = int(n * (1 - test_frac))
+    cut = int(n * (1 - float(test_frac)))
     train = df.iloc[:cut]
-    test = df.iloc[cut + embargo_bars:]
+    test = df.iloc[cut + int(embargo_bars):]
     return train, test
 
 
@@ -180,6 +195,17 @@ def quality_report(df: _pd.DataFrame) -> dict:
     to paper over.
     """
     raw = df
+    if df is None or len(df) == 0:
+        return {
+            "bars": 0, "start": None, "end": None, "gaps": [],
+            "n_gaps": 0, "outliers": [], "n_outliers": 0,
+            "n_stale_bars": 0,
+            "n_duplicates": int(raw.index.duplicated().sum())
+            if raw is not None and hasattr(raw.index, "duplicated")
+            else 0,
+            "n_inversions": 0, "n_negative_volume": 0,
+            "quality_score": 0.0, "verdict": "TRASH",
+        }
     df = ensure_ohlcv(df)
     gaps = bar_gaps(df)
     outliers = detect_outliers(df)
@@ -195,6 +221,11 @@ def quality_report(df: _pd.DataFrame) -> dict:
     score -= min(25.0, len(outliers) * 5.0)
     score -= min(20.0, len(stale) / max(1, n) * 100.0)
     score -= min(15.0, dupes * 2.0)
+    # Inversions and negative volume were counted but never scored:
+    # a frame full of impossible bars could still read CLEAN.
+    score -= min(20.0, inversions * 2.0
+                 + inversions / max(1, n) * 50.0)
+    score -= min(15.0, neg_vol * 2.0 + neg_vol / max(1, n) * 50.0)
     return {
         "bars": n,
         "start": str(df.index[0]),
@@ -219,8 +250,13 @@ def align_frames(frames: dict[str, _pd.DataFrame],
     """Align multiple symbol frames onto a common index.
 
     ``how``: "inner" (default — only shared bars) or "outer" (union,
-    forward-filled). Every frame is validated first.
+    prices forward-filled, volume zero-filled — a missing bar has
+    no trades, never the previous bar's volume). Every frame is
+    validated first; an unknown ``how`` is refused, not guessed.
     """
+    if how not in ("inner", "outer"):
+        raise ValueError(
+            f"align_frames how must be 'inner' or 'outer', got {how!r}")
     cleaned = {k: ensure_ohlcv(v) for k, v in frames.items()}
     if not cleaned:
         return {}
@@ -233,6 +269,9 @@ def align_frames(frames: dict[str, _pd.DataFrame],
     for k, v in cleaned.items():
         vv = v.reindex(idx)
         if how == "outer":
-            vv = vv.ffill()
+            price_cols = [c for c in vv.columns if c != "volume"]
+            vv[price_cols] = vv[price_cols].ffill()
+            if "volume" in vv.columns:
+                vv["volume"] = vv["volume"].fillna(0.0)
         out[k] = vv.dropna(subset=["close"])
     return out

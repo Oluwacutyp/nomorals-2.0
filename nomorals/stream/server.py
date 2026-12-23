@@ -19,6 +19,7 @@ clients can resume.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import socket
 import threading
@@ -79,9 +80,12 @@ def _cors_headers(cors: str | None) -> dict[str, str]:
 
 def _parse_since(query: dict[str, list[str]]) -> float:
     try:
-        return float(query["since"][0]) if "since" in query else 0.0
+        value = float(query["since"][0]) if "since" in query else 0.0
     except (ValueError, IndexError) as exc:
         raise ValueError(f"bad since: {exc}") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"bad since: {value!r} (want finite epoch >= 0)")
+    return value
 
 
 def _parse_last_event_id(
@@ -99,12 +103,17 @@ def _parse_last_event_id(
             raw = query["lastEventId"][0]
         except IndexError:
             raw = None
-    if raw is None:
+    if raw is None or str(raw).strip() == "":
         return None
     try:
-        return int(str(raw).strip())
-    except (ValueError, TypeError):
-        return None
+        value = int(str(raw).strip())
+    except (ValueError, TypeError) as exc:
+        # A garbage resume token is a client error, not a silent
+        # full-history replay.
+        raise ValueError(f"bad Last-Event-ID: {raw!r}") from exc
+    if value < 0:
+        raise ValueError(f"bad Last-Event-ID: {value} (want >= 0)")
+    return value
 
 
 def _write_frame(handler: Any, frame: bytes) -> None:
@@ -122,6 +131,7 @@ def emit_sse(
     heartbeat_interval: float = HEARTBEAT_INTERVAL,
     cors: str | None = "*",
     send_timeout: float = DEFAULT_SEND_TIMEOUT,
+    auth_secret: str | None = None,
 ) -> None:
     """Push Timeline events to ``handler`` as Server-Sent Events.
 
@@ -141,13 +151,38 @@ def emit_sse(
     timeline instance is created fresh per poll by ``timeline_factory``
     and closed after each poll.
     """
+    if heartbeat_interval <= 0 or not math.isfinite(heartbeat_interval):
+        _send_json(handler, 400,
+                   {"ok": False, "error": "bad heartbeat interval"})
+        return
+    if retry_ms < 0:
+        _send_json(handler, 400, {"ok": False, "error": "bad retry"})
+        return
+    if auth_secret:
+        # Owner-configured grant enforcement: Bearer TimedGrant
+        # verified server-side (the phone client alone checking
+        # expiry was never authentication).
+        headers = getattr(handler, "headers", None) or {}
+        auth = headers.get("Authorization", "") if hasattr(
+            headers, "get") else ""
+        token = auth[7:].strip() if str(auth).startswith("Bearer ") \
+            else ""
+        try:
+            from .phone_client import verify_stream_token
+            verify_stream_token(token, auth_secret)
+        except Exception as exc:  # noqa: BLE001 - 401 surface
+            _send_json(handler, 401,
+                       {"ok": False, "error": f"stream grant: {exc}"},
+                       extra_headers={"WWW-Authenticate": "Bearer"})
+            return
     try:
         since = _parse_since(query)
+        last_event_id = _parse_last_event_id(handler, query)
     except ValueError as exc:
         _send_json(handler, 400, {"ok": False, "error": str(exc)})
         return
-    topic = query["topic"][0] if "topic" in query else None
-    last_event_id = _parse_last_event_id(handler, query)
+    topic_values = query.get("topic") or []
+    topic = topic_values[0] if topic_values and topic_values[0] else None
 
     own_hub = hub is None
     if own_hub:
@@ -165,6 +200,14 @@ def emit_sse(
         return
     except StreamClosed:
         _send_json(handler, 503, {"ok": False, "error": "stream is stopped"})
+        if own_hub:
+            hub.stop()
+        return
+    except Exception as exc:  # noqa: BLE001 - backfill failure surface
+        _log.exception("stream subscribe failed")
+        _send_json(handler, 503,
+                   {"ok": False, "error": f"subscribe failed: {exc}"},
+                   extra_headers={"Retry-After": "5"})
         if own_hub:
             hub.stop()
         return
@@ -215,10 +258,36 @@ def emit_sse(
             }),
         ).encode())
         reported_dropped = 0
+        gap = sub.take_gap()
+        if gap:
+            _write_frame(handler, ServerSentEvent(
+                event="stream-warning",
+                data=json.dumps({
+                    "gap": gap,
+                    "hint": "replay could not cover the resume "
+                            "point; re-sync with ?since=<epoch>",
+                }),
+            ).encode())
         while True:
             try:
                 seq, event = sub.get(timeout=heartbeat_interval)
             except queue.Empty:
+                # Gap/drop warnings surface even when idle — a slow
+                # consumer must not wait for the next event to learn
+                # it missed some.
+                gap = sub.take_gap()
+                if gap or sub.dropped > reported_dropped:
+                    reported_dropped = max(reported_dropped,
+                                           sub.dropped)
+                    _write_frame(handler, ServerSentEvent(
+                        event="stream-warning",
+                        data=json.dumps({
+                            "dropped": reported_dropped,
+                            "gap": gap,
+                            "hint": "slow consumer: reconnect with "
+                                    "?since=<epoch> to re-sync",
+                        }),
+                    ).encode())
                 # Client-invisible heartbeat: keeps proxies/LBs from
                 # killing idle connections (their read timeouts only
                 # reset on application data).
@@ -323,9 +392,13 @@ class StreamServer:
         ring_size: int = 10_000,
         cors: str | None = "*",
         send_timeout: float = DEFAULT_SEND_TIMEOUT,
+        auth_secret: str | None = None,
     ) -> None:
         if timeline_factory is None:
             raise ValueError("timeline_factory is required")
+        if heartbeat_interval <= 0 or retry_ms < 0:
+            raise ValueError("heartbeat_interval > 0 and retry_ms >= 0")
+        self.auth_secret = auth_secret
         self.timeline_factory = timeline_factory
         self.host = host
         self.port = port
@@ -363,6 +436,12 @@ class StreamServer:
                 elif parsed.path == "/stream":
                     self._sse(parse_qs(parsed.query))
                 elif parsed.path.startswith("/api/"):
+                    if server.auth_secret and not \
+                            server._authorized(self.headers):
+                        self._json(401, {"ok": False,
+                                         "error": "stream grant "
+                                                  "required"})
+                        return
                     status, payload = server.dashboard_job(
                         parsed.path[len("/api/"):])
                     self._json(status, payload)
@@ -390,7 +469,8 @@ class StreamServer:
                     self, server.timeline_factory, query, hub=server.hub,
                     retry_ms=server.retry_ms,
                     heartbeat_interval=server.heartbeat_interval,
-                    cors=server.cors, send_timeout=server.send_timeout)
+                    cors=server.cors, send_timeout=server.send_timeout,
+                    auth_secret=server.auth_secret)
 
         self.hub.start()
         try:
@@ -419,19 +499,38 @@ class StreamServer:
             _log.info("stream server on %s:%d (foreground)", self.host, self.port)
             self._server.serve_forever()
 
+    def _authorized(self, headers: Any) -> bool:
+        if not self.auth_secret:
+            return True
+        auth = headers.get("Authorization", "") if headers else ""
+        token = auth[7:].strip() if str(auth).startswith("Bearer ") \
+            else ""
+        try:
+            from .phone_client import verify_stream_token
+            verify_stream_token(token, self.auth_secret)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def stop(self) -> None:
+        if self._thread is not None and \
+                self._thread is threading.current_thread():
+            raise RuntimeError(
+                "StreamServer.stop() from its own serve thread "
+                "would deadlock shutdown")
         was_running = self._server is not None or self._thread is not None
+        # Closing the hub first wakes every subscriber loop with a
+        # farewell `event: shutdown`; only then shutdown() can
+        # finish without waiting on live SSE handlers.
+        self.hub.stop()
         if self._server is not None:
-            # Stop accepting, finish in-flight requests, then close.
             self._server.shutdown()
             self._server.server_close()
             self._server = None
         if self._thread is not None:
             self._thread.join(timeout=5.0)
-            self._thread = None
-        # Closing the hub wakes every subscriber loop with a farewell
-        # `event: shutdown` so EventSource clients reconnect cleanly.
-        self.hub.stop()
+            if not self._thread.is_alive():
+                self._thread = None
         if was_running:
             _emit("stream.stopped", {
                 "host": self.host,
@@ -443,7 +542,8 @@ class StreamServer:
         """Enriched health payload: liveness plus stream vitals."""
         hub_stats = self.hub.stats()
         return {
-            "ok": True,
+            "ok": bool(self._server is not None
+                       and hub_stats["running"]),
             "version": __version__,
             "uptime_s": round(hub_stats["uptime_s"], 3),
             "subscribers": hub_stats["subscribers"],
@@ -507,6 +607,7 @@ class StreamServer:
                 "group_count": len(topics),
                 "queue": len(events),
                 "queue_depth": len(events),
+                "queue_truncated": len(events) >= 1000,
                 "topics": topics[:20],
                 "window_s": window_s,
             }

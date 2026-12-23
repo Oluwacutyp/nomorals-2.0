@@ -51,8 +51,11 @@ class ServerSentEvent:
         if sep not in _VALID_SEPS:
             raise ValueError(
                 f"sep must be one of \\r\\n, \\r, \\n — got {sep!r}")
-        if retry is not None and not isinstance(retry, int):
+        if retry is not None and (isinstance(retry, bool)
+                                  or not isinstance(retry, int)):
             raise TypeError("retry must be an int (milliseconds)")
+        if retry is not None and retry < 0:
+            raise ValueError("retry must be >= 0 (milliseconds)")
         self.data = data
         self.event = event
         self.id = id
@@ -69,10 +72,16 @@ class ServerSentEvent:
         if self.event is not None:
             lines.append("event: " + _LINE_SPLIT.sub("", str(self.event)))
         if self.id is not None:
-            # A newline inside an id would desync Last-Event-ID resume.
-            lines.append("id: " + _LINE_SPLIT.sub("", str(self.id)))
+            # A newline (or NUL) inside an id would desync
+            # Last-Event-ID resume; WHATWG says ignore such ids.
+            clean_id = _LINE_SPLIT.sub("", str(self.id)).replace(
+                "\x00", "")
+            lines.append("id: " + clean_id)
         if self.data is not None:
-            for chunk in _LINE_SPLIT.split(str(self.data)):
+            text = (self.data.decode("utf-8", "replace")
+                    if isinstance(self.data, (bytes, bytearray))
+                    else str(self.data))
+            for chunk in _LINE_SPLIT.split(text):
                 lines.append(f"data: {chunk}")
         if self.retry is not None:
             lines.append(f"retry: {self.retry}")

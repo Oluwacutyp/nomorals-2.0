@@ -52,3 +52,5 @@ for _env, _default, _what, _protective in TA_CAPS:
 
     _register_cap(_env, _default, area="ta", what=_what, protective=_protective)
 del _env, _default, _what, _protective, _register_cap
+
+__all__ = ["TA_CAPS"]

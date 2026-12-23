@@ -13,14 +13,30 @@ parallel profile system.
 | assembly | `profile.py` | one `SystemProfile`; all sections probe concurrently with per-probe timeout budgets and honest gap fallbacks; `probe_ms` observability; cached stale-while-revalidate snapshot |
 | live | `live.py` | watcher + change history; reads never block behind a scan; single-flight refresh; exponential-backoff supervision with automatic recovery |
 | apps | `apps.py` | installed-app discovery (registry/Start Menu/winget/.desktop/PATH/.app) on parallel source lanes; non-blocking single-flight scan; stale-while-revalidate listings; access via the computer organ |
-| corporation | `department.py` | specialists registry, probe lanes, metrics, health, learning, QA, standalone proof |
+| state | `state.py` | durable ledger: metrics, audit, snapshot history (privacy-minimal summaries), corrupt-file quarantine + recovery, migration |
+| corporation | `department.py` | pipeline registry, probe lanes, metrics, health, learning, QA, standalone proof |
 
 ## Surfaces
 
-Brain tool `system_profile` (`show line refresh gaps live cached
-health stats apps`), `nm sysprofile`, chat `/sysprofile` — same
-profile, same honest gaps. `line`/`gaps`/`cached` use the fast
-cached snapshot; `health`/`stats` never trigger a scan.
+Brain tools `system_profile` (`show line refresh gaps live cached
+health stats apps targets audit history pipeline qa demo`) and
+`system_profile_department` (corporation surface), `nm sysprofile`,
+chat `/sysprofile` — same profile, same honest gaps.
+`line`/`gaps`/`cached` use the fast cached snapshot;
+`health`/`stats` never trigger a scan.
+
+## Durable state
+
+Metrics, audit and snapshot history persist in
+`$NM_HOME/system_profile/department_state.json` (schema
+`nomorals.system_profile.department/v1`, atomic write, quarantine
+recovery; `NM_SYSPROFILE_DEPT_STATE` relocates it). Summaries are
+privacy-minimal — kind/tuning/cloud/CPU model/memory/gap count/
+changed keys, never public IP, hostname or serials. Change
+detection ignores disk-free/battery jitter below owner-tunable
+floors (`NM_SYSPROFILE_DISK_JITTER_MB`,
+`NM_SYSPROFILE_BATTERY_JITTER_PCT`; `0` reports every wobble), so
+history records real moves, not wobble.
 
 ## Speed (never design-down)
 
@@ -36,7 +52,9 @@ profile probes everything — only width/budgets adapt.
 
 Detect, live refresh, and app scans record success AND failure
 into `core.department_learning` under true labels, lazily/fail-open,
-plus local metrics (`stats` action).
+plus durable local metrics (`stats` action). `learning_stats()`
+also consumes `evolution_targets` so the department acts on what
+it learned.
 
 ## Standalone proof
 

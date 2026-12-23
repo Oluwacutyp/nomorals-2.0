@@ -167,7 +167,11 @@ class DashboardClient:
                           "Authorization": f"Bearer {self.grant.token}"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    raise ValueError(
+                        f"dashboard {job} payload exceeds 1MB cap")
+                payload = json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise TokenInvalid(
@@ -223,13 +227,44 @@ class DashboardClient:
         return self._fetch_job("organ_health")
 
     def run_four_jobs(self) -> DashboardSnapshot:
-        """Run all four jobs. One client, four results, isolated failures."""
-        jobs = {
-            "sessions": self.fetch_sessions(),
-            "groups_queue": self.fetch_groups_queue(),
-            "costs_jobs": self.fetch_costs_jobs(),
-            "organ_health": self.fetch_organ_health(),
+        """Run all four jobs in parallel lanes.
+
+        One slow/dead panel never head-of-line blocks the other
+        three (the serial version cost up to 4x the job timeout).
+        Grant failures still raise; per-job failures stay calm.
+        A job exceeding ``timeout_s`` is a calm timeout result —
+        its lane thread is a daemon, never wedging the caller.
+        """
+        self._check_grant()
+        from ..core.lanes import PriorityLaneExecutor
+        fetchers = {
+            "sessions": self.fetch_sessions,
+            "groups_queue": self.fetch_groups_queue,
+            "costs_jobs": self.fetch_costs_jobs,
+            "organ_health": self.fetch_organ_health,
         }
+        jobs: dict[str, JobResult] = {}
+        lanes = PriorityLaneExecutor(
+            workers=4, interactive_reserve=1, aging_s=5.0,
+            thread_name_prefix="nm-dashboard")
+        try:
+            futures = {name: lanes.submit(fn, key=name)
+                       for name, fn in fetchers.items()}
+            deadline = time.monotonic() + max(0.1, self.timeout_s)
+            for name in FOUR_JOBS:
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    jobs[name] = futures[name].result(
+                        timeout=remaining)
+                except (TokenExpired, TokenInvalid):
+                    raise
+                except Exception:  # noqa: BLE001 - timeout/failure
+                    jobs[name] = JobResult(
+                        job=name, ok=False,
+                        error=calm_error(name, "timeout"),
+                        took_s=self.timeout_s)
+        finally:
+            lanes.shutdown(wait=False)
         return DashboardSnapshot(jobs=jobs, taken_at=time.time())
 
     def snapshot(self) -> DashboardSnapshot:

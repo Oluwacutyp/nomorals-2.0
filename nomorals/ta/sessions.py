@@ -163,3 +163,7 @@ def day_of_week_stats(df) -> dict:
         out[int(dow)] = {"mean_range": round(float(grp.mean()), 5),
                          "days": int(len(grp))}
     return out
+
+__all__ = ["SESSIONS", "KILLZONES_UTC", "session_at", "in_killzone",
+           "session_profile", "session_volatility", "time_filter_ok",
+           "day_of_week_stats", "TAError"]

@@ -177,6 +177,15 @@ class SyncStore:
         self.db = db
         self.device_id = device_id
         self._lock = threading.Lock()
+        # Per-key striped locks: put/delete/apply are read-modify-write
+        # merges. Without a key lock, two peers applying different
+        # fields of one record concurrently each merge against the
+        # same stale base and the second upsert silently drops the
+        # first field — parallel peer lanes (department.sync_peers_
+        # parallel) make that race real. Stripes keep unrelated keys
+        # fully parallel; only same-key writes serialise (FIFO order
+        # for one record is correctness, not a queue).
+        self._key_locks = [threading.RLock() for _ in range(64)]
         self._subscribers: list[Callable[[SyncRecord], None]] = []
         self._ensure_schema()
         self._load_clock()
@@ -316,6 +325,10 @@ class SyncStore:
         with self._lock:
             return self._hlc_ts, self._hlc_count
 
+    def _key_lock(self, key: str) -> threading.RLock:
+        """The striped lock serialising writes to ``key``."""
+        return self._key_locks[hash(key) % len(self._key_locks)]
+
     # ── subscriptions ────────────────────────────────────────────────
 
     def subscribe(self, fn: Callable[[SyncRecord], None]) -> None:
@@ -347,6 +360,19 @@ class SyncStore:
     # ── writes ───────────────────────────────────────────────────────
 
     def put(
+        self,
+        key: str,
+        value: dict[str, Any],
+        *,
+        updated_at: float | None = None,
+    ) -> SyncRecord:
+        """Write a value atomically per key (see :meth:`_put_locked`)."""
+        if not key:
+            raise ValueError("key is required")
+        with self._key_lock(key):
+            return self._put_locked(key, value, updated_at=updated_at)
+
+    def _put_locked(
         self,
         key: str,
         value: dict[str, Any],
@@ -391,6 +417,13 @@ class SyncStore:
         return [self.put(k, v) for k, v in mapping.items()]
 
     def delete(self, key: str) -> SyncRecord:
+        """Write a tombstone atomically per key."""
+        if not key:
+            raise ValueError("key is required")
+        with self._key_lock(key):
+            return self._delete_locked(key)
+
+    def _delete_locked(self, key: str) -> SyncRecord:
         """Write a tombstone. The key disappears from reads but replicates."""
         if not key:
             raise ValueError("key is required")
@@ -471,6 +504,18 @@ class SyncStore:
     # ── merge ────────────────────────────────────────────────────────
 
     def apply(self, rec: SyncRecord) -> bool:
+        """Merge a remote record atomically per key.
+
+        The whole read-merge-upsert runs under the key's striped
+        lock, so concurrent peers merging different fields of one
+        record compose instead of overwriting each other.
+        """
+        if not rec.key:
+            raise ValueError("record key is required")
+        with self._key_lock(rec.key):
+            return self._apply_locked(rec)
+
+    def _apply_locked(self, rec: SyncRecord) -> bool:
         """Merge a remote record. Returns True if it changed local state.
 
         Same-field conflicts resolve by HLC last-write-wins; *different*

@@ -42,6 +42,22 @@ from .profile import SystemProfile, detect_system_profile
 
 __all__ = ["LiveSystemProfile", "live_profile"]
 
+
+def _env_float(name: str, default: float) -> float:
+    """Owner env float, fail-open: a typo must not kill the watcher."""
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    """Owner env int, fail-open: a typo must not kill the watcher."""
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
 #: Snapshot keys compared to decide "what changed".
 _FINGERPRINT_KEYS = (
     "detected_kind", "tuning_kind", "cloud", "detail",
@@ -63,12 +79,43 @@ def _fingerprint(profile: SystemProfile) -> dict[str, Any]:
     return fp
 
 
+#: Jitter floors: disk free space and battery % move constantly in
+#: normal operation. Reporting every wobble as "change" spammed the
+#: change history and fired on_change every poll, burying real moves
+#: (kind/hostname/IP). Below these deltas it is jitter, not change;
+#: owner env can tighten/loosen (0 = report every wobble).
+def _disk_jitter_bytes() -> float:
+    return max(0.0, _env_float("NM_SYSPROFILE_DISK_JITTER_MB", 256.0)) \
+        * 1024 * 1024
+
+
+def _battery_jitter_pct() -> float:
+    return max(0.0, _env_float("NM_SYSPROFILE_BATTERY_JITTER_PCT", 2.0))
+
+
 def _diff(old: dict[str, Any],
           new: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
     changed: dict[str, tuple[Any, Any]] = {}
     for key in set(old) | set(new):
-        if old.get(key) != new.get(key):
-            changed[key] = (old.get(key), new.get(key))
+        before, after = old.get(key), new.get(key)
+        if before == after:
+            continue
+        if key == "disk_free" and isinstance(before, dict) \
+                and isinstance(after, dict) \
+                and set(before) == set(after):
+            floor = _disk_jitter_bytes()
+            if floor and all(
+                    isinstance(before[m], (int, float))
+                    and isinstance(after[m], (int, float))
+                    and abs(after[m] - before[m]) < floor
+                    for m in before):
+                continue  # free-space jitter, not a change
+        if key == "battery_pct" and isinstance(before, (int, float)) \
+                and isinstance(after, (int, float)):
+            floor = _battery_jitter_pct()
+            if floor and abs(after - before) < floor:
+                continue  # battery wobble, not a change
+        changed[key] = (before, after)
     return changed
 
 
@@ -84,11 +131,10 @@ class LiveSystemProfile:
                                  SystemProfile], None] | None = None,
     ) -> None:
         if refresh_interval_s is None:
-            refresh_interval_s = float(
-                os.environ.get("NM_SYSPROFILE_REFRESH_S", "60") or 60)
+            refresh_interval_s = _env_float(
+                "NM_SYSPROFILE_REFRESH_S", 60.0)
         if history_max is None:
-            history_max = int(
-                os.environ.get("NM_SYSPROFILE_HISTORY_MAX", "0") or 0)
+            history_max = _env_int("NM_SYSPROFILE_HISTORY_MAX", 0)
         # No caps by default: 0 means unlimited history. A caller may
         # opt into a cap with a positive number; it is never imposed.
         self.refresh_interval_s = max(0.0, float(refresh_interval_s))
@@ -155,23 +201,65 @@ class LiveSystemProfile:
             profile = self._profile
         if profile is not None:
             return profile
-        # First call: detect outside the lock, publish under it.
-        detected = self._detect()
+        # First call single-flight: concurrent first readers share
+        # one detect instead of stampeding duplicate scans (the old
+        # shape let every racing caller detect, last writer won —
+        # possibly an older result overwriting a newer one).
+        return self._first_detect()
+
+    def _first_detect(self) -> SystemProfile:
+        """Coalesced first detect; followers share the leader result."""
         with self._lock:
-            if self._profile is None:
-                self._profile = detected
-                self._fingerprint = _fingerprint(detected)
-            return self._profile
+            if self._profile is not None:
+                return self._profile
+            if self._refreshing:
+                done, leader = self._refresh_done, False
+            else:
+                self._refreshing = True
+                self._refresh_done = threading.Event()
+                done, leader = self._refresh_done, True
+        if not leader:
+            done.wait(timeout=self._follower_timeout())
+            with self._lock:
+                if self._profile is not None:
+                    return self._profile
+            return self._first_detect()
+        try:
+            detected = self._detect()
+            with self._lock:
+                if self._profile is None:
+                    self._profile = detected
+                    self._fingerprint = _fingerprint(detected)
+                return self._profile
+        finally:
+            with self._lock:
+                self._refreshing = False
+            done.set()
+
+    @staticmethod
+    def _follower_timeout() -> float | None:
+        """How long a coalesced follower waits for the leader.
+
+        ``NM_SYSPROFILE_FOLLOWER_TIMEOUT_S`` (default 120; ``0`` =
+        wait forever, owner override). A hung detector must not
+        hang every reader behind it forever.
+        """
+        value = _env_float("NM_SYSPROFILE_FOLLOWER_TIMEOUT_S", 120.0)
+        return value if value > 0 else None
 
     def snapshot_dict(self) -> dict[str, Any]:
         data = self.snapshot().to_dict()
+        with self._lock:
+            changes = len(self._changes)
+            watching = self._thread is not None \
+                and self._thread.is_alive()
+            error = self._error
         data["live"] = {
             "refresh_interval_s": self.refresh_interval_s,
             "history_max": self.history_max,
-            "changes": len(self._changes),
-            "watching": self._thread is not None
-            and self._thread.is_alive(),
-            "last_error": self._error,
+            "changes": changes,
+            "watching": watching,
+            "last_error": error,
             "status": self.status(),
         }
         return data
@@ -195,7 +283,11 @@ class LiveSystemProfile:
                 done = self._refresh_done
                 leader = True
         if not leader:
-            done.wait()
+            if not done.wait(timeout=self._follower_timeout()):
+                # Leader hung: serve the last known change set
+                # (honestly stale) instead of hanging every caller.
+                with self._lock:
+                    return dict(self._last_changed)
             with self._lock:
                 return dict(self._last_changed)
         started = time.perf_counter()
@@ -232,6 +324,8 @@ class LiveSystemProfile:
                 self._last_changed = dict(changed)
                 cb = self._on_change
             self._record_learning(error, changed, started)
+            if not error:
+                self._record_durable_summary(new, changed)
             if changed and cb is not None:
                 with contextlib.suppress(Exception):  # noqa: BLE001
                     cb(changed, new)
@@ -257,6 +351,28 @@ class LiveSystemProfile:
                 detail=f"refreshed; {len(changed)} key(s) changed",
                 latency_ms=latency)
         _ = suppress_learning  # detect fn records its own verb
+
+    @staticmethod
+    def _record_durable_summary(
+            profile: SystemProfile,
+            changed: dict[str, tuple[Any, Any]]) -> None:
+        """Persist a privacy-minimal summary to the durable ledger."""
+        try:
+            from .state import record_snapshot
+
+            d = profile.to_dict()
+            record_snapshot({
+                "detected_kind": profile.detected_kind,
+                "tuning_kind": profile.tuning_kind,
+                "cloud": profile.cloud,
+                "cpu_model": (d.get("cpu") or {}).get("model"),
+                "memory_total_mb": (d.get("memory") or {}).get(
+                    "total_mb"),
+                "gaps": len(profile.gaps()),
+                "changed_keys": sorted(changed),
+            })
+        except Exception:  # noqa: BLE001 — state is fail-open
+            pass
 
     def _record_change_locked(self, changed: dict[str, tuple[Any, Any]]
                               ) -> None:
@@ -289,6 +405,10 @@ class LiveSystemProfile:
             return self
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
+                # Already watching (or stopping mid-scan): one
+                # watcher, ever — never a duplicate.
+                if self._stop.is_set():
+                    self._stop.clear()  # owner restarted: keep it
                 return self
             self._stop.clear()
             self._thread = threading.Thread(
@@ -298,11 +418,24 @@ class LiveSystemProfile:
         return self
 
     def stop(self) -> None:
+        """Stop the watcher; never orphan a still-living thread.
+
+        The old shape dropped the thread reference after a 2s join
+        even when the watcher was still alive (mid-scan), so a
+        following ``start()`` spawned a second watcher and both
+        refreshed forever. Now the reference is kept until the
+        thread actually exits, and ``start()`` refuses to duplicate.
+        """
         self._stop.set()
-        thread = self._thread
-        if thread is not None and thread.is_alive():
+        with self._lock:
+            thread = self._thread
+        if thread is not None and thread.is_alive() \
+                and thread is not threading.current_thread():
             thread.join(timeout=2.0)
-        self._thread = None
+        with self._lock:
+            if self._thread is thread and (
+                    thread is None or not thread.is_alive()):
+                self._thread = None
 
     def _watch(self) -> None:
         # Supervision: exponential backoff after consecutive

@@ -31,8 +31,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import codecs
 import html
 import json
+import math
+import re
 import time
 import urllib.error
 import urllib.request
@@ -136,7 +139,11 @@ def mint_stream_grant(secret: str, *, ttl_s: float = DEFAULT_GRANT_TTL_S,
     """
     if not secret:
         raise ValueError("mint_stream_grant needs a non-empty secret")
+    if not math.isfinite(float(ttl_s)):
+        raise ValueError("ttl_s must be finite")
     at = now if now is not None else time.time()
+    if not math.isfinite(float(at)):
+        raise ValueError("now must be finite")
     payload = {"cap": STREAM_READ_CAPABILITY, "iat": at,
                "exp": at + float(ttl_s), "scope": scope or ""}
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
@@ -178,6 +185,10 @@ def verify_stream_token(token: str, secret: str, *,
         iat = float(payload.get("iat", exp))
     except (KeyError, TypeError, ValueError) as exc:
         raise TokenInvalid(f"token missing expiry: {exc}") from exc
+    if not (math.isfinite(exp) and math.isfinite(iat)):
+        raise TokenInvalid("token expiry/issued-at must be finite")
+    if iat > at + 300:
+        raise TokenInvalid("token issued in the future")
     if at >= exp:
         raise TokenExpired(
             f"stream token expired at {exp} (now {at})")
@@ -199,10 +210,16 @@ def parse_sse_text(text: str) -> list[dict[str, Any]]:
     current: dict[str, Any] = {"event": None, "data": [],
                                "id": None, "retry": None}
     has_content = False
+    text = str(text).lstrip("\ufeff")  # WHATWG: strip leading BOM
 
     def flush() -> None:
         nonlocal current, has_content
-        if not has_content:
+        if not has_content or not current["data"]:
+            # A frame with no data (retry/id/event only) updates
+            # client state; it is not dispatched as an event.
+            current = {"event": None, "data": [],
+                       "id": current["id"], "retry": current["retry"]}
+            has_content = False
             return
         raw = "\n".join(current["data"])
         try:
@@ -232,13 +249,13 @@ def parse_sse_text(text: str) -> list[dict[str, Any]]:
             current["data"].append(value)
             has_content = True
         elif field_name == "id":
-            current["id"] = value or None
+            if "\x00" not in value:  # WHATWG: NUL id is ignored
+                current["id"] = value or None
             has_content = True
         elif field_name == "retry":
-            try:
+            # WHATWG: only all-digit retry values apply.
+            if value.isdigit():
                 current["retry"] = int(value)
-            except ValueError:
-                current["retry"] = None
             has_content = True
         # Unknown fields are ignored per the WHATWG stream rules.
     flush()
@@ -249,17 +266,26 @@ class SSEClient:
     """Minimal stdlib SSE client for the stream server.
 
     ``grant`` must be a live :class:`TimedGrant` — an expired grant
-    raises :exc:`TokenExpired` *before* any request is made, so an
-    expired token never reaches the wire. ``last_event_id`` resumes
-    the stream (``Last-Event-ID`` header).
+    raises :exc:`TokenExpired` *before* any request is made.
+    ``last_event_id`` resumes the stream (``Last-Event-ID`` header).
+    Frames are decoded incrementally (multi-byte UTF-8 split across
+    chunks survives), ``\\r\\n``/``\\r``/``\\n`` separators all
+    work, an unterminated final frame is flushed at EOF, and a
+    frame larger than ``max_frame_bytes`` is a named error instead
+    of unbounded buffer growth.
     """
 
     def __init__(self, base_url: str, grant: TimedGrant,
-                 *, timeout_s: float = 30.0) -> None:
+                 *, timeout_s: float = 30.0,
+                 max_frame_bytes: int = 1_000_000,
+                 opener: Callable[..., Any] | None = None) -> None:
         self.base_url = str(base_url).rstrip("/")
         self.grant = grant
         self.timeout_s = timeout_s
+        self.max_frame_bytes = max_frame_bytes
+        self._opener = opener or urllib.request.urlopen
         self.last_event_id: str | None = None
+        self.retry_ms: int | None = None
 
     def _check_grant(self) -> None:
         if self.grant.expired:
@@ -269,12 +295,10 @@ class SSEClient:
     def stream(self, *, topic: str | None = None,
                on_event: Callable[[dict[str, Any]], None] | None = None,
                max_events: int | None = None) -> Iterator[dict[str, Any]]:
-        """Yield parsed SSE events from ``GET /stream``.
-
-        ``on_event`` (if given) is called for each event as it arrives;
-        events are also yielded. Stops after ``max_events`` when set.
-        """
+        """Yield parsed SSE events from ``GET /stream`` (one connection)."""
         self._check_grant()
+        if max_events is not None and max_events <= 0:
+            return
         url = f"{self.base_url}/stream"
         if topic:
             from urllib.parse import quote
@@ -287,34 +311,105 @@ class SSEClient:
                    if self.last_event_id else {}),
             })
         try:
-            resp = urllib.request.urlopen(req, timeout=self.timeout_s)
+            resp = self._opener(req, timeout=self.timeout_s)
         except urllib.error.HTTPError as exc:
-            raise TokenInvalid(
-                f"stream server rejected request: HTTP {exc.code}") from exc
+            if exc.code in (401, 403):
+                raise TokenInvalid(
+                    f"stream server rejected grant: HTTP {exc.code}"
+                ) from exc
+            raise ConnectionError(
+                f"stream request failed: HTTP {exc.code}") from exc
         count = 0
         buffer = ""
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        frame_sep = re.compile(r"\r\n\r\n|\n\n|\r\r")
         try:
             while True:
                 chunk = resp.read(4096)
                 if not chunk:
+                    buffer += decoder.decode(b"", final=True)
                     break
-                buffer += chunk.decode("utf-8", errors="replace")
-                while "\n\n" in buffer:
-                    frame, buffer = buffer.split("\n\n", 1)
-                    for event in parse_sse_text(frame + "\n\n"):
+                buffer += decoder.decode(chunk)
+                if len(buffer.encode("utf-8", "ignore")) > \
+                        self.max_frame_bytes and \
+                        not frame_sep.search(buffer):
+                    raise ConnectionError(
+                        f"SSE frame exceeds {self.max_frame_bytes} "
+                        f"bytes without a terminator")
+                while True:
+                    match = frame_sep.search(buffer)
+                    if not match:
+                        break
+                    frame, buffer = (buffer[:match.start()],
+                                     buffer[match.end():])
+                    for event in parse_sse_text(frame):
+                        if event.get("retry") is not None:
+                            self.retry_ms = event["retry"]
                         if event.get("id") is not None:
                             self.last_event_id = str(event["id"])
                         if on_event is not None:
                             on_event(event)
                         yield event
                         count += 1
-                        if max_events is not None and count >= max_events:
+                        if max_events is not None and \
+                                count >= max_events:
                             return
+            if buffer.strip():
+                for event in parse_sse_text(buffer):
+                    if event.get("id") is not None:
+                        self.last_event_id = str(event["id"])
+                    if on_event is not None:
+                        on_event(event)
+                    yield event
+                    count += 1
+                    if max_events is not None and count >= max_events:
+                        return
         finally:
             try:
                 resp.close()
             except Exception:  # noqa: BLE001 - best-effort close
                 pass
+
+    def stream_with_reconnect(
+            self, *, topic: str | None = None,
+            max_events: int | None = None,
+            max_retries: int = 5,
+            backoff_s: float = 0.5,
+            sleep: Callable[[float], None] = time.sleep,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream with reconnect + Last-Event-ID resume.
+
+        Backoff doubles per attempt (honouring the server ``retry:``
+        hint as a floor), the grant is re-checked before every
+        reconnect, and auth failures never retry. ``max_retries``
+        is the owner bound; 0 = one attempt only.
+        """
+        delivered = 0
+        attempt = 0
+        while True:
+            try:
+                for event in self.stream(
+                        topic=topic,
+                        max_events=(None if max_events is None
+                                    else max_events - delivered)):
+                    delivered += 1
+                    yield event
+                    if max_events is not None and \
+                            delivered >= max_events:
+                        return
+                return  # clean EOF: server closed the stream
+            except (TokenExpired, TokenInvalid):
+                raise
+            except (ConnectionError, OSError) as exc:
+                attempt += 1
+                if attempt > max_retries:
+                    raise ConnectionError(
+                        f"stream reconnect exhausted after "
+                        f"{max_retries} retries: {exc}") from exc
+                delay = backoff_s * (2 ** (attempt - 1))
+                if self.retry_ms:
+                    delay = max(delay, self.retry_ms / 1000.0)
+                sleep(delay)
 
 
 # ── live autonomy view + cost meter ──────────────────────────────────
@@ -335,7 +430,13 @@ def cost_meter(spent: float = 0.0, budget: float = 0.0,
     no budget means no meter, not 0%). ``over`` is True past 100%,
     ``warn`` at/above :data:`COST_WARN_PCT`.
     """
-    spent_f, budget_f = max(0.0, float(spent or 0.0)), float(budget or 0.0)
+    try:
+        spent_f = float(spent or 0.0)
+        budget_f = float(budget or 0.0)
+    except (TypeError, ValueError):
+        spent_f, budget_f = 0.0, 0.0
+    spent_f = max(0.0, spent_f) if math.isfinite(spent_f) else 0.0
+    budget_f = budget_f if math.isfinite(budget_f) else 0.0
     pct = (spent_f / budget_f) if budget_f > 0 else None
     return {
         "spent": round(spent_f, 4),

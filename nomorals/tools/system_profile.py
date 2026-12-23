@@ -14,7 +14,10 @@ live=<the background-watched live snapshot + change history>;
 cached=<fast stale-while-revalidate snapshot, never blocks behind
 a scan>; health=<department health/metrics/learning, no scan>;
 stats=<metrics + learning ledger>; apps=<installed-app inventory
-stats + count, stale-while-revalidate>.
+stats + count, stale-while-revalidate>; targets=<evolution targets
+consumed from department learning>; audit/history=<durable ledger
+audit trail / snapshot history>; pipeline=<pipeline departments>;
+qa/demo=<QA gate / standalone proof>.
 """
 from __future__ import annotations
 
@@ -35,7 +38,9 @@ from ..system_profile import (
 __all__ = ["register", "system_profile", "system_profile_sync"]
 
 _ACTIONS = ("show", "line", "refresh", "gaps", "live",
-            "cached", "health", "stats", "apps")
+            "cached", "health", "stats", "apps", "targets",
+            "audit", "history", "pipeline", "specialists", "qa",
+            "demo", "doctor")
 
 
 def system_profile(action: str = "show", **kwargs: Any) -> dict[str, Any]:
@@ -76,6 +81,11 @@ def system_profile(action: str = "show", **kwargs: Any) -> dict[str, Any]:
     if action == "stats":
         return {"ok": True, "metrics": metrics(),
                 "learning": learning_stats()}
+    if action in ("targets", "audit", "history", "pipeline",
+                  "specialists", "qa", "demo", "doctor"):
+        from ..system_profile import run_system_profile_department
+
+        return run_system_profile_department(action)
     if action == "apps":
         result = apps_inventory(
             query=str(kwargs.get("query") or ""),
@@ -123,6 +133,8 @@ def register(registry: Any) -> None:
             "live=<background-watched snapshot + change history>; "
             "cached=<fast stale-while-revalidate snapshot>; "
             "health/stats=<department metrics + learning, no scan>; "
+            "targets=<evolution targets>; audit/history=<durable "
+            "ledger>; pipeline/qa/demo=<corporation surface>; "
             "apps=<installed-app inventory>. "
             "(/sysprofile chat and `nm sysprofile` drive the same "
             "profile.)"

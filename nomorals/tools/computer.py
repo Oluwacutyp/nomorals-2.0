@@ -1,7 +1,10 @@
 """The ``computer`` tool: Devon's own desktop, brain-callable.
 
 Actions: status | open | close | sessions | perceive | act | run |
-takeover | handback | stop | resume.
+takeover | handback | stop | resume, plus the department
+corporation surface: health | metrics | learning | targets | qa |
+capabilities | specialists | doctor | demo | speed-proof | fairness
+(nomorals.computer.department).
 
 The tool is a thin face on nomorals/computer: persistent desktop
 sessions on the host she runs on, driven through her own bridge
@@ -50,7 +53,7 @@ def register(registry: Any) -> None:
         ),
         capability=Capability.EXEC_SHELL,
         parameters={
-            "action": "str — status|open|close|sessions|perceive|act|run|takeover|handback|stop|resume",
+            "action": "str — status|open|close|sessions|perceive|act|run|takeover|handback|stop|resume|health|metrics|learning|targets|qa|capabilities|specialists|doctor|demo|speed-proof|fairness",
             "session": "str — session id (default: latest open session)",
             "kind": "str — for act: click|move|drag|scroll|key|type|launch|focus|close_window|kill",
             "args": "str — for act: JSON object of action args, e.g. {\"x\": 100, \"y\": 50} or {\"text\": \"hello\"} or {\"keys\": \"ctrl+l\"} or {\"argv\": [\"xterm\"]}",
@@ -63,8 +66,13 @@ def register(registry: Any) -> None:
                  kind: str = "", args: str = "", goal: str = "",
                  mission: str = "", max_steps: int = 25,
                  **_: Any) -> dict[str, Any]:
-        svc = _service(registry)
         verb = (action or "status").strip().lower()
+        if verb in ("health", "metrics", "learning", "targets", "qa",
+                    "capabilities", "specialists", "doctor", "demo",
+                    "speed-proof", "fairness"):
+            from ..computer.department import run_computer_department
+            return run_computer_department(verb)
+        svc = _service(registry)
         if verb == "status":
             return {"ok": True, "text": svc.status_text(),
                     **svc.status()}

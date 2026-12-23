@@ -315,7 +315,10 @@ def _section(results: dict[str, Any], name: str,
 
 # ── cached snapshot: fast reads, stale-while-revalidate ─────────────
 _cache_lock = threading.Lock()
-_cache: dict[str, Any] = {"profile": None, "at": 0.0, "refreshing": False}
+_cache: dict[str, Any] = {"profile": None, "at": 0.0,
+                          "refreshing": False, "generation": 0}
+_cache_done = threading.Event()
+_cache_done.set()
 
 
 def cached_system_profile(*, max_age_s: float = 60.0,
@@ -327,9 +330,11 @@ def cached_system_profile(*, max_age_s: float = 60.0,
     Fresh-enough cache returns immediately. Stale cache returns
     immediately too and revalidates on a background lane
     (stale-while-revalidate; age is on ``detected_at``). Only the
-    very first call (no snapshot at all) detects synchronously.
+    very first call (no snapshot at all) detects synchronously —
+    single-flight, so concurrent first readers share one scan.
     ``max_age_s=0`` always revalidates in background.
     """
+    global _cache_done
     now = time.time()
     with _cache_lock:
         profile = _cache["profile"]
@@ -340,34 +345,70 @@ def cached_system_profile(*, max_age_s: float = 60.0,
             and not _cache["refreshing"]
         if start_refresh:
             _cache["refreshing"] = True
+        generation = _cache["generation"]
+        if profile is None:
+            if _cache["refreshing"]:
+                done, leader = _cache_done, False
+            else:
+                _cache["refreshing"] = True
+                _cache_done = threading.Event()
+                done, leader = _cache_done, True
     if profile is not None:
         if start_refresh:
             threading.Thread(
                 target=_revalidate_cache,
-                kwargs={"include_public_ip": include_public_ip,
+                kwargs={"generation": generation,
+                        "include_public_ip": include_public_ip,
                         **detect_kwargs},
                 name="sysprofile-revalidate", daemon=True).start()
         return profile
-    fresh_profile = detect_system_profile(
-        include_public_ip=include_public_ip, **detect_kwargs)
+    if not leader:
+        done.wait()
+        with _cache_lock:
+            if _cache["profile"] is not None:
+                return _cache["profile"]
+        return cached_system_profile(
+            max_age_s=max_age_s, include_public_ip=include_public_ip,
+            **detect_kwargs)
+    try:
+        fresh_profile = detect_system_profile(
+            include_public_ip=include_public_ip, **detect_kwargs)
+    except BaseException:
+        with _cache_lock:
+            if _cache["generation"] == generation:
+                _cache["refreshing"] = False
+        done.set()
+        raise
     with _cache_lock:
-        _cache.update(profile=fresh_profile, at=time.time())
-    return fresh_profile
+        # Publish only if nobody invalidated while we scanned.
+        if _cache["generation"] == generation:
+            _cache.update(profile=fresh_profile, at=time.time(),
+                          refreshing=False)
+        published = _cache["profile"]
+    done.set()
+    return published if published is not None else fresh_profile
 
 
-def _revalidate_cache(**detect_kwargs: Any) -> None:
+def _revalidate_cache(generation: int | None = None,
+                      **detect_kwargs: Any) -> None:
     from .department import record_outcome
 
     try:
         profile = detect_system_profile(**detect_kwargs)
         with _cache_lock:
-            _cache.update(profile=profile, at=time.time())
+            # Generation guard: an invalidate() during the scan must
+            # not be resurrected by this revalidation landing after
+            # it (the old shape repopulated the dropped cache and
+            # cleared a newer refresh's flag).
+            if generation is None or _cache["generation"] == generation:
+                _cache.update(profile=profile, at=time.time())
     except Exception as exc:  # noqa: BLE001 — keep last good snapshot
         record_outcome("cached_revalidate", False,
                        detail=f"errored: {type(exc).__name__}: {exc}")
     finally:
         with _cache_lock:
-            _cache["refreshing"] = False
+            if generation is None or _cache["generation"] == generation:
+                _cache["refreshing"] = False
 
 
 def cached_profile_info() -> dict[str, Any]:
@@ -375,16 +416,27 @@ def cached_profile_info() -> dict[str, Any]:
     with _cache_lock:
         profile, at = _cache["profile"], _cache["at"]
         refreshing = _cache["refreshing"]
+        generation = _cache["generation"]
     return {"cached": profile is not None,
             "age_s": round(time.time() - at, 1) if profile else None,
             "refreshing": refreshing,
+            "generation": generation,
             "detected_kind": profile.detected_kind if profile else None}
 
 
 def invalidate_cached_profile() -> None:
-    """Drop the cached snapshot (owner override / tests)."""
+    """Drop the cached snapshot (owner override / tests).
+
+    Bumps the generation so any in-flight scan/revalidation from
+    before the invalidation cannot resurrect the dropped snapshot.
+    """
+    global _cache_done
     with _cache_lock:
-        _cache.update(profile=None, at=0.0, refreshing=False)
+        _cache.update(profile=None, at=0.0, refreshing=False,
+                      generation=_cache["generation"] + 1)
+        _cache_done.set()
+        _cache_done = threading.Event()
+        _cache_done.set()
 
 
 def _gb(mb: Any) -> str:

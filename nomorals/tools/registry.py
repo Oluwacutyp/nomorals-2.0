@@ -3638,6 +3638,22 @@ class ToolRegistry:
             "learning_department", "power_department",
             "anime_department", "craftlibs_department",
             "marketing_department", "hardware_department",
+            # wave-8 department surfaces
+            "music_sources_department", "impossible_department",
+            "plugins_department", "stream_department",
+            "webgames_department", "context_department",
+            "community_department", "autonomy_department",
+            "scheduler_department", "agency_department",
+            # wave-9 department surfaces
+            "partner_department", "missions_department",
+            "training_department", "learn_department", "research_department",
+            "storage_department", "commerce_department", "travel_department",
+            "immune_department", "health_department", "triggers_department",
+            "mesh_department", "cmdline_department", "profile_runtime_department",
+            # wave-10 department surfaces
+            "sync_department", "backup_department",
+            "system_profile_department", "skills_department",
+            "ta_department", "builders_department",
             "accounts",
             "backup", "build_app", "captcha", "cloudcam",  # cipher: agents.cipher (superset+vault) registers it; tools.cipher was shadowing it
             "camwall", "facemcap", "facemesh", "code_executor", "compress",

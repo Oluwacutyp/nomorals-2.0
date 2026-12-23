@@ -56,6 +56,24 @@ def _emit(topic: str, data: dict[str, Any]) -> None:
         _log.debug("event %s failed", topic, exc_info=True)
 
 
+def _learn(action: str, success: bool, detail: str = "",
+           latency_ms: float | None = None,
+           status: str | None = None) -> None:
+    """Record a sync outcome into department learning, fail-open.
+
+    Auth failures arrive as ``status="denied"`` (access-path slice,
+    never department incompetence); errored runs are failure; a
+    completed run is success. Learning never breaks replication.
+    """
+    try:
+        from .department import record_outcome
+
+        record_outcome("sync", action, success, detail=detail,
+                       latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 - learning is fail-open
+        _log.debug("sync learning record failed", exc_info=True)
+
+
 PROGRESS_TABLE = "sync_progress"
 HISTORY_TABLE = "sync_history"
 
@@ -398,10 +416,14 @@ class SyncEngine:
                     (peer_id, last_push, last_pull, push_seq, pull_seq)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(peer_id) DO UPDATE SET
-                    last_push=excluded.last_push,
-                    last_pull=excluded.last_pull,
-                    push_seq=excluded.push_seq,
-                    pull_seq=excluded.pull_seq""",
+                    -- Monotonic cursors: parallel peer lanes and
+                    -- checkpoint races must never rewind replication
+                    -- (a rewound cursor re-pushes/re-pulls at best and
+                    -- strands records behind a peer's cursor at worst).
+                    last_push=MAX(last_push, excluded.last_push),
+                    last_pull=MAX(last_pull, excluded.last_pull),
+                    push_seq=MAX(push_seq, excluded.push_seq),
+                    pull_seq=MAX(pull_seq, excluded.pull_seq)""",
             (peer_id, last_push_ts, last_pull_ts, push_seq, pull_seq),
         )
 
@@ -498,6 +520,11 @@ class SyncEngine:
             _emit("sync.failed", {"peer_id": peer_id, "error": str(exc),
                                   "duration_s": duration})
             _log.warning("sync with %s failed: %s", peer_id, exc)
+            _learn(f"sync_{direction}", False,
+                   detail=f"errored: {type(exc).__name__}: {exc}",
+                   latency_ms=duration * 1000,
+                   status="denied" if isinstance(exc, SyncAuthError)
+                   else None)
             raise
 
         duration = time.time() - started
@@ -515,26 +542,69 @@ class SyncEngine:
             "pushed": pushed, "pulled": pulled,
             "conflicts_resolved": conflicts, "duration_s": duration,
         })
+        _learn(f"sync_{direction}", True,
+               detail=f"peer {peer_id} pushed={pushed} pulled={pulled} "
+                      f"conflicts={conflicts}",
+               latency_ms=duration * 1000)
         return result
 
-    def sync_all(self, peers: dict[str, SyncPeer],
+    def sync_all(self, peers: dict[str, SyncPeer], *,
+                 owner_peer: str | None = None,
+                 workers: int | None = None,
                  **kwargs: Any) -> dict[str, SyncResult]:
-        """Sync with several peers, capturing per-peer failures.
+        """Sync with several peers in parallel, capturing failures.
 
-        A peer that raises gets ``SyncResult(ok=False, error=...)`` instead
-        of aborting the rest — the returned dict always has one entry per
-        peer id.
+        Peers replicate concurrently on priority lanes (per-peer FIFO
+        ordering, aging, backpressure; background peers never occupy
+        the reserved owner-interactive lane, so ``owner_peer`` never
+        waits behind a slow background hub). The old one-at-a-time loop let
+        one dead/slow peer starve every peer behind it. A peer that
+        raises gets ``SyncResult(ok=False, error=...)`` instead of
+        aborting the rest — one entry per peer id, always.
+        ``workers=0`` sizes lanes to the peer count (owner override,
+        unlimited); capability never adapts, only lane width.
         """
-        results: dict[str, SyncResult] = {}
-        for pid, peer in peers.items():
-            try:
-                results[pid] = self.sync(peer, peer_id=pid, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - per-peer capture
-                _log.warning("sync_all: peer %s failed: %s", pid, exc)
-                results[pid] = SyncResult(
-                    peer_id=pid, direction=kwargs.get("direction", "both"),
-                    ok=False, error=str(exc))
-        return results
+        from .department import sync_peers_parallel
+
+        return sync_peers_parallel(
+            self, peers, owner_peer=owner_peer, workers=workers,
+            **kwargs)
+
+    def prune_history(self, *, keep_per_peer: int = 200,
+                      apply: bool = False) -> dict[str, Any]:
+        """Bound ``sync_history`` growth (retention, dry-run default).
+
+        History is observability; unbounded it grows one row per run
+        forever (AutoSync ticks included). Keeps the newest
+        ``keep_per_peer`` rows per peer (``0`` = unlimited, owner
+        override — nothing is pruned). Returns counts either way.
+        """
+        keep = max(0, int(keep_per_peer))
+        total = int(self.db.scalar(
+            f"SELECT COUNT(*) FROM {HISTORY_TABLE}", default=0))
+        if keep == 0:
+            return {"total": total, "eligible": 0, "deleted": 0,
+                    "dry_run": not apply, "keep_per_peer": 0}
+        rows = self.db.query(
+            f"""SELECT id FROM {HISTORY_TABLE} WHERE id NOT IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY peer_id ORDER BY id DESC
+                        ) AS rn FROM {HISTORY_TABLE}
+                    ) WHERE rn <= ?
+                )""", (keep,))
+        deleted = 0
+        if apply and rows:
+            with self.db.transaction():
+                self.db.executemany(
+                    f"DELETE FROM {HISTORY_TABLE} WHERE id = ?",
+                    [(r["id"],) for r in rows])
+            deleted = len(rows)
+            _log.info("sync history pruned %d rows (keep %d/peer)",
+                      deleted, keep)
+        return {"total": total, "eligible": len(rows),
+                "deleted": deleted, "dry_run": not apply,
+                "keep_per_peer": keep}
 
     def preview(self, peer: SyncPeer, peer_id: str = "hub", *,
                 direction: str = "both",
