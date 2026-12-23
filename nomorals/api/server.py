@@ -621,6 +621,45 @@ class APIServer:
         raw_body: bytes = b"",
         headers: dict[str, str] | None = None,
     ) -> tuple[int, Any]:
+        """Route a request and learn from its outcome.
+
+        Thin wrapper over :meth:`_dispatch_inner`: every dispatched
+        outcome — success AND failure — records into the shared
+        department-learning contract under its true label via
+        ``nomorals.api.department.note_dispatch`` (2xx/3xx success,
+        401/402/403/429 denied access-path, other 4xx failure, 5xx
+        errored; the static ``/live`` probe does no work and is not
+        recorded).  Recording is fail-open and never blocks or
+        breaks dispatch.
+        """
+        started = time.monotonic()
+        status, payload = self._dispatch_inner(
+            method, path, body, query, principal=principal,
+            raw_body=raw_body, headers=headers)
+        try:
+            from .department import note_dispatch
+
+            note_dispatch(
+                method, path, status,
+                latency_ms=(time.monotonic() - started) * 1000.0,
+                known_route=(method.upper(), path) in self._routes,
+                principal_name=(principal.name if principal is not None
+                                else self.default_principal.name))
+        except Exception:  # noqa: BLE001 - learning never breaks work
+            _log.debug("api dispatch learning unavailable",
+                       exc_info=True)
+        return status, payload
+
+    def _dispatch_inner(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any],
+        query: dict[str, str],
+        principal: Principal | None = None,
+        raw_body: bytes = b"",
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, Any]:
         """Route a request. ``principal`` defaults to the bounded default
         principal, so direct callers get the safe grant, never ``all()``.
         ``raw_body`` is the exact request bytes as received (``b""`` for
@@ -1108,6 +1147,29 @@ class APIServer:
             register_control_routes(self, context)
         except Exception:  # noqa: BLE001 - control routes are additive
             _log.warning("control routes not registered", exc_info=True)
+
+        # Vision department (nomorals/vision): GET/POST /vision/* —
+        # the full department surface (status/doctor/metrics, native
+        # analyze/metadata/layout, model describe/read-text/locate/
+        # compare/extract/screen/screenshot, parallel batch).
+        # Same guarded shape as the control routes above.
+        try:
+            from .vision_routes import register_vision_routes
+
+            register_vision_routes(self, context)
+        except Exception:  # noqa: BLE001 - vision routes are additive
+            _log.warning("vision routes not registered", exc_info=True)
+
+        # API department itself (nomorals/api/department): GET /api/*
+        # catalog/OpenAPI/metrics/health/doctor/learning + POST
+        # /api/batch parallel dispatch. Same guarded shape as above.
+        try:
+            from .department import register_api_department_routes
+
+            register_api_department_routes(self, context)
+        except Exception:  # noqa: BLE001 - department routes are additive
+            _log.warning("api department routes not registered",
+                         exc_info=True)
 
         @self.route(
             "POST", "/tools/call",

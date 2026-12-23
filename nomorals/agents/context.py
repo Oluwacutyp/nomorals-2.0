@@ -420,6 +420,15 @@ def build_context(
         # looked perfectly healthy. register_builtins() is idempotent.
         context.tools.register_builtins()
 
+        # Department-learning bridge (wave 4): forward per-department
+        # outcomes into living-learning trajectories. Best-effort.
+        try:
+            from ..cognition.department_learning_bridge import install as _dl_install
+
+            _dl_install(context)
+        except Exception:  # noqa: BLE001 — learning never sinks boot
+            _log.debug("department learning bridge install failed", exc_info=True)
+
         # Resident plugin host: enabled installed plugins go live —
         # contributed tools register into context.tools, commands
         # become dispatchable, hooks attach. NM_PLUGINS_LIVE=off

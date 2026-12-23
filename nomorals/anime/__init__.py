@@ -35,3 +35,27 @@ __all__ = [
     "QuoteClient",
     "TraceMoeClient",
 ]
+
+
+# -- department corporation surface (lazy: importing the package
+# must stay cheap; the lanes/learning organ loads on first use) --
+_DEPARTMENT_NAMES = (
+    "CAPABILITIES", "SPECIALISTS", "TOOL_SPEC", "AnimePipeline",
+    "SyntheticTransport", "build_service",
+    "build_synthetic_service", "capability_matrix",
+    "department_status", "doctor", "health", "learning_stats",
+    "lookup", "metrics", "anime_sizing", "outcome_dict",
+    "qa_self_check", "record_anime_outcome",
+    "run_anime_department", "search_many", "self_test",
+    "specialist_registry", "speed_proof", "synthetic_queries",
+)
+__all__ += list(_DEPARTMENT_NAMES)
+
+
+def __getattr__(name: str):
+    """Lazy department surface (PEP 562)."""
+    if name in _DEPARTMENT_NAMES:
+        from . import department as _department
+
+        return getattr(_department, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

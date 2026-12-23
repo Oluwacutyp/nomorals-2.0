@@ -30,6 +30,7 @@ def _max_ring() -> int:
         return 0
 
 _USAGE = ("nm failures list [--json]\n"
+          "nm failures digest|targets|access|stale [--limit N] [--json]\n"
           "nm failures status [--domain NS] [--limit N] [--json]\n"
           "nm failures grade <n|site> <real|noise> [--grader NAME]\n"
           "nm failures train [--json]\n"
@@ -229,5 +230,13 @@ def _cmd_failures(args: Any, context: Any) -> int:
         return _cmd_train(args)
     if verb == "grades":
         return _cmd_grades(args)
+    if verb in ("digest", "targets", "access", "stale"):
+        # Failure-learning studio: same stores, ranked evolution
+        # targets. One system, one failures surface.
+        from ...cognition.failure_digest import main as _digest_main
+        argv = list(words)
+        if getattr(args, "json", False) and "--json" not in argv:
+            argv.append("--json")
+        return _digest_main(argv)
     print(_USAGE)
     return 1

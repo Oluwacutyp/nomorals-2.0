@@ -1105,34 +1105,58 @@ class EvolutionAgent:
     # ── benchmark regression gate ───────────────────────────────────────────
     _BENCHMARK_KEY = "benchmark.baseline"
 
-    def _benchmark_gate(self) -> dict[str, Any] | None:
+    def _benchmark_mode(self) -> str:
+        settings = getattr(self.context, "settings", None)
+        evolution = getattr(settings, "evolution", None)
+        return str(getattr(evolution, "benchmark", "on")
+                   or "on").strip().lower()
+
+    def _benchmark_gate(self) -> dict[str, Any]:
         """Run the agent benchmark and compare to the stored baseline.
 
-        Returns None when the gate doesn't apply (disabled, or the active
-        provider can't be measured — mock/offline — and an unmeasurable
-        benchmark must never block real work).  Otherwise
-        ``{"ok": bool, "report": str}``.
+        Always returns evidence, never ``None``:
+        ``{"ok": bool | None, "verified": bool, "status": str,
+        "report": str}``. ``ok is False`` only for a measured
+        regression (the sole blocking outcome). Disabled (owner
+        setting), unmeasurable (mock/offline), and gate-crash outcomes
+        are ``ok=None, verified=False`` with an explicit UNVERIFIED
+        report: they still never block real work or owner override,
+        but a promotion must not be recorded as if the benchmark had
+        verified it when it did not run.
 
         Baseline lifecycle: first measurable run records it; a score
         beyond tolerance below it blocks; a score above it raises it.
         """
-        mode = str(getattr(self.context.settings.evolution, "benchmark",
-                           "on") or "on").strip().lower()
-        if mode == "off":
-            return None
+        if self._benchmark_mode() == "off":
+            return {"ok": None, "verified": False, "status": "disabled",
+                    "report": ("benchmark UNVERIFIED: gate disabled by "
+                               "owner setting — promotion is "
+                               "test-verified only, not "
+                               "benchmark-verified (does not block)")}
         from .benchmark import run_benchmark
 
         try:
             report = run_benchmark(self.context, limit=2)
         except Exception as exc:  # noqa: BLE001 — the gate must not crash apply
             _log.warning("benchmark gate failed to run: %s", exc)
-            return None
+            return {"ok": None, "verified": False, "status": "error",
+                    "report": (f"benchmark UNVERIFIED: gate failed to "
+                               f"run ({type(exc).__name__}: "
+                               f"{str(exc)[:200]}) — promotion is "
+                               f"test-verified only, not "
+                               f"benchmark-verified (does not block)")}
         if not report.measurable or report.overall is None:
-            return None
+            return {"ok": None, "verified": False,
+                    "status": "unmeasurable",
+                    "report": ("benchmark UNVERIFIED: provider not "
+                               "measurable (mock/offline) — promotion "
+                               "is test-verified only, not "
+                               "benchmark-verified (does not block)")}
         baseline = self._load_benchmark_baseline()
         if baseline is None:
             self._save_benchmark_baseline(report.overall)
-            return {"ok": True,
+            return {"ok": True, "verified": True,
+                    "status": "baseline_recorded",
                     "report": f"benchmark baseline recorded: "
                               f"{report.overall:.2f} (4 dimensions)"}
         if report.overall < baseline - _BENCHMARK_TOLERANCE:
@@ -1140,14 +1164,15 @@ class EvolutionAgent:
                 f"  {d.name}: "
                 + ("n/a" if d.score is None else f"{d.score:.2f}")
                 for d in report.scores.values())
-            return {"ok": False,
+            return {"ok": False, "verified": True,
+                    "status": "regression",
                     "report": (f"benchmark regression: {report.overall:.2f} "
                                f"< baseline {baseline:.2f} "
                                f"(tolerance {_BENCHMARK_TOLERANCE})\n"
                                f"dimensions:\n{dim_lines}")}
         if report.overall > baseline:
             self._save_benchmark_baseline(report.overall)
-        return {"ok": True,
+        return {"ok": True, "verified": True, "status": "ok",
                 "report": f"benchmark ok: {report.overall:.2f} "
                           f"(baseline {baseline:.2f})"}
 
@@ -1166,9 +1191,7 @@ class EvolutionAgent:
         an unmeasurable benchmark never blocks. Never raises.
         """
         try:
-            mode = str(getattr(self.context.settings.evolution,
-                               "benchmark", "on") or "on").strip().lower()
-            if mode == "off":
+            if self._benchmark_mode() == "off":
                 return
             if self._load_benchmark_baseline() is not None:
                 return
@@ -1297,6 +1320,13 @@ class EvolutionAgent:
             proposal.status = "applied"
             proposal.verify_result = "SKIPPED (force, power mode)"
             out = self._applied_summary(proposal, commit, skip_verify=True)
+            # Owner force still lands exactly as before; it is simply
+            # labelled unverified, benchmark included.
+            out["benchmark_status"] = "skipped_force"
+            out["benchmark_verified"] = False
+            out["benchmark_report"] = (
+                "benchmark UNVERIFIED: verification skipped "
+                "(force, power mode)")
             self._save(proposal)
             return out
 
@@ -1321,18 +1351,32 @@ class EvolutionAgent:
             }
         # tests passed — now the benchmark regression check. A promotion
         # that makes the system measurably less intelligent is reverted
-        # too: the gate verifies correctness AND intelligence. Skipped
-        # when off, or when the active provider can't be measured
-        # (mock/offline) — an unmeasurable benchmark never blocks.
+        # too: the gate verifies correctness AND intelligence. When the
+        # gate is off, unmeasurable (mock/offline), or crashes, it
+        # still never blocks — but the promotion is recorded as
+        # benchmark-UNVERIFIED, never silently as benchmark-verified.
         bench = self._benchmark_gate()
-        if bench is not None and not bench["ok"]:
+        if not isinstance(bench, dict):
+            # A gate that returns no evidence (legacy override) is
+            # unverified, not a pass.
+            bench = {"ok": None, "verified": False,
+                     "status": "unverified",
+                     "report": ("benchmark UNVERIFIED: gate returned "
+                                "no evidence — promotion is "
+                                "test-verified only, not "
+                                "benchmark-verified (does not block)")}
+        bench_report = str(bench.get("report") or "")
+        bench_status = str(bench.get("status") or
+                           ("ok" if bench.get("ok") else "unverified"))
+        bench_verified = bool(bench.get("verified", bench.get("ok")))
+        if bench.get("ok") is False:
             self._revert_tree()
             proposal.status = "reverted"
-            proposal.verify_result = report + "\n\n" + bench["report"]
+            proposal.verify_result = report + "\n\n" + bench_report
             self._save(proposal)
             self.record_outcome(proposal_id, applied=False,
                                 reason="benchmark regression: "
-                                       + bench["report"][:300],
+                                       + bench_report[:300],
                                 before=metrics_before,
                                 after=self.measure())
             return {
@@ -1341,22 +1385,28 @@ class EvolutionAgent:
                 "proposal": proposal_id,
                 "reason": ("benchmark regression — the change scores below "
                            "the recorded baseline; working tree restored"),
-                "report": bench["report"],
+                "report": bench_report,
+                "benchmark_status": bench_status,
+                "benchmark_verified": bench_verified,
             }
-        if bench is not None:
-            report = report + "\n\n" + bench["report"]
+        if bench_report:
+            report = report + "\n\n" + bench_report
 
-        # passed: keep it
+        # passed (or benchmark-unverified, which never blocks): keep it
         proposal.status = "applied"
         proposal.verify_result = report
         out = self._applied_summary(proposal, commit)
+        out["benchmark_status"] = bench_status
+        out["benchmark_verified"] = bench_verified
+        out["benchmark_report"] = bench_report
         self._save(proposal)
         # the closed loop measures after it acts — the after-snapshot,
         # and the delta is what the next cycle's plan() will see
         self.record_outcome(
             proposal_id, applied=True,
-            reason=(report[:300] if bench is None else
-                    "verified + benchmark ok"),
+            reason=("verified + benchmark ok" if bench_verified else
+                    f"tests verified; benchmark UNVERIFIED "
+                    f"({bench_status}) — not benchmark-verified"),
             commit=out.get("commit", ""), tag=out.get("tag", ""),
             before=metrics_before, after=self.measure())
         return out

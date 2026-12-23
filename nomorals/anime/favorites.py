@@ -10,6 +10,7 @@ free-typed fiction.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -48,6 +49,9 @@ class FavoritesStore:
     def __init__(self, db: Any) -> None:
         self._db = db
         self._ready = False
+        # Lane-parallel groups share one store; ensure/add/list/
+        # remove must not interleave (double CREATE, lost removes).
+        self._lock = threading.RLock()
 
     def _ensure(self) -> bool:
         if self._db is None:
@@ -60,6 +64,13 @@ class FavoritesStore:
     def add(self, user_key: str, *, source: str, source_id: int,
             kind: str, title: str) -> bool:
         """Save one favorite; False when it was already there."""
+        with self._lock:
+            return self._add_locked(user_key, source=source,
+                                    source_id=source_id, kind=kind,
+                                    title=title)
+
+    def _add_locked(self, user_key: str, *, source: str,
+                    source_id: int, kind: str, title: str) -> bool:
         if not self._ensure():
             raise RuntimeError("favorites storage unavailable")
         cur = self._db.execute(
@@ -70,12 +81,18 @@ class FavoritesStore:
         return bool(getattr(cur, "rowcount", 0))
 
     def list(self, user_key: str) -> list[Favorite]:
+        with self._lock:
+            return self._list_locked(user_key)
+
+    def _list_locked(self, user_key: str) -> list[Favorite]:
         if not self._ensure():
             return []
         rows = self._db.query(
             "SELECT source, source_id, kind, title, added_at "
             "FROM anime_favorites WHERE user_key = ? "
-            "ORDER BY added_at ASC", (user_key,))
+            # rowid breaks added_at ties: same-second saves keep
+            # insertion order, so pick numbers never shuffle.
+            "ORDER BY added_at ASC, rowid ASC", (user_key,))
         return [Favorite(source=str(r["source"]),
                          source_id=int(r["source_id"]),
                          kind=str(r["kind"]), title=str(r["title"]),
@@ -88,9 +105,17 @@ class FavoritesStore:
         """Remove by record ref or by title (case-insensitive).
 
         Returns the removed row, or None when nothing matched."""
+        with self._lock:
+            return self._remove_locked(user_key, source=source,
+                                       source_id=source_id,
+                                       title=title)
+
+    def _remove_locked(self, user_key: str, *, source: str = "",
+                       source_id: int | None = None,
+                       title: str = "") -> Favorite | None:
         if not self._ensure():
             return None
-        rows = self.list(user_key)
+        rows = self._list_locked(user_key)
         target: Favorite | None = None
         for fav in rows:
             if source and fav.source == source \

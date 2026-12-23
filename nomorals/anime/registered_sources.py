@@ -31,7 +31,9 @@ import contextlib
 import json
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +145,11 @@ class SourceRegistry:
         self.path = Path(path)
         self.data: dict[str, Any] = {"version": 1, "sources": [],
                                      "journal": []}
+        # Pool walks journal outcomes from lane threads while the
+        # owner may register/unregister: every read/write of the
+        # document (and its atomic save) serialises on this lock,
+        # never on a shared tmp filename.
+        self._lock = threading.RLock()
         self.load()
 
     # -- persistence -----------------------------------------
@@ -157,17 +164,27 @@ class SourceRegistry:
             self.data = raw
         except (OSError, ValueError):
             quarantine = self.path.with_suffix(
-                f".corrupt-{int(time.time())}")
+                f".corrupt-{int(time.time())}-{uuid.uuid4().hex[:8]}")
             with contextlib.suppress(OSError):
                 self.path.replace(quarantine)
             self.data = {"version": 1, "sources": [], "journal": []}
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1),
-                       encoding="utf-8")
-        tmp.replace(self.path)
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # Unique tmp per save: concurrent savers sharing one
+            # ".tmp" name could replace each other's half-written
+            # document over the registry.
+            tmp = self.path.with_suffix(
+                f".tmp-{os.getpid()}-{threading.get_ident()}-"
+                f"{uuid.uuid4().hex[:8]}")
+            try:
+                tmp.write_text(json.dumps(self.data, indent=1),
+                               encoding="utf-8")
+                tmp.replace(self.path)
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
 
     def _journal(self, event: str, name: str, detail: str = "") -> None:
         entries = self.data.setdefault("journal", [])
@@ -176,11 +193,17 @@ class SourceRegistry:
         trim_inplace(entries, _JOURNAL_CAP)
 
     def journal(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        entries = list(self.data.get("journal") or [])
-        return entries[-max(1, int(limit)):]
+        with self._lock:
+            entries = [dict(e) for e in self.data.get("journal") or []
+                       if isinstance(e, dict)]
+            return entries[-max(1, int(limit)):]
 
     # -- registration ------------------------------------------
     def register(self, spec: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            return self._register_locked(spec)
+
+    def _register_locked(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Add (or replace) one source.  Re-registering a name
         revives it: the health record starts clean, and the
         revival is journaled like everything else here."""
@@ -201,6 +224,10 @@ class SourceRegistry:
         return dict(clean)
 
     def unregister(self, name: str) -> bool:
+        with self._lock:
+            return self._unregister_locked(name)
+
+    def _unregister_locked(self, name: str) -> bool:
         name = str(name or "").strip().lower()
         rows = self.data.get("sources") or []
         kept = [r for r in rows
@@ -214,6 +241,10 @@ class SourceRegistry:
         return True
 
     def registered(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._registered_locked()
+
+    def _registered_locked(self) -> list[dict[str, Any]]:
         """Every registered spec, health fields included."""
         return [dict(r) for r in self.data.get("sources") or []
                 if isinstance(r, dict)]
@@ -221,6 +252,11 @@ class SourceRegistry:
     # -- what the walks read ------------------------------------
     def specs(self, kind: str = "", *,
               now: float | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            return self._specs_locked(kind, now=now)
+
+    def _specs_locked(self, kind: str = "", *,
+                      now: float | None = None) -> list[dict[str, Any]]:
         """The specs a walk may use right now: enabled, not
         stood down, and (when ``kind`` is named) serving that
         chain.  Stood-down and disabled sources are simply
@@ -243,6 +279,12 @@ class SourceRegistry:
     def note_result(self, name: str, ok: bool, *,
                     error: str = "",
                     now: float | None = None) -> None:
+        with self._lock:
+            self._note_result_locked(name, ok, error=error, now=now)
+
+    def _note_result_locked(self, name: str, ok: bool, *,
+                            error: str = "",
+                            now: float | None = None) -> None:
         """Record one walk outcome for a registered source.
         A success clears the streak; failures accumulate in
         the file — 3 stand the source down for a spell, 6

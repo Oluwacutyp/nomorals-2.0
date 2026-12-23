@@ -14,6 +14,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -119,19 +120,34 @@ class ResultCache:
     def __init__(self, ttl: float = 600.0) -> None:
         self._ttl = ttl
         self._store: dict[tuple[str, str], tuple[float, list[Any]]] = {}
+        # Many groups share one service on parallel lanes: the
+        # cache is per-(chat, kind) state and must be thread-safe,
+        # and expired lists must not accumulate forever (a group
+        # that never runs "open" again would leak its list).
+        self._lock = threading.Lock()
+
+    def _prune_locked(self, now: float) -> None:
+        stale = [key for key, (stamped, _items) in self._store.items()
+                 if now - stamped > self._ttl]
+        for key in stale:
+            self._store.pop(key, None)
 
     def put(self, chat_key: str, kind: str, items: list[Any]) -> None:
-        self._store[(chat_key, kind)] = (time.time(), list(items))
+        with self._lock:
+            now = time.time()
+            self._prune_locked(now)
+            self._store[(chat_key, kind)] = (now, list(items))
 
     def get(self, chat_key: str, kind: str) -> list[Any] | None:
-        entry = self._store.get((chat_key, kind))
-        if entry is None:
-            return None
-        stamped, items = entry
-        if time.time() - stamped > self._ttl:
-            self._store.pop((chat_key, kind), None)
-            return None
-        return items
+        with self._lock:
+            entry = self._store.get((chat_key, kind))
+            if entry is None:
+                return None
+            stamped, items = entry
+            if time.time() - stamped > self._ttl:
+                self._store.pop((chat_key, kind), None)
+                return None
+            return list(items)  # copy: callers never mutate the cache
 
 
 def _norm_title(text: str) -> str:
@@ -239,25 +255,48 @@ class AnimeService:
         Returns (record, note).  Enrichment failing never kills the
         answer: the search record stands, and the note says so."""
         note = ""
-        if rec.source == "anilist":
+        if rec.source != "anilist":
+            return rec, note
+        # The full-record fetch and the MAL cross-check are
+        # independent reads (the cross-check needs only the search
+        # hit's title): run them as parallel stages instead of
+        # queueing one source behind the other.
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _fetch_detail() -> MediaRecord:
+            return self._anilist.media_detail(rec.source_id)
+
+        def _fetch_mal_score() -> float | None:
+            if rec.mal_score is not None:
+                return rec.mal_score
+            hits = self._jikan.search_media(rec.title_romaji
+                                            or rec.title,
+                                            kind=rec.kind, limit=5)
+            want = {_norm_title(rec.title),
+                    _norm_title(rec.title_romaji)}
+            for hit in hits:
+                names = {_norm_title(hit.title),
+                         _norm_title(hit.title_romaji)}
+                if want & names and hit.mal_score is not None:
+                    return hit.mal_score
+            return None
+
+        with ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix="nm-anime-detail") as pool:
+            detail_future = pool.submit(_fetch_detail)
+            mal_future = pool.submit(_fetch_mal_score)
             try:
-                rec = self._anilist.media_detail(rec.source_id)
+                rec = detail_future.result()
             except (SourceFailure, ShapeError):
                 note = "full record didn't load — showing the search hit"
-        if rec.source == "anilist" and rec.mal_score is None:
             try:
-                hits = self._jikan.search_media(rec.title_romaji
-                                                or rec.title,
-                                                kind=rec.kind, limit=5)
-                want = {_norm_title(rec.title), _norm_title(rec.title_romaji)}
-                for hit in hits:
-                    names = {_norm_title(hit.title),
-                             _norm_title(hit.title_romaji)}
-                    if want & names and hit.mal_score is not None:
-                        rec.mal_score = hit.mal_score
-                        break
-            except (SourceFailure, ShapeError) as exc:
+                mal_score = mal_future.result()
+            except (SourceFailure, ShapeError):
                 _log.debug("service._detail failed", exc_info=True)
+                mal_score = None
+        if rec.mal_score is None and mal_score is not None:
+            rec.mal_score = mal_score
         return rec, note
 
     # ── title lookup: /anime /manga ───────────────────────────────

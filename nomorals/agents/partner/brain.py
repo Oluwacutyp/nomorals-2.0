@@ -471,6 +471,118 @@ class PartnerBrain:
             "last_active": last_active,
         }
 
+    # ── context snapshot (multi-group adoption) ─────────────────────
+    def _context_scope(self, message: ChatMessage,
+                       is_owner: bool) -> dict[str, Any]:
+        """What context this turn may read — the snapshot scope.
+
+        Own-room only for every group, channel, gated surface, and
+        stranger DM; owner-private + cross-chat context enter ONLY
+        an owner DM on an ungated surface.  This is stricter than
+        the persona gate (an owner speaking in a group keeps owner
+        treatment there, but the group's prompt still holds only
+        the group's context).  The owner's explicit per-turn
+        override (``meta["owner_context_override"]`` from the
+        owner) wins — sovereignty, not a leak."""
+        from .group_runtime import context_scope
+
+        scope = context_scope(message, is_owner_chat=is_owner)
+        meta = getattr(message, "meta", None) or {}
+        if is_owner and isinstance(meta, dict) \
+                and meta.get("owner_context_override"):
+            scope = {**scope, "restricted": False,
+                     "allow_owner_private": True,
+                     "allow_cross_chat": True,
+                     "owner_override": True}
+        return scope
+
+    def _snapshot_budget_tokens(self) -> int:
+        """Capability-invariant context budget: the sizing
+        envelope's 12000 on every profile, else settings, else
+        12000.  Never shrinks with the machine."""
+        try:
+            tune = (getattr(self.context, "extras", None) or {}).get(
+                "tune")
+            sizing = getattr(tune, "sizing", None)
+            budget = int(getattr(sizing, "context_budget_tokens", 0)
+                         or getattr(tune, "context_budget_tokens", 0)
+                         or 0)
+            if budget > 0:
+                return budget
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            budget = int(getattr(
+                getattr(self.settings, "memory", None),
+                "context_budget_tokens", 0) or 0)
+            if budget > 0:
+                return budget
+        except Exception:  # noqa: BLE001
+            pass
+        return 12000
+
+    def assemble_context_snapshot(
+            self, message: ChatMessage, *, is_owner: bool,
+            categories: dict[str, list[dict[str, Any]]],
+    ) -> tuple[dict[str, Any], dict[str, list[str]]]:
+        """Scope-filter tagged context records into prompt lines.
+
+        Every candidate line arrives tagged with its room
+        (``chat_key``) and ``owner_private``; the snapshot keeps
+        only what this turn's scope may see, compacts long
+        categories extractively (hot-cached), and returns lines per
+        category for prompt assembly.  This — not the restricted
+        flag alone — is what feeds generation: a line from another
+        group or the owner's private context cannot enter a group
+        prompt however it was fetched."""
+        from .group_runtime import scoped_lines, \
+            snapshot_keep_from_tune
+
+        scope = self._context_scope(message, is_owner)
+        keep = snapshot_keep_from_tune(
+            None, self._snapshot_budget_tokens())
+        cache = getattr(self, "_snapshot_cache", None)
+        if cache is None:
+            from .group_actors import ContextCache
+
+            cache = self._snapshot_cache = ContextCache(
+                keep_recent=keep)
+        out: dict[str, list[str]] = {}
+        for category, records in categories.items():
+            lines = scoped_lines(records, scope)
+            snap = cache.snapshot(
+                f"{scope['chat_key']}:{category}", lines,
+                keep_recent=keep)
+            out[category] = list(snap.lines)
+        return scope, out
+
+    @staticmethod
+    def _tagged(lines: Any, chat_key: str,
+                owner_private: bool = False) -> list[dict[str, Any]]:
+        return [{"text": str(ln), "chat_key": chat_key,
+                 "owner_private": owner_private}
+                for ln in (lines or ()) if str(ln).strip()]
+
+    @staticmethod
+    def _origin_in_scope(origin_key: str, scope: dict[str, Any],
+                         kind: str) -> bool:
+        """True when a history row's origin room is this turn's room
+        (Telegram family views collapse; a threaded scope contains
+        its unthreaded room history)."""
+        if not origin_key:
+            return True
+        if scope.get("allow_cross_chat"):
+            return True
+        from .group_runtime import canonical_chat_key
+        from types import SimpleNamespace
+
+        platform, _, chat_id = origin_key.partition(":")
+        canon = canonical_chat_key(SimpleNamespace(
+            platform=platform, chat_id=chat_id, kind=kind,
+            thread_id="", key=origin_key))
+        own = str(scope.get("chat_key") or "")
+        return canon == own or own.startswith(canon + ":")
+
     # ── media ────────────────────────────────────────────────────────────────
     def _is_document_media_item(self, media: Any) -> bool:
         """True when this media item is a document to open (gapfix191)."""
@@ -983,7 +1095,10 @@ class PartnerBrain:
         _log = ConversationLog(self.context.db)
         rows = []
         for _key in conversation_keys_for(chat_key):
-            rows.extend(_log.history(_key, limit=limit * 2))
+            for _row in _log.history(_key, limit=limit * 2):
+                _row = dict(_row)
+                _row["_origin_chat_key"] = _key
+                rows.append(_row)
         rows.sort(key=lambda r: float(r.get("created_at") or 0),
                   reverse=True)
         rows = rows[:limit * 2]
@@ -1006,8 +1121,14 @@ class PartnerBrain:
                 from ...partner.group_context import speaker_label
                 content = (f"{speaker_label(name, row['role'])}: "
                            f"{content}")
-            out.append(Message.user(content, name=name) if row["role"] == "user"
-                         else Message.assistant(content, name=name))
+            _msg = (Message.user(content, name=name)
+                    if row["role"] == "user"
+                    else Message.assistant(content, name=name))
+            # Origin room rides the message so prompt assembly can
+            # scope-filter history through the context snapshot.
+            _msg._origin_chat_key = str(  # type: ignore[attr-defined]
+                row.get("_origin_chat_key") or chat_key)
+            out.append(_msg)
         return out[-limit:]
 
     # ── persistence ──────────────────────────────────────────────────────────
@@ -1184,11 +1305,12 @@ class PartnerBrain:
         self,
         message: ChatMessage,
         *,
-        context_lines: list[str] | tuple[str, ...] = (),
+        context_lines: list[Any] | tuple[Any, ...] = (),
         history: list[Any] | tuple[Any, ...] = (),
         gate_mode: str = "open",
         is_owner: bool = True,
         media_notes: list[str] | tuple[str, ...] = (),
+        context_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
     ) -> Any:
         """Generate a reply via the tool-calling loop.
 
@@ -1207,6 +1329,22 @@ class PartnerBrain:
         listing falls through to the full 814-tool dump, which blows
         the serving window and blocks on iteration 1 (live defect
         2026-12-02: ``/trendops apply roadster`` + 1s video).
+
+        Context scope: this path goes through the SAME
+        scope-filtered snapshot as the main generation path
+        (:meth:`assemble_context_snapshot`) — no prompt path
+        bypasses scope filtering.  ``context_records`` (and any
+        dict entries in ``context_lines``) carry their room /
+        ``owner_private`` tags and are filtered to what this turn
+        may see: owner-private and other-group lines cannot enter
+        a group/gated/stranger prompt however they were fetched,
+        while an owner DM (or the owner's explicit
+        ``owner_context_override``) keeps everything.  Plain-string
+        ``context_lines`` are caller-composed lines for THIS turn
+        (intent note, handler output, media notes — the same trust
+        as ``message.text`` itself) and tag as own-room; ``history``
+        rows are filtered by their origin room exactly as in the
+        main path.
 
         Returns the raw ``ToolLoopResult`` — the caller converts it to
         parts with :func:`_parts_from_tool_loop_result` and reads its
@@ -1299,8 +1437,61 @@ class PartnerBrain:
                 "context_budget_tokens", 0) or 0)
         except Exception:  # noqa: BLE001
             _budget = 0
-        lines = apply_context_budget(
-            list(context_lines) + notes, _budget)
+        # ── CONTEXT SNAPSHOT GATE (no bypass) ─────────────────────
+        # Direct callers used to hand raw context_lines/history
+        # straight to the loop: a group turn could carry
+        # owner-private or another group's lines if the caller
+        # fetched them.  Everything now re-filters through the
+        # snapshot scope before generation, exactly like the main
+        # path.  Fail-closed for tagged records: if snapshot
+        # assembly itself breaks, tagged/foreign context drops
+        # (plain own-room lines + own-room history still run, so a
+        # turn never dies for the gate).
+        _scope = self._context_scope(message, is_owner)
+        _own = str(_scope.get("chat_key") or "")
+        _plain: list[str] = []
+        _tagged_records: list[dict[str, Any]] = []
+        for _entry in list(context_lines or ()):
+            if isinstance(_entry, dict):
+                _tagged_records.append(_entry)
+            elif str(_entry).strip():
+                _plain.append(str(_entry))
+        _tagged_records.extend(
+            r for r in (context_records or ()) if isinstance(r, dict))
+        try:
+            _scope, _snap = self.assemble_context_snapshot(
+                message, is_owner=is_owner, categories={
+                    "context": (
+                        self._tagged(_plain, _own) + _tagged_records),
+                    "media": self._tagged(notes, _own),
+                })
+            _scoped_lines = list(_snap["context"])
+            notes = list(_snap["media"])
+        except Exception as exc:  # noqa: BLE001 - fail closed, keep turn
+            record_failure(
+                "brain.PartnerBrain.generate_with_tools.snapshot", exc)
+            # Plain lines are own-room by construction; tagged
+            # records are dropped rather than risk a leak.
+            _scoped_lines = list(_plain)
+        history = [
+            h for h in (history or ())
+            if self._origin_in_scope(
+                str(getattr(h, "_origin_chat_key", "")), _scope,
+                str(getattr(chat, "kind", "")))]
+        try:
+            message.meta["context_scope"] = {
+                k: _scope[k] for k in (
+                    "chat_key", "restricted", "allow_owner_private",
+                    "allow_cross_chat") if k in _scope}
+            message.meta["context_snapshot_lines"] = (
+                len(_scoped_lines) + len(notes) + len(history))
+        except Exception:  # noqa: BLE001 — observability only
+            pass
+        loop_ctx["context_scope"] = {
+            k: _scope.get(k) for k in (
+                "chat_key", "restricted", "allow_owner_private",
+                "allow_cross_chat")}
+        lines = apply_context_budget(_scoped_lines + notes, _budget)
         # Owner shape (2026-12-02): the brain directs, the general
         # agent does.  Owner NL work delegates to GeneralAgent
         # under this brain's direction (directive + living-learning
@@ -1653,6 +1844,30 @@ class PartnerBrain:
             return parts, False
 
     def _generate_and_persist(self, message: ChatMessage, flags: dict[str, Any]) -> tuple[list[str], bool, str]:
+        """Generation under this turn's provider-gate priority:
+        owner ungated DM rides the owner reserve, an owner command
+        anywhere outranks public work, offloaded slow work yields
+        to live turns, public groups are standard."""
+        scope = self._context_scope(message, bool(flags.get("is_owner")))
+        meta = getattr(message, "meta", None) or {}
+        if scope.get("allow_owner_private"):
+            gate_priority: Any = "owner"
+        elif flags.get("is_owner") and str(
+                getattr(message, "text", "") or "").strip().startswith("/"):
+            gate_priority = "owner-command"
+        elif isinstance(meta, dict) and meta.get("slow_offloaded"):
+            gate_priority = "background"
+        else:
+            gate_priority = "standard"
+        try:
+            from ...llm.router import provider_gate_priority
+
+            with provider_gate_priority(gate_priority):
+                return self._generate_and_persist_inner(message, flags)
+        except ImportError:  # noqa: BLE001 — priority is best-effort
+            return self._generate_and_persist_inner(message, flags)
+
+    def _generate_and_persist_inner(self, message: ChatMessage, flags: dict[str, Any]) -> tuple[list[str], bool, str]:
         """Generate one reply; returns ``(parts, degraded, note)``.
 
         ``degraded`` is the turn's brain-quality fact, made explicit
@@ -1680,6 +1895,20 @@ class PartnerBrain:
             restricted_enabled=self.settings.partner.gate_restricted_chats,
         )
         restricted = is_restricted(gate_mode)
+        # Context scope (snapshot authority): owner-private and
+        # cross-chat context only in an owner ungated DM.  Fetch
+        # conditions below follow the scope, and the assembled
+        # snapshot re-filters everything before generation — the
+        # restricted flag alone is no longer the boundary.
+        scope = self._context_scope(message, is_owner)
+        allow_private = bool(scope.get("allow_owner_private"))
+        try:
+            message.meta["context_scope"] = {
+                k: scope[k] for k in (
+                    "chat_key", "restricted", "allow_owner_private",
+                    "allow_cross_chat") if k in scope}
+        except Exception:  # noqa: BLE001 — stamp is observability
+            pass
 
         # Media, memory, background.
         media_notes = self._media_notes(message)
@@ -1755,7 +1984,7 @@ class PartnerBrain:
             except Exception as e:  # noqa: never load-bearing
                 record_failure("brain.group_context", e)
                 group_lines = []
-        if restricted:
+        if not allow_private:
             memories = ()
         else:
             from ...memory.timing import RoomContext
@@ -1769,7 +1998,7 @@ class PartnerBrain:
         # Spine-native — the loop can also call memory_recall deliberately,
         # but high-value memories shouldn't wait to be asked for.
         proactive_lines: list[str] = []
-        if not restricted and self.context.memory is not None:
+        if allow_private and self.context.memory is not None:
             try:
                 from ...memory.proactive import surface as _proactive_surface
                 proactive_lines = _proactive_surface(
@@ -1796,7 +2025,7 @@ class PartnerBrain:
         else:
             _partner_allowed = bool(
                 is_owner and chat.kind == ChatKind.DM)
-        romantic = (is_owner and not restricted and _partner_allowed
+        romantic = (is_owner and allow_private and _partner_allowed
                     and self.relationship.is_romantic())
         background_lines = self.background.context(
             message.text,
@@ -1806,7 +2035,7 @@ class PartnerBrain:
         # Total recall: draw on every other chat seamlessly —
         # natural memory, no provenance narration by default
         # (provenance_mode=always narrates; tools answer on demand).
-        if not restricted and self.context.memory is not None:
+        if allow_private and self.context.memory is not None:
             try:
                 _mem_settings = getattr(self.settings, "memory", None)
                 _limit = int(getattr(
@@ -1823,26 +2052,24 @@ class PartnerBrain:
         # Per-chat context profile: who talks here, what it's about. Mined
         # from this chat's own history — keeps replies grounded instead of
         # weird. Best-effort; a missing profile is just no extra context.
+        profile_lines: list[str] = []
         try:
             from ...partner.chat_profile import get_profile, build_context_lines
             profile_lines = build_context_lines(
                 get_profile(self.context.db, chat.key))
-            if profile_lines:
-                background_lines = list(background_lines) + profile_lines
         except Exception as e:
             record_failure("brain.PartnerBrain._generate_and_persist:799", e)
 
         # Generate. History excludes the row of the message being
         # answered (persisted above for crash safety): both generation
         # paths append the live turn themselves.
-        if group_lines:
-            background_lines = list(background_lines) + group_lines
         history = self._history(
             session_id, limit=self.settings.partner.history_window,
             exclude_id=str(message.meta.get("_inbound_row_id") or ""),
             attribute_speakers=chat.kind == ChatKind.GROUP)
-        continuity = () if restricted else self._continuity_lines(session_id)
-        if is_owner and not restricted:
+        continuity = () if not allow_private \
+            else self._continuity_lines(session_id)
+        if allow_private:
             digest = self._reasoning_digest(message.text)
             if digest:
                 continuity = list(continuity) + [digest]
@@ -1857,6 +2084,47 @@ class PartnerBrain:
                     continuity = list(continuity) + [_ll]
             except Exception as e:  # noqa: never load-bearing
                 record_failure("brain.living_learning_digest", e)
+        # ── CONTEXT SNAPSHOT: the prompt-assembly gate ───────────────
+        # Every candidate line is tagged with its room / privacy and
+        # scope-filtered here, whatever the fetch paths above did.
+        # Group/gated/stranger prompts hold own-room lines only;
+        # owner-private + cross-chat lines survive only in an owner
+        # ungated DM (or the owner's explicit override).
+        _own = scope["chat_key"]
+        _scope, _snap = self.assemble_context_snapshot(
+            message, is_owner=is_owner, categories={
+                "background": (
+                    self._tagged(background_lines, _own,
+                                 owner_private=bool(romantic))
+                    + self._tagged(profile_lines, _own)
+                    + self._tagged(group_lines, _own)),
+                "memories": self._tagged(memories, "",
+                                         owner_private=True),
+                "proactive": self._tagged(proactive_lines, "",
+                                          owner_private=True),
+                "continuity": self._tagged(continuity, "",
+                                           owner_private=True),
+                "media": self._tagged(media_notes, _own),
+            })
+        background_lines = _snap["background"]
+        memories = tuple(_snap["memories"])
+        proactive_lines = _snap["proactive"]
+        continuity = _snap["continuity"]
+        media_notes = _snap["media"]
+        # History through the same scope: a history row whose origin
+        # room is not this room (and not cross-chat-allowed) drops.
+        history = [
+            h for h in history
+            if self._origin_in_scope(
+                str(getattr(h, "_origin_chat_key", "")), scope,
+                str(chat.kind))]
+        try:
+            message.meta["context_snapshot_lines"] = (
+                len(background_lines) + len(memories)
+                + len(proactive_lines) + len(continuity)
+                + len(media_notes) + len(history))
+        except Exception:  # noqa: BLE001 — observability only
+            pass
         # ── THE SPINE: brain-driven tool-calling loop ──────────────────
         # The owner gets the full loop: the LLM sees every tool and uses
         # them dynamically from plain language. Restricted chats keep the

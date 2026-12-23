@@ -59,6 +59,19 @@ class SourceFailure(Exception):
         self.reason = reason
 
 
+def _page_size(per_page: int) -> int:
+    """A validated AniList page size (1..50, the source's page max).
+
+    ``per_page`` is interpolated into two GraphQL documents, so a
+    non-int (or bool) must never reach the query text; a size past
+    the source's own page maximum is the source's limit, applied
+    honestly instead of a refused query."""
+    if isinstance(per_page, bool) or not isinstance(per_page, int):
+        raise SourceFailure("AniList",
+                            f"per_page must be an int, got {per_page!r}")
+    return max(1, min(50, per_page))
+
+
 def _check_http(source: str, result: Any) -> None:
     if result.status == 429:
         retry = result.headers.get("retry-after", "")
@@ -151,7 +164,7 @@ class AniListClient:
     def search_media(self, query: str, *, kind: str,
                      per_page: int = 5) -> list[MediaRecord]:
         q = f"""query ($search: String, $type: MediaType) {{
-          Page(page: 1, perPage: {per_page}) {{ {_PAGE_INFO}
+          Page(page: 1, perPage: {_page_size(per_page)}) {{ {_PAGE_INFO}
             media(search: $search, type: $type,
                   sort: [SEARCH_MATCH]) {{ {_MEDIA_FIELDS} }} }} }}"""
         items, _ = self._page(q, {"search": query,
@@ -174,7 +187,8 @@ class AniListClient:
                      status: str = "") -> list[MediaRecord]:
         variables: dict[str, Any] = {
             "type": "MANGA" if kind == "manga" else "ANIME",
-            "sort": [sort], "page": page, "perPage": per_page}
+            "sort": [sort], "page": page,
+            "perPage": _page_size(per_page)}
         clauses = ["type: $type", "sort: $sort"]
         if season:
             variables["season"] = season
@@ -209,7 +223,7 @@ class AniListClient:
     def search_characters(self, query: str, *,
                           per_page: int = 5) -> list[CharacterRecord]:
         q = f"""query ($search: String) {{
-          Page(page: 1, perPage: {per_page}) {{ {_PAGE_INFO}
+          Page(page: 1, perPage: {_page_size(per_page)}) {{ {_PAGE_INFO}
             characters(search: $search, sort: [SEARCH_MATCH]) {{
               id name {{ full native }} image {{ large }}
               description favourites
@@ -220,7 +234,7 @@ class AniListClient:
 
     def top_characters(self, *, per_page: int = 10) -> list[CharacterRecord]:
         q = f"""query {{
-          Page(page: 1, perPage: {per_page}) {{ {_PAGE_INFO}
+          Page(page: 1, perPage: {_page_size(per_page)}) {{ {_PAGE_INFO}
             characters(sort: [FAVOURITES_DESC]) {{
               id name {{ full native }} image {{ large }}
               favourites
@@ -232,7 +246,7 @@ class AniListClient:
     def search_staff(self, query: str, *,
                      per_page: int = 5) -> list[PersonRecord]:
         q = f"""query ($search: String) {{
-          Page(page: 1, perPage: {per_page}) {{ {_PAGE_INFO}
+          Page(page: 1, perPage: {_page_size(per_page)}) {{ {_PAGE_INFO}
             staff(search: $search, sort: [SEARCH_MATCH]) {{
               id name {{ full native }} image {{ large }}
               description favourites primaryOccupations
@@ -246,7 +260,7 @@ class AniListClient:
     def search_studios(self, query: str, *,
                        per_page: int = 5) -> list[StudioRecord]:
         q = f"""query ($search: String) {{
-          Page(page: 1, perPage: {per_page}) {{ {_PAGE_INFO}
+          Page(page: 1, perPage: {_page_size(per_page)}) {{ {_PAGE_INFO}
             studios(search: $search, sort: [SEARCH_MATCH]) {{
               id name isAnimationStudio favourites
               media(perPage: 8, sort: [POPULARITY_DESC]) {{
@@ -256,7 +270,11 @@ class AniListClient:
 
     # -- schedule -----------------------------------------------------
     def airing_between(self, start_epoch: int, end_epoch: int, *,
-                       max_pages: int = 4) -> list[AiringEntry]:
+                       max_pages: int | None = None) -> list[AiringEntry]:
+        # max_pages=None (the default) follows hasNextPage to the
+        # end: the weekly grid must not silently truncate at an
+        # arbitrary page count. A caller may still cap explicitly
+        # (0/None = no cap).
         q = f"""query ($from: Int, $to: Int, $page: Int) {{
           Page(page: $page, perPage: 50) {{ {_PAGE_INFO}
             airingSchedules(airingAt_greater: $from,
@@ -265,7 +283,7 @@ class AniListClient:
               media {{ {_MEDIA_FIELDS} }} }} }} }}"""
         entries: list[AiringEntry] = []
         page = 1
-        while page <= max_pages:
+        while not max_pages or page <= max_pages:
             items, info = self._page(
                 q, {"from": start_epoch, "to": end_epoch, "page": page},
                 "airingSchedules")

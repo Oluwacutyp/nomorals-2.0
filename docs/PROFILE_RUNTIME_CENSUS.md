@@ -313,3 +313,39 @@ Other:
 Merge both tracks into `feat/profile-runtime`, resolve conflicts, run the
 affected test suites with `git stash` baselines for failures, boot check
 ("Devon: ready" in isolated NM_HOME), push via the Git Data API scripts.
+
+## Status note — wave-3 profile/runtime sizing (2026-12-22)
+
+The census above is historical (base e39a7b9). Its headline gap is
+closed: a switchable per-person profile exists
+(`nomorals/profiles/service.py:ProfileService`, active per chat_key;
+`nm profile` in `cmdline/commands/profile.py` shows/switches it).
+`nm profile` therefore does **not** show the environment runtime
+tune; that surface is `nomorals/core/profile_visible.py`
+(`profile_summary` / `profile_runtime_report`) over
+`nomorals/core/runtune.py:RuntimeTune.describe`, which now shows
+effective tune + live signals (load/RAM/GPU/battery/thermal) +
+sizing envelope + per-knob provenance + this profile truth.
+
+Wave-3 sizing: `RuntimeTune.sizing` (`SizingEnvelope`) is the one
+width API organs consume — lane workers + owner reserve, group
+actor parallelism, command fast-lane width, scheduler concurrency,
+browser session lanes, tool batch width, provider gate width,
+background/download/mission/chat widths. Stephanie's rule is
+encoded: capability (`CAPABILITY_INVARIANTS`: context budget, model
+preference, mission autonomy, download/upload size) is invariant
+across profiles and immune to live pressure; only scheduling
+adapts, with fairness floors (owner reserve ≥ 1, command lane ≥ 1,
+groups parallel-fair via aging) and owner/env/settings override
+always winning. `core/lanes.py` default sizing now comes from the
+tune (`NM_LANES_WORKERS` still wins; explicit constructor args win).
+
+Remaining gaps (also in `runtune.profile_department_gap()` for the
+department-completeness organ): `context.extras["tune"]` is read by
+partner runtime/coremind/research swarm/download swarm/browser
+tools/workspace but nothing in production sets it; hardcoded sizing
+remains in scheduler, group runtime, browser concurrency, tool
+`call_many`, and command dispatch until they adopt the envelope;
+`RuntimeSettings` has no sizing-knob fields yet (env
+`NM_RUNTIME_<KNOB>`/organ aliases and `runtime.<knob>` getattr
+work today).

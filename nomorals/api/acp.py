@@ -355,6 +355,40 @@ def _mcp_tool_result(manager: Any, server: str, tool: str,
             "structured": result.get("structuredContent")}
 
 
+
+# ── ACP batch lanes ───────────────────────────────────────────────────
+# One shared PriorityLaneExecutor for every ACP session's call_many:
+# profile-aware width, owner-interactive reserve, aging/fairness
+# across sessions, per-key FIFO.  A batch never serialises behind
+# another session's batch, and the owner lane never waits behind
+# background ACP work.  Created lazily so importing ACP stays cheap.
+_ACP_LANES: Any = None
+_ACP_LANES_LOCK = threading.Lock()
+
+
+def _acp_lanes() -> Any:
+    global _ACP_LANES
+    if _ACP_LANES is None:
+        with _ACP_LANES_LOCK:
+            if _ACP_LANES is None:
+                from ..core.lanes import PriorityLaneExecutor
+                _ACP_LANES = PriorityLaneExecutor(
+                    thread_name_prefix="acp-call")
+    return _ACP_LANES
+
+
+def _batch_width(max_workers: int | None, n: int) -> int:
+    """Batch width: explicit wins (0 = unlimited, 1 = exact serial);
+    default is the profile-aware lane width, capped at the batch."""
+    if max_workers is not None:
+        width = int(max_workers)
+        if width == 0:
+            return max(1, n)
+        return max(1, min(width, n))
+    from ..core.lanes import default_workers
+    return max(1, min(default_workers(), n))
+
+
 class _SessionRegistryView:
     """Per-turn registry view: the shared registry + this session's
     MCP tools. Satisfies the ToolAdapter interface (schemas / get /
@@ -362,10 +396,15 @@ class _SessionRegistryView:
 
     The MCP tool list is fetched lazily on first use and cached for
     the turn; servers connect on demand through the session's manager
-    (connections cache across turns on the session). MCP calls are
-    synchronous and serial (call_many runs them one by one); the
-    idempotency_key the adapter may pass is accepted and ignored — an
-    MCP call executes live each time, so there is nothing to replay.
+    (connections cache across turns on the session). ``call_many``
+    runs the batch on the shared priority lanes (see
+    :func:`_acp_lanes`): native calls delegate as one unit to the
+    shared registry's own parallel ``call_many`` (its conflict keys
+    keep per-resource order), MCP calls run per-server FIFO (one
+    connection, never overlapped) and parallel across servers; the
+    idempotency_key the adapter may pass is accepted and ignored for
+    MCP — an MCP call executes live each time, so there is nothing
+    to replay.
     """
 
     def __init__(self, shared: Any, session: ACPSession,
@@ -536,17 +575,140 @@ class _SessionRegistryView:
         return Err(ToolError(err))
 
     def call_many(self, calls: list[tuple[str, dict[str, Any]]],
-                  *, max_workers: int = 1, **common: Any) -> list[Any]:
-        out: list[Any] = []
+                  *, max_workers: int | None = None,
+                  priority: Any = None, owner: bool = False,
+                  **common: Any) -> list[Any]:
+        """Run a batch in parallel on the shared ACP lanes.
+
+        ``max_workers=None`` (default) = profile-aware width,
+        ``0`` = unlimited, ``1`` = exact serial (caller override
+        always wins).  Results stay aligned with ``calls``.  Native
+        calls delegate as one unit to the shared registry's parallel
+        ``call_many`` (per-resource conflict ordering lives there);
+        MCP calls are keyed per server — same server strictly FIFO
+        (one connection), different servers parallel.  Owner batches
+        ride the INTERACTIVE lane with its reserved workers; other
+        batches age fairly and never starve.  Failure isolation:
+        every unit settles, then the first exception by call order
+        re-raises, exactly as the serial path would raise it.
+        """
+        normed: list[tuple[str, dict[str, Any], Any]] = []
         for name, args in calls:
             args = dict(args) if isinstance(args, dict) else {}
             key = args.pop("idempotency_key", None)
-            out.append(self.call(
-                str(name),
-                actor=common.get("actor", "system"),
-                capabilities=common.get("capabilities"),
-                idempotency_key=key, **args))
-        return out
+            normed.append((str(name), args, key))
+        if not normed:
+            return []
+        actor = common.get("actor", "system")
+        capabilities = common.get("capabilities")
+        confirmation = common.get("confirmation")
+        width = _batch_width(max_workers, len(normed))
+        if width == 1 or len(normed) == 1:
+            return [self.call(name, actor=actor,
+                              capabilities=capabilities,
+                              confirmation=confirmation,
+                              idempotency_key=key, **args)
+                    for name, args, key in normed]
+        # Partition: MCP (per-server keyed) vs native (one registry
+        # unit).  Index lookup is best-effort, mirroring call().
+        try:
+            index = self._mcp_index()
+        except Exception:  # noqa: BLE001 - MCP listing never breaks native
+            _log.debug("acp: mcp index failed", exc_info=True)
+            index = {}
+        units: list[tuple[int, str | None, Callable[[], Any]]] = []
+        native: list[tuple[int, str, dict[str, Any], Any]] = []
+        for i, (name, args, key) in enumerate(normed):
+            entry = index.get(name)
+            if entry is None:
+                native.append((i, name, args, key))
+            else:
+                units.append((i, f"acp-mcp:{entry[0]}",
+                              lambda i=i, name=name, args=args, key=key:
+                              self.call(name, actor=actor,
+                                        capabilities=capabilities,
+                                        confirmation=confirmation,
+                                        idempotency_key=key, **args)))
+        if native:
+            def _native_unit() -> list[tuple[int, Any]]:
+                shared_many = getattr(self._shared, "call_many", None)
+                if self._shared is not None and callable(shared_many):
+                    batch = [(name, {**args, **(
+                        {"idempotency_key": key} if key else {})})
+                        for _i, name, args, key in native]
+                    extra: dict[str, Any] = {}
+                    try:
+                        import inspect
+                        params = inspect.signature(shared_many).parameters
+                        variadic = any(
+                            q.kind is inspect.Parameter.VAR_KEYWORD
+                            for q in params.values())
+                    except (TypeError, ValueError):
+                        params, variadic = {}, True
+                    if confirmation is not None and (
+                            variadic or "confirmation" in params):
+                        extra["confirmation"] = confirmation
+                    if variadic or "owner" in params:
+                        extra["owner"] = owner
+                    outcomes = shared_many(
+                        batch, max_workers=width, actor=actor,
+                        capabilities=capabilities, **extra)
+                    return [(native[j][0], outcomes[j])
+                            for j in range(len(native))]
+                return [(i, self.call(name, actor=actor,
+                                      capabilities=capabilities,
+                                      confirmation=confirmation,
+                                      idempotency_key=key, **args))
+                        for i, name, args, key in native]
+            units.append((native[0][0], None, _native_unit))
+        units.sort(key=lambda u: u[0])
+
+        from ..core.lanes import INTERACTIVE, STANDARD
+        lane = INTERACTIVE if owner or str(
+            priority or "").strip().lower() in (
+                "owner", "interactive", "urgent", "high") \
+            or str(actor).strip().lower() == "owner" else STANDARD
+        import contextvars
+        executor = _acp_lanes()
+        results: list[Any] = [None] * len(normed)
+        errors: dict[int, BaseException] = {}
+        # Windowed submission: at most ``width`` units in flight, so
+        # an explicit cap is honoured without blocking a lane worker
+        # on a semaphore (which could hold the owner reserve).
+        pending = list(units)
+        running: dict[Any, int] = {}
+        while pending or running:
+            while pending and len(running) < width:
+                first_idx, key, fn = pending.pop(0)
+                captured = contextvars.copy_context()
+                fut = executor.submit(captured.run, fn,
+                                      priority=lane, key=key)
+                running[fut] = first_idx
+            done = [f for f in running if f.done()]
+            if not done:
+                # Wait on the earliest-submitted future; others keep
+                # running on their lanes meanwhile.
+                first = next(iter(running))
+                try:
+                    first.result()
+                except BaseException:  # noqa: BLE001 - recorded below
+                    pass
+                done = [f for f in running if f.done()]
+            for fut in done:
+                first_idx = running.pop(fut)
+                try:
+                    value = fut.result()
+                except BaseException as exc:  # noqa: BLE001 - isolation
+                    errors[first_idx] = exc
+                    continue
+                if isinstance(value, list):  # the native unit
+                    for i, outcome in value:
+                        results[i] = outcome
+                else:
+                    results[first_idx] = value
+        if errors:
+            raise errors[min(errors)]
+        return results
 
 
 
@@ -636,8 +798,67 @@ class _TracedRegistryView:
         return outcome
 
     def call_many(self, calls: list[tuple[str, dict[str, Any]]],
-                  *, max_workers: int = 1, **common: Any) -> list[Any]:
-        return self._shared.call_many(calls, max_workers=max_workers, **common)
+                  *, max_workers: int | None = None,
+                  **common: Any) -> list[Any]:
+        """Parallel batch with per-call tracing: every ``tool_call``
+        notification is emitted before dispatch, every
+        ``tool_call_update`` after the batch settles, results aligned
+        with ``calls``.  Width semantics match the wrapped registry
+        (None = profile width, 0 = unlimited, 1 = exact serial)."""
+        if self._session.cancel_event.is_set():
+            raise _CancelTurn()
+        ids: list[str] = []
+        for name, args in calls:
+            tool_call_id = f"tc_{new_id()[:8]}"
+            ids.append(tool_call_id)
+            tool_call: dict[str, Any] = {
+                "sessionUpdate": "tool_call",
+                "toolCallId": tool_call_id,
+                "title": str(name),
+                "name": str(name),
+                "kind": _tool_kind(str(name)),
+                "status": "in_progress",
+                "rawInput": _safe_json(
+                    args if isinstance(args, dict) else {}),
+            }
+            locations = _tool_locations(
+                args if isinstance(args, dict) else {})
+            if locations:
+                tool_call["locations"] = locations
+            self._emit(self._session_update(self._session.id, tool_call))
+        outcomes = self._shared.call_many(
+            calls, max_workers=max_workers, **common)
+        for (name, _args), tool_call_id, outcome in zip(
+                calls, ids, outcomes):
+            status = "completed"
+            content: list[dict[str, Any]] = []
+            raw_output: Any = None
+            try:
+                ok = bool(getattr(outcome, "ok", False)) \
+                    if hasattr(outcome, "ok") else True
+                if not ok:
+                    status = "failed"
+                val = getattr(outcome, "value", outcome)
+                if hasattr(outcome, "error") and not ok:
+                    val = getattr(outcome, "error")
+                raw_output = _safe_json(val)
+                content = [{"type": "content",
+                            "content": {"type": "text",
+                                        "text": str(val)[:4000]}}]
+            except Exception:  # noqa: BLE001 - tracing never breaks a turn
+                pass
+            update: dict[str, Any] = {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "status": status,
+                "content": content,
+            }
+            if raw_output is not None:
+                update["rawOutput"] = raw_output
+            self._emit(self._session_update(self._session.id, update))
+        if self._session.cancel_event.is_set():
+            raise _CancelTurn()
+        return outcomes
 
 
 # ── server ────────────────────────────────────────────────────────────────

@@ -1,0 +1,44 @@
+# execbox department — standalone corporation
+
+The execbox department (`nomorals/execbox/`) is the complete
+code-execution corporation: language registry + detection (16
+languages), sandboxed runner pipeline (bwrap → unshare → rlimit,
+network off by default, L2 only via egress token, stdin via pipe),
+CI repair loop (`run_until_green`), whole-project green criteria
+(`run_project_until_green`: pytest / unittest / npm test), parallel
+batch lanes (`run_many`, per-key ordered, error-isolated),
+metrics/health, department-learning wiring, QA gate and standalone
+proof.
+
+Run it alone, no live system, credentials or network:
+
+```bash
+python -m nomorals.execbox          # demo proof (serial vs parallel)
+python -m nomorals.execbox doctor   # QA gate + health JSON
+python -m nomorals.execbox health   # health/status JSON
+python -m nomorals.execbox json     # proof as JSON
+python -m nomorals.execbox languages
+```
+
+Speed: a single owner run executes immediately on the caller's lane
+and never waits behind a batch. Batches fan out on lanes sized by
+the profile-aware runtime tune; `NM_EXECBOX_WORKERS` / `workers=` is
+an unlimited owner override (`0` = sized to the work). Capability is
+invariant across profiles — same languages, sandbox and repair loop
+everywhere; only lane width adapts (scheduling adapts, capability
+never shrinks).
+
+Learning: every run, batch, repair loop and project verdict records
+success AND failure under its true label into
+`core.department_learning.record_outcome("execbox", ...)`; the
+`run_code` tool exposes `run | until_green | languages | batch |
+health | metrics`.
+
+State: run workdirs are durable sandbox session dirs with harvested
+files; the learning ledger is the shared
+`$NM_HOME/department_learning` journal+snapshot store with recovery.
+
+Truly free: execbox never filters or moralises the owner's code;
+isolation, timeouts and egress tokens are reliability and owner
+control, and every limit is owner-overridable. See
+`nomorals/execbox/README.md` for the department map.

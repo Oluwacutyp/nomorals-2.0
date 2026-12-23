@@ -96,6 +96,17 @@ def _cmd_file(args: argparse.Namespace, context: Any) -> int:
     if verb == "exhibit":
         return _emit(file_action(
             context, "exhibit", shelf=argv[0] if argv else ""))
+    if verb in ("index", "dedupe", "verify", "health", "status",
+                "stats", "kinds"):
+        workers = flags.get("workers")
+        return _emit(file_action(
+            context, verb,
+            workers=int(workers) if workers else None))
+    if verb == "search":
+        return _emit(file_action(
+            context, "search", query=" ".join(argv),
+            kind=flags.get("kind", ""), shelf=flags.get("shelf", ""),
+            limit=int(flags.get("limit") or 0)))
     return _usage_error(
         "usage: nm file [info <ref> | list [shelf] | shelve <ref> "
         "[shelf] | unshelve <ref> [dest] | pack <ref...> --dest <pack> "

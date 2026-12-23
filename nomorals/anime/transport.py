@@ -15,6 +15,7 @@ tried is accounted for, none fails silently or fabricates a result.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,15 +66,21 @@ class _CoreHttpTransport(Transport):
 
     def __init__(self) -> None:
         self._client: Any = None
+        self._lock = threading.Lock()
 
     def _client_or_build(self) -> Any:
+        # Lane-parallel callers share this transport; building the
+        # house client twice (or reading it half-built) is a race.
         if self._client is None:
-            from ..core.http import HttpClient
+            with self._lock:
+                if self._client is None:
+                    from ..core.http import HttpClient
 
-            self._client = HttpClient(
-                timeout=DEFAULT_TIMEOUT,
-                user_agent="Devon/anime (+https://graphql.anilist.co)",
-            )
+                    self._client = HttpClient(
+                        timeout=DEFAULT_TIMEOUT,
+                        user_agent="Devon/anime "
+                                   "(+https://graphql.anilist.co)",
+                    )
         return self._client
 
     def request(self, method: str, url: str, *,
@@ -120,8 +127,11 @@ def core_http_transport() -> Transport:
     """The production transport (one shared instance)."""
     global _SHARED
     if _SHARED is None:
-        _SHARED = _CoreHttpTransport()
+        with _SHARED_LOCK:
+            if _SHARED is None:
+                _SHARED = _CoreHttpTransport()
     return _SHARED
 
 
 _SHARED: Transport | None = None
+_SHARED_LOCK = threading.Lock()

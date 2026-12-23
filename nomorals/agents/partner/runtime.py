@@ -732,8 +732,33 @@ class PartnerRuntime(
 
         # Profile-aware: the chat pool follows the runtime tune (phone →
         # 2 parallel chats, desktop → 4). An explicit partner.max_parallel_chats
-        # in settings already won inside the tune.
+        # in settings already won inside the tune.  Nobody published
+        # context.extras["tune"] in production, so this composition
+        # point builds and publishes it — every organ (provider gate,
+        # group actors, outbox lanes, context snapshot) sizes from
+        # the one envelope.  Capability is invariant; only
+        # scheduling widths adapt.
         tune = context.extras.get("tune")
+        if tune is None:
+            try:
+                from ...core.runtune import build_tune
+
+                tune = build_tune(self.settings)
+                context.extras["tune"] = tune
+            except Exception as exc:  # noqa: BLE001 — tune is sizing
+                record_failure("runtime.PartnerRuntime.tune_build", exc)
+                tune = None
+        self._tune = tune
+        if tune is not None:
+            for _organ in (getattr(self, "gateway", None),
+                           getattr(context, "router", None)):
+                _set_tune = getattr(_organ, "set_tune", None)
+                if callable(_set_tune):
+                    try:
+                        _set_tune(tune)
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "runtime.PartnerRuntime.tune_adopt", exc)
         max_chats = partner_cfg.max_parallel_chats if tune is None else tune.max_parallel_chats
         self._pool = ThreadPoolExecutor(
             max_workers=max(1, int(max_chats)),
@@ -761,6 +786,23 @@ class PartnerRuntime(
         #: "pool path" (flag off or build failed). The old pool path
         #: stays the fallback, always.
         self._router: Any = None
+        #: Group lanes (multi-group round): public group/channel turns
+        #: ride GroupTurnRuntime — per-group FIFO, parallel across
+        #: groups/platforms, dedupe, per-group fairness bound — instead
+        #: of the per-(chat, sender) router lanes where one noisy group
+        #: takes many farm workers and replies can cross. Built lazily
+        #: by :meth:`_group_turn_runtime`; ``NM_GROUP_LANES=0`` disables
+        #: and group turns fall back to the router/pool paths.
+        self._group_runtime: Any = None
+        #: Command lanes (wave-3): deterministic slash commands run
+        #: on their own fast department, needs-brain commands on a
+        #: fair brain department, owner commands on the reserved
+        #: interactive lane in either — never queued behind group
+        #: turns, missions, scheduler jobs or brain turns.  Built
+        #: lazily by :meth:`_command_lane_dispatcher`, sized from
+        #: the RuntimeTune; ``NM_COMMAND_LANES=0`` disables and
+        #: commands fall back to the group/router/pool paths.
+        self._command_lanes: Any = None
         self._metrics_exporter: Any = None
         self._queues: dict[str, deque[ChatMessage]] = {}
         self._draining: dict[str, bool] = {}
@@ -1415,6 +1457,167 @@ class PartnerRuntime(
             record_failure("runtime.PartnerRuntime.router_build", exc)
             return None
 
+    def _group_turn_runtime(self) -> Any | None:
+        """Lazy GroupTurnRuntime for public group/channel turns.
+
+        ``NM_GROUP_LANES`` (default on; 0/off/no/false disables).
+        Fail-open: any build failure returns None and the caller
+        falls back to the router/pool paths."""
+        if os.environ.get("NM_GROUP_LANES", "1").strip().lower() \
+                in {"0", "off", "no", "false"}:
+            return None
+        runtime = getattr(self, "_group_runtime", None)
+        if runtime is not None:
+            return runtime
+        try:
+            from .group_runtime import GroupTurnRuntime
+
+            inbox_path = None
+            home = getattr(getattr(self, "settings", None), "home", None)
+            if home:
+                inbox_path = str(home) + "/group_inbox.sqlite3"
+            _tune = getattr(self, "_tune", None)
+            if _tune is None:
+                _ctx = getattr(self, "context", None)
+                _tune = (getattr(_ctx, "extras", None) or {}).get(
+                    "tune")
+            runtime = GroupTurnRuntime(inbox_path=inbox_path,
+                                       tune=_tune)
+            self._group_runtime = runtime
+            # Crash recovery: replay durable pending group events.
+            try:
+                replayed = runtime.replay_pending(self._process)
+                if replayed:
+                    _log.info("group lanes replayed %d pending turns",
+                              replayed)
+            except Exception as exc:  # noqa: BLE001 - replay is best-effort
+                record_failure(
+                    "runtime.PartnerRuntime.group_lanes_replay", exc)
+            return runtime
+        except Exception as exc:  # noqa: BLE001 - lanes are optional
+            record_failure("runtime.PartnerRuntime.group_lanes_build", exc)
+            return None
+
+    def _command_lane_dispatcher(self) -> Any | None:
+        """Lazy CommandLaneDispatcher, profile-sized, fail-open.
+
+        ``NM_COMMAND_LANES`` (default on; 0/off/no/false disables).
+        Sizing comes from the RuntimeTune (context extras when the
+        boot path stashed one, else ``build_tune(settings)``) —
+        width only; the command surface is identical on every
+        profile.  Any build failure returns None and intake falls
+        back to the group/router/pool paths unchanged.
+        """
+        if os.environ.get("NM_COMMAND_LANES", "1").strip().lower() \
+                in {"0", "off", "no", "false"}:
+            return None
+        dispatcher = getattr(self, "_command_lanes", None)
+        if dispatcher is not None:
+            return dispatcher
+        try:
+            from .command_lanes import CommandLaneDispatcher
+            tune = None
+            extras = getattr(self.context, "extras", None)
+            if isinstance(extras, dict):
+                tune = extras.get("tune") or extras.get("runtime_tune")
+            dispatcher = CommandLaneDispatcher(
+                settings=self.settings, tune=tune)
+            self._command_lanes = dispatcher
+            _log.info("command lanes up: %s",
+                      dispatcher.sizing.to_dict())
+            return dispatcher
+        except Exception as exc:  # noqa: BLE001 - lanes are optional
+            record_failure(
+                "runtime.PartnerRuntime.command_lanes_build", exc)
+            return None
+
+    def _submit_command_lane(self, message: ChatMessage) -> bool:
+        """Route a slash command onto the command lanes.
+
+        True when the command was taken.  The whole ``_process``
+        turn runs on the lane, so every gate inside it (stale,
+        games-only, brain gate, digest pass) behaves exactly as
+        before — only the queue changes: deterministic commands
+        never wait behind group/brain/mission backlog, brain
+        commands get their fair department, owner commands ride
+        the reserve.  Per-conversation keying preserves
+        command-vs-command order.  Stale-replay commands stay on
+        the backlog paths (they must not jump live work).
+        """
+        cmd = self._parsed_command(message)
+        if cmd is None:
+            return False
+        if bool((getattr(message, "meta", None) or {})
+                .get("stale_replay")):
+            return False
+        dispatcher = self._command_lane_dispatcher()
+        if dispatcher is None:
+            return False
+        kind = "" if cmd == "draft-stamp" else str(
+            getattr(cmd, "kind", "") or "")
+        try:
+            fut = dispatcher.submit(
+                self._process, message, kind=kind,
+                owner=self._is_owner_sender(message),
+                chat_key=message.chat.key,
+                registry=getattr(self.context, "tools", None))
+        except Exception as exc:  # noqa: BLE001 - fall back to old paths
+            record_failure(
+                "runtime.PartnerRuntime.command_lanes_submit", exc)
+            return False
+        self._track_inflight(fut)
+        return True
+
+    def _group_slow_ack(self, message: ChatMessage,
+                        reason: str) -> None:
+        """Fast ack for an offloaded heavy group turn, sent in
+        actor order before the background work starts; the handler's
+        own reply is the completion post.  Command-shaped work gets
+        a words ack; natural-language heavy turns get a typing
+        indicator (no noise).  Never raises."""
+        try:
+            message.meta["slow_offloaded"] = True
+            message.meta["slow_reason"] = reason
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            gateway = getattr(self, "gateway", None)
+            if gateway is None:
+                return
+            if reason.startswith("command:") or \
+                    reason.startswith("meta:") or \
+                    reason.startswith("kind:"):
+                gateway.send(
+                    message.chat.platform, message.chat,
+                    "Working on it — I'll post here when it's done.",
+                    reply_to=str(getattr(message, "message_id", "")
+                                 or ""),
+                    system=True)
+            else:
+                gateway.typing(message.chat.platform, message.chat)
+        except Exception as exc:  # noqa: BLE001 — ack never blocks work
+            record_failure("runtime.PartnerRuntime.group_slow_ack", exc)
+
+    def _group_slow_error(self, message: ChatMessage,
+                          exc: BaseException) -> None:
+        """An offloaded heavy turn failed in the background: the
+        group hears about it instead of silence.  Never raises."""
+        record_failure("runtime.PartnerRuntime.group_slow_error", exc)
+        try:
+            gateway = getattr(self, "gateway", None)
+            if gateway is not None:
+                gateway.send(
+                    message.chat.platform, message.chat,
+                    "That ran into a problem in the background — "
+                    "ask me again and I'll retry it.",
+                    reply_to=str(getattr(message, "message_id", "")
+                                 or ""),
+                    system=True)
+        except Exception as send_exc:  # noqa: BLE001
+            record_failure(
+                "runtime.PartnerRuntime.group_slow_error_send",
+                send_exc)
+
     def on_message(self, message: ChatMessage) -> None:
         # /ping stage stamp: the moment the runtime took this message
         # in (receipt). The platform's own timestamp on the message is
@@ -1444,6 +1647,54 @@ class PartnerRuntime(
         # arrival order, with its original timestamp — before the
         # reply turn is queued. (See _record_inbound.)
         self._record_inbound(message)
+        # Command lanes (wave-3): a slash command never queues
+        # behind a group turn, a brain turn, a mission or a
+        # scheduler job.  Deterministic commands run on the fast
+        # department, needs-brain commands on the fair brain
+        # department, owner commands on the reserved lane — in
+        # groups and DMs alike.  Non-commands keep the paths below.
+        if self._submit_command_lane(message):
+            return
+        # Multi-group round: group/channel turns ride the group lanes
+        # — per-group FIFO (replies never cross inside a room),
+        # parallel across groups and platforms, platform-redelivery
+        # dedupe, per-group fairness bound. DMs keep the router/pool
+        # paths (owner reserve lives there and in the lanes' owner
+        # lane). A lanes failure falls through to those paths; a
+        # backpressure rejection is honest and final for this turn
+        # (the message is already recorded above — understood, not
+        # answered, never silently queued forever).
+        _chat_kind = str(getattr(message.chat, "kind", "") or "")
+        if _chat_kind in (ChatKind.GROUP, ChatKind.CHANNEL):
+            _group_runtime = self._group_turn_runtime()
+            if _group_runtime is not None:
+                try:
+                    from .group_runtime import GroupBackpressure
+
+                    try:
+                        _fut = _group_runtime.submit(
+                            message, self._process,
+                            owner_command=self._is_owner_command(message),
+                            stale=bool((getattr(message, "meta", None)
+                                        or {}).get("stale_replay")),
+                            # slow=None: auto-classify heavy turns
+                            # (mission/research/tool/long) and
+                            # offload with an in-order ack; the
+                            # owner forces inline via meta.
+                            force_inline=bool(
+                                (getattr(message, "meta", None)
+                                 or {}).get("force_inline")),
+                            ack=self._group_slow_ack,
+                            on_slow_error=lambda exc, m=message:
+                                self._group_slow_error(m, exc))
+                    except GroupBackpressure as exc:
+                        _log.warning("group lanes backpressure: %s", exc)
+                        return
+                    self._track_inflight(_fut)
+                    return
+                except Exception as exc:  # noqa: BLE001 - fall back
+                    record_failure(
+                        "runtime.PartnerRuntime.group_lanes_submit", exc)
         # vCPU-spawn round, phase 2 (revised — concurrency fix): when
         # the router is enabled, EACH message is its own router turn,
         # serialised per (chat, sender) lane — different chats and
@@ -2094,7 +2345,25 @@ class PartnerRuntime(
         # this thread.
         _begin_turn_extras()
         try:
-            self._process_scoped(message)
+            # Provider-gate priority for the whole turn (brain and
+            # command paths alike): owner DM > owner command >
+            # offloaded slow > public standard.
+            _meta = getattr(message, "meta", None) or {}
+            if self._is_owner_pump(message):
+                _gate_priority = "owner"
+            elif self._is_owner_command(message):
+                _gate_priority = "owner-command"
+            elif isinstance(_meta, dict) and _meta.get("slow_offloaded"):
+                _gate_priority = "background"
+            else:
+                _gate_priority = "standard"
+            try:
+                from ...llm.router import provider_gate_priority
+
+                with provider_gate_priority(_gate_priority):
+                    self._process_scoped(message)
+            except ImportError:  # noqa: BLE001 — best-effort
+                self._process_scoped(message)
         finally:
             _end_turn_extras()
 
@@ -7634,6 +7903,18 @@ class PartnerRuntime(
                 router.shutdown()
             except Exception as e:  # noqa: BLE001 - best-effort teardown
                 record_failure("runtime.PartnerRuntime.stop:router", e)
+        group_runtime = getattr(self, "_group_runtime", None)
+        if group_runtime is not None:
+            try:
+                group_runtime.shutdown(wait=False)
+            except Exception as e:  # noqa: BLE001 - best-effort teardown
+                record_failure("runtime.PartnerRuntime.stop:group_lanes", e)
+        command_lanes = getattr(self, "_command_lanes", None)
+        if command_lanes is not None:
+            try:
+                command_lanes.shutdown(wait=False)
+            except Exception as e:  # noqa: BLE001 - best-effort teardown
+                record_failure("runtime.PartnerRuntime.stop:command_lanes", e)
         self._stop_download_swarm_pool()
         self._stop_metrics_exporter()
         # final beacon, marked stopped — `nm status` then reports a clean

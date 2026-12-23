@@ -81,6 +81,25 @@ __all__ = [
 _log = get_logger(__name__)
 
 
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one browser outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks browsing.  Detail carries
+    host/status only — never a full URL with its query string.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("browser", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
+
+
 def _emit(topic: str, data: dict[str, Any]) -> None:
     """Publish a telemetry event. Best-effort: a broken bus or subscriber
     must never break browsing (fail-open telemetry, fail-closed function)."""
@@ -264,6 +283,8 @@ class Tab:
         url = (url or "").strip()
         if not url:
             raise BrowserError("navigate needs a url")
+        started = time.monotonic()
+        host = urllib.parse.urlsplit(url).hostname or ""
         self._pace("navigate")
         attempts = 1 + max(0, int(retries))
         last_exc: BrowserError | None = None
@@ -278,7 +299,21 @@ class Tab:
                 if attempt < attempts - 1:
                     time.sleep(min(2.0 * (attempt + 1), 8.0))
         if last_exc is not None:
+            # Bot-wall / HTTP-denial shapes are access-path slices,
+            # not browser incompetence; the rest is true failure.
+            denied = isinstance(last_exc, BrowserBotDetectedError) \
+                or getattr(last_exc, "status", 0) in (401, 403, 429)
+            record_outcome(
+                "navigate", False,
+                status="denied" if denied else "errored",
+                detail=f"host={host} attempts={attempts} "
+                       f"{type(last_exc).__name__}: {last_exc}",
+                latency_ms=(time.monotonic() - started) * 1000.0)
             raise last_exc
+        record_outcome(
+            "navigate", True,
+            detail=f"host={host} status={result.get('status', '')}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
         self.history.append(
             {"url": self.url, "title": self.title, "ts": time.time()})
         _emit("browser.tab.navigated", {

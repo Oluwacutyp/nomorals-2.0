@@ -31,6 +31,24 @@ from .smoke import SmokeResult, smoke_test
 
 _log = get_logger(__name__)
 
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one builders outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks a build.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("builders", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
+
 __all__ = ["BuildStep", "BuildReport", "build_and_verify", "run_project_tests",
            "STEP_NAMES"]
 
@@ -207,7 +225,7 @@ def run_project_tests(result: ScaffoldResult, timeout: float = 120.0) -> BuildSt
     return BuildStep("tests", ok, detail, time.monotonic() - started)
 
 
-def build_and_verify(kind: str, name: str, dest: str | Path, *,
+def _build_and_verify_impl(kind: str, name: str, dest: str | Path, *,
                      policy: Policy | None = None,
                      confirmation: str | None = None,
                      export_dir: str | Path | None = None,
@@ -385,4 +403,36 @@ def build_and_verify(kind: str, name: str, dest: str | Path, *,
 
     report.elapsed = time.monotonic() - started
     _log.info("\n%s", report.summary())
+    return report
+
+
+def build_and_verify(kind: str, name: str, dest: str | Path,
+                     **kwargs: Any) -> BuildReport:
+    """Scaffold + verify the full lifecycle, learning from the outcome.
+
+    Thin wrapper over :func:`_build_and_verify_impl` (same
+    signature): a report whose every step passed records success;
+    a broken report records failure naming the broken steps; an
+    exception records errored and propagates.  Recording is
+    fail-open — learning never breaks a build.
+    """
+    started = time.monotonic()
+    try:
+        report = _build_and_verify_impl(kind, name, dest, **kwargs)
+    except Exception as exc:  # noqa: BLE001 — learn, then propagate
+        record_outcome(
+            "build_and_verify", False, status="errored",
+            detail=f"kind={kind} {type(exc).__name__}: {exc}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+        raise
+    if report.ok:
+        record_outcome(
+            "build_and_verify", True,
+            detail=f"kind={kind} steps={len(report.steps)}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
+    else:
+        record_outcome(
+            "build_and_verify", False,
+            detail=f"kind={kind} broken={','.join(report.broken)}",
+            latency_ms=(time.monotonic() - started) * 1000.0)
     return report

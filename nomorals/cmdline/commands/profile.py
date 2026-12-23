@@ -24,7 +24,9 @@ _USAGE = (
     "           [locale=..] [timezone=..] [provider=..] [verbosity=..]\n"
     "           [fallback=a,b]\n"
     "       nm profile delete <id>\n"
-    "       nm profile status [--chat <chat_key>]"
+    "       nm profile status [--chat <chat_key>]\n"
+    "       nm profile runtime [--json]   (environment tune beside "
+    "the per-person profile)"
 )
 
 
@@ -33,6 +35,31 @@ def _cmd_profile(args: argparse.Namespace, context: Any) -> int:
     from ...tools.profile_standalone import handle_profile
 
     action = (getattr(args, "profile_action", None) or "list").lower()
+    if action in ("runtime", "env", "tune"):
+        # The environment/runtime profile beside the per-person
+        # one: effective tune + live signals + sizing envelope +
+        # provenance (core.profile_visible).  Capability invariants
+        # hold across profiles; only scheduling width adapts.
+        from ...core.profile_visible import (
+            profile_runtime_report, profile_summary)
+        settings = getattr(context, "settings", None)
+        if bool(getattr(args, "json", False)):
+            print(json.dumps(profile_summary(settings=settings),
+                             indent=2, default=str))
+            return 0
+        print(profile_runtime_report(settings=settings))
+        try:
+            from ...agents.partner.command_lanes import (
+                sizing_from_settings)
+            sizing = sizing_from_settings(settings)
+            print(f"command lanes: fast {sizing.fast_workers} "
+                  f"(owner reserve {sizing.fast_reserve}), brain "
+                  f"{sizing.brain_workers} (reserve "
+                  f"{sizing.brain_reserve}), aging "
+                  f"{sizing.aging_s:g}s [{sizing.profile_kind}]")
+        except Exception:  # noqa: BLE001 - report never breaks profile
+            pass
+        return 0
     rest = list(getattr(args, "profile_rest", None) or [])
     as_json = bool(getattr(args, "json", False))
     chat_key = str(getattr(args, "chat", None) or "")

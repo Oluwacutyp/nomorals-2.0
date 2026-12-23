@@ -103,7 +103,7 @@ import re
 import threading
 import time
 from collections import Counter
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -965,6 +965,83 @@ def _profile_name(context: Any) -> str:
     return "workstation"
 
 
+def _scheduler_width(context: Any) -> int:
+    """Profile-sized default scheduler concurrency (runtune).
+
+    Resolution: sizing envelope (live CPU/RAM/GPU/battery signals,
+    consumed defensively via getattr) → build_tune(settings)
+    threads/profile → detected profile.  Big machines scale up
+    (workstation 24), small machines schedule narrower background
+    work but keep a floor of 2 — owner/manual firings ride the
+    interactive lane and are never starved, and no profile loses
+    any scheduler capability.  Explicit kwarg/env always wins
+    (handled by the caller).
+    """
+    settings = getattr(context, "settings", None)
+    extras = getattr(context, "extras", None)
+    tune = extras.get("tune") if isinstance(extras, dict) else None
+    if tune is None and settings is not None:
+        try:
+            from ..core.runtune import build_tune
+            tune = build_tune(settings)
+        except Exception as exc:  # noqa: BLE001 - sizing never gates
+            record_failure("scheduler.runtune", exc)
+            tune = None
+    sizing = getattr(tune, "sizing", None)
+    exact = getattr(sizing, "scheduler_concurrency", None)
+    if isinstance(exact, (int, float)) and exact > 0:
+        return max(1, int(exact))
+    for name in ("sizing_envelope", "envelope", "lane_widths",
+                 "concurrency_envelope", "widths", "sizing"):
+        val = getattr(tune, name, None) if tune is not None else None
+        if val is None:
+            continue
+        try:
+            cand = val() if callable(val) else val
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(cand, dict):
+            scale = cand.get("scale", cand.get("pressure_scale"))
+            for key in ("scheduler_concurrency", "scheduler",
+                        "jobs", "schedule"):
+                width = cand.get(key)
+                if isinstance(width, dict):
+                    width = (width.get("width")
+                             or width.get("max_concurrent")
+                             or width.get("concurrency"))
+                if isinstance(width, (int, float)) and width > 0:
+                    width = int(width)
+                    if isinstance(scale, (int, float)) and 0 < scale < 1:
+                        width = max(2, round(width * float(scale)))
+                    return max(2, min(64, width))
+    kind = str(getattr(getattr(tune, "profile", None), "kind", "")
+               or "").lower()
+    threads = int(getattr(tune, "threads", 0) or 0)
+    if not kind:
+        # _profile_name dial (NM_PROFILE / settings.profile), mapped
+        # onto runtune kinds; detection only when it says nothing
+        # usable.
+        named = _profile_name(context)
+        kind = {"laptop": "pc", "desktop": "pc"}.get(named, named)
+        if kind not in ("embedded", "termux", "mobile", "vps", "pc",
+                        "workstation"):
+            try:
+                from ..core.profile import resolve_profile
+                prof = resolve_profile("")
+                kind = str(getattr(prof, "kind", "") or "pc").lower()
+                threads = threads or max(
+                    2, int(getattr(prof, "cpu", 0) or 0) * 2)
+            except Exception:  # noqa: BLE001
+                kind = "pc"
+    # Fallback mirrors runtune SizingEnvelope bases.
+    base, base_threads = {
+        "embedded": (2, 2), "termux": (2, 4), "mobile": (2, 4),
+        "vps": (8, 8), "pc": (12, 16), "workstation": (24, 32),
+    }.get(kind, (12, 16))
+    width = round(base * threads / base_threads) if threads else base
+    return max(2, min(64, width))
+
+
 def _payload_field(row: dict[str, Any], key: str) -> Any:
     try:
         payload = json.loads(row.get("payload") or "{}")
@@ -1066,11 +1143,22 @@ class Scheduler:
         self.db = getattr(context, "db", None)
         self.notifier = Notifier(context, gateway=gateway)
         self.tick_seconds = max(self.min_tick_s, float(tick_seconds))
-        # Profile-gated parallelism instead of designing down: the phone
-        # (termux) runs one job at a time; bigger machines keep the default.
-        # An explicit max_concurrent always wins.
+        # Departments in parallel (owner, 2026-12-22: queueing
+        # everything serially makes the system slow).  The old
+        # default of 2 meant due jobs queued behind each other on
+        # any real machine.  Default is now generous and CPU-scaled;
+        # heavy jobs still defer under resource pressure, overlap
+        # policies still govern same-job concurrency, and an
+        # explicit kwarg or NM_SCHEDULER_MAX_CONCURRENT always wins.
+        if max_concurrent is None and os.environ.get(
+                "NM_SCHEDULER_MAX_CONCURRENT", "").strip():
+            max_concurrent = int(_env_float(
+                "NM_SCHEDULER_MAX_CONCURRENT", 0)) or None
         if max_concurrent is None:
-            max_concurrent = 1 if _profile_name(context) == "termux" else 2
+            # Profile-aware (runtune): workstation 24, pc 12, vps 8,
+            # termux/mobile 2, embedded 2 (floor) — scaled by the
+            # tune's threads and any live sizing envelope.
+            max_concurrent = _scheduler_width(context)
         self.max_concurrent = max(1, int(max_concurrent))
         _profile = _profile_name(context)
         if self._detached_cap_configured is None:
@@ -1179,13 +1267,21 @@ class Scheduler:
         #: detached runs in flight (counted/visible; bounded by the
         #: profile-adapted detached_cap unless explicitly unlimited).
         self._detached_active = 0
-        #: One dispatch pool at a time: concurrent tick/catch-up/manual
-        #: callers queue for the pool instead of each spawning
-        #: max_concurrent more threads (probe: 6 callers -> 12 pool
-        #: threads at max_concurrent=2).  Re-entrant from a pool
-        #: worker via _dispatch_local depth, so a job that itself
-        #: dispatches cannot deadlock the pool it runs on.
-        self._dispatch_sem = threading.Semaphore(1)
+        #: ONE shared priority-lane executor for every dispatch
+        #: caller (wave 3): tick, catch-up and manual firings submit
+        #: into the same lanes instead of queueing whole batches
+        #: behind a semaphore(1) — a slow tick batch no longer makes
+        #: a manual/owner firing wait for the entire batch, and
+        #: concurrent callers share the max_concurrent bound instead
+        #: of each spawning their own pool (probe: 6 callers -> 12
+        #: pool threads at max_concurrent=2).  Manual = INTERACTIVE
+        #: (jumps queued work), tick = STANDARD, catch-up =
+        #: BACKGROUND (never occupies the reserved worker; aging
+        #: keeps it from starving).  Re-entrant dispatch from a lane
+        #: worker runs inline via _dispatch_local depth, so a job
+        #: that itself dispatches cannot deadlock the lanes.
+        self._dispatch_executor: Any = None
+        self._dispatch_executor_lock = threading.Lock()
         self._dispatch_local = threading.local()
         #: Peak futures submitted-but-unfinished in the last dispatch
         #: (the window bound, observable for health/tests).
@@ -3351,35 +3447,124 @@ class Scheduler:
             return self._execute(row, trigger_source=trigger_source)
         return None
 
+    def _dispatch_lanes(self) -> Any:
+        """The shared priority-lane executor (created lazily, one per
+        scheduler, ``max_concurrent`` workers named ``sched-job-*``).
+
+        Stub schedulers (``Scheduler.__new__`` in tests) get the same
+        lazy state the old semaphore path created.
+        """
+        if not hasattr(self, "_dispatch_executor_lock"):
+            self._dispatch_executor_lock = threading.Lock()
+            self._dispatch_executor = None
+            self._dispatch_users = 0
+            self._dispatch_local = threading.local()
+            self._dispatch_submitted_peak = 0
+        with self._dispatch_executor_lock:
+            self._dispatch_users = getattr(
+                self, "_dispatch_users", 0) + 1
+            if self._dispatch_executor is None:
+                from ..core.lanes import PriorityLaneExecutor
+                workers = max(1, int(getattr(
+                    self, "max_concurrent", 2) or 2))
+                reserve = 1 if workers >= 4 else 0
+                extras = getattr(getattr(self, "context", None),
+                                 "extras", None)
+                tune = extras.get("tune") \
+                    if isinstance(extras, dict) else None
+                sizing = getattr(tune, "sizing", None)
+                env_reserve = getattr(
+                    sizing, "lane_interactive_reserve", None)
+                if isinstance(env_reserve, (int, float)) \
+                        and workers >= 4:
+                    reserve = max(0, min(int(env_reserve),
+                                         workers - 1))
+                self._dispatch_executor = PriorityLaneExecutor(
+                    workers=workers,
+                    # Catch-up (BACKGROUND) never takes the reserved
+                    # workers on a real machine; on a narrow explicit
+                    # bound every worker serves every lane and
+                    # priority+aging alone order the queue.
+                    interactive_reserve=reserve,
+                    thread_name_prefix="sched-job")
+            return self._dispatch_executor
+
+    def _release_dispatch_lanes(self) -> None:
+        """Drop one dispatch user; retire idle lanes.
+
+        The lanes exist to share one queue across concurrent
+        dispatchers, not to hold threads forever: when the last
+        dispatcher finishes and nothing is queued/running, the
+        workers exit (thread bounds stay honest for CLI/test
+        schedulers); the next dispatch recreates them.  A manual
+        firing arriving while a tick batch runs still finds the
+        same lanes — users only reaches zero when every batch has
+        settled.
+        """
+        executor = None
+        with self._dispatch_executor_lock:
+            self._dispatch_users = max(
+                0, getattr(self, "_dispatch_users", 0) - 1)
+            if self._dispatch_users == 0 \
+                    and self._dispatch_executor is not None:
+                stats = self._dispatch_executor.stats()
+                if not stats["pending"] and not stats["running"]:
+                    executor = self._dispatch_executor
+                    self._dispatch_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False)
+
+    @staticmethod
+    def _dispatch_priority(trigger_source: str) -> int:
+        from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
+        source = str(trigger_source or "tick").strip().lower()
+        if source in ("manual", "owner", "interactive"):
+            return INTERACTIVE
+        if source in ("catchup", "catch_up", "startup"):
+            # Between STANDARD and BACKGROUND: catch-up yields to
+            # tick/manual in the queue and ages, but the interactive
+            # reserve never hard-blocks it from an idle worker —
+            # a slow tick batch must not starve catch-up either.
+            return (STANDARD + BACKGROUND) // 2
+        return STANDARD
+
     def _dispatch_pool(self, rows: list[dict[str, Any]],
                        trigger_source: str = "tick",
                        ) -> list[dict[str, Any]]:
-        """Execute rows through the bounded pool (max_concurrent).
+        """Execute rows on the shared priority lanes.
 
-        The one dispatch path for tick, missed-fire and catch-up
-        executions alike.  Outcomes in dispatch order; a crashing
-        job is a tick error, never a crashed dispatch.  In-memory
-        DBs run inline (per-connection SQLite).
+        The one dispatch path for tick, missed-fire, catch-up and
+        manual executions alike.  Outcomes in dispatch order; a
+        crashing job is a tick error, never a crashed dispatch.
 
-        Memory/thread bounds (load probe 2026-12-12): futures are
-        submitted through a window of ``2 * max_concurrent`` — the
-        old shape queued every row as a future at once (198 of 200
-        held in the pool queue) — and one pool runs at a time, so
-        concurrent tick/catch-up/manual callers queue for the pool
-        instead of each spawning ``max_concurrent`` more threads.
-        A dispatch re-entered from a pool worker (a job that itself
-        ticks) skips the semaphore: it is already inside the bound,
-        and the payload gate still caps its payload threads.
+        Wave 3: the semaphore(1) that made concurrent tick/catch-up/
+        manual callers queue whole batches behind each other is
+        gone.  Every caller submits into the same lanes
+        (``max_concurrent`` workers total, profile-sized): due jobs
+        from different callers run in parallel, manual firings jump
+        queued tick/catch-up work, catch-up yields the reserved
+        worker and ages so it never starves.  Same-job overlap
+        policies are decided by the callers before dispatch and by
+        the claim/active gates inside ``_execute`` — unchanged.
+
+        Memory/thread bounds (load probe 2026-12-12): each caller
+        submits through a window of ``2 * max_concurrent`` futures —
+        the old shape queued every row as a future at once (198 of
+        200 held in the pool queue).  A dispatch re-entered from a
+        lane worker (a job that itself ticks) runs inline: it is
+        already inside the bound, the payload gate still caps its
+        payload threads, and inline can never deadlock the lanes.
+        In-memory DBs dispatch in parallel too: the Database memory
+        URI is shared-cache, so lane threads see one store (the old
+        inline path serialised every test/dev tick for nothing).
         """
         results: list[dict[str, Any]] = []
         if not rows:
             return results
-        if not hasattr(self, "_dispatch_sem"):
-            self._dispatch_sem = threading.Semaphore(1)
+        if not hasattr(self, "_dispatch_local"):
             self._dispatch_local = threading.local()
-            self._dispatch_submitted_peak = 0
-        if self.db is not None and getattr(self.db, "is_memory", False):
-            depth = getattr(self._dispatch_local, "depth", 0)
+        if getattr(self._dispatch_local, "depth", 0) > 0:
+            depth = self._dispatch_local.depth
             self._dispatch_local.depth = depth + 1
             try:
                 for row in rows:
@@ -3394,59 +3579,60 @@ class Scheduler:
             finally:
                 self._dispatch_local.depth = depth
             return results
-        reentrant = getattr(self._dispatch_local, "depth", 0) > 0
-        if not reentrant:
-            self._dispatch_sem.acquire()
+        lanes = self._dispatch_lanes()
         try:
-            with self._lock:
-                self._running_jobs += len(rows)
-            try:
-                ordered: list[dict[str, Any] | None] = [None] * len(rows)
-                window = max(1, 2 * int(self.max_concurrent))
-                self._dispatch_submitted_peak = 0
-
-                def _run(row: dict[str, Any]) -> dict[str, Any]:
-                    self._dispatch_local.depth = (
-                        getattr(self._dispatch_local, "depth", 0) + 1)
-                    try:
-                        return self._execute(
-                            row, trigger_source=trigger_source)
-                    finally:
-                        self._dispatch_local.depth -= 1
-
-                with ThreadPoolExecutor(
-                        max_workers=self.max_concurrent,
-                        thread_name_prefix="sched-job") as pool:
-                    pending: dict[Any, int] = {}
-                    next_idx = 0
-                    while next_idx < len(rows) or pending:
-                        while next_idx < len(rows) \
-                                and len(pending) < window:
-                            fut = pool.submit(_run, rows[next_idx])
-                            pending[fut] = next_idx
-                            next_idx += 1
-                            self._dispatch_submitted_peak = max(
-                                self._dispatch_submitted_peak,
-                                len(pending))
-                        done, _ = wait(pending,
-                                       return_when=FIRST_COMPLETED)
-                        for fut in done:
-                            idx = pending.pop(fut)
-                            try:
-                                ordered[idx] = fut.result()
-                            except Exception:  # noqa: BLE001
-                                self._tick_errors = getattr(
-                                    self, "_tick_errors", 0) + 1
-                                _log.exception(
-                                    "scheduler job crashed: %s",
-                                    rows[idx].get("id"))
-                results = [r for r in ordered if r is not None]
-            finally:
-                with self._lock:
-                    self._running_jobs -= len(rows)
+            return self._dispatch_on_lanes(
+                lanes, rows, trigger_source)
         finally:
-            if not reentrant:
-                self._dispatch_sem.release()
+            self._release_dispatch_lanes()
+
+    def _dispatch_on_lanes(self, lanes: Any,
+                           rows: list[dict[str, Any]],
+                           trigger_source: str,
+                           ) -> list[dict[str, Any]]:
+        priority = self._dispatch_priority(trigger_source)
+        with self._lock:
+            self._running_jobs += len(rows)
+        try:
+            ordered: list[dict[str, Any] | None] = [None] * len(rows)
+            window = max(1, 2 * int(self.max_concurrent))
+            self._dispatch_submitted_peak = 0
+
+            def _run(row: dict[str, Any]) -> dict[str, Any]:
+                self._dispatch_local.depth = (
+                    getattr(self._dispatch_local, "depth", 0) + 1)
+                try:
+                    return self._execute(
+                        row, trigger_source=trigger_source)
+                finally:
+                    self._dispatch_local.depth -= 1
+
+            pending: dict[Any, int] = {}
+            next_idx = 0
+            while next_idx < len(rows) or pending:
+                while next_idx < len(rows) and len(pending) < window:
+                    fut = lanes.submit(
+                        _run, rows[next_idx], priority=priority,
+                        key=None)
+                    pending[fut] = next_idx
+                    next_idx += 1
+                    self._dispatch_submitted_peak = max(
+                        self._dispatch_submitted_peak, len(pending))
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    idx = pending.pop(fut)
+                    try:
+                        ordered[idx] = fut.result()
+                    except Exception:  # noqa: BLE001
+                        self._tick_errors = getattr(
+                            self, "_tick_errors", 0) + 1
+                        _log.exception(
+                            "scheduler job crashed: %s",
+                            rows[idx].get("id"))
+            results = [r for r in ordered if r is not None]
+        finally:
+            with self._lock:
+                self._running_jobs -= len(rows)
         return results
 
     def _due_batches(self, now: float, *,
@@ -4204,8 +4390,33 @@ class Scheduler:
         row = self._find(ref)
         if not row:
             raise LookupError(f"no job {ref!r}")
-        return self._execute(dict(row), trigger_source="manual",
-                             consume=consume)
+        # Owner/manual firing rides the INTERACTIVE lane: it jumps
+        # queued tick/catch-up work instead of waiting behind a whole
+        # batch (or running inline where a full payload gate would
+        # refuse it).  From a lane worker it runs inline — already
+        # inside the bound, never a self-deadlock.
+        if getattr(getattr(self, "_dispatch_local", None),
+                   "depth", 0) > 0:
+            return self._execute(dict(row), trigger_source="manual",
+                                 consume=consume)
+        from ..core.lanes import INTERACTIVE
+        lanes = self._dispatch_lanes()
+
+        def _manual() -> dict[str, Any]:
+            self._dispatch_local.depth = (
+                getattr(self._dispatch_local, "depth", 0) + 1)
+            try:
+                return self._execute(dict(row),
+                                     trigger_source="manual",
+                                     consume=consume)
+            finally:
+                self._dispatch_local.depth -= 1
+
+        try:
+            return lanes.submit(_manual,
+                                priority=INTERACTIVE).result()
+        finally:
+            self._release_dispatch_lanes()
 
     def _classify_run_failure(self, exc: BaseException) -> dict[str, Any]:
         """Classify a guarded-run failure for the retry decision.
@@ -6026,6 +6237,16 @@ class Scheduler:
         self._stopping = True
         self._generation = getattr(self, "_generation", 0) + 1
         self._stop.set()
+        executor = getattr(self, "_dispatch_executor", None)
+        if executor is not None:
+            # Retire the lanes with the loop; the next dispatch (or a
+            # restart) recreates them lazily at the current width.
+            # wait=False: a wedged job must not wedge stop().
+            self._dispatch_executor = None
+            try:
+                executor.shutdown(wait=False)
+            except Exception as exc:  # noqa: BLE001
+                record_failure("scheduler.lanes_shutdown", exc)
         if self._thread is not None:
             self._thread.join(
                 timeout=self.tick_seconds + 5 if timeout is None
@@ -6130,6 +6351,11 @@ class Scheduler:
         try:
             alive = self.running()
             out["running"] = alive
+            out["max_concurrent"] = int(
+                getattr(self, "max_concurrent", 0) or 0)
+            _lanes = getattr(self, "_dispatch_executor", None)
+            out["lanes"] = (_lanes.stats()
+                            if _lanes is not None else None)
             out["enabled"] = bool(getattr(self, "enabled", True))
             out["tool_grant_mode"] = getattr(
                 self, "tool_grant_mode", "minimal")

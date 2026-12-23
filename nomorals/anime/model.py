@@ -179,7 +179,7 @@ def media_from_anilist(node: Any, *, detail: bool = False) -> MediaRecord:
     if not isinstance(node, dict):
         raise ShapeError("AniList", "media node is not an object")
     mid = node.get("id")
-    if not isinstance(mid, int):
+    if not isinstance(mid, int) or isinstance(mid, bool):
         raise ShapeError("AniList", "media.id missing")
     display, romaji, native = _title_of(node)
     type_word = str(node.get("type") or "").upper()
@@ -288,7 +288,7 @@ def character_from_anilist(node: Any) -> CharacterRecord:
     if not isinstance(node, dict):
         raise ShapeError("AniList", "character node is not an object")
     cid = node.get("id")
-    if not isinstance(cid, int):
+    if not isinstance(cid, int) or isinstance(cid, bool):
         raise ShapeError("AniList", "character.id missing")
     name = node.get("name") or {}
     full = str((name or {}).get("full") or "").strip() \
@@ -320,7 +320,7 @@ def person_from_anilist(node: Any) -> PersonRecord:
     if not isinstance(node, dict):
         raise ShapeError("AniList", "staff node is not an object")
     sid = node.get("id")
-    if not isinstance(sid, int):
+    if not isinstance(sid, int) or isinstance(sid, bool):
         raise ShapeError("AniList", "staff.id missing")
     name = node.get("name") or {}
     full = str((name or {}).get("full") or "").strip() \
@@ -362,7 +362,7 @@ def studio_from_anilist(node: Any) -> StudioRecord:
     if not isinstance(node, dict):
         raise ShapeError("AniList", "studio node is not an object")
     sid = node.get("id")
-    if not isinstance(sid, int):
+    if not isinstance(sid, int) or isinstance(sid, bool):
         raise ShapeError("AniList", "studio.id missing")
     name = str(node.get("name") or "").strip()
     if not name:
@@ -388,7 +388,7 @@ def media_from_jikan(node: Any, *, kind: str = "anime") -> MediaRecord:
     if not isinstance(node, dict):
         raise ShapeError("Jikan", "entry is not an object")
     mid = node.get("mal_id")
-    if not isinstance(mid, int):
+    if not isinstance(mid, int) or isinstance(mid, bool):
         raise ShapeError("Jikan", "entry.mal_id missing")
     title = str(node.get("title_english") or node.get("title")
                 or "").strip()
