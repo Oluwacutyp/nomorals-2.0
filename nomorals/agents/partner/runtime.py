@@ -18407,6 +18407,52 @@ class PartnerRuntime(
         if kind == "benchmark":
             return self._control_benchmark(command.tail or arg)
 
+        if kind == "arena":
+            from ...arena import Arena
+            from ...arena.menus import build_menu, render_numbered
+            _tenant = chat_key or "dm"
+            _member = str(getattr(message, "sender_id", "") or "owner")
+            _sub = (command.tail or arg or "menu").strip().lower().split()[0]
+            try:
+                _a = Arena()
+                if _sub == "checkin":
+                    return str(_a.checkin(_tenant, _member))
+                if _sub == "wallet":
+                    return str(_a.wallet(_tenant, _member))
+                if _sub == "status":
+                    return str(_a.status(_tenant, _member))
+                if _sub == "clock":
+                    return str(_a.clock(_tenant))
+                return render_numbered(build_menu("home"))
+            except Exception as exc:
+                return f"arena: {exc} — try /arena menu"
+
+        # Wave 26: stickers/themes/audiosticker/birthdays/richmsg.
+        from ...social.chat.wave26_commands import WAVE26_KINDS
+        if kind in WAVE26_KINDS:
+            from ...social.chat.wave26_commands import (
+                CommandContext, handle_wave26_command)
+            _platform = (chat_key or "").partition(":")[0].lower() or "whatsapp"
+            _chat = getattr(message, "chat", None)
+            _ck = str(getattr(_chat, "kind", "") or "").lower()
+            _ctx = CommandContext(
+                platform=_platform,
+                chat_id=str(getattr(_chat, "id", "") or chat_key or ""),
+                chat_kind=("group" if "group" in _ck else
+                           "channel" if "channel" in _ck else "dm"),
+                sender_id=str(getattr(message, "sender_id", "") or ""),
+                sender_name=str(getattr(message, "sender_name", "") or ""),
+                is_owner=bool(is_owner),
+                is_group_admin=bool(getattr(message, "is_admin", False)
+                                    or getattr(message, "sender_is_admin", False)),
+                quoted_key=getattr(message, "quoted_key", None),
+                attachment_kind=str(getattr(message, "attachment_kind", "") or ""),
+                attachment_ref=str(getattr(message, "attachment_ref", "") or ""),
+            )
+            _res = handle_wave26_command(kind, command.tail or arg, _ctx)
+            if _res is not None:
+                return _res.reply
+
         # A dynamically registered plugin kind parses but has no
         # built-in branch — the bridge that contributed it answers.
         _plugin_reply = self._plugin_dispatch(

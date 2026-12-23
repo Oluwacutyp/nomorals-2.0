@@ -19,11 +19,11 @@ Generated live from the control registry
 the matrix the moment it is registered — a catalog kind with no
 parity verdict is structurally impossible.
 
-Current declared matrix (base `62a9389d`):
+Current declared matrix (wave-26 tree):
 
 ```
-786 commands x 13 surfaces = 10218 cells:
-works 5144, degraded 3409, platform-limited 1665, missing 0
+805 commands x 13 surfaces = 10465 cells:
+works 5360, degraded 3402, platform-limited 1703, missing 0
 ```
 
 Surfaces: `telegram-personal`, `telegram-public`,

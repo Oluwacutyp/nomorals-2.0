@@ -16,8 +16,9 @@ from .creative import design_card
 from .ledger import Ledger
 from .parity import to_telegram
 from .preview import render_html_preview, render_text_preview
+from .templates import build_occasion_card
 
-COMMERCE_KINDS = {"request_payment", "order", "product"}
+COMMERCE_KINDS = {"request_payment", "order", "product", "invoice"}
 
 
 class FakeTransport:
@@ -61,6 +62,19 @@ class RichMessageStudio:
         spec = design_card(spec, seed=seed, personal=personal, **design_kwargs)
         return {"spec": spec, "preview_text": render_text_preview(spec),
                 "preview_html": render_html_preview(spec), "telegram": to_telegram(spec)}
+
+    def occasion_card(self, occasion: str, fields: dict | None = None, **kwargs) -> dict:
+        """Any wave-26 occasion as one bundle: spec + text/HTML preview +
+        Telegram parity. Commerce occasions keep their labels/caps and
+        still require the confirmation flow to send (``send_direct``
+        refuses them); this only builds + previews."""
+        spec = build_occasion_card(occasion, fields, **kwargs)
+        try:
+            telegram = to_telegram(spec)
+        except RichMsgError as exc:
+            telegram = {"method": None, "gaps": [str(exc)]}
+        return {"spec": spec, "preview_text": render_text_preview(spec),
+                "preview_html": render_html_preview(spec), "telegram": telegram}
 
     # -- confirmed send flow (commerce must confirm; others may too) --
     def draft(self, tenant_id: str, spec: dict, idempotency_key: str) -> dict:

@@ -11,6 +11,8 @@ def _headline_amount_note(spec):
     note = (fields.get("noteMessage") or {}).get("conversation") or fields.get("message") or ""
     if not note and isinstance(fields.get("body"), dict):
         note = fields["body"].get("text", "")
+    if meta.get("occasion") and meta.get("body"):
+        note = meta["body"]  # occasion body, not the raw builder body (no headline dup)
     return design.get("headline", ""), amount, note or "", design
 
 
@@ -22,9 +24,16 @@ def render_text_preview(spec: dict, width: int = 44) -> str:
         lines.append(f"!! {guard['label']} !!")
     if headline:
         lines.append(headline)
+    meta = spec.get("meta") or {}
+    if meta.get("occasion_label"):
+        lines.append(f"({meta['occasion_label']})")
     lines.append(f"[{spec['kind']}] {amount}".strip())
     if note:
-        lines.append(note)
+        lines.extend(note.splitlines())
+    lines.extend(meta.get("display_lines") or [])
+    cta = meta.get("cta") or []
+    if cta:
+        lines.append(" | ".join(f"[{c['text']}]" for c in cta))
     if design:
         lines.append(f"theme={design['palette_name']}/{design['typography_name']}/{design['layout_name']} "
                      f"motif={design['motif']} anim={design['animation']['kind']}")
@@ -48,13 +57,29 @@ def render_html_preview(spec: dict) -> str:
                   if guard.get("label") else "")
     watermark = (f'<div class="watermark" aria-hidden="true">{escape(guard["watermark"])}</div>'
                  if guard.get("watermark") else "")
+    meta = spec.get("meta") or {}
+    angle = design.get("gradient_angle_deg", 135)
+    items_html = ""
+    if meta.get("display_lines"):
+        items_html = ('<ul class="items">' + "".join(
+            f"<li>{escape(line)}</li>" for line in meta["display_lines"]) + "</ul>")
+    cta_html = ""
+    if meta.get("cta"):
+        cta_html = ('<div class="cta">' + "".join(
+            f'<button type="button" data-id="{escape(c["id"])}">{escape(c["text"])}</button>'
+            for c in meta["cta"]) + "</div>")
+    motif = design.get("motif", "none")
+    anim = (design.get("animation") or {}).get("kind", "none")
     return (
         f'<section class="richmsg-card" data-kind="{escape(spec["kind"])}" '
-        f'style="background:{pal["bg"]};color:{pal["text"]};font-family:{escape(typo["family"])};'
+        f'data-occasion="{escape(meta.get("occasion", ""))}" data-motif="{escape(motif)}" '
+        f'data-animation="{escape(anim)}" '
+        f'style="background:linear-gradient({angle}deg,{pal["bg"]},{pal["surface"]});'
+        f'color:{pal["text"]};font-family:{escape(typo["family"])};'
         f'text-align:{layout["align"]};border-radius:{layout["radius_px"]}px;'
         f'padding:{layout["padding_px"]}px;position:relative;overflow:hidden">'
         f"{label_html}{watermark}"
         f'<h2>{escape(headline)}</h2>'
         f'<div class="amount" style="color:{pal["accent"]};font-weight:{typo["amount_weight"]};'
         f'font-size:{typo["amount_scale"]}rem">{escape(amount)}</div>'
-        f'<p>{escape(note)}</p></section>')
+        f'<p>{escape(note)}</p>{items_html}{cta_html}</section>')

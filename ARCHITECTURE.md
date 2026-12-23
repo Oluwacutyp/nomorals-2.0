@@ -31,12 +31,12 @@ single model vendor.
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
 Diagram regenerated 2026-12-23 (wave-25 integrator) from
-`tests/test_layering.py` (`LAYERS`: 130 packages, 175 `MODULE_PINS`,
+`tests/test_layering.py` (`LAYERS`: 132 packages, 175 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-22, wave-14M): 254 `nm` CLI commands with
-131 aliases (`nomorals/cmdline/parser.py::command_index`), 786 chat
-commands (338 public, all 786 listed) in
+131 aliases (`nomorals/cmdline/parser.py::command_index`), 805 chat
+commands (358 public, all 805 listed) in
 `nomorals/social/chat/control.py`.
 
 ```
@@ -266,7 +266,7 @@ No-morals-ai/
 │   ├── devon.py           DevonAgent: plan → run tools → persist each step →
 │   │                      digest → reply (brain optional; gateway optional)
 │   ├── partner/           the partner runtime — the chat brain's home:
-│   │   ├── runtime.py     the 554-branch slash-command dispatch chain
+│   │   ├── runtime.py     the 556-branch slash-command dispatch chain
 │   │   ├── brain.py       PartnerBrain (generate_with_tools — the tool loop)
 │   │   ├── brain_dispatch.py  brain-in-front-of-dispatch: classifies every
 │   │   │                  command from the live code; 83 of 1178 tools need
@@ -312,7 +312,7 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 130 packages (measured 2026-12-23, wave-25 layering sync;
+`nomorals/` holds 132 packages (measured 2026-12-23, wave-25 layering sync;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
 re-asserts the count and that every package has a layer on every run;
 `music/` shipped unmapped and was layered L4 in the 2026-12-12
@@ -621,7 +621,7 @@ Tracked honestly in `ROADMAP.md`. Legend: ✅ implemented & tested · 🟡 imple
 | L4    | media/* + music     | ✅ six-source lyrics, sources registry, label + BeatProducer |
 | L4    | voice/*             | ✅ DiffSinger singing (bank provisioned per machine) |
 | L5    | agents/*            | ✅     |
-| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 554-branch chain, 83 of 1178 tools needs-brain |
+| L5    | agents/partner/*    | ✅ brain dispatch, DevonAgent, 556-branch chain, 83 of 1178 tools needs-brain |
 | L5    | codews/*            | ✅     |
 | L6    | missions/*          | 🟡     |
 | L7    | cli, api            | ✅ (`POST /chat`, `POST /tools/call`, `POST /agents/run`, `GET /stream` SSE) |

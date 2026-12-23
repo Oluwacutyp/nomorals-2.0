@@ -186,3 +186,60 @@ def test_detach_is_idempotent_and_clears_marker(tmp_path):
     att.detach()  # must not raise
     assert router.learning is None
     assert getattr(router, "_learning_attachment", None) is None
+
+
+class _SlowCountingStore:
+    """Trajectory-store double: slow writes, counts landed rows."""
+
+    def __init__(self, delay=0.05):
+        self.delay = delay
+        self.rows = 0
+
+    def record(self, **kwargs):
+        time.sleep(self.delay)
+        self.rows += 1
+
+
+def test_detach_drains_queued_outcomes():
+    """Wave-26: detach must not discard the queued backlog.
+
+    The old worker exited on the stop flag without draining (probe:
+    1 of 20 outcomes landed); every queued outcome now lands before
+    detach returns, inside its bounded join.
+    """
+    store = _SlowCountingStore()
+    att = LearningAttachment(_router(), store, None, None)
+    for _ in range(10):
+        att.note(operation="chat", provider_name="a", success=True,
+                 latency_s=0.1)
+    att.detach()
+    assert store.rows == 10
+    assert att.flush(timeout=1.0) is True
+
+
+def test_note_after_detach_is_refused_and_flush_never_spins():
+    """Post-detach notes are refused, not stranded; flush is truthful."""
+    store = _SlowCountingStore(delay=0.0)
+    att = LearningAttachment(_router(), store, None, None)
+    att.detach()
+    att.note(operation="chat", provider_name="a", success=True,
+             latency_s=0.1)
+    started = time.monotonic()
+    assert att.flush(timeout=5.0) is True  # nothing stranded to wait on
+    assert time.monotonic() - started < 1.0
+    assert store.rows == 0
+
+
+def test_flush_fast_fails_when_writer_dead_with_backlog():
+    """A dead writer + queued outcomes: flush returns False at once."""
+    store = _SlowCountingStore(delay=0.0)
+    att = LearningAttachment(_router(), store, None, None)
+    att._signal_stop()
+    att._worker.join(timeout=2.0)
+    assert not att._worker.is_alive()
+    # Strand an item behind the dead writer (simulates a crashed worker).
+    att._queue.put_nowait(("chat", "a", True, 0.1, ""))
+    started = time.monotonic()
+    assert att.flush(timeout=5.0) is False
+    assert time.monotonic() - started < 1.0
+    att._queue.task_done()

@@ -1,0 +1,362 @@
+"""Interactive button-menu model for WhatsApp + Telegram.
+
+Wave 26 (builder F).  The competitor's surface is button menus;
+Devon's is declared actions rendered per platform from ONE model:
+
+* WhatsApp: reply buttons (max 3) or a list message (max 10 rows);
+* Telegram: inline keyboard rows, callback ``arena:<action>``
+  inside the 64-byte callback budget;
+* every render ALSO carries a numbered text fallback, and a bare
+  ``"2"`` reply resolves against the member's live menu session —
+  so a route with no buttons (or a member who just types) loses
+  nothing.  Surface parity is a gate, not a hope.
+
+Actions are declared data (:data:`MENUS`, :data:`COMMAND_INTENTS`);
+the integrator wires commands/buttons to engine methods by action
+id.  This module renders and parses; it moves no money.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+__all__ = [
+    "MenuAction", "Menu", "MENUS", "COMMAND_INTENTS",
+    "build_menu", "render_whatsapp", "render_telegram",
+    "render_numbered", "parse_reply", "declared_commands",
+]
+
+WA_BUTTON_MAX = 3
+WA_LIST_MAX = 10
+TG_CALLBACK_MAX = 64
+
+
+@dataclass(frozen=True)
+class MenuAction:
+    id: str                 # stable action id, e.g. "checkin"
+    label: str
+    command: str            # declared command intent name
+    phase: str = "any"      # any | day | night | 24/7
+    hint: str = ""
+
+
+@dataclass
+class Menu:
+    id: str
+    title: str
+    body: str = ""
+    actions: list[MenuAction] = field(default_factory=list)
+
+    def action_ids(self) -> list[str]:
+        return [a.id for a in self.actions]
+
+
+def _a(id: str, label: str, command: str, phase: str = "any",
+       hint: str = "") -> MenuAction:
+    return MenuAction(id, label, command, phase, hint)
+
+
+#: Declared menu tree.  Labels are defaults; theme names (club,
+#: enforcement, president...) are substituted at build time.
+MENUS: dict[str, dict[str, Any]] = {
+    "home": {"title": "{world_name}", "actions": [
+        _a("checkin", "✅ Daily check-in", "arena_checkin"),
+        _a("wallet", "👛 Wallet & bank", "arena_wallet", "24/7"),
+        _a("work_menu", "💼 Work (day)", "arena_work", "day"),
+        _a("night_menu", "🌙 Nightlife", "arena_night", "night"),
+        _a("markets_menu", "📈 Markets 24/7", "arena_markets", "24/7"),
+        _a("season", "🏆 Season & leaderboard", "arena_season"),
+        _a("gov_menu", "🏛 Government", "arena_gov"),
+        _a("monopoly_menu", "🎲 Monopoly", "arena_monopoly", "24/7"),
+        _a("passport_menu", "🛂 {passport_name}", "arena_passport", "day"),
+    ]},
+    "wallet": {"title": "👛 Wallet & bank", "actions": [
+        _a("balance", "Balance", "arena_wallet", "24/7"),
+        _a("deposit", "Deposit (clean)", "arena_deposit", "24/7"),
+        _a("withdraw", "Withdraw", "arena_withdraw", "24/7"),
+        _a("interest", "Claim interest", "arena_interest", "24/7"),
+        _a("launder", "Launder {dirty_name}", "arena_launder"),
+        _a("shield", "Robbery shield", "arena_shield"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "work_menu": {"title": "💼 Work", "actions": [
+        _a("work", "Work a shift", "arena_work", "day"),
+        _a("jobs", "Job ladder", "arena_jobs", "day"),
+        _a("rent", "Claim rent", "arena_rent", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "night_menu": {"title": "🌙 {club_name}", "actions": [
+        _a("club", "Enter club", "arena_club", "night"),
+        _a("bottles", "Buy a bottle", "arena_bottle", "night"),
+        _a("party", "Host / join party", "arena_party", "night"),
+        _a("spray", "Spray money", "arena_spray", "night"),
+        _a("hustle", "Hustle", "arena_hustle", "night"),
+        _a("heist_menu", "Heist crew", "arena_heist", "night"),
+        _a("rob", "Rob a wallet", "arena_rob", "night"),
+        _a("snitch", "Snitch ({enforcement})", "arena_snitch"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "heist_menu": {"title": "🦹 Heist", "actions": [
+        _a("heist_start", "Start a heist", "arena_heist_start", "night"),
+        _a("heist_join", "Join crew + role", "arena_heist_join", "night"),
+        _a("heist_go", "Go!", "arena_heist_go", "night"),
+        _a("night_menu", "⬅ Back", "arena_night"),
+    ]},
+    "markets_menu": {"title": "📈 Markets (24/7)", "actions": [
+        _a("prices", "Prices", "arena_markets", "24/7"),
+        _a("buy_asset", "Buy", "arena_buy", "24/7"),
+        _a("sell_asset", "Sell", "arena_sell", "24/7"),
+        _a("portfolio", "Portfolio", "arena_portfolio", "24/7"),
+        _a("properties", "Rent property", "arena_property", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "gov_menu": {"title": "🏛 Government", "actions": [
+        _a("citizen", "Register as {citizen_name}", "arena_citizen"),
+        _a("offices", "Offices & terms", "arena_offices"),
+        _a("nominate", "Stand for office", "arena_nominate"),
+        _a("vote", "Vote (election)", "arena_vote"),
+        _a("referendum", "Referendum / laws", "arena_referendum"),
+        _a("tax", "Tax & holidays", "arena_tax"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "passport_menu": {"title": "🛂 {passport_name} office", "actions": [
+        _a("passport", "Apply / renew", "arena_passport", "day"),
+        _a("visa", "Visa", "arena_visa", "day"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+    "monopoly_menu": {"title": "🎲 Monopoly (24/7)", "actions": [
+        _a("mono_create", "New game", "arena_monopoly", "24/7"),
+        _a("mono_join", "Join game", "arena_monopoly_join", "24/7"),
+        _a("mono_roll", "Roll dice", "arena_monopoly_roll", "24/7"),
+        _a("mono_buy", "Buy property", "arena_monopoly_buy", "24/7"),
+        _a("home", "⬅ Back", "arena_home"),
+    ]},
+}
+
+#: Declared command intents for the integrator (wave-26 command
+#: catalog wiring is theirs; this is the contract).  ``args`` is a
+#: human arg sketch; ``phase`` is the clock gate the engine enforces.
+COMMAND_INTENTS: tuple[dict[str, Any], ...] = (
+    {"name": "arena_home", "aliases": ["arena", "menu"],
+     "args": "", "phase": "any", "menu": "home",
+     "blurb": "Living-world home menu (clock, season, wallet)"},
+    {"name": "arena_checkin", "aliases": ["checkin", "daily2"],
+     "args": "", "phase": "any", "menu": "home",
+     "blurb": "Daily check-in streak (tenant-local day)"},
+    {"name": "arena_wallet", "aliases": ["wallet"],
+     "args": "", "phase": "24/7", "menu": "wallet",
+     "blurb": "Wallet clean/dirty, bank, heat"},
+    {"name": "arena_deposit", "aliases": ["deposit2"],
+     "args": "<amount|all>", "phase": "24/7", "menu": "wallet",
+     "blurb": "Deposit clean money to bank"},
+    {"name": "arena_withdraw", "aliases": ["withdraw2"],
+     "args": "<amount|all>", "phase": "24/7", "menu": "wallet",
+     "blurb": "Withdraw from bank"},
+    {"name": "arena_interest", "aliases": ["interest"],
+     "args": "", "phase": "24/7", "menu": "wallet",
+     "blurb": "Claim daily bank interest"},
+    {"name": "arena_launder", "aliases": ["launder"],
+     "args": "<amount|all>", "phase": "any", "menu": "wallet",
+     "blurb": "Launder dirty money (fee + heat)"},
+    {"name": "arena_shield", "aliases": ["shield"],
+     "args": "", "phase": "any", "menu": "wallet",
+     "blurb": "Buy robbery protection"},
+    {"name": "arena_work", "aliases": ["shift"],
+     "args": "[job]", "phase": "day", "menu": "work_menu",
+     "blurb": "Work a day shift (promotions, tax withheld)"},
+    {"name": "arena_jobs", "aliases": ["jobs"],
+     "args": "", "phase": "day", "menu": "work_menu",
+     "blurb": "Job ladder and your level"},
+    {"name": "arena_rent", "aliases": ["rent"],
+     "args": "", "phase": "24/7", "menu": "work_menu",
+     "blurb": "Claim property rent"},
+    {"name": "arena_night", "aliases": ["nightlife"],
+     "args": "", "phase": "night", "menu": "night_menu",
+     "blurb": "Nightlife menu"},
+    {"name": "arena_club", "aliases": ["club"],
+     "args": "", "phase": "night", "menu": "night_menu",
+     "blurb": "Enter the club"},
+    {"name": "arena_bottle", "aliases": ["bottle", "bottles"],
+     "args": "<bottle>", "phase": "night", "menu": "night_menu",
+     "blurb": "Buy a bottle (prestige + spray bonus)"},
+    {"name": "arena_party", "aliases": ["party2"],
+     "args": "[host|join <id>]", "phase": "night", "menu": "night_menu",
+     "blurb": "Host or join a party"},
+    {"name": "arena_spray", "aliases": ["spray"],
+     "args": "<amount>", "phase": "night", "menu": "night_menu",
+     "blurb": "Spray money on the party"},
+    {"name": "arena_hustle", "aliases": ["hustle"],
+     "args": "", "phase": "night", "menu": "night_menu",
+     "blurb": "Hustle for dirty money (heat)"},
+    {"name": "arena_heist", "aliases": ["heist2"],
+     "args": "", "phase": "night", "menu": "heist_menu",
+     "blurb": "Heist crew menu"},
+    {"name": "arena_heist_start", "aliases": [],
+     "args": "<target>", "phase": "night", "menu": "heist_menu",
+     "blurb": "Start a co-op heist lobby"},
+    {"name": "arena_heist_join", "aliases": [],
+     "args": "<role>", "phase": "night", "menu": "heist_menu",
+     "blurb": "Join heist with a role"},
+    {"name": "arena_heist_go", "aliases": [],
+     "args": "", "phase": "night", "menu": "heist_menu",
+     "blurb": "Run the heist"},
+    {"name": "arena_rob", "aliases": ["rob2"],
+     "args": "<member>", "phase": "night", "menu": "night_menu",
+     "blurb": "Rob a wallet (bank is safe, shields bite)"},
+    {"name": "arena_snitch", "aliases": ["snitch"],
+     "args": "<member>", "phase": "any", "menu": "night_menu",
+     "blurb": "Tip enforcement off (fee, raid odds, reward)"},
+    {"name": "arena_markets", "aliases": ["markets"],
+     "args": "", "phase": "24/7", "menu": "markets_menu",
+     "blurb": "Crypto/forex/stocks prices (24/7)"},
+    {"name": "arena_buy", "aliases": ["buy_asset"],
+     "args": "<asset> <units>", "phase": "24/7", "menu": "markets_menu",
+     "blurb": "Buy an asset with clean money"},
+    {"name": "arena_sell", "aliases": ["sell_asset"],
+     "args": "<asset> <units>", "phase": "24/7", "menu": "markets_menu",
+     "blurb": "Sell an asset (tax on profit)"},
+    {"name": "arena_portfolio", "aliases": ["portfolio"],
+     "args": "", "phase": "24/7", "menu": "markets_menu",
+     "blurb": "Holdings and P&L"},
+    {"name": "arena_property", "aliases": ["property"],
+     "args": "[buy <tier>|sell <id>]", "phase": "24/7",
+     "menu": "markets_menu", "blurb": "Rent property"},
+    {"name": "arena_season", "aliases": ["season2"],
+     "args": "", "phase": "any", "menu": "home",
+     "blurb": "Season, leaderboard, archive"},
+    {"name": "arena_gov", "aliases": ["government"],
+     "args": "", "phase": "any", "menu": "gov_menu",
+     "blurb": "Government menu"},
+    {"name": "arena_citizen", "aliases": ["citizen"],
+     "args": "<region>", "phase": "any", "menu": "gov_menu",
+     "blurb": "Register as a citizen"},
+    {"name": "arena_offices", "aliases": ["offices"],
+     "args": "", "phase": "any", "menu": "gov_menu",
+     "blurb": "President/governors and terms"},
+    {"name": "arena_nominate", "aliases": ["nominate"],
+     "args": "<office>", "phase": "any", "menu": "gov_menu",
+     "blurb": "Stand for office"},
+    {"name": "arena_vote", "aliases": ["vote2"],
+     "args": "<office> <candidate>", "phase": "any", "menu": "gov_menu",
+     "blurb": "Vote in an election"},
+    {"name": "arena_referendum", "aliases": ["referendum", "laws"],
+     "args": "[propose <law>|vote <id> yes/no]",
+     "phase": "any", "menu": "gov_menu",
+     "blurb": "Referendums and laws (council barred)"},
+    {"name": "arena_tax", "aliases": ["tax"],
+     "args": "", "phase": "any", "menu": "gov_menu",
+     "blurb": "Current tax rate / holiday"},
+    {"name": "arena_passport", "aliases": ["passport"],
+     "args": "", "phase": "day", "menu": "passport_menu",
+     "blurb": "Passport office (daytime)"},
+    {"name": "arena_visa", "aliases": ["visa"],
+     "args": "<destination>", "phase": "day", "menu": "passport_menu",
+     "blurb": "Visa application (daytime)"},
+    {"name": "arena_monopoly", "aliases": ["monopoly"],
+     "args": "", "phase": "24/7", "menu": "monopoly_menu",
+     "blurb": "Monopoly board game (24/7)"},
+    {"name": "arena_monopoly_join", "aliases": [],
+     "args": "<game>", "phase": "24/7", "menu": "monopoly_menu",
+     "blurb": "Join a monopoly game"},
+    {"name": "arena_monopoly_roll", "aliases": [],
+     "args": "", "phase": "24/7", "menu": "monopoly_menu",
+     "blurb": "Roll the dice"},
+    {"name": "arena_monopoly_buy", "aliases": [],
+     "args": "", "phase": "24/7", "menu": "monopoly_menu",
+     "blurb": "Buy the tile you landed on"},
+    {"name": "arena_config", "aliases": ["arena_settings"],
+     "args": "<key> <value>", "phase": "any", "menu": "home",
+     "blurb": "Group-admin arena config (preset/tz/windows/theme)"},
+)
+
+
+def declared_commands() -> list[dict[str, Any]]:
+    return [dict(c) for c in COMMAND_INTENTS]
+
+
+def build_menu(menu_id: str, theme: dict[str, Any] | None = None,
+               body: str = "") -> Menu:
+    spec = MENUS.get(menu_id) or MENUS["home"]
+    theme = theme or {}
+
+    def fill(text: str) -> str:
+        for key, value in theme.items():
+            text = text.replace("{" + key + "}", str(value))
+        return re.sub(r"\{[a-z_]+\}", "", text).strip()
+
+    return Menu(
+        id=menu_id if menu_id in MENUS else "home",
+        title=fill(str(spec["title"])), body=body,
+        actions=[MenuAction(a.id, fill(a.label), a.command,
+                            a.phase, a.hint)
+                 for a in spec["actions"]])
+
+
+def render_numbered(menu: Menu) -> str:
+    lines = [menu.title]
+    if menu.body:
+        lines.append(menu.body)
+    for i, action in enumerate(menu.actions, 1):
+        gate = "" if action.phase in ("any", "24/7") \
+            else f" ({action.phase})"
+        lines.append(f"{i}. {action.label}{gate}")
+    lines.append("Reply with a number, or tap a button.")
+    return "\n".join(lines)
+
+
+def render_whatsapp(menu: Menu) -> dict[str, Any]:
+    """WhatsApp shape: <=3 reply buttons, else a list message.
+    The numbered text always rides along as the fallback body."""
+    text = render_numbered(menu)
+    if len(menu.actions) <= WA_BUTTON_MAX:
+        return {"kind": "buttons", "text": text,
+                "buttons": [{"id": f"arena:{a.id}",
+                             "title": a.label[:20]}
+                            for a in menu.actions]}
+    return {"kind": "list", "text": text,
+            "button_text": "Open menu",
+            "rows": [{"id": f"arena:{a.id}", "title": a.label[:24],
+                      "description": a.hint[:72]}
+                     for a in menu.actions[:WA_LIST_MAX]]}
+
+
+def render_telegram(menu: Menu) -> dict[str, Any]:
+    """Telegram inline keyboard, 2 per row, callback budget checked
+    (an over-budget button is omitted, never truncated)."""
+    rows: list[list[dict[str, str]]] = []
+    row: list[dict[str, str]] = []
+    for action in menu.actions:
+        data = f"arena:{action.id}"
+        if len(data.encode()) > TG_CALLBACK_MAX:
+            continue
+        row.append({"text": action.label, "callback_data": data})
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    return {"kind": "inline_keyboard", "text": render_numbered(menu),
+            "keyboard": rows}
+
+
+def parse_reply(text: Any, menu: Menu) -> str | None:
+    """Resolve a member reply to an action id: a button payload
+    (``arena:checkin``), a bare number against the live menu, or an
+    exact action id/label.  None = not a menu reply."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("arena:"):
+        action_id = raw.split(":", 1)[1].strip()
+        return action_id if action_id in menu.action_ids() else None
+    if raw.isdigit():
+        idx = int(raw) - 1
+        if 0 <= idx < len(menu.actions):
+            return menu.actions[idx].id
+        return None
+    low = raw.lower()
+    for action in menu.actions:
+        if low in (action.id, action.command,
+                   action.label.lower()):
+            return action.id
+    return None

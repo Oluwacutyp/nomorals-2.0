@@ -14,12 +14,13 @@ def to_telegram(spec: dict) -> dict:
     guard = meta.get("guard") or {}
     label = guard.get("label")
     prefix = f"[{label}] " if label else ""
-    if kind in ("request_payment", "order", "product"):
+    if kind in ("request_payment", "order", "product", "invoice"):
         amount = fields.get("amount_minor") or fields.get("total_minor") or \
             (fields.get("product") or {}).get("price_minor")
         currency = fields.get("currencyCodeIso4217") or fields.get("currency") or \
             (fields.get("product") or {}).get("currencyCode")
-        title = fields.get("orderTitle") or (fields.get("product") or {}).get("title") or "Payment request"
+        title = fields.get("orderTitle") or (fields.get("product") or {}).get("title") or (
+            f"Invoice {fields['invoiceId']}" if kind == "invoice" else "Payment request")
         return {"method": "sendInvoice", "title": prefix + title,
                 "description": prefix + ((fields.get("noteMessage") or {}).get("conversation") or ""),
                 "currency": currency,
@@ -56,6 +57,11 @@ def to_telegram(spec: dict) -> dict:
     if kind == "template":
         return {"method": "sendMessage", "text": prefix + " ".join(fields["params"]),
                 "gaps": ["WA approved-template concept has no TG equivalent; params inlined"]}
+    if kind == "sticker":
+        return {"method": "sendSticker", "media_ref": fields.get("mediaRef"),
+                "caption": prefix + fields.get("caption", ""),
+                "gaps": ["TG sticker file_id/upload is route-adapter work; "
+                         "caption rides as a follow-up text on TG"]}
     if kind == "document":
         return {"method": "sendDocument", "caption": fields.get("caption", ""),
                 "file_name": fields["fileName"], "gaps": ["media upload is route-adapter work"]}

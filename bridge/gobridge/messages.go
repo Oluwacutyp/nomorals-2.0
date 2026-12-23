@@ -205,6 +205,12 @@ func (b *bridge) handleCommand(cc *clientConn, req request) {
 		b.cmdCatalog(cc, id, req)
 	case "catalog_product":
 		b.cmdCatalogProduct(cc, id, req)
+	case "sticker_react":
+		b.cmdStickerReact(ctx, cc, id, req)
+	case "chat_theme":
+		b.cmdChatTheme(ctx, cc, id, req)
+	case "richmsg":
+		b.cmdRichMsg(ctx, cc, id, req)
 	case "check_number":
 		b.cmdCheckNumber(ctx, cc, id, req)
 	case "chats":

@@ -77,8 +77,12 @@ def test_shift_ensure_replaces_stale_spec():
     third = ensure_agency_shift_job(sched, spec="0 * * * *")
     jobs = [j for j in sched.list_jobs() if j.get("name") == AGENCY_SHIFT_JOB]
     assert len(jobs) == 1
-    assert jobs[0]["id"] != first["id"]
-    assert third["id"] == jobs[0]["id"]
+    # ensure_job updates in place: the spec changes, the id (and with
+    # it run history / retry state) survives — no delete+re-add churn.
+    assert jobs[0]["id"] == first["id"] == third["id"]
+    assert third["status"] == "updated"
+    assert third["changed"] == ["spec"]
+    assert jobs[0]["spec"] == "cron 0 * * * *"
 
 
 # ── Bug 2: generous run cap on the autonomy core jobs ──

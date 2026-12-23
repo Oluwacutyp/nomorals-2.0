@@ -15,7 +15,7 @@ when running `scripts/count_claims.py` and the script prints the manual
 numbers with a warning instead of the measured ones; the override must
 never be used to inflate a count.
 
-packages: 130
+packages: 132
 schema version: 97
 migrations: 97
 tables: 128 real (156 total incl. FTS shadow tables)

@@ -277,6 +277,16 @@ PUBLIC_COMMANDS: frozenset[str] = frozenset([
     "flag", "rep", "repclear", "repdismiss",
     "steal", "sticker", "convert", "gif", "emoji", "customemoji",
     "emojiart", "react",
+    # wave 26: wave-25 departments on the real surface (stickers /
+    # themes / audiosticker / birthdays / richmsg) — public-first,
+    # department authority gates enforce in-room (group admin for a
+    # shared theme, saver-or-admin delete, birthday consent).
+    "setsticker", "salvarfig", "liststickers", "listarfig",
+    "delsticker", "stickreact", "reactmsg",
+    "theme", "bubblecolor", "wallpaper", "themecheck",
+    "audiosticker", "saudio",
+    "birthday", "bday", "birthdays", "bdays",
+    "richmsg", "card", "arena",
     "awoo", "baka", "bite", "blush", "bonk", "bored",
     "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
     "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -801,6 +811,27 @@ CONTROL_COMMANDS: dict[str, tuple[int, int]] = {
     "customemoji": (0, None), # /customemoji list|status|add|ref|show|import|remove — her own set (§22)
     "emojiart": (0, None),    # /emojiart dot|ascii|mosaic|draw|combo|fancy|remix|save — text-native art (§22)
     "react": (0, None),       # /react [emoji] — react to the replied message (§22)
+    # wave 26 department surface (social/chat/wave26_commands.py)
+    "setsticker": (0, None),  # /setsticker [name] [#tag …] [pack:<pack>] — quote a sticker to save it
+    "salvarfig": (0, None),   # alias of /setsticker (PT)
+    "liststickers": (0, None),  # /liststickers [pack:<pack>|query]
+    "listarfig": (0, None),   # alias of /liststickers (PT)
+    "delsticker": (1, 1),     # /delsticker <id|name> — saver or group admin
+    "stickreact": (0, None),  # /stickreact [count] [pack:<pack>|name] — quote the target
+    "reactmsg": (1, None),    # /reactmsg [count] <emoji…> — quote the target
+    "theme": (0, None),       # /theme [list|<preset>|<#light> [#dark] [doodle]|clear|undo|check]
+    "bubblecolor": (1, None),  # /bubblecolor <preset|#RRGGBB>
+    "wallpaper": (0, None),   # /wallpaper [dim <0..1>|stock <id>|animated <id>|clear] — attach/quote an image to set it
+    "themecheck": (0, 0),     # /themecheck — recorded theme + authority + route truth
+    "audiosticker": (0, None),  # /audiosticker [cancel|status|pack "Name" "Author"] — then photo, then audio; or caption a video
+    "saudio": (0, None),      # alias of /audiosticker
+    "birthday": (0, None),    # /birthday [add|show|opt-in|opt-out|wish|forget] …
+    "bday": (0, None),        # alias of /birthday
+    "birthdays": (0, None),   # /birthdays [upcoming [days]|today|banner]
+    "bdays": (0, None),       # alias of /birthdays
+    "richmsg": (0, None),     # /richmsg [catalog|buttons|poll|location|template|card] …
+    "card": (0, None),        # /card <amount> <currency> [note…] — labelled creative card preview
+    "arena": (0, None),       # /arena [checkin|wallet|status|clock|menu]
     "create": (0, None),      # /create [scene|motion] <brief> — procedural creation: an executable description (studio composition / Scene3D document / motion explainer) rendered, inspected and repaired by her own engines — never a generation model
     # per-emotion reaction GIFs (wave C): /<emotion> [@someone] | as a reply —
     # sources + captions live in expression.REACTION_GIFS
@@ -4088,6 +4119,86 @@ COMMAND_DETAILS: dict[str, dict[str, str]] = {
               "usage": "/react [emoji] (as a reply)",
               "example": "/react 🔥",
               "related": "/emoji · /gif · /forward · /statusreact"},
+    "setsticker": {"what": "save a quoted sticker into this chat's collection — yours in a DM, the group's shared collection in a group (any member may save; the collection is tenant-scoped, never owner-only). Name it, tag it, file it in a pack; duplicates dedupe by content.",
+                "usage": "/setsticker [name] [#tag …] [pack:<pack>] (quote a sticker)",
+                "example": "/setsticker gato #fofo pack:animais",
+                "related": "/liststickers · /delsticker · /stickreact"},
+    "salvarfig": {"what": "alias of /setsticker (Portuguese surface, same collection).",
+                "usage": "/salvarfig [nome] [#tag …] [pack:<pack>] (responda a uma figurinha)",
+                "example": "/salvarfig gato #fofo",
+                "related": "/listarfig · /setsticker"},
+    "liststickers": {"what": "list this chat's saved stickers — the group's shared collection in a group, yours in a DM — optionally one pack or a search query.",
+                "usage": "/liststickers [pack:<pack>|query]",
+                "example": "/liststickers pack:animais",
+                "related": "/setsticker · /stickreact"},
+    "listarfig": {"what": "alias of /liststickers (Portuguese surface, same collection).",
+                "usage": "/listarfig [pack:<pack>|busca]",
+                "example": "/listarfig animais",
+                "related": "/salvarfig · /liststickers"},
+    "delsticker": {"what": "delete a saved sticker from this chat's collection by id or name. In a group only the person who saved it or a group admin may delete — the refusal says so plainly.",
+                "usage": "/delsticker <id|name>",
+                "example": "/delsticker gato",
+                "related": "/liststickers · /setsticker"},
+    "stickreact": {"what": "react to the quoted message with a cycling sequence of saved stickers (one pack, one named sticker, or the whole collection). The count is capped by the department and a capped run says so; the target must be quoted.",
+                "usage": "/stickreact [count] [pack:<pack>|name] (quote the target)",
+                "example": "/stickreact 5 pack:animais",
+                "related": "/reactmsg · /liststickers"},
+    "reactmsg": {"what": "react to the quoted message with an emoji sequence, cycling the emoji you name. The count is capped by the department and a capped run says so; the target must be quoted.",
+                "usage": "/reactmsg [count] <emoji…> (quote the target)",
+                "example": "/reactmsg 3 🔥 🎂",
+                "related": "/stickreact · /react"},
+    "theme": {"what": "this chat's shared WhatsApp theme: list presets, set one by name, set a solid colour (light, optionally dark, optionally doodles), clear, undo, or check. In a group/channel any admin may set it (not owner-only); in a DM either party may. A sent theme is sent-unverified at best — WhatsApp never confirms application, and the reply says which state it is in.",
+                "usage": "/theme [list|<preset>|<#RRGGBB> [#RRGGBB] [doodle|no-doodle]|clear|undo|check]",
+                "example": "/theme emerald",
+                "related": "/bubblecolor · /wallpaper · /themecheck"},
+    "bubblecolor": {"what": "set this chat's bubble (colour-scheme) colour by preset name or hex. Same authority as /theme: group admins in a group, either party in a DM.",
+                "usage": "/bubblecolor <preset|#RRGGBB>",
+                "example": "/bubblecolor #1F7A5C",
+                "related": "/theme · /themecheck"},
+    "wallpaper": {"what": "set this chat's wallpaper: attach or quote an image, pick a stock/animated wallpaper by id, adjust dim, or clear back to default. Same authority as /theme.",
+                "usage": "/wallpaper [dim <0..1|NN%>|stock <id> [dim]|animated <id> [dim]|clear] (attach an image to set it)",
+                "example": "/wallpaper dim 30%",
+                "related": "/theme · /themecheck"},
+    "themecheck": {"what": "the recorded theme for this chat, who set it, the authority checklist for changing it, the last attempt's outcome, and the route's declared capability. Recorded state only — WhatsApp has no theme query verb, so the live theme is never claimed as read back.",
+                "usage": "/themecheck",
+                "example": "/themecheck",
+                "related": "/theme · /wallpaper"},
+    "audiosticker": {"what": "build a sticker with sound: send /audiosticker, then a photo, then audio within 60 seconds — or caption a video with /audiosticker and it builds automatically. Pack identity is per tenant. On Telegram (no combined sticker+audio message) it degrades honestly: video sticker plus a paired voice note.",
+                "usage": "/audiosticker [cancel|status|pack \"Name\" \"Author\"]",
+                "example": "/audiosticker pack \"Devon Sounds\" \"Stephanie\"",
+                "related": "/saudio · /setsticker"},
+    "saudio": {"what": "alias of /audiosticker — same session, same pack identity.",
+                "usage": "/saudio [cancel|status|pack \"Name\" \"Author\"]",
+                "example": "/saudio",
+                "related": "/audiosticker"},
+    "birthday": {"what": "one person's birthday in this tenant, consent-first: recording your own opts you in; recording someone else's stays pending and invisible until they opt in. Granular grants ride along — --groups (group banners), --age (show turning age), --wishes (receive scheduled wishes). Consent changes and erasure belong to the person themselves (or a group admin).",
+                "usage": "/birthday add <id> <YYYY-MM-DD|--MM-DD> [name] [--groups] [--age] [--wishes] · /birthday show|opt-in|opt-out|forget <id> · /birthday wish <id> <message…>",
+                "example": "/birthday add me 1990-05-17 Stephanie --groups --wishes",
+                "related": "/birthdays"},
+    "bday": {"what": "alias of /birthday — same tenant, same consent rules.",
+                "usage": "/bday [add|show|opt-in|opt-out|wish|forget] …",
+                "example": "/bday show me",
+                "related": "/birthday · /birthdays"},
+    "birthdays": {"what": "opted-in birthdays coming up in this tenant (in a group, only people who granted group sharing). Today and banner forms included; the banner works for groups of any size and carries cake reaction/sticker intents for today's people.",
+                "usage": "/birthdays [upcoming [days]|today|banner]",
+                "example": "/birthdays upcoming 14",
+                "related": "/birthday"},
+    "bdays": {"what": "alias of /birthdays — same tenant, same consent filter.",
+                "usage": "/bdays [upcoming [days]|today|banner]",
+                "example": "/bdays today",
+                "related": "/birthdays · /birthday"},
+    "richmsg": {"what": "rich messages from the catalogued department: button cards, polls, locations, templates, and the full kind catalog with its provenance stated (proto field claims are unverified until a route re-verifies them). Non-commerce specs preview and record on the transport seam; commerce always goes through the confirmation flow.",
+                "usage": "/richmsg [catalog] · /richmsg buttons <body> | <btn> | <btn>… · /richmsg poll <question> | <opt> | <opt>… · /richmsg location <lat> <lon> [name…] · /richmsg template <name> [lang] [params…]",
+                "example": "/richmsg poll Lunch where? | Sushi | Pizza | Home",
+                "related": "/card"},
+    "card": {"what": "a creative payment-style card, designed for you — always labelled NOT A REAL PAYMENT REQUEST in-card, preview only: nothing is sent and no payment is requested. Amounts are exact minor units; the label cannot be stripped.",
+                "usage": "/card <amount> <currency> [note…]",
+                "example": "/card 250.00 USD thanks for lunch",
+                "related": "/richmsg"},
+    "arena": {"what": "living-world arena: seasons, tenant-local day/night, streaks, jobs, nightlife, heist, monopoly, clean/dirty money, heat, governance and generative daily/seasonal events. Global presets, tenant-configurable.",
+                "usage": "/arena [checkin|wallet|status|clock|menu]",
+                "example": "/arena checkin",
+                "related": "/balance · /daily"},
     "joke": {"what": "a joke, fetched fresh from her joke sources (JokeAPI in safe mode, then the official-joke-api — health-checked like every source; a two-parter lands in one message, punchline on its own line). All sources down earns one honest line, never an invented joke passed off as fetched.",
               "usage": "/joke",
               "example": "/joke",
@@ -6884,7 +6995,13 @@ LIST_GROUPS: list[tuple[str, list[str]]] = [
       "distribute", "dj", "mix", "download", "tiktok", "ttdl", "instagram", "spotify", "aio", "produce", "like", "dislike",
       "shorts", "animato", "clip", "trend", "trendops", "caption", "imggen", "outfit", "poster", "trellis", "unirig", "blender", "mocap", "cloudcam", "live", "project", "facemcap", "facemesh", "g2p", "vtuber", "sham", "songrecon", "musicnote", "smarthome", "camwall", "robot", "kinect", "hardware",
       "steal", "sticker", "convert", "gif", "emoji", "customemoji",
-      "emojiart", "react", "create",
+      "emojiart", "react",
+      "setsticker", "salvarfig", "liststickers", "listarfig",
+      "delsticker", "stickreact", "reactmsg",
+      "theme", "bubblecolor", "wallpaper", "themecheck",
+      "audiosticker", "saudio",
+      "birthday", "bday", "birthdays", "bdays",
+      "richmsg", "card", "create",
       "awoo", "baka", "bite", "blush", "bonk", "bored",
       "bully", "cringe", "cry", "cuddle", "dance", "facepalm",
       "feed", "glomp", "handhold", "handshake", "happy", "highfive",
@@ -7146,6 +7263,26 @@ LIST_ONELINERS: dict[str, str] = {
     "customemoji": "her own custom emoji set — /customemoji list|add|ref|show|remove",
     "emojiart": "emoji art: pictures as braille dot art / ASCII / mosaics, drawn subjects, her combo library, fancy text — /emojiart draw <subject>",
     "react": "react to the replied message — /react [emoji]",
+    "setsticker": "save a quoted sticker to this chat's collection — /setsticker [name] [#tag] [pack:<pack>]",
+    "salvarfig": "alias of /setsticker (PT)",
+    "liststickers": "list this chat's saved stickers — /liststickers [pack:<pack>|query]",
+    "listarfig": "alias of /liststickers (PT)",
+    "delsticker": "delete a saved sticker (saver or group admin) — /delsticker <id|name>",
+    "stickreact": "sticker-sequence reaction to the quoted message — /stickreact [count] [pack:<pack>|name]",
+    "reactmsg": "emoji-sequence reaction to the quoted message — /reactmsg [count] <emoji…>",
+    "theme": "this chat's shared theme — /theme [list|<preset>|<#hex>|clear|undo|check]",
+    "bubblecolor": "bubble colour by preset or hex — /bubblecolor <preset|#RRGGBB>",
+    "wallpaper": "chat wallpaper from an image, stock/animated id, dim, or clear — /wallpaper …",
+    "themecheck": "recorded theme + authority checklist + route truth — /themecheck",
+    "audiosticker": "sticker with sound: photo then audio, or caption a video — /audiosticker",
+    "saudio": "alias of /audiosticker",
+    "birthday": "consent-first birthdays — /birthday add|show|opt-in|opt-out|wish|forget …",
+    "bday": "alias of /birthday",
+    "birthdays": "upcoming opted-in birthdays — /birthdays [upcoming [days]|today|banner]",
+    "bdays": "alias of /birthdays",
+    "richmsg": "rich messages: catalog, buttons, poll, location, template — /richmsg …",
+    "arena": "living-world arena — /arena [checkin|wallet|status|clock|menu]",
+    "card": "labelled creative payment-style card preview — /card <amount> <currency> [note…]",
     "create": "procedural creation, no generation model: a brief becomes a description her renderers execute, inspect and repair — /create [scene|motion] <brief>",
     "awoo": "reaction GIF: awoos at them — /awoo [@someone] or as a reply",
     "baka": "reaction GIF: calls them a baka — /baka [@someone] or as a reply",

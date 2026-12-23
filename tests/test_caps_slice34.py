@@ -246,9 +246,8 @@ def test_delegation_manager_executor_follows_live_cap(monkeypatch):
     construction: default 0 -> the unbounded executor; env 2 ->
     a bounded pool of 2; an explicit argument still wins over
     env; a settings-file value applies when env is unset."""
-    import concurrent.futures
-
     from nomorals.agents.delegation_manager import _UnboundedExecutor
+    from nomorals.core.farm_executor import FarmThreadPoolExecutor
 
     monkeypatch.delenv("NM_DELEGATION_MAX_WORKERS", raising=False)
     m, _db = _delegation_manager(settings_workers=0)
@@ -261,7 +260,9 @@ def test_delegation_manager_executor_follows_live_cap(monkeypatch):
     m, _db = _delegation_manager(settings_workers=0)
     try:
         assert m.max_workers == 2
-        assert isinstance(m._executor, concurrent.futures.ThreadPoolExecutor)
+        # Bounded pools ride the farm executor (wave-15), not stdlib.
+        assert isinstance(m._executor, FarmThreadPoolExecutor)
+        assert m._executor.max_workers == 2
     finally:
         m._executor.shutdown(wait=False)
     m, _db = _delegation_manager(settings_workers=0, max_workers=4)
@@ -273,7 +274,8 @@ def test_delegation_manager_executor_follows_live_cap(monkeypatch):
     m, _db = _delegation_manager(settings_workers=5)
     try:
         assert m.max_workers == 5  # settings file value, env unset
-        assert isinstance(m._executor, concurrent.futures.ThreadPoolExecutor)
+        assert isinstance(m._executor, FarmThreadPoolExecutor)
+        assert m._executor.max_workers == 5
     finally:
         m._executor.shutdown(wait=False)
 

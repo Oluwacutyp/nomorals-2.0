@@ -155,4 +155,8 @@ def test_surviving_job_fires_the_consolidation_handler():
     # exactly one handler call, and it is the cadence tick: the memory
     # tool's consolidate action (persona.register -> consolidate_now),
     # never the legacy memory_consolidate direct call
-    assert ctx.tools.calls == [("memory", {"action": "consolidate"})]
+    assert len(ctx.tools.calls) == 1
+    tool_name, kwargs = ctx.tools.calls[0]
+    assert tool_name == "memory"
+    assert kwargs["action"] == "consolidate"
+    assert kwargs["actor"] == "scheduler:memory-consolidation"

@@ -60,6 +60,19 @@
  *     {"id":"<req>","cmd":"read","chat":"<jid>"}
  *     {"id":"<req>","cmd":"chats","limit":30}
  *     {"id":"<req>","cmd":"status"}
+ *     {"id":"<req>","cmd":"sticker_react","chat":"<jid>","message_id":"<parent id>",
+ *      "key":{"remoteJid","id","fromMe","participant"?},"path":"<sticker.webp>",
+ *      "association_type":11,"dedupe_key":"...","client_message_id":"..."}
+ *      (wave 26, whatsapp-wave26.mjs: sticker-as-reaction; refuses
+ *      in words when the pinned proto has no associatedChildMessage)
+ *     {"id":"<req>","cmd":"chat_theme","chat":"<jid>","spec":{...},"wire_hex":"...",
+ *      "dedupe_key":"...","client_message_id":"..."}
+ *      (wave 26: ChatThemeSetting; refuses when the proto has no
+ *      chatThemeSetting — vendored fork / whatsmeow seam)
+ *     {"id":"<req>","cmd":"richmsg","chat":"<jid>","kind":"request_payment|...",
+ *      "proto_field":"requestPaymentMessage","fields":{...},"meta":{...},
+ *      "dedupe_key":"...","client_message_id":"..."}
+ *      (wave 26: proto-gated rich message; labels carried untouched)
  *
  * Run:  node whatsapp-bridge.mjs [--port 8787] [--creds ./.creds] [--media ./media]
  * First run prints a QR code in the terminal — scan it with WhatsApp
@@ -108,6 +121,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import registerGroupCommands from './whatsapp-groups.mjs';
 import registerGroupAdminCommands from './whatsapp-groups-admin.mjs';
+import registerWave26Commands from './whatsapp-wave26.mjs';
 import {
   installStickerAudioPatch,
   buildSoundStickerMessage,
@@ -1186,6 +1200,13 @@ async function requestPairingCodeConfirmed(sock, state, saveCreds,
 
 // ── WhatsApp connection ──────────────────────────────────────────────────────
 let wa = null;
+// Wave-26 department verbs (sticker_react/chat_theme/richmsg):
+// registered ONCE so the bridge-side dedupe cache persists across
+// commands (exactly-once on dedupe_key within this process).
+const handleWave26Command = registerWave26Commands({
+  getSocket: () => wa, reply, log, proto,
+  generateWAMessageContent, generateWAMessageFromContent,
+});
 let meJid = '';
 let meLid = ''; // the account's own LID (<lid>@lid) when it has one
 
@@ -3293,9 +3314,12 @@ async function handleCommand(sock, req) {
         }
       }
       default:
-        // workstream 3: group/community commands (read-only) before "unknown cmd",
+        // wave 26: department verbs (sticker_react/chat_theme/
+        // richmsg, whatsapp-wave26.mjs), then workstream 3:
+        // group/community commands (read-only) before "unknown cmd",
         // then the mutating admin commands (owner-confirmed on the Python side).
-        return (await registerGroupCommands({ getSocket: () => wa, reply, log })(sock, req))
+        return (await handleWave26Command(sock, req))
+          || (await registerGroupCommands({ getSocket: () => wa, reply, log })(sock, req))
           || (await registerGroupAdminCommands({ getSocket: () => wa, reply, log, getCachedMessage: (id) => msgCache.get(id) })(sock, req))
           || reply(sock, id, { ok: false, error: `unknown cmd: ${cmd}` });
     }

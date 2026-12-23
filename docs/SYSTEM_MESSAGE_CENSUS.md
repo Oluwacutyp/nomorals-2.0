@@ -41,13 +41,13 @@ owner's own distinction.
 
 ## Command surfaces — the whole registry
 
-786 registered commands (338 public), every one answering through
+805 registered commands (358 public), every one answering through
 the control-reply funnel above; help/catalogue/detail screens for
 each (`/help`, `/help <command>`, `/list`, `/menu`) ride the same
 funnel, so usage lines, examples, related-command lines, errors
 ("`/x` needs N argument(s) — `/help x`…") and refusals all carry
 copyable spans. Grouped by the registry's own `LIST_GROUPS`
-(the same table `/list` renders; counts sum to 786, unlisted: none — every registered command is grouped; re-derived by
+(the same table `/list` renders; counts sum to 805, unlisted: none — every registered command is grouped; re-derived by
 `tests/test_stale_numbers.py`):
 
 | Group | Count | Commands |
@@ -56,7 +56,7 @@ copyable spans. Grouped by the registry's own `LIST_GROUPS`
 | search & research | 29 | /search, /searchdeep, /searchleads, /money, /searchhist, /research, /news, /osint, /dns, /scan, /audit, /whois, /ports, /brief, /competitor, /aeo, /alternatives, /compute, /soundtrack, /soundscape, /evidence, /consensus, /papergraph, /scholar, /readpaper, /devask, /explain, /regex, /fmt |
 | wisdom keeper — corpus · history · practice | 2 | /wisdom, /wis |
 | building for real — code & missions | 35 | /code, /py, /devon, /general, /swarm, /task, /gen, /data, /evolve, /upgrade, /arena, /trial, /identity, /book, /exec, /apps, /fix, /structure, /deliver, /checkpoint, /checkpoints, /rewind, /novel, /books, /skills, /plugin, /plugins, /delegate, /workflow, /plan, /grill-me, /computer, /host, /installed, /build |
-| media system — music · playback · video · podcast | 106 | /media, /music, /play, /mylist, /save, /video, /videocall, /map-route, /headline, /teardown, /movie, /explore, /director, /hub, /podcast, /zip, /audio, /overview, /character, /audiobook, /distribute, /dj, /mix, /download, /tiktok, /ttdl, /instagram, /spotify, /aio, /produce, /like, /dislike, /shorts, /animato, /clip, /trend, /trendops, /caption, /imggen, /outfit, /poster, /trellis, /unirig, /blender, /mocap, /cloudcam, /live, /project, /facemcap, /facemesh, /g2p, /vtuber, /sham, /songrecon, /musicnote, /smarthome, /camwall, /robot, /kinect, /hardware, /steal, /sticker, /convert, /gif, /emoji, /customemoji, /emojiart, /react, /create, /awoo, /baka, /bite, /blush, /bonk, /bored, /bully, /cringe, /cry, /cuddle, /dance, /facepalm, /feed, /glomp, /handhold, /handshake, /happy, /highfive, /hug, /kiss, /laugh, /lick, /nom, /pat, /poke, /pout, /shrug, /slap, /sleep, /smile, /smug, /stare, /thumbsup, /tickle, /wave, /wink, /yeet |
+| media system — music · playback · video · podcast | 125 | /media, /music, /play, /mylist, /save, /video, /videocall, /map-route, /headline, /teardown, /movie, /explore, /director, /hub, /podcast, /zip, /audio, /overview, /character, /audiobook, /distribute, /dj, /mix, /download, /tiktok, /ttdl, /instagram, /spotify, /aio, /produce, /like, /dislike, /shorts, /animato, /clip, /trend, /trendops, /caption, /imggen, /outfit, /poster, /trellis, /unirig, /blender, /mocap, /cloudcam, /live, /project, /facemcap, /facemesh, /g2p, /vtuber, /sham, /songrecon, /musicnote, /smarthome, /camwall, /robot, /kinect, /hardware, /steal, /sticker, /convert, /gif, /emoji, /customemoji, /emojiart, /react, /setsticker, /salvarfig, /liststickers, /listarfig, /delsticker, /stickreact, /reactmsg, /theme, /bubblecolor, /wallpaper, /themecheck, /audiosticker, /saudio, /birthday, /bday, /birthdays, /bdays, /richmsg, /card, /create, /awoo, /baka, /bite, /blush, /bonk, /bored, /bully, /cringe, /cry, /cuddle, /dance, /facepalm, /feed, /glomp, /handhold, /handshake, /happy, /highfive, /hug, /kiss, /laugh, /lick, /nom, /pat, /poke, /pout, /shrug, /slap, /sleep, /smile, /smug, /stare, /thumbsup, /tickle, /wave, /wink, /yeet |
 | anime — lookup · schedules · pictures | 34 | /anime, /manga, /anichar, /charpic, /staff, /studio, /episodes, /animechars, /trailer, /streaming, /animereview, /genres, /genre, /topanime, /topmanga, /popular, /trending, /airing, /upcoming, /season, /topchars, /anischedule, /nextep, /recommend, /randomanime, /randommanga, /randomchar, /animequote, /favorite, /whatanime, /waifu, /neko, /kitsune, /husbando |
 | fun one-shots — jokes · facts · pictures · space | 22 | /joke, /dadjoke, /progjoke, /chuck, /fact, /fact2, /catfact, /numfact, /advice, /quote, /dog, /cat, /fox, /meme, /riddle, /8ball, /choose, /activity, /pokemon, /history, /nasa, /calc |
 | makers & tools — cards · qr · links · bible | 22 | /qcard, /canvasquote, /iqc, /wndwqute, /meme2, /fakemsg, /fakettc, /nokiamsg, /fakeff, /fakeffduo, /ffgirl, /removebg, /imgedit, /productshot, /flyer, /qr, /ocr, /shorturl, /unshorten, /bible, /couplepp, /pp |

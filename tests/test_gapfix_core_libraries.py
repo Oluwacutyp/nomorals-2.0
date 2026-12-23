@@ -20,10 +20,15 @@ from pathlib import Path
 
 import nomorals.core as core_pkg
 
+# Wave-26 re-pin: two of the four came back as live libraries with
+# real importers and are no longer deleted — core/clock.py is the
+# injectable clock (core/policy, core/process_isolation, arena import
+# it) and output styling lives at social/chat/output_style.py
+# (agents/notifier imports it).  The guard now pins the two that
+# stayed deleted, plus the core.output_style spelling specifically.
 DELETED_MODULES = (
     "nomorals.core.output_style",
     "nomorals.core.result_contract",
-    "nomorals.core.clock",
     "nomorals.core.selfheal_facade",
 )
 
@@ -31,13 +36,10 @@ DELETED_MODULES = (
 # ("clock" alone is far too common a word — only the module spellings
 # count; the plain word appears in entry_clock, clock= params, etc.)
 DELETED_SPELLINGS = (
-    "output_style",
+    "core.output_style",
+    "core import output_style",
     "result_contract",
     "selfheal_facade",
-    "core.clock",
-    "from .clock",
-    "from ..core.clock",
-    "from nomorals.core.clock",
 )
 
 

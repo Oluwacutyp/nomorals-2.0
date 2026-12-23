@@ -39,8 +39,11 @@ def _step(name, deps=()):
                     kind=TaskKind.IO, depends_on=list(deps), payload={})
 
 
-def _mission_with_plan(store, steps, name="m"):
+def _mission_with_plan(store, steps, name="m", max_parallel=None):
     mission = store.create_new("test goal", name=name)
+    if max_parallel is not None:
+        mission.metadata = {**(mission.metadata or {}),
+                            "max_parallel": max_parallel}
     mission.state["plan"] = _serialize_plan(SimpleNamespace(steps=steps))
     store.save(mission)
     return mission
@@ -149,8 +152,11 @@ class ExternalStatusTests(unittest.TestCase):
 
     def test_external_cancel_stops_the_run_and_sticks(self):
         ctx, store = self._file_ctx()
+        # max_parallel=1: this pins the sequential driver's external
+        # status semantics (parallel waves legitimately start b
+        # alongside a before any cancel can land).
         mission = _mission_with_plan(
-            store, [_step("a"), _step("b"), _step("c")])
+            store, [_step("a"), _step("b"), _step("c")], max_parallel=1)
         _, release, holder, thread, executed = \
             self._run_with_blocked_first_step(store, ctx, mission.id)
         # exactly what /mission cancel does: store flip + cancel() on a
@@ -169,7 +175,7 @@ class ExternalStatusTests(unittest.TestCase):
     def test_external_pause_parks_the_run_resumably(self):
         ctx, store = self._file_ctx()
         mission = _mission_with_plan(
-            store, [_step("a"), _step("b"), _step("c")])
+            store, [_step("a"), _step("b"), _step("c")], max_parallel=1)
         _, release, holder, thread, executed = \
             self._run_with_blocked_first_step(store, ctx, mission.id)
         store.set_status(mission.id, MissionStatus.PAUSED,
@@ -202,7 +208,8 @@ class RunClaimTests(unittest.TestCase):
 
     def test_second_concurrent_driver_is_refused(self):
         mission = _mission_with_plan(
-            self.store, [_step("a"), _step("b"), _step("c")])
+            self.store, [_step("a"), _step("b"), _step("c")],
+            max_parallel=1)
         row = self.store.get(mission.id)
         row.status = MissionStatus.PAUSED
         self.store.save(row)

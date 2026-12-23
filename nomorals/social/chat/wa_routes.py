@@ -103,6 +103,9 @@ __all__ = [
     "channel_annotate_spec",
     "relay_spec",
     "bridge_envelope",
+    "whatsmeow_sticker_reaction_spec",
+    "PROOF_OWED",
+    "proof_owed_cells",
     "parity_cells",
     "as_parity_cells",
     "parity_matrix",
@@ -335,14 +338,31 @@ _TABLE: dict[str, dict[str, tuple[Support, str]]] = {
                           "with associationType 11 + "
                           "parentMessageKey (spec in this module); "
                           "live render proof still owed"),
-        "wa-whatsmeow": (V, "waE2E proto carries associated-child/"
-                            "association fields in recent builds; "
-                            "no helper and no live proof in repo"),
+        "wa-whatsmeow": (V, "waE2E proto is believed to carry "
+                            "associated-child/association fields; "
+                            "claim-labelled spec builder exists in "
+                            "this module (wave 26) but there is no "
+                            "bridge helper and no live proof in "
+                            "repo — spec alone never promotes a cell",
+                         "emoji reaction or quote-reply sticker "
+                         "today; proof owed: run the PROOF_OWED "
+                         "whatsmeow sticker-react probe on a real "
+                         "account and record render receipt before "
+                         "any promotion"),
         "wa-cloud": (U, "Cloud reaction messages are emoji-only; "
                         "no associated-message/sticker reaction type"),
-        "wa-official": (V, "sticker reactions have rolled out in "
-                           "official clients in stages; account/"
-                           "version dependent, not live-verified here"),
+        "wa-official": (P, "sticker reactions rolled out in official "
+                           "clients in stages (platform_parity "
+                           "wa.sticker_reactions: native, rolling); "
+                           "account/version dependent — same "
+                           "evidence class graded partial for "
+                           "official voice transcription and channel "
+                           "annotation; degraded, not works, until "
+                           "verified on Stephanie's client",
+                         "emoji reaction or quote-reply sticker; "
+                         "proof owed: confirm the sticker-react "
+                         "affordance on Stephanie's official client "
+                         "(app version + account) — see PROOF_OWED"),
     },
     "channel_annotate": {
         "wa-baileys": (P, "newsletterReactMessage emoji react is "
@@ -435,8 +455,18 @@ _TABLE: dict[str, dict[str, tuple[Support, str]]] = {
         "wa-baileys": (P, "getCatalog/product queries; catalog "
                           "writes ride this engine "
                           "(route_router wa-baileys notes)"),
-        "wa-whatsmeow": (V, "catalog query protos exist in the "
-                            "protocol; no helper/live proof in repo"),
+        "wa-whatsmeow": (U, "whatsmeow implements no catalog API: "
+                            "whatsapp.py get_catalog records the Go "
+                            "bridge answering its own refusal in "
+                            "words, control.py catalog entry and "
+                            "runtime_chatops catalog handler record "
+                            "the same; catalog rides the Baileys "
+                            "business socket only (wave 26 code-"
+                            "evidence reclassification)",
+                         "route catalog reads/writes over wa-baileys "
+                         "(partial) or send product cards as media "
+                         "+ text; picker must never choose "
+                         "wa-whatsmeow for business_catalog"),
         "wa-cloud": (P, "commerce catalog lives in Meta catalog "
                         "APIs + product messages, not the WA "
                         "Business catalog surface itself"),
@@ -523,14 +553,16 @@ def _build_matrix() -> tuple[CapabilityCell, ...]:
     for feature in FEATURES:
         row = _TABLE.get(feature.id, {})
         for route in WA_ROUTES:
-            support, evidence = row.get(
+            entry = row.get(
                 route.id,
                 (Support.UNVERIFIED, "no evidence recorded"))
+            support, evidence = entry[0], entry[1]
+            remedy = entry[2] if len(entry) > 2 else feature.fallback
             cells.append(CapabilityCell(
                 feature=feature.id, route_id=route.id,
                 support=support, evidence=evidence,
                 remedy=("" if support is Support.SUPPORTED
-                        else feature.fallback)))
+                        else remedy)))
     return tuple(cells)
 
 
@@ -1189,6 +1221,112 @@ def bridge_envelope(feature: str, route_id: str, chat_jid: str,
         "content": content,
         "dedupeKey": dedupe_key,
     }
+
+
+# ── wave 26: whatsmeow sticker-react spec + proof-owed registry ───────
+
+def whatsmeow_sticker_reaction_spec(
+        *, parent_key: dict[str, Any], sticker_media_ref: str = "",
+        sticker_url: str = "", animated: bool = False) -> dict[str, Any]:
+    """Claim-labelled whatsmeow-shaped sticker-reaction spec.
+
+    This exists so the live probe (see :data:`PROOF_OWED`) has an exact
+    payload to attempt — it is NOT evidence the route works. Field
+    names mirror the Baileys association envelope in waE2E-style
+    casing and are unverified claims (no whatsmeow helper, no bridge
+    verb, no live proof in repo); the cell stays ``unverified`` /
+    parity ``missing`` until a real-account probe renders. A bridge
+    implementing this must re-verify every field name against the
+    whatsmeow proto it ships before sending anything.
+    """
+    if not sticker_media_ref and not sticker_url:
+        raise ValueError("sticker spec needs sticker_media_ref= or sticker_url=")
+    sticker: dict[str, Any] = {"mimetype": "image/webp",
+                               "isAnimated": bool(animated)}
+    if sticker_url:
+        sticker["url"] = str(sticker_url)
+    else:
+        sticker["mediaRef"] = str(sticker_media_ref)
+    return {
+        "route": "wa-whatsmeow",
+        "method": "SendMessage (raw waE2E proto, no helper)",
+        "provenance": "unverified claim fields; spec only, not proof",
+        "message": {
+            "associatedChildMessage": {
+                "message": {"stickerMessage": sticker},
+                "messageAssociation": {
+                    "associationType": ASSOCIATION_TYPE_STICKER_REACTION,
+                    "parentMessageKey": parent_key,
+                },
+            }
+        },
+        "cell_support": cell_for("sticker_react", "wa-whatsmeow").support.value,
+    }
+
+
+#: Every cell whose grade still owes a live proof, with the exact probe.
+#: ``promotion`` states what a passing probe may change the grade to —
+#: nothing here promotes itself; a human records the receipt first.
+PROOF_OWED: tuple[dict[str, Any], ...] = (
+    {
+        "feature": "sticker_react", "route_id": "wa-whatsmeow",
+        "current": "unverified (parity: missing)",
+        "probe": "on a real whatsmeow-bridge account, send "
+                 "whatsmeow_sticker_reaction_spec() for a known parent "
+                 "message in a test group; confirm the sticker renders "
+                 "as a reaction annotation (not a plain message) on an "
+                 "official client, and capture the bridge receipt",
+        "acceptance": "render confirmed + receipt recorded in repo docs",
+        "promotion": "partial (degraded) at most on first proof; "
+                     "supported only after repeat + removal path proven",
+        "fallback_until_then": "emoji reaction or quote-reply sticker; "
+                               "picker excludes this cell by default",
+    },
+    {
+        "feature": "sticker_react", "route_id": "wa-official",
+        "current": "partial (parity: degraded)",
+        "probe": "Stephanie checks her official WhatsApp client "
+                 "(record app version + account type) for a "
+                 "sticker-reaction affordance on a message and reports "
+                 "present/absent",
+        "acceptance": "version-stamped present/absent report recorded",
+        "promotion": "supported for that client class if present; "
+                     "unsupported-with-fallback if absent on current "
+                     "release (never silently works)",
+        "fallback_until_then": "emoji reaction or quote-reply sticker",
+    },
+    {
+        "feature": "sticker_react", "route_id": "wa-baileys",
+        "current": "partial (parity: degraded)",
+        "probe": "send sticker_reaction_spec() via Baileys relayMessage "
+                 "on a real account; confirm annotation render on an "
+                 "official client + capture receipt",
+        "acceptance": "render confirmed + receipt recorded in repo docs",
+        "promotion": "supported only with render + removal path proven",
+        "fallback_until_then": "emoji reaction or quote-reply sticker",
+    },
+    {
+        "feature": "channel_annotate", "route_id": "wa-baileys",
+        "current": "partial (parity: degraded)",
+        "probe": "sticker-form channel_annotate_spec() against a real "
+                 "channel post; emoji form already wired "
+                 "(whatsapp.py channel_react)",
+        "acceptance": "sticker annotation render confirmed + receipt",
+        "promotion": "supported only for the proven form",
+        "fallback_until_then": "emoji channel reaction",
+    },
+)
+
+
+def proof_owed_cells() -> tuple[dict[str, Any], ...]:
+    """Proof-owed registry joined with live matrix grades (so the
+    registry can never silently drift from the cells it describes)."""
+    out = []
+    for entry in PROOF_OWED:
+        cell = cell_for(entry["feature"], entry["route_id"])
+        out.append({**entry, "support": cell.support.value,
+                    "evidence": cell.evidence, "remedy": cell.remedy})
+    return tuple(out)
 
 
 # ── parity-shaped export ──────────────────────────────────────────────

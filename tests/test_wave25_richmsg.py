@@ -200,5 +200,9 @@ def test_telegram_parity_mappings_and_named_gaps():
     assert to_telegram(build_location(lat=1, lon=2))["method"] == "sendLocation"
     ev = to_telegram(build_event(name="Party", start_ts=9_999_999_999))
     assert ev["gaps"]  # honest gap, not silent
+    # wave 26: sticker parity implemented (sendSticker spec + named gaps);
+    # truly unmapped kinds still raise instead of silently degrading
+    assert to_telegram({"kind": "sticker", "fields": {"mediaRef": "cas:x"},
+                        "meta": {}})["method"] == "sendSticker"
     with pytest.raises(RichMsgError):
-        to_telegram({"kind": "sticker", "fields": {}, "meta": {}})
+        to_telegram({"kind": "album", "fields": {}, "meta": {}})

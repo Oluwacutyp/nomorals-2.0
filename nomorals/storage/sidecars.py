@@ -2218,6 +2218,44 @@ _register(_S(
         "central store's dispositions."),
 ))
 
+
+# ── wave 26: the six wave-25 department stores, classified ─────────────
+#
+# Wave 25 shipped stickers/themes/audiosticker/birthdays/richmsg, each
+# with its own durable SQLite file; the drift guard caught all six
+# unclassified in the wave-26 campaign slice.  All are residue: real
+# durable organ files, port queued via the P5 factory pattern, never
+# a pin.  Tables read off each module's CREATE TABLE sites.
+_residue(
+    "audiosticker-sessions", "audiosticker/session.py",
+    ("audiosticker_sessions", "audiosticker_pack_config"),
+    "audio-sticker session + pack-config store on its own file "
+    "(:memory: shape for tests).")
+_residue(
+    "birthdays", "birthdays/store.py",
+    ("birthday_contacts", "birthday_wishes",
+     "birthday_reminder_prefs", "birthday_reminder_ledger"),
+    "birthday contacts/wishes/reminder prefs+ledger at "
+    "$NM_HOME/birthdays.db.")
+_residue(
+    "richmsg-ledger", "richmsg/ledger.py",
+    ("intents", "audit"),
+    "rich-message intent + audit ledger on its own file.")
+_residue(
+    "sticker-sequences", "stickers/sequence.py",
+    ("sequences", "sequence_steps", "audit"),
+    "sticker sequence definitions/steps + audit at "
+    "<home>/stickers/sequences.db.")
+_residue(
+    "stickers", "stickers/store.py",
+    ("stickers", "audit"),
+    "sticker metadata + audit at <home>/stickers/stickers.db "
+    "(media bytes are files beside it).")
+_residue(
+    "themes", "themes/store.py",
+    ("theme_state", "theme_history", "theme_attempts"),
+    "theme state/history/attempt ledger at <home>/themes/themes.db.")
+
 def sidecar_status() -> dict[str, Any]:
     """JSON-able federation summary for status surfaces.
 

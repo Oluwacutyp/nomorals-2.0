@@ -10,18 +10,18 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-25 working tree (counts re-derived by the wave-25 integrator; tool census unchanged)
-- **Test files:** 2,790 (`tests/test_*.py`)
-- **Test functions:** 57,244 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-26 working tree (counts re-derived by the wave-25 integrator; tool census unchanged)
+- **Test files:** 2,796 (`tests/test_*.py`)
+- **Test functions:** 57,372 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,594,420 non-blank, non-comment lines across 6,710 files (1,729,826 lines in `nomorals/` across 3,878 files)
+- **Python in repo:** 2,605,899 non-blank, non-comment lines across 6,731 files (1,739,053 lines in `nomorals/` across 3,893 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
-  commands / 131 aliases; 786 chat commands (338 public) — pinned in
+  commands / 131 aliases; 805 chat commands (358 public) — pinned in
   `tests/registry_census.py`, proven live by
   `tests/test_audit_fix_policy.py`, and every count on this page is
   re-derived by `tests/test_stale_numbers.py`. (History: 814 on
@@ -653,5 +653,32 @@ more_gaps710 mesh registry, label_slice5 DiffSinger bank absent).
 Resume: `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w24/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 900 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-26 — wave-25 queue verified + campaign slice + 21/24 queue (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-25 queue verified
+done at base `18d34300` (10 queue files + parity10 + learning:
+173 passed, 19 skipped, 0 failed — parity10's 7 and both integrator
+items closed by the wave-25 integrator). `LearningAttachment`
+detach/flush root-fixed: the writer dropped its queued backlog on
+detach/shutdown (probe 1/20 landed); drain-on-stop + gated note +
+truthful flush (20/20).
+
+Campaign: fresh snapshot of the wave-26 base
+(`~/workspace/suite-runs-w26/`, parallel builders on the main tree):
+5/112 chunks, 116/2,796 files, executed 2,892, passed 2,255,
+failed 24, errors 0, skipped 613, wall 910 s, exit INCOMPLETE.
+Queue root-fixed 21/24 (missions parallel-wave batch bound +
+step-timeout precedence, PDF page-count marker bug, six wave-25
+sidecar classifications, craftfonts/burndown owner-grant +
+confirmation contracts, farm-executor/consolidation/embed/scheduler/
+core-libraries repins); queued: caps census 1,021 vs pin 1,019
+(integrator), image_audience_tails ×2 (social/chat makers owner).
+Details: `docs/WAVE26_SUITE.md`. Resume:
+`scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w26/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

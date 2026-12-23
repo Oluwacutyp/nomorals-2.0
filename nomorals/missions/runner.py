@@ -1834,7 +1834,13 @@ class MissionRunner:
                     return "stop"
             else:
                 slots = len(pending)
-            batch, pending = pending[:slots], pending[slots:]
+            # A wave is at most max_parallel steps: bounding the batch
+            # by iteration slots alone executed the WHOLE level before
+            # any settle, so external pause/cancel, fail-fast and
+            # approval checks between waves never fired within a level
+            # (wave-26 campaign: cancel during step a still ran b, c).
+            wave = min(slots, max_parallel)
+            batch, pending = pending[:wave], pending[wave:]
             for step, outcome in self._execute_batch(mission, batch,
                                                      max_parallel):
                 verdict = self._settle_outcome(
@@ -2378,13 +2384,20 @@ class MissionRunner:
         ``state["step_attempts"]`` — idempotency replays are not attempts.
         """
         policy = _step_policy(step)
-        if not policy["timeout_s"]:
-            # mission-level default when the step sets none
+        _payload = getattr(step, "payload", None) or {}
+        if not (isinstance(_payload, dict)
+                and _payload.get("timeout_s") is not None):
+            # No explicit step timeout: mission metadata outranks the
+            # H-7 default bound _step_policy filled in (it shadowed
+            # the metadata entirely — wave-26 sibling find).  An
+            # explicit step timeout_s (including 0 = opt out) wins.
             try:
-                policy["timeout_s"] = max(0.0, float(
+                _meta = max(0.0, float(
                     (mission.metadata or {}).get("step_timeout_s") or 0.0))
             except (TypeError, ValueError):
-                policy["timeout_s"] = 0.0
+                _meta = 0.0
+            if _meta:
+                policy["timeout_s"] = _meta
         max_attempts = 1 + policy["retries"]
         outcome: StepOutcome | None = None
         attempts = 0

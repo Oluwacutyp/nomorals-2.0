@@ -336,12 +336,14 @@ class ParallelLevelTests(unittest.TestCase):
         self.assertEqual(
             sorted(s.step for s in result.steps if s.ok), ["a", "b"])
 
-    def test_default_is_sequential(self):
+    def test_default_is_bounded_parallel(self):
+        # M-15: the default is bounded parallelism (2), not sequential;
+        # max_parallel=1 in metadata opts back to strictly sequential.
         runner = self._overlap_runner()
         mission = _mission_with_plan(self.store, [_step("a"), _step("b")])
         result = runner.run(mission, max_iterations=4, reflect=False)
         self.assertTrue(result.ok)
-        self.assertEqual(runner.overlap["max"], 1)
+        self.assertEqual(runner.overlap["max"], 2)
 
     def test_parallel_settles_in_plan_order(self):
         runner = _runner(self.ctx, self.store)

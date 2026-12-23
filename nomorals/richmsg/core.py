@@ -280,6 +280,59 @@ def build_document(*, file_name: str, mimetype: str, caption: str = "", page_cou
                  {"note": "media bytes/keys are a route-adapter concern; spec only"})
 
 
+def build_invoice(*, invoice_id: str, items: list, currency: str, issuer: str = "",
+                  note: str = "", due_ts: float | None = None,
+                  mode: Mode = Mode.TEST, relation: Relation = Relation.OWNER_SELF,
+                  consent_context: str = "", owner_override: bool = False,
+                  total_minor: int | None = None) -> dict:
+    """Invoice card (wave 26). Line items are integer minor units; the
+    total is computed, and a caller-supplied total that disagrees is
+    refused. Same safety gate as payment requests: creative/test
+    labelled in-card + capped, stranger fake amounts refused, owner
+    creative unlimited-but-labelled, real needs consent context."""
+    if not invoice_id.strip() or not items:
+        raise RichMsgError("invoice_id and >=1 line item required")
+    norm, computed = [], 0
+    for it in items:
+        qty, unit = it.get("qty", 1), it.get("unit_minor")
+        if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1:
+            raise RichMsgError("line item qty must be a positive int")
+        _check_money(unit, currency)
+        if not str(it.get("label", "")).strip():
+            raise RichMsgError("line item label required")
+        computed += qty * unit
+        norm.append({"label": str(it["label"]), "qty": qty, "unit_minor": unit,
+                     "line_minor": qty * unit})
+    if total_minor is not None and total_minor != computed:
+        raise RichMsgError(f"invoice total_minor {total_minor} != computed {computed}")
+    guard = guard_payment(computed, currency, mode, relation,
+                          consent_context=consent_context, owner_override=owner_override)
+    note_text = note.strip()
+    if guard["label"]:
+        note_text = f"[{guard['label']}] {note_text}".strip()
+    return _spec("invoice",
+                 {"invoiceId": invoice_id, "issuer": issuer, "currency": currency,
+                  "items": norm, "total_minor": computed,
+                  "totalAmount1000": computed * (10 ** (3 - exponent(currency))),
+                  "note": note_text, "dueTimestamp": int(due_ts) if due_ts else None,
+                  "attachmentMimetype": None, "attachmentMediaKey": None},
+                 {"guard": guard, "amount_display": format_amount(computed, currency),
+                  "consent_context": consent_context or None})
+
+
+def build_sticker_card(*, media_ref: str, caption: str = "", animated: bool = False,
+                       pack: str = "") -> dict:
+    """Sticker-card spec (wave 26): a sticker presented as a card.
+    Media bytes/keys stay a route-adapter concern; ``media_ref`` is an
+    opaque local reference, never inline bytes."""
+    if not media_ref.strip():
+        raise RichMsgError("media_ref required (opaque local reference)")
+    return _spec("sticker",
+                 {"mimetype": "image/webp", "mediaRef": media_ref,
+                  "isAnimated": bool(animated), "caption": caption, "pack": pack},
+                 {"note": "media upload/keys are a route-adapter concern; spec only"})
+
+
 def wrap_view_once(inner: dict) -> dict:
     return _spec("view_once", {"message": inner})
 
@@ -296,8 +349,9 @@ def assert_label_intact(spec: dict) -> None:
     guard = (spec.get("meta") or {}).get("guard") or {}
     label = guard.get("label")
     if label:
-        note = ((spec["fields"].get("noteMessage") or {}).get("conversation") or "")
-        if spec["kind"] == "request_payment" and label not in note:
+        note = ((spec["fields"].get("noteMessage") or {}).get("conversation")
+                or spec["fields"].get("note") or "")
+        if spec["kind"] in ("request_payment", "invoice") and label not in note:
             raise RichMsgError("in-card creative/test label was stripped; refusing")
         if guard.get("watermark") != label:
             raise RichMsgError("watermark mismatch; refusing")

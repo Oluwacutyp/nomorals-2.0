@@ -77,7 +77,14 @@ def _stop_all_learning_workers() -> None:
         return
     for attachment in workers:
         try:
-            attachment._stop.set()
+            # Gated stop where available (refuses new notes, drains the
+            # queued backlog during the join below); duck-typed fakes
+            # without the gate fall back to the raw event.
+            signal = getattr(attachment, "_signal_stop", None)
+            if callable(signal):
+                signal()
+            else:
+                attachment._stop.set()
         except Exception:  # noqa: BLE001
             _log.debug("learning: atexit stop signal failed",
                        exc_info=True)
@@ -148,6 +155,10 @@ class LearningAttachment:
         self.degraded_reason = reason
         self._queue: queue.Queue = queue.Queue(maxsize=_QUEUE_MAXSIZE)
         self._stop = threading.Event()
+        # Gate serializing note() against the stop signal: an outcome is
+        # either queued before stop (and the worker drains it) or refused
+        # after stop — never stranded in a queue nobody will drain.
+        self._gate = threading.Lock()
         self._worker = threading.Thread(
             target=self._run, name="llm-learning", daemon=True
         )
@@ -168,10 +179,13 @@ class LearningAttachment:
         if self.degraded:
             return
         try:
-            self._queue.put_nowait(
-                (operation, provider_name, bool(success),
-                 float(latency_s), error or "")
-            )
+            with self._gate:
+                if self._stop.is_set():
+                    return  # detached/stopping: nobody will drain this
+                self._queue.put_nowait(
+                    (operation, provider_name, bool(success),
+                     float(latency_s), error or "")
+                )
         except queue.Full:
             _log.warning(
                 "learning queue full; dropping outcome for %s", provider_name
@@ -180,11 +194,26 @@ class LearningAttachment:
             _log.debug("learning note failed", exc_info=True)
 
     def flush(self, timeout: float = 10.0) -> bool:
-        """Wait until every queued outcome has been written.  Test seam."""
+        """Wait until every queued outcome has been written.  Test seam.
+
+        Returns ``False`` immediately when the wait can never succeed —
+        called from the writer thread itself, or the writer is already
+        dead with outcomes still queued — instead of spinning out the
+        full timeout (the old post-detach behaviour).
+        """
+        if threading.current_thread() is self._worker:
+            return self._queue.unfinished_tasks == 0
         deadline = time.monotonic() + timeout
         while self._queue.unfinished_tasks and time.monotonic() < deadline:
+            if not self._worker.is_alive():
+                break
             time.sleep(0.005)
         return self._queue.unfinished_tasks == 0
+
+    def _signal_stop(self) -> None:
+        """Set the stop flag under the note() gate (see ``_gate``)."""
+        with self._gate:
+            self._stop.set()
 
     def detach(self) -> None:
         """Unhook the router and stop the writer.  Idempotent."""
@@ -202,9 +231,10 @@ class LearningAttachment:
                 delattr(self.router, "_learning_attachment")
         except Exception:  # noqa: BLE001
             _log.debug("learning marker cleanup failed", exc_info=True)
-        self._stop.set()
-        # Bounded join: the worker wakes from its queue wait within 0.25s
-        # of the stop flag, so this is near-instant in the normal case.
+        self._signal_stop()
+        # Bounded join: the worker drains every already-queued outcome
+        # before exiting (see _run), so this waits for the backlog to
+        # land, capped — near-instant when the queue is empty.
         # Unbounded waiting is still forbidden (a wedged disk must never
         # hang teardown), but "no join at all" is wrong too: a daemon
         # thread mid-sqlite-write during interpreter finalization
@@ -220,11 +250,20 @@ class LearningAttachment:
 
     # ── background writer ────────────────────────────────────────────────
     def _run(self) -> None:
-        while not self._stop.is_set():
+        # Drain-on-stop: the stop flag refuses *new* outcomes (note()
+        # gate) but never discards queued ones — exit only once the
+        # queue is empty.  The old `while not stop` loop dropped the
+        # whole backlog on detach/shutdown (19 of 20 in the probe).
+        while True:
             try:
-                item = self._queue.get(timeout=0.25)
+                item = self._queue.get_nowait()
             except queue.Empty:
-                continue
+                if self._stop.is_set():
+                    return
+                try:
+                    item = self._queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
             try:
                 self._write(item)
             except Exception:  # noqa: BLE001 — the worker must never die

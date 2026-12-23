@@ -143,7 +143,7 @@ NEEDS_BRAIN_CENSUS = 83
 #: 781 after feat/phone-osint added /phone (2026-12-16).
 #: 786 after slices 36-39 added /jobs (slice 36) and
 #: uno/clicker/guesssong/namethetune (slice 39), re-derived live.
-CONTROL_COMMAND_CENSUS = 786
+CONTROL_COMMAND_CENSUS = 805
 
 #: Public (non-owner-only) commands: len(PUBLIC_COMMANDS).
 #: 340 after slices 36-39 (337 after phone-osint).
@@ -151,7 +151,7 @@ CONTROL_COMMAND_CENSUS = 786
 #: owner-only yet sat in the public grant; personal scope now,
 #: measured live 2026-12-22 wave-14M: 786 control, 338 public,
 #: all 786 listed, none unlisted).
-PUBLIC_COMMAND_CENSUS = 338
+PUBLIC_COMMAND_CENSUS = 358
 
 #: Storage schema: max migration version / len(MIGRATIONS).
 SCHEMA_VERSION = 97

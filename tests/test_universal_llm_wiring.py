@@ -232,10 +232,14 @@ class RouterFailoverTests(unittest.TestCase):
         groq = build_provider("groq", model="x")
         router = LLMRouter()
         router.add(groq, primary=True, name="groq")
-        # groq advertises no "embed" token: router must refuse instead of 404ing.
-        with self.assertRaises(Exception) as ctx:
-            router.embed(["hello"])
-        self.assertIn("embed", str(ctx.exception).lower())
+        # groq advertises no "embed" token: router must refuse instead
+        # of 404ing.  H-15 contract: embed never raises — it returns []
+        # with the typed error recorded; embed_safe returns the reason.
+        self.assertEqual(router.embed(["hello"]), [])
+        self.assertIn("embed", router.last_embed_error.lower())
+        vectors, error = router.embed_safe(["hello"])
+        self.assertEqual(vectors, [])
+        self.assertIn("no registered provider supports embeddings", error)
 
 
 if __name__ == "__main__":

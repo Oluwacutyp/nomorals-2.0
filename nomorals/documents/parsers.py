@@ -26,7 +26,7 @@ from xml.etree import ElementTree as ET
 
 from ..core.events import Event, global_bus
 from ..core.logging_setup import get_logger
-from ..core.pdf import PdfError, read_pdf_text
+from ..core.pdf import PdfError, read_pdf_page_texts
 from ..tools.browser import node_to_markdown, parse_html
 from .errors import DocumentError
 from .limits import max_json_depth, max_xml_parse_depth
@@ -469,14 +469,21 @@ def _parse_pdf(data: bytes, doc: Document) -> Document:
         # No silent 100-page truncation: unlimited unless the owner
         # set NM_BOOKS_PDF_MAX_PAGES (named in metadata when it caps).
         max_pages = _pdf_max_pages()
-        text = read_pdf_text(data, max_pages=max_pages)
+        pages = read_pdf_page_texts(data, max_pages=max_pages)
     except PdfError as exc:
         raise DocumentError(f"invalid PDF: {exc}") from exc
-    if not text.strip():
+    # A finite cap appends a "[truncated: N of M pages ...]" marker
+    # entry — that is metadata, not a page.  (Splitting the joined
+    # text on blank lines, the old recovery, counted the marker —
+    # and any in-page paragraph break — as extra pages.)
+    truncated_total = 0
+    if pages and pages[-1].startswith("[truncated:"):
+        marker = re.search(r"of (\d+) pages", pages[-1])
+        truncated_total = int(marker.group(1)) if marker else 0
+        pages = pages[:-1]
+    pages = [p for p in pages if p.strip()]
+    if not pages:
         raise DocumentError("PDF contains no extractable text (scanned/image-only?)")
-    # read_pdf_text joins pages with "\n\n" and never emits a blank line
-    # inside a page, so splitting there recovers the page boundaries.
-    pages = [p for p in text.split("\n\n") if p.strip()]
     doc.sections = [Section(level=1, heading=f"Page {i + 1}", text=page,
                             page=i + 1)
                     for i, page in enumerate(pages)]
@@ -490,6 +497,8 @@ def _parse_pdf(data: bytes, doc: Document) -> Document:
     doc.metadata["pages"] = len(pages)
     if max_pages:
         doc.metadata["pdf_max_pages_cap"] = max_pages
+    if truncated_total:
+        doc.metadata["pdf_total_pages"] = truncated_total
     if doc.tables:
         doc.metadata["tables"] = len(doc.tables)
     # PDF document-information dictionary: title/author/dates.

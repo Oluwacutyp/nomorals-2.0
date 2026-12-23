@@ -217,16 +217,31 @@ from nomorals.tools.registry import ToolRegistry  # noqa: E402
 OUTSIDER_CAPS = CapabilitySet.of(
     Capability.MODEL_CALL, Capability.SOCIAL_PLAY, Capability.FS_READ)
 
+#: The owner surface grant: explicit, like every other actor now —
+#: a bare actor="owner" with no capabilities is denied by the registry.
+OWNER_CAPS = CapabilitySet.all()
+
 
 @pytest.fixture()
 def games_reg():
+    from nomorals.core.policy import Policy
+
     reg = ToolRegistry()
     reg.register_builtins()
+    # Owner confirmation tokens must validate against the same policy
+    # the registry checks with (an ephemeral per-call policy never
+    # recognizes a token issued elsewhere).
+    reg.context = SimpleNamespace(policy=Policy(audit_mode="memory"))
     return reg
 
 
+def _confirm(reg):
+    return reg.context.policy.issue_confirmation(Capability.DB_ADMIN)
+
+
 def _stocked_forge(reg) -> TriviaForge:
-    out = reg.call("games", action="list", actor="owner")
+    out = reg.call("games", action="list", actor="owner",
+                   capabilities=OWNER_CAPS)
     assert out.ok
     forge = reg._games_engine.forge
     forge.refill_bank(max_passages=0, max_maths=6, max_maths_llm=0)
@@ -249,10 +264,10 @@ class TestPurgeGate:
         out = games_reg.call(
             "games", action="trivia_bank", sub="purge",
             actor="outsider", capabilities=OUTSIDER_CAPS)
-        assert out.ok  # the tool ran; the ACTION refused
-        assert out.value["ok"] is False
-        assert "owner-only" in out.value["error"]
-        assert "trivia_bank_purge" in out.value["error"]
+        # refused by name on the public surface (registry-level Err)
+        assert not out.ok
+        assert "owner-only" in str(out.error)
+        assert "trivia_bank_purge" in str(out.error)
         assert forge.bank.stock_count() == before
 
     def test_purge_tool_denied_for_outsider_grant(self, games_reg):
@@ -275,11 +290,14 @@ class TestPurgeGate:
         # one question by text, then the whole bank
         question = forge.bank.items()[0]["q"]
         out = games_reg.call("trivia_bank_purge", question=question,
-                             actor="owner")
+                             actor="owner", capabilities=OWNER_CAPS,
+                             confirmation=_confirm(games_reg))
         assert out.ok and out.value["ok"] is True
         assert out.value["purged"] == 1
         assert forge.bank.stock_count() == stock - 1
-        out = games_reg.call("trivia_bank_purge", actor="owner")
+        out = games_reg.call("trivia_bank_purge", actor="owner",
+                             capabilities=OWNER_CAPS,
+                             confirmation=_confirm(games_reg))
         assert out.ok and out.value["purged"] == stock - 1
         assert forge.bank.stock_count() == 0
 
