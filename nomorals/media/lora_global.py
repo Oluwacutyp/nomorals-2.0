@@ -281,6 +281,12 @@ def register(registry: Any) -> None:
             "music — the licence check gates the job."
         ),
         capability=Capability.FS_WRITE,
+        # spec/kaggle are pure, licence-check reads the corpus;
+        # only train writes.
+        action_capabilities={"spec": Capability.FS_READ,
+                             "licence-check": Capability.FS_READ,
+                             "kaggle": Capability.FS_READ,
+                             "train": Capability.FS_WRITE},
     )
     def genre_lora(action: str = "spec", genre: str = "afrobeats",
                    corpus_dir: str = "", preset: str = "medium",

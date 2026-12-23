@@ -670,7 +670,15 @@ class LiveFetcherProducer:
             signal = item if isinstance(item, Signal) else Signal.from_dict(
                 dict(item), source=self.name, now=now)
             out.append(signal)
-        self.last_scan = {"fetched": len(out)}
+        # Wave 23: concrete fetchers report their own scan counts /
+        # per-item errors; surface them instead of flattening to a
+        # fetched count (partial failure must stay visible).
+        scan = dict(getattr(self._fetch, "last_scan", {}) or {})
+        scan["fetched"] = len(out)
+        errors = getattr(self._fetch, "errors", None)
+        if errors:
+            scan.setdefault("errors_detail", list(errors))
+        self.last_scan = scan
         return ctx.cap(out)
 
 

@@ -378,7 +378,13 @@ def _master_stereo_wav(src_path: str, out_path: str, *,
 # chain's own honest_limits (0.7 clears high, not master). The RANKING
 # is real (turbo is objectively the degraded variant); the numbers are
 # explicit policy, like the ladder's bars — the code says so.
+# The DSP beat producer is a real bed candidate too — stdlib-only,
+# always present — but it is not a neural model: 0.45 clears the
+# standard bar (0.3) and honestly fails high/master, so a master
+# request on a model-less box skips the bed with the route reason
+# instead of silently shipping DSP as master (wave 23).
 _STAGE_QUALITY = {"acestep-full": 0.9, "acestep-turbo": 0.6,
+                  "beat-producer": 0.45,
                   "diffsinger": 0.7, "rvc": 0.7}
 
 
@@ -415,6 +421,7 @@ def route_stage_models(req: ChainRequest, *,
                       bed_probe: Callable[[], list[str]] | None = None,
                       vocal_probe: Callable[[], bool] | None = None,
                       rvc_probe: Callable[[str], bool] | None = None,
+                      dsp_probe: Callable[[], bool] | None = None,
                       ) -> dict[str, dict[str, Any]]:
     """Route each model stage through :func:`fidelity.route`.
 
@@ -432,6 +439,14 @@ def route_stage_models(req: ChainRequest, *,
     bed_cards = [{"id": f"acestep-{v}", "capabilities": ["bed"],
                   "quality": _STAGE_QUALITY[f"acestep-{v}"]}
                  for v in ((bed_probe or _bed_variants)() or [])]
+    # The DSP beat producer rides the same routing as every other
+    # candidate (default probe: present — it is stdlib). It used to
+    # bypass routing entirely in run_chain, which shipped a
+    # below-rung bed under a master request with no route reason.
+    if (dsp_probe or (lambda: True))():
+        bed_cards.append({"id": "beat-producer",
+                          "capabilities": ["bed"],
+                          "quality": _STAGE_QUALITY["beat-producer"]})
     vocal_cards = ([{"id": "diffsinger", "capabilities": ["vocal"],
                      "quality": _STAGE_QUALITY["diffsinger"]}]
                    if (vocal_probe or _vocal_available)() else [])
@@ -476,6 +491,7 @@ def run_chain(req: ChainRequest,
               *, bed_probe: Callable[[], list[str]] | None = None,
               vocal_probe: Callable[[], bool] | None = None,
               rvc_probe: Callable[[str], bool] | None = None,
+              dsp_probe: Callable[[], bool] | None = None,
               ) -> ChainResult:
     """Run the full chain. ``*_fn`` inject test doubles; None = real backend.
 
@@ -513,7 +529,8 @@ def run_chain(req: ChainRequest,
     # any audio stage runs.
     routing = route_stage_models(req, bed_probe=bed_probe,
                                  vocal_probe=vocal_probe,
-                                 rvc_probe=rvc_probe)
+                                 rvc_probe=rvc_probe,
+                                 dsp_probe=dsp_probe)
     for _task, _fn in (("bed", bed_fn), ("vocal", vocal_fn),
                        ("rvc", rvc_fn)):
         if _fn is not None:
@@ -530,17 +547,23 @@ def run_chain(req: ChainRequest,
         stages.append(ChainStage("bed", "fake", bed_path,
                                  "test double — NOT a real ACE-Step bed"))
         used_models.append("acestep")  # fake stands in for the real model
+    elif routing["bed"]["model_id"] is None:
+        # No candidate clears the requested rung — not even the DSP
+        # producer. Skipped with the route reason, never a silent
+        # downgrade below the rung the caller asked for.
+        stages.append(ChainStage(
+            "bed", "skipped", "",
+            str(routing["bed"]["reason"])[:300]))
     else:
         # the join: pipeline B's bed IS the label's beat stage — the
         # same department that beats pipeline A's songs. The engine
-        # follows the routing: an acestep model routed → the neural
-        # rung (fed the song's groove spec); otherwise the DSP
-        # producer, which needs no model — so the bed is no longer
-        # skipped for want of a routed model. The routing decision
-        # is still recorded in the manifest's fidelity_routing, and
-        # the stage detail names the engine that actually rendered.
-        # Local import: tools.music imports this module inside its
-        # own functions, so a top-level import would be circular.
+        # follows the routing: an acestep model routed -> the neural
+        # rung (fed the song's groove spec); the beat-producer
+        # routed -> the DSP producer. The routing decision is
+        # recorded in the manifest's fidelity_routing, and the stage
+        # detail names the routed model + engine rendered. Local
+        # import: tools.music imports this module inside its own
+        # functions, so a top-level import would be circular.
         try:
             from ..tools.music import _beat_brief_spec, _produce_beat
 
@@ -548,7 +571,8 @@ def run_chain(req: ChainRequest,
                                          tempo=float(req.bpm), groove=None,
                                          seed=req.seed)
             engine = ("ace-step"
-                      if routing["bed"]["model_id"] is not None else "auto")
+                      if str(routing["bed"]["model_id"]).startswith(
+                          "acestep") else "auto")
             res = _produce_beat(None, beat_spec, req.seed,
                                 workdir=str(outdir), engine=engine,
                                 lora=req.lora)
@@ -561,7 +585,8 @@ def run_chain(req: ChainRequest,
                                else "beat-producer")
             stages.append(ChainStage(
                 "bed", "real", bed_path,
-                (f"label beat ({beat_engine}): "
+                (f"label beat ({beat_engine}, routed "
+                 f"{routing['bed']['model_id']}): "
                  f"{res.get('engine_detail', '')}"
                  + (f" + LoRA {req.lora}" if req.lora else ""))[:300]))
         except Exception as exc:  # noqa: BLE001 — backend absence is data

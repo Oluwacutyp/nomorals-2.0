@@ -7905,6 +7905,17 @@ class RuntimeMediaMixin:
             name = self._KIND_TO_ATTEMPT_NAME.get(
                 kind, f"{kind}-search" if kind else "unknown")
             cand_path = str(item.get("path", "") or "")
+            # Source identity for the dead-source memory: a direct
+            # URL's source is its HOST, not the shared kind "url" —
+            # a site_error on one host must not condemn a different
+            # host's copy of the same song (wave 23: fail.test's
+            # browser-stage site_error skipped good.test entirely).
+            source_key = kind
+            if kind == "url":
+                from urllib.parse import urlparse as _urlparse
+                _host = _urlparse(cand_path).hostname or ""
+                if _host:
+                    source_key = f"url:{_host}"
             if kind == "youtube" and youtube_already_attempted:
                 # A previous download already ran the YouTube fallback
                 # (e.g. SoundCloud DRM -> YouTube) — don't attempt
@@ -7949,14 +7960,14 @@ class RuntimeMediaMixin:
                         (item,
                          f"link failed recently ({recorded_kind})"))
                 continue
-            if kind in dead_kinds:
+            if source_key in dead_kinds:
                 outcomes[name] = (
-                    f"skipped — {kind} already failed on this song "
-                    f"({dead_kind_reasons.get(kind, '')})")
+                    f"skipped — {source_key} already failed on this "
+                    f"song ({dead_kind_reasons.get(source_key, '')})")
                 skipped_dead = True
                 if gated:
                     blocked_matches.append(
-                        (item, f"{kind} failed on this song"))
+                        (item, f"{source_key} failed on this song"))
                 continue
             report_progress(
                 f"trying {name} ({cand_no} of {len(attempt_items)})")
@@ -8152,10 +8163,10 @@ class RuntimeMediaMixin:
             # skipped above); a generic error condemns only its own
             # URL.
             fail_kind = classify_failure(reason)
-            record_url_failure(cand_path, fail_kind, source=kind)
+            record_url_failure(cand_path, fail_kind, source=source_key)
             if fail_kind in SOURCE_DEAD_KINDS:
-                dead_kinds.add(kind)
-                dead_kind_reasons[kind] = fail_kind
+                dead_kinds.add(source_key)
+                dead_kind_reasons[source_key] = fail_kind
             if gated:
                 blocked_matches.append((item, reason))
             if dl.get("youtube_fallback_attempted"):

@@ -3905,7 +3905,7 @@ class PartnerRuntime(
             # authorizes — the reply is privatized from a group in
             # handle_control) and are denied honestly to strangers.
             # Unknown slashes keep falling through as ordinary text.
-            if command is not None and (
+            if command is not None and not _math_dm_outsider and (
                     message.chat.platform == "telegram-bot"
                     or (message.chat.kind in (ChatKind.DM, ChatKind.GROUP)
                         and not self._is_operator(message))):
@@ -14395,23 +14395,23 @@ class PartnerRuntime(
                             return str(getattr(_res, "message_id", "")
                                        or True)
                         return False
-                    def _parity_room_sender(_ctx, _text, _key):
-                        # Wave21: room lane for lossless chunking —
-                        # parts land in the originating room exactly
-                        # once per part (dispatcher dedupe key).
-                        _msg = getattr(self, "_parity_message", None)
-                        _chat = getattr(_msg, "chat", None)
-                        _plat = str(getattr(_chat, "platform", "") or "")
-                        _cid = str(getattr(_chat, "chat_id", "") or "")
-                        if not _plat or not _cid:
-                            return False
-                        _res = self.gateway.send(
-                            _plat, ChatRef(platform=_plat, chat_id=_cid),
-                            _text)
-                        if getattr(_res, "ok", False):
-                            return str(getattr(_res, "message_id", "")
-                                       or True)
-                        return False
+                    # Wave23: NO room_sender here. handle_control's
+                    # contract is return-the-reply: every caller
+                    # (_run_control_command, card taps, button
+                    # picks, pack dispatch, coremind, tools/control)
+                    # delivers the return value, and the production
+                    # caller sends it via _send_control_reply — the
+                    # one lane that renders buttons/actionable
+                    # payloads, replaces the progress message, honors
+                    # the answer claim, and lets the gateway split
+                    # long answers losslessly. Wiring a room sender
+                    # (wave 21) self-delivered plain text around all
+                    # of that, returned "" to callers, and on a
+                    # non-delivering gateway replaced the reply with
+                    # a held-parts notice — 48 suite failures + the
+                    # WhatsApp menu session frame. The dispatcher
+                    # still computes lossless parts/remedy flags;
+                    # private/card remedy lanes stay wired below.
                     _ledger = None
                     try:
                         from ...core.failure_store import home_dir as _hd
@@ -14429,7 +14429,6 @@ class PartnerRuntime(
                         delivered_probe=lambda _ctx: _control_deliveries.get(),
                         private_sender=_parity_private_sender,
                         card_sender=_parity_private_sender,
-                        room_sender=_parity_room_sender,
                         dedupe_ledger=_ledger)
                 _plat = str(getattr(message.chat, "platform", "") or "").lower()
                 _kind = str(getattr(message.chat, "kind", "") or "").lower()

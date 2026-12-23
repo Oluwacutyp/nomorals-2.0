@@ -60,10 +60,10 @@ def _fake_report(scores, *, seed=17, claim="local_slice_only"):
 
 def test_ten_missions_wave20_three_included(report):
     assert [m["mission"] for m in report["missions"]] == list(MISSIONS)
-    assert len(MISSIONS) == 13
+    assert len(MISSIONS) == 14
     assert set(WAVE20_MISSIONS) <= set(MISSIONS)
-    assert report["baseline"]["missions_passed_heldout"] == 13
-    assert report["baseline"]["missions_total"] == 13
+    assert report["baseline"]["missions_passed_heldout"] == 14
+    assert report["baseline"]["missions_total"] == 14
     assert report["baseline"]["claim_level"] == "local_slice_only"
     assert report["baseline"]["after_heldout_mean_score"] == 1.0
     assert report["baseline"]["before_mean_score"] < 0.5

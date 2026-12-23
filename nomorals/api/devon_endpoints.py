@@ -1335,12 +1335,12 @@ class DevonEndpoints:
         url = str(body.get("url") or "").strip()
         if not url or not url.startswith(("http://", "https://")):
             raise HttpError(400, "bad_url", "send url: an http(s) link")
-        try:
-            import yt_dlp  # noqa: F401  (checked, not used directly)
-        except ImportError:
-            raise Unavailable("download_unavailable",
-                              "yt-dlp is not installed on this box",
-                              "pip install yt-dlp") from None
+        # No yt-dlp pre-check: MediaDownloader is a fallback CHAIN
+        # (direct HTTP / kit / connector / browser rungs run without
+        # yt-dlp), so refusing up front narrowed the endpoint to one
+        # rung and 503'd downloads the chain could serve. The job
+        # runs the chain and fails honestly as download_failed when
+        # every rung fails (wave 23).
         job = self.jobs.new("download", {"url": url})
         self._submit_job("download", self._run_download_job, job["id"])
         return 202, "application/json", _json_bytes({

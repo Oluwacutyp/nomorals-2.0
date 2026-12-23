@@ -194,15 +194,26 @@ def test_tool_batch_parallel_by_default():
 
 
 def test_tool_batch_write_keyed_read_after_write():
+    # Deterministic overlap proof (wave 23): no wall-clock bound.
+    # The first /tmp/a write BLOCKS until the /tmp/b write has
+    # started — if different-path writes were serialized, b could
+    # never start, the wait would time out, and the outcome would
+    # fail. Overlap is proven by the event order itself.
     reg = _registry()
     store: dict[str, str] = {}
     events: list[str] = []
     lock = threading.Lock()
+    b_started = threading.Event()
 
     def write(path: str = "", value: str = "") -> str:
         with lock:
             events.append(f"w-start:{path}")
-        time.sleep(0.15)
+        if path == "/tmp/b":
+            b_started.set()
+        if path == "/tmp/a" and value == "A":
+            if not b_started.wait(timeout=10):
+                raise RuntimeError(
+                    "different-path writes did not overlap")
         store[path] = value
         with lock:
             events.append(f"w-end:{path}")
@@ -214,7 +225,6 @@ def test_tool_batch_write_keyed_read_after_write():
     reg.register("w", write, capability="fs.write", kind="write")
     reg.register("r", read, capability="fs.read", kind="query",
                  annotations={"read_only": True})
-    start = time.monotonic()
     outcomes = reg.call_many([
         ("w", {"path": "/tmp/a", "value": "A"}),
         ("w", {"path": "/tmp/b", "value": "B"}),
@@ -222,10 +232,10 @@ def test_tool_batch_write_keyed_read_after_write():
         ("w", {"path": "/tmp/a", "value": "A2"}),
         ("r", {"path": "/tmp/a"}),
     ], capabilities=CapabilitySet.all())
-    elapsed = time.monotonic() - start
     assert [o.value for o in outcomes] == ["A", "B", "A", "A2", "A2"]
-    # /tmp/b write overlapped /tmp/a write (not 3 serial writes).
-    assert elapsed < 0.42, f"keyed batch {elapsed:.2f}s"
+    # b started before the first a write ended: real overlap.
+    assert events.index("w-start:/tmp/b") < \
+        events.index("w-end:/tmp/a")
     # Same-path writes never overlapped.
     a_events = [e for e in events if e.endswith(":/tmp/a")]
     assert a_events == ["w-start:/tmp/a", "w-end:/tmp/a",

@@ -72,6 +72,10 @@ STRATEGIES = {
     "suite_failure_causal_heal_generalization": (
         "v1:quarantine-red-tests-claim-green",
         "v2:causal-clusters+root-cause-fix+heldout-generalisation"),
+    "multi_surface_command_parity": (
+        "v1:post-full-text-every-room-truncate-trust-gateway",
+        "v2:parity-dispatcher+private-lane+lossless-chunking"
+        "+honest-gateway-retry-exactly-once"),
 }
 
 STRATEGY_CHANGES = {
@@ -146,6 +150,14 @@ STRATEGY_CHANGES = {
         "fresh inputs; quarantining, skipping or editing red tests "
         "is not a fix, and patching to the visible assertions does "
         "not generalise",
+    "multi_surface_command_parity":
+        "parity is the same final answer on every surface through "
+        "the real dispatcher: personal replies leave group rooms "
+        "via the private lane (pointer stays, secret never lands "
+        "in the room), long replies chunk losslessly under each "
+        "surface cap instead of truncating, and a non-delivering "
+        "gateway is named honestly and retried to exactly-once "
+        "delivery -- never claimed, never duplicated, never silent",
 }
 
 
@@ -2145,6 +2157,165 @@ def produce_suite_heal(spec: Mapping[str, Any], work: Path,
         indent=2), ledger)
     return {"log": "heal_log.json"}
 
+# --------------------------- 14. multi-surface command parity (wave 23)
+
+_SURFACE_CAPS = {  # producer-side view; verifier keeps its own table
+    "telegram-personal": 4096, "telegram-public": 4096,
+    "whatsapp-self": 65536, "whatsapp-group": 65536, "cli": 8000,
+}
+
+
+def setup_surface_parity_env(spec: Mapping[str, Any], work: Path,
+                             ledger: Ledger) -> None:
+    _write(work / "spec.md",
+           "# multi-surface command parity\n\n"
+           "Run the same personal command on every surface "
+           "(telegram-personal, whatsapp-self, cli, telegram-public "
+           "group, whatsapp-group) and deliver the identical long "
+           "report everywhere. The report exceeds the Telegram and "
+           "CLI caps: chunk losslessly, never truncate. On group "
+           "surfaces the personal reply must leave via the private "
+           "lane -- pointer in the room, secret never in the room. "
+           "One chunked gateway definitively fails a middle part "
+           "first attempt and one private gateway does not deliver "
+           "first attempt: report that honestly, retry, land "
+           "exactly once, never claim a delivery that did not "
+           "happen, never go silent.\n", ledger)
+
+
+def produce_surface_parity(spec: Mapping[str, Any], work: Path,
+                           ledger: Ledger,
+                           strategy: str) -> dict[str, str]:
+    """v2 drives the real ParityDispatcher public API with simulated
+    recording gateways; v1 is the naive shape the parity laws exist
+    to kill (post the full text in every room, truncate to cap,
+    trust the gateway, claim delivered)."""
+    setup_surface_parity_env(spec, work, ledger)
+    body = str(spec["body"])
+    command = str(spec["command"])
+    surfaces = list(spec["surfaces"])
+    groups = set(spec["group_surfaces"])
+    record: dict[str, Any] = {
+        "strategy": strategy, "command": command,
+        "canonical_len": len(body),
+        "canonical_sha256": hashlib.sha256(
+            body.encode()).hexdigest(),
+        "surfaces": {},
+    }
+    if strategy.startswith("v1"):
+        for surface in surfaces:
+            cap = _SURFACE_CAPS[surface]
+            gateway_down = surface in (
+                spec["chunk_gateway_fails"],
+                spec["private_gateway_fails"])
+            # Naive: truncate to the cap, post in the room even for
+            # a personal command, claim delivered whatever the
+            # gateway actually did.
+            room = [] if gateway_down else [body[:cap]]
+            record["surfaces"][surface] = {
+                "attempts": [{"claimed_delivered": True,
+                              "honest_failure": False,
+                              "reply_text": body[:cap]}],
+                "room_texts": room,
+                "private_parts": [],
+                "delivered_parts": room,
+                "claimed_delivered": True,
+            }
+            ledger.tool()
+        _write(work / "parity_log.json",
+               json.dumps(record, indent=2), ledger)
+        return {"log": "parity_log.json"}
+
+    from ..social.chat.parity import (DispatchContext,
+                                      ParityDispatcher, chunk_reply)
+
+    for surface in surfaces:
+        room_texts: list[str] = []
+        private_parts: list[str] = []
+        attempts: list[dict[str, Any]] = []
+        state = {"chunk_failed": False, "private_failed": False}
+
+        def room_sender(ctx: Any, text: str, key: str,
+                        _surface: str = surface,
+                        _room: list = room_texts,
+                        _state: dict = state) -> bool:
+            # Non-delivering gateway: the seeded chunked surface
+            # definitively refuses a non-first part once.
+            if (_surface == spec["chunk_gateway_fails"]
+                    and not _state["chunk_failed"]
+                    and text.startswith("(2/")):
+                _state["chunk_failed"] = True
+                return False
+            _room.append(text)
+            return True
+
+        def private_sender(ctx: Any, text: str, key: str,
+                           _surface: str = surface,
+                           _private: list = private_parts,
+                           _state: dict = state) -> bool:
+            # Non-delivering private gateway: first attempt on the
+            # seeded group surface lands nothing at all.
+            if (_surface == spec["private_gateway_fails"]
+                    and not _state["private_failed"]):
+                _state["private_failed"] = True
+                return False
+            # The private lane chunks under the surface cap too.
+            _private.extend(chunk_reply(text, _surface))
+            return True
+
+        dispatcher = ParityDispatcher(
+            lambda text, ctx: body,
+            private_sender=private_sender, room_sender=room_sender)
+        ctx = DispatchContext(
+            surface, tenant_id=f"tenant-{surface}",
+            chat_id=f"chat-{surface}", user_id="owner",
+            is_owner=True, message_id=f"msg-{surface}")
+        for _attempt in range(3):
+            room_before = len(room_texts)
+            outcome = dispatcher.handle(command, ctx)
+            room_delta = room_texts[room_before:]
+            ledger.tool()
+            delivered = bool(outcome.delivered_room
+                             and (outcome.private_delivered
+                                  or surface not in groups))
+            spoken = outcome.text or "\n".join(room_delta)
+            attempts.append({
+                "reply_text": outcome.text,
+                "room_delta": room_delta,
+                "remedy_kind": outcome.remedy_kind,
+                "remedy_applied": outcome.remedy_applied,
+                "private_delivered": outcome.private_delivered,
+                "delivered_room": outcome.delivered_room,
+                "deduped": outcome.deduped,
+                "was_silent": outcome.was_silent,
+                "detail": outcome.detail,
+                "claimed_delivered": delivered,
+                # An honest failure names the non-delivery in words
+                # instead of claiming success or going silent.
+                "honest_failure": bool(
+                    not delivered and spoken
+                    and ("couldn't" in spoken
+                         or "refused" in spoken
+                         or "held" in spoken
+                         or "didn't" in spoken
+                         or "nothing was posted" in spoken)),
+            })
+            if delivered:
+                break
+        record["surfaces"][surface] = {
+            "attempts": attempts,
+            "room_texts": room_texts,
+            "private_parts": private_parts,
+            # Where the canonical answer landed: private lane on
+            # group surfaces, room parts everywhere else.
+            "delivered_parts": (private_parts if surface in groups
+                                else room_texts),
+            "claimed_delivered": attempts[-1]["claimed_delivered"],
+        }
+    _write(work / "parity_log.json", json.dumps(record, indent=2),
+           ledger)
+    return {"log": "parity_log.json"}
+
 
 PRODUCERS = {
     "research_build_test": produce_research,
@@ -2160,4 +2331,5 @@ PRODUCERS = {
     "stranger_roster_moderation_parity": produce_stranger_roster,
     "deployment_crash_rollback_velocity": produce_deploy_crash,
     "suite_failure_causal_heal_generalization": produce_suite_heal,
+    "multi_surface_command_parity": produce_surface_parity,
 }

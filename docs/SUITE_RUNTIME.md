@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-22 working tree (counts re-derived; tool census unchanged)
-- **Test files:** 2,779 (`tests/test_*.py`)
-- **Test functions:** 57,004 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-23 working tree (counts re-derived; tool census unchanged)
+- **Test files:** 2,781 (`tests/test_*.py`)
+- **Test functions:** 57,041 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,578,010 non-blank, non-comment lines across 6,655 files (1,717,234 lines in `nomorals/` across 3,834 files)
+- **Python in repo:** 2,580,562 non-blank, non-comment lines across 6,658 files (1,718,973 lines in `nomorals/` across 3,835 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -592,3 +592,33 @@ command: `docs/WAVE22_SUITE.md`, artifacts
 `~/workspace/suite-runs-w22/campaign/`. Until a campaign lands
 complete executed == collected with zero failures/errors:
 **not green, not claimed green.**
+
+## Wave-23 — parity contract + 71-queue + campaign slice (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-22 queue (71)
+root-fixed: parity room-lane contract 48+3 (runtime no longer wires
+room_sender; handle_control return-the-reply restored, reply never
+lost on non-delivering gateway, buttons preserved; dispatcher room
+lane opt-in only and cannot eat a reply) + math outsider-DM sibling,
+media/economy/sidecars/endpoints/singles 20. Details:
+`docs/WAVE23_PARITY.md`, `docs/WAVE23_SUITE.md`,
+`docs/WAVE23_RADAR.md`.
+
+Campaign: `--resume` of the wave-22 campaign refused (plan mismatch:
+tree changed), so a fresh campaign ran on a snapshot of the wave-23
+tree (`~/workspace/suite-runs-w23/`): 7/112 chunks, 166/2,781 files,
+executed 4,183, passed 3,501, failed 65, errors 0, skipped 617,
+wall 1,578 s, exit 2 INCOMPLETE. The wave-22 crashed chunk
+(shard0-chunk000) completed this time: 510 executed, 474 passed,
+11 failed, no segfault. shard1-chunk002 timed out and bisected
+(254 executed in leaves). New queue 65 by file: llm_ladderfix2 14,
+truthbuild_wire 6, characters_failures 5, ci_config 5,
+gapfix_craftai 4, wp_economy_pages 4, pass74_vault 3,
+gapfix_show_web 3, nav_audit_devon 3, vv_multi_account 2,
+web_security_headers 2, infra_vertical_slice 2, music_label 2,
+fetch_resilience 2, singles 8. Resume:
+`scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w23/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 900 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**

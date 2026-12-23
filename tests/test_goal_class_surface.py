@@ -446,7 +446,12 @@ class ChatSurfaceTests(unittest.TestCase):
             message=_msg("/goals", chat_key="telegram:999"))
         self.assertTrue(hasattr(reply, "buttons"))
         rows = reply.buttons
-        self.assertTrue(all(len(row) <= 2 for row in rows))
+        # Wave 23: the grid picker rows stay ≤2 wide; the final
+        # row is the help next-step footer (related /help taps +
+        # Home), appended to actionable replies by design — pin
+        # it separately instead of letting it widen the grid.
+        self.assertTrue(all(len(row) <= 2 for row in rows[:-1]))
+        self.assertIn(("🏠 Home", "menu"), rows[-1])
         flat = [data for row in rows for _, data in row]
         self.assertIn("goals list finance", flat)
         self.assertIn("goals briefing", flat)

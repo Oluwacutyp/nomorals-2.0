@@ -125,7 +125,9 @@ class GameEconomy:
         server earn velocity (``dynamic_price``), then by a live
         shop-sale policy when one is running. With no ledger data
         the base stands — a fresh economy charges list price."""
-        db = getattr(self.store, "db", None)
+        # Store-less economy: no ledger db (catalog renders list
+        # price; gem buys refuse honestly below) — never a crash.
+        db = getattr(getattr(self, "store", None), "db", None)
         price = dynamic_price(int(base_cost), db)
         if sale_pct:
             price = max(1, int(round(
@@ -293,7 +295,9 @@ class GameEconomy:
         if slug not in costs:
             return False, (f"no such gem item {slug!r}. in stock: "
                            f"{', '.join(sorted(costs))}")
-        db = getattr(self.store, "db", None)
+        # Store-less economy: no ledger db (catalog renders list
+        # price; gem buys refuse honestly below) — never a crash.
+        db = getattr(getattr(self, "store", None), "db", None)
         if db is None:
             return False, "gems need the database — try again in a live chat."
         cost = costs[slug]

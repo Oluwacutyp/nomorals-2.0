@@ -1528,6 +1528,21 @@ class ParityDispatcher:
     delivers the final room text (lossless-chunked) itself, in
     which case ``outcome.reply`` comes back empty and
     ``delivered_room`` attests it — the caller must not re-send.
+    Wire it ONLY when the dispatcher owns room delivery. A caller
+    that sends the returned reply itself (the runtime funnel:
+    ``_run_control_command`` -> ``_send_control_reply``, which owns
+    buttons/actionable rendering, progress replacement, the answer
+    claim, and gateway chunking) must NOT wire it — self-delivery
+    there double-sends, strips buttons to plain text, and turns
+    ``handle_control``'s return-the-reply contract into ``""``.
+    Even wired, the room lane never eats a reply: a definitive
+    failure before anything landed returns the full original reply
+    for the caller to deliver, and an actionable reply (buttons /
+    session / media / mentions — payload plain room text cannot
+    carry) is returned intact instead of being flattened. Only a
+    partial or uncertain delivery replaces the reply with the
+    held-parts notice, because re-returning the full text then
+    would double-send the parts that may have landed.
     A sender returns True / a message-id string / a
     SendOutcome-or-RouteResult-shaped object; False is a
     definitive failure, an exception or ``delivery_unknown`` is
@@ -2321,16 +2336,39 @@ class ParityDispatcher:
             return self._with(outcome, reply=reply, **changes)
         return outcome
 
+    @staticmethod
+    def _carries_room_payload(reply: Any) -> bool:
+        """True when the reply carries more than text — buttons /
+        declared actions / a live session / media / mentions.
+        Plain room text cannot carry any of it, so flattening such
+        a reply into a room send silently strips the surface the
+        handler authored (wave 23: WhatsApp /menu lost its session
+        frame and buttons this way)."""
+        for name in ("buttons", "actions", "session", "media",
+                     "mentions"):
+            value = reply.get(name) if isinstance(reply, Mapping) \
+                else getattr(reply, name, None)
+            if value:
+                return True
+        return False
+
     def _deliver_room(self, outcome: DispatchOutcome, body: str,
                       ctx: DispatchContext) -> DispatchOutcome:
         """Chunk the final room text; send it if a room sender is
         wired (exactly-once per part, in order, stop at a hole).
 
         Without a room sender the caller sends ``outcome.reply``
-        (or ``outcome.parts`` on a capped surface). With one, the
-        reply comes back empty + ``delivered_room`` — or, on a
-        part failure, an honest failure line with the unlanded
-        parts retained for a dedupe-safe retry.
+        (or ``outcome.parts`` on a capped surface) — the runtime
+        funnel's shape, where the caller owns buttons, progress
+        replacement, the answer claim, and gateway chunking.
+        With one, a fully landed reply comes back empty +
+        ``delivered_room``. The reply text is never lost: a
+        definitive failure before anything landed, and any
+        actionable reply, return the full original reply for the
+        caller to deliver; only a partial/uncertain delivery
+        (where re-returning the text would double-send) swaps in
+        the held-parts notice, parts retained for a dedupe-safe
+        retry.
         """
         text = outcome.text
         if not outcome.command or not text or outcome.stood_down:
@@ -2351,15 +2389,34 @@ class ParityDispatcher:
             # The spoken reply + landed host card are the delivery;
             # re-sending the short form as room text would duplicate.
             return self._with(outcome, **changes)
+        if self._carries_room_payload(outcome.reply):
+            changes["detail"] = (
+                (outcome.detail + "; ") if outcome.detail else ""
+            ) + ("actionable reply preserved for caller delivery: "
+                 "buttons/session/media cannot ride plain room "
+                 "text, so the room sender was not used")
+            return self._with(outcome, **changes)
         total = len(parts)
+        landed = 0
         for index, part in enumerate(parts, 1):
             state, detail = self._send_deduped(
                 self._room_sender, f"room{index}/{total}", ctx,
                 outcome.command, part)
             if state in ("delivered", "deduped"):
+                landed += 1
                 if state == "deduped":
                     changes["deduped"] = True
                 continue
+            if state == "failed" and landed == 0:
+                # Nothing landed and the refusal is definitive:
+                # hand the full original reply back. Replacing it
+                # with a failure notice loses the answer on every
+                # non-delivering gateway (wave 22: 28 replies).
+                changes.update(
+                    detail=detail + "; nothing landed, full reply "
+                    "returned to the caller for delivery",
+                    remedy_applied=outcome.remedy_applied)
+                return self._with(outcome, **changes)
             changes.update(
                 parts=parts[index - 1:], detail=detail,
                 remedy_applied=outcome.remedy_applied)

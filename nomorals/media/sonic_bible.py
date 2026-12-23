@@ -239,6 +239,11 @@ def register(registry: Any) -> None:
             "style, loudness target."
         ),
         capability=Capability.FS_WRITE,
+        # Only save writes; check/album are pure, show reads.
+        action_capabilities={"check": Capability.FS_READ,
+                             "album": Capability.FS_READ,
+                             "show": Capability.FS_READ,
+                             "save": Capability.FS_WRITE},
     )
     def sonic_bible(action: str = "check", bible: str = "",
                     track: str = "", tracks: str = "",

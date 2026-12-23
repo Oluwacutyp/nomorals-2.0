@@ -82,8 +82,13 @@ def register(registry: Any) -> None:
                 n = 3
             return w.forecast(place or None, days=n)
         if action == "alerts":
-            from ..agents.weather import geocode
-            p = geocode(place or _default_place(settings))
+            from ..agents.weather import GeocodeUnavailable, geocode
+            try:
+                p = geocode(place or _default_place(settings))
+            except GeocodeUnavailable:
+                return {"ok": False,
+                        "error": "weather service unreachable",
+                        "text": "weather service unreachable"}
             if p is None:
                 return {"ok": False, "error": "place not found",
                         "text": f"couldn't find {place!r}"}
@@ -113,8 +118,11 @@ def register(registry: Any) -> None:
                     "text": "\n\n".join(e.chat_line() for e in entries)}
         if action == "tz":
             if place:
-                from ..agents.weather import geocode
-                p = geocode(place)
+                from ..agents.weather import GeocodeUnavailable, geocode
+                try:
+                    p = geocode(place)
+                except GeocodeUnavailable:
+                    p = None  # tz falls back to the owner's zone
                 zone = p.timezone if p else tz_name
                 label = p.label if p else place
             else:

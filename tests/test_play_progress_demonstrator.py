@@ -174,12 +174,22 @@ def _collect(chat_key, title="Song", timeout=30.0):
 
 
 def _patched_net():
-    from nomorals.media.download_kit import ResumeDownloader
+    from contextlib import ExitStack
 
-    return mock.patch.multiple(
+    from nomorals.media.download_kit import ResumeDownloader
+    from nomorals.media.downloader import MediaDownloader
+
+    stack = ExitStack()
+    stack.enter_context(mock.patch.multiple(
         ResumeDownloader,
         _default_head=staticmethod(_fake_head),
-        _default_get_range_stream=staticmethod(_fake_stream))
+        _default_get_range_stream=staticmethod(_fake_stream)))
+    # The browser stage is a network transport too: without this
+    # it really fetched https://fail.test, and the error class it
+    # came back with (proxy SSL vs DNS) decided the test outcome.
+    stack.enter_context(mock.patch.object(
+        MediaDownloader, "_browser_session", return_value=None))
+    return stack
 
 
 def _item(host, title="Song"):

@@ -105,8 +105,22 @@ class OwnerOnlyDeliveryTests(unittest.TestCase):
         res = n.publish("briefing", "morning", "hello owner")
         self.assertTrue(res["delivered"])
         self.assertEqual(res["delivery_state"], "sent")
+        # Wave-17 exactly-once: ONE owner surface delivers, the
+        # other stands down as already-delivered — never both
+        # copies, never a stranger. Both targets are accounted.
         targets = {(p, c) for p, c, _ in gw.sent}
-        self.assertEqual(targets, {("telegram", "111"), ("whatsapp", "222")})
+        self.assertEqual(len(gw.sent), 1)
+        self.assertTrue(
+            targets <= {("telegram", "111"), ("whatsapp", "222")})
+        attempts = {(a["platform"], a["chat_id"]): a
+                    for a in res["attempts"]}
+        self.assertEqual(set(attempts),
+                         {("telegram", "111"), ("whatsapp", "222")})
+        states = sorted(a["state"] for a in attempts.values())
+        self.assertEqual(states, ["sent", "skipped"])
+        skipped = next(a for a in attempts.values()
+                       if a["state"] == "skipped")
+        self.assertIn("already-delivered", skipped["error"])
 
     def test_stranger_never_messaged(self):
         # regression: even if a stranger's chat key somehow appears in a

@@ -290,7 +290,10 @@ def register(registry: Any) -> None:
             "loop (same → check→auto-fix→re-check, up to 3 passes). Hard "
             "axes: tone never contradicts melody, notes in vocal range."
         ),
-        capability=Capability.FS_WRITE,
+        # Pure computation over the supplied lyrics/melody — no
+        # filesystem access at all, let alone a write.
+        capability=Capability.FS_READ,
+        read_only=True,
     )
     def music_critique(action: str = "singability", lyrics: str = "",
                        melody: str = "", language: str = "en",

@@ -14,6 +14,9 @@ research/eval work.
 Layering: imports ``nomorals.core`` only (idle categories); sources,
 prototype callables, sandbox runners and appliers are all injected
 seams, so no live network or install happens inside the organ.
+Wave 23 adds concrete live fetchers (fetchers.py) behind an
+opt-in watchlist flag -- disabled by default, injectable
+transport, never auto-registered.
 """
 from __future__ import annotations
 
@@ -30,6 +33,13 @@ from .idle import (IdleScheduleSpec, register_idle_schedule,
                    run_idle_cycle, submit_idle_cycle,
                    tech_radar_idle_schedule)
 from .sandbox import Sandbox
+from .fetchers import (FeedFetcher, FeedWatch, FetchError,
+                       GitHubReleasesFetcher, HttpClient, PackageWatch,
+                       ProviderModelsFetcher, ProviderWatch, PyPIFetcher,
+                       WatchlistConfig, build_live_producers,
+                       config_from_env, declared_packages,
+                       default_watchlist, load_watchlist,
+                       run_live_fetchers)
 from .producers import (DepartmentBenchmarkProducer,
                         DependencyDriftProducer, LiveFetcherProducer,
                         PlatformMatrixProducer, ProducerContext,
@@ -52,6 +62,12 @@ __all__ = [
     "StaleAssumptionProducer", "default_producers", "ladder_inputs",
     "producer_idle_schedule", "run_local_producers", "run_producers",
     "write_ladder_inputs",
+    # wave 23 live fetchers (opt-in network)
+    "FeedFetcher", "FeedWatch", "FetchError", "GitHubReleasesFetcher",
+    "HttpClient", "PackageWatch", "ProviderModelsFetcher",
+    "ProviderWatch", "PyPIFetcher", "WatchlistConfig",
+    "build_live_producers", "config_from_env", "declared_packages",
+    "default_watchlist", "load_watchlist", "run_live_fetchers",
 ]
 
 
@@ -87,6 +103,14 @@ class TechRadarDepartment:
             self.radar,
             producers if producers is not None else default_producers(),
             **kw)
+
+    # -- live fetchers (wave 23): opt-in, never auto-registered --
+    def live_producers(self, config: Any = None, **kw: Any) -> list[Any]:
+        return build_live_producers(config, **kw)
+
+    def run_live_fetchers(self, config: Any = None, **kw: Any
+                          ) -> dict[str, Any]:
+        return run_live_fetchers(self.radar, config, **kw)
 
     def ladder_inputs(self, **kw: Any) -> dict[str, Any]:
         return ladder_inputs(self.radar, **kw)

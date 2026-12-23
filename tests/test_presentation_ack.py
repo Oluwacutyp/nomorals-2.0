@@ -14,7 +14,8 @@ read-receipt rung. The constitution pinned here:
 - personal surfaces honor the §15 live gate: a standing owner stop
   blocks the act, a degraded brain is observe-only, and a landed
   act is journaled in the personal vault;
-- DM replies anchor to the reply chain like group replies do;
+- DM replies anchor to the TRIGGER message (not the
+  message it quoted — that quoted the wrong message);
 - the slow-reply notice no longer claims she runs on a phone.
 """
 
@@ -493,7 +494,7 @@ class ReceiptHookTests(_RuntimeRig):
             "whatsapp", "222", "hi", message_id="t2"))
         self.assertEqual(adapter.reads, ["whatsapp:222"])
 
-    def test_dm_reply_quotes_the_reply_chain(self) -> None:
+    def test_dm_reply_quotes_the_trigger_not_the_reply_chain(self) -> None:
         adapter = _AckAdapter("telegram-bot")
         runtime = self._runtime({"telegram-bot": adapter})
 
@@ -512,17 +513,28 @@ class ReceiptHookTests(_RuntimeRig):
 
         stub = _GatewayStub()
         runtime.gateway = stub
+        # The anchor is the trigger's own id: message.reply_to is
+        # the message the trigger QUOTED, and anchoring there
+        # quoted Devon's/owner's earlier message (2026-12-04).
         dm = _msg("telegram-bot", "111", "what about this one?",
-                  reply_to="q42")
+                  message_id="m-dm", reply_to="q42")
         runtime._send_reply(dm, ["the answer"])
-        self.assertEqual(stub.sent[0].get("reply_to"), "q42")
-        plain = _msg("telegram-bot", "111", "fresh topic")
-        runtime._send_reply(plain, ["no anchor needed"])
-        self.assertEqual(stub.sent[1].get("reply_to"), "")
+        self.assertEqual(stub.sent[0].get("reply_to"), "m-dm")
+        plain = _msg("telegram-bot", "111", "fresh topic",
+                     message_id="m-plain")
+        runtime._send_reply(plain, ["anchored to itself"])
+        self.assertEqual(stub.sent[1].get("reply_to"), "m-plain")
         group = _msg("telegram-bot", "555", "and this?",
-                     kind=ChatKind.GROUP, reply_to="q7")
+                     kind=ChatKind.GROUP, message_id="m-group",
+                     reply_to="q7")
         runtime._send_reply(group, ["group answer"])
-        self.assertEqual(stub.sent[2].get("reply_to"), "q7")
+        self.assertEqual(stub.sent[2].get("reply_to"), "m-group")
+        # Defensive fallback: a trigger with no id anchors to the
+        # quoted message rather than floating unanchored.
+        anon = _msg("telegram-bot", "111", "id-less",
+                    message_id="", reply_to="q9")
+        runtime._send_reply(anon, ["fallback anchor"])
+        self.assertEqual(stub.sent[3].get("reply_to"), "q9")
 
 
 # ── copy ─────────────────────────────────────────────────────────

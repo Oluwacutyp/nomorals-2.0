@@ -148,15 +148,30 @@ def parse_geocode(payload: dict[str, Any]) -> Place | None:
     )
 
 
+class GeocodeUnavailable(RuntimeError):
+    """The geocoding source could not be reached at all.
+
+    Distinct from "the source answered and knows no such place"
+    (``geocode`` returning None): collapsing the two made the
+    weather endpoint answer 404 place_not_found for Lagos whenever
+    the network was down (wave 23)."""
+
+
 def geocode(place: str, timeout: float = 20.0) -> Place | None:
-    """City name → coordinates.  None when Open-Meteo knows nothing."""
+    """City name → coordinates.
+
+    None only when Open-Meteo ANSWERED with no match; a transport
+    failure raises :class:`GeocodeUnavailable` so callers can say
+    "service unreachable" instead of "no such place"."""
     try:
         payload = _get_json(GEOCODE_URL, {
             "name": place, "count": 1, "language": "en", "format": "json",
         }, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001 — network is best-effort
+    except Exception as exc:  # noqa: BLE001 — named, not swallowed
         _log.debug("geocode failed for %r: %s", place, exc)
-        return None
+        raise GeocodeUnavailable(
+            f"geocoding service unreachable for {place!r}: {exc}"
+        ) from exc
     return parse_geocode(payload)
 
 
@@ -571,12 +586,27 @@ class Weather:
     def _place(self, place: str | None) -> Place | None:
         return geocode(place or self.default_place)
 
+    def _place_or_error(self, place: str | None):
+        """(Place|None, error-dict|None): unreachable is not absent."""
+        try:
+            p = self._place(place)
+        except GeocodeUnavailable:
+            label = place or self.default_place
+            return None, {"ok": False,
+                          "error": "weather service unreachable",
+                          "text": f"weather service unreachable "
+                                  f"for {label}"}
+        if p is None:
+            return None, {"ok": False, "error": "place not found",
+                          "text": f"couldn't find "
+                                  f"{place or self.default_place!r}"}
+        return p, None
+
     def now(self, place: str | None = None,
             units: str = "imperial") -> dict[str, Any]:
-        p = self._place(place)
-        if p is None:
-            return {"ok": False, "error": "place not found",
-                    "text": f"couldn't find {place or self.default_place!r}"}
+        p, err = self._place_or_error(place)
+        if err is not None:
+            return err
         fc = fetch_forecast(p.latitude, p.longitude, days=1, units=units)
         if fc is None or fc["current"] is None:
             return {"ok": False, "error": "forecast unavailable",
@@ -602,10 +632,9 @@ class Weather:
 
     def forecast(self, place: str | None = None, days: int = 3,
                  units: str = "imperial") -> dict[str, Any]:
-        p = self._place(place)
-        if p is None:
-            return {"ok": False, "error": "place not found",
-                    "text": f"couldn't find {place or self.default_place!r}"}
+        p, err = self._place_or_error(place)
+        if err is not None:
+            return err
         fc = fetch_forecast(p.latitude, p.longitude, days=days, units=units)
         if fc is None:
             return {"ok": False, "error": "forecast unavailable",

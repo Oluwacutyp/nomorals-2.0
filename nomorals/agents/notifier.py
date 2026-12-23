@@ -936,6 +936,18 @@ class Notifier:
                     # the stored form must be the Doc actually
                     # delivered (decision line included)
                     doc_json = self._serialize_doc(doc)
+        # Semantic identity IS the exactly-once identity (wave 23):
+        # the content-fingerprint event key collapsed two different
+        # subjects sharing a title/body ("Render completed" x2) in
+        # the wave-17 ledger, undoing the semantic dedup decision.
+        # An explicit producer event_id still wins; an explicit
+        # force-resend (not a decision recurrence) still bypasses.
+        if (not str(event_id or "").strip()
+                and decision is not None and decision.identity
+                and not (force and not decision.force)):
+            _event_key = _canonical_event_key(
+                event_id=f"semantic:{decision.identity}",
+                notification_class=_notif_class)
         if self.db is not None:
             # DEDUPE CHOKE POINT — every proactive send funnels through
             # here, including critical ones.  A publish carrying a

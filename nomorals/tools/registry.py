@@ -283,6 +283,14 @@ class ToolSpec:
     fn: Callable[..., Any]
     description: str = ""
     capability: str = ""
+    # Per-action capability narrowing (wave 23): a multi-action tool
+    # declares its MAXIMUM capability in ``capability`` (catalog
+    # visibility, unknown actions) and may narrow individual
+    # ``action=`` values here — a read-shaped action of a write tool
+    # must not demand the write grant, and a write action must never
+    # ride a read grant. Keys are action names (lower-cased), values
+    # are Capability.* strings. Unlisted actions use ``capability``.
+    action_capabilities: dict[str, str] = field(default_factory=dict)
     parameters: dict[str, Any] = field(default_factory=dict)
     # Confirmation level: False = none, True = text confirmation token,
     # "biometric" = fingerprint approval (above True).
@@ -356,6 +364,17 @@ class ToolSpec:
         # whatsapp.py historically passed one) and normalize it to the
         # flat contract, so every consumer sees real parameter names.
         self.parameters = _normalize_parameters(self.parameters)
+        _ac: dict[str, str] = {}
+        for _action, _cap in dict(self.action_capabilities or {}).items():
+            _a = str(_action or "").strip().lower()
+            _c = str(_cap or "").strip()
+            if not _a or not _c or _c == "owner":
+                raise ValidationError(
+                    f"tool {self.name!r}: action_capabilities entries "
+                    f"must map a non-empty action to a real capability; "
+                    f"got {_action!r}: {_cap!r}")
+            _ac[_a] = _c
+        self.action_capabilities = _ac
         # The cancellation + lease declarations are typed: malformed
         # declarations are refused at registration, never silently
         # coerced — a guessed mechanism would be a lie on the ticket
@@ -397,6 +416,17 @@ class ToolSpec:
                 f"tool {self.name!r}: needs_brain must be None, True or "
                 f"False; got {self.needs_brain!r}")
 
+    def capability_for(self, kwargs: dict[str, Any] | None = None) -> str:
+        """The capability one call needs: the per-action narrowing
+        for its ``action=`` value when declared, else the tool's
+        declared (maximum) capability."""
+        if self.action_capabilities:
+            action = str((kwargs or {}).get("action") or "").strip().lower()
+            narrowed = self.action_capabilities.get(action)
+            if narrowed:
+                return narrowed
+        return self.capability
+
     def resolved_annotations(self) -> dict[str, bool]:
         """Explicit annotations merged over kind-derived defaults."""
         merged = annotations_for_kind(self.kind)
@@ -428,6 +458,7 @@ class ToolSpec:
             "title": self.title or self.name,
             "description": self.description,
             "capability": self.capability,
+            "action_capabilities": dict(self.action_capabilities),
             # Doc 18 §3 row export: cancellation + lease declarations
             # ride the schema verbatim — "" cancellation = undeclared,
             # None lease_needs = never declared (distinct from [] =
@@ -3215,6 +3246,7 @@ class ToolRegistry:
         *,
         description: str = "",
         capability: str = "",
+        action_capabilities: dict[str, str] | None = None,
         parameters: dict[str, Any] | None = None,
         confirm: bool | str = False,
         kind: str = "io",
@@ -3276,6 +3308,14 @@ class ToolRegistry:
                 from ..core.policy import Capability as _Cap
                 if _cap not in _Cap.ALL and _cap not in self._capability_extensions:
                     self._discovered_extensions.add(_cap)
+            # Per-action narrowings obey the same vocabulary rule.
+            for _acap in dict(action_capabilities or {}).values():
+                _ac = str(_acap or "").strip()
+                if _ac and _ac != "none":
+                    from ..core.policy import Capability as _CapA
+                    if _ac not in _CapA.ALL \
+                            and _ac not in self._capability_extensions:
+                        self._discovered_extensions.add(_ac)
             # Slice 42: the effective lease declaration. The
             # adjudication table may replace the caller's None with
             # a declared value below; the ToolSpec takes this local,
@@ -3323,6 +3363,7 @@ class ToolRegistry:
                 description=sanitize_tool_description(
                     name, description or first_line or name),
                 capability=capability,
+                action_capabilities=dict(action_capabilities or {}),
                 parameters=parameters or _infer_parameters(func),
                 confirm=confirm,
                 kind=kind,
@@ -4658,7 +4699,8 @@ class ToolRegistry:
         None = unlimited unless the job/policy sets them.
         """
         spec = self._tools.get(tool)
-        capability = spec.capability if spec is not None else ""
+        capability = (spec.capability_for(args)
+                      if spec is not None else "")
         effective = str(mode or self.routine_confirm_mode).strip().lower()
         if effective not in self.ROUTINE_CONFIRM_MODES:
             effective = self.routine_confirm_mode
@@ -4691,11 +4733,11 @@ class ToolRegistry:
             "routine_allowlist": self.routine_allowlist,
             "paths": self._path_args(kwargs),
             "oversight": is_oversight_target(
-                spec.name, spec.capability, kwargs),
+                spec.name, spec.capability_for(kwargs), kwargs),
             "spec_confirm": bool(spec.confirm),
         }
         return policy._routine_exemption(
-            spec.capability, ctx, routine_grant, dry_run=True)
+            spec.capability_for(kwargs), ctx, routine_grant, dry_run=True)
 
     # ── dispatch ─────────────────────────────────────────────────────────────
     def _call_inner(
@@ -4725,6 +4767,11 @@ class ToolRegistry:
         spec = self._tools.get(name)
         if spec is None:
             return Err(ToolNotFound(_unknown_tool_message(name, self._tools)))
+        # Per-action narrowing: every gate below (confirm, policy,
+        # grant, audit) judges THIS call's capability, not the
+        # tool's maximum — read actions of a write tool run under a
+        # read grant; write actions still demand the write grant.
+        eff_cap = spec.capability_for(kwargs)
         if spec.deprecated and name not in self._deprecated_warned:
             with self._lock:
                 self._deprecated_warned.add(name)
@@ -4765,7 +4812,7 @@ class ToolRegistry:
             if _health is not None and getattr(_health, "status", "") == "down":
                 _msg = f"tool {name!r} is down (health: {_health.last_error or 'probe failing'}); refusing to call it"
                 if self.health_mode == "refuse":
-                    self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=_msg)
+                    self._audit(name, actor, eff_cap, "deny", kwargs, 0.0, error=_msg)
                     self._bump_stats(denied=1)
                     return Err(ToolError(_msg, code="tool.health_down"))
                 _log.warning("%s; proceeding (health_mode=warn)", _msg)
@@ -4782,7 +4829,7 @@ class ToolRegistry:
                 self._routine_peek(spec, kwargs, routine_grant,
                                    mode=routine_mode)
             _ok_token = False
-            if policy is not None and spec.capability in _Cap2.CONFIRMABLE:
+            if policy is not None and eff_cap in _Cap2.CONFIRMABLE:
                 # Policy.check above already consumed (and validated) the
                 # token for CONFIRMABLE capabilities — consuming it again
                 # would falsely deny a valid single-use token. The
@@ -4791,7 +4838,7 @@ class ToolRegistry:
                 _ok_token = True
             elif policy is not None:
                 _ok_token = policy._consume_confirmation(
-                    confirmation or "", spec.capability,
+                    confirmation or "", eff_cap,
                     args_digest=_digest)
             elif confirmation:
                 # No policy to validate against: a presented token cannot
@@ -4805,14 +4852,14 @@ class ToolRegistry:
                         + (" (biometric)" if spec.confirm == "biometric" else "")
                         + " before it may run"
                         + (f" ({_routine_reason})" if _routine_reason else ""))
-                self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=_msg)
+                self._audit(name, actor, eff_cap, "deny", kwargs, 0.0, error=_msg)
                 self._bump_stats(denied=1)
-                return Err(CapabilityDenied(_msg, capability=spec.capability, actor=actor))
+                return Err(CapabilityDenied(_msg, capability=eff_cap, actor=actor))
         elif spec.confirm and self.confirm_mode == "off":
             _log.warning("tool %r has confirm=%r but confirm_mode=off; running without confirmation", name, spec.confirm)
 
-        if self.enforce and (not spec.capability
-                             or spec.capability == "none"):
+        if self.enforce and (not eff_cap
+                             or eff_cap == "none"):
             # Deny-closed for capability-less tools (profile-runtime
             # Track B, item 8): the grant checks below only fire
             # when a real capability is declared, so a tool with an
@@ -4823,8 +4870,13 @@ class ToolRegistry:
             # with a named reason (add it to
             # PUBLIC_CAPABILITYLESS_ALLOWLIST with its audit reason,
             # or declare a real capability).
-            if name not in PUBLIC_CAPABILITYLESS_ALLOWLIST:
-                self._audit(name, actor, spec.capability, "deny", kwargs,
+            _action_public = (
+                eff_cap == "none" and bool(spec.action_capabilities)
+                and str(kwargs.get("action") or "").strip().lower()
+                in spec.action_capabilities)
+            if name not in PUBLIC_CAPABILITYLESS_ALLOWLIST \
+                    and not _action_public:
+                self._audit(name, actor, eff_cap, "deny", kwargs,
                             0.0, error="capability-less tool not allowlisted")
                 self._bump_stats(denied=1)
                 return Err(CapabilityDenied(
@@ -4832,8 +4884,8 @@ class ToolRegistry:
                     f"on the public allowlist — declare a real "
                     f"capability or add it to "
                     f"PUBLIC_CAPABILITYLESS_ALLOWLIST with its reason",
-                    capability=spec.capability, actor=actor))
-        if self.enforce and spec.capability and spec.capability != "none" and policy is not None:
+                    capability=eff_cap, actor=actor))
+        if self.enforce and eff_cap and eff_cap != "none" and policy is not None:
             # Argument-bound enforcement: the policy sees the exact
             # arguments, not just the capability string, so a
             # confirmation for one target cannot be redirected to
@@ -4844,14 +4896,14 @@ class ToolRegistry:
 
             digest = args_digest(kwargs)
             decision = policy.check(
-                spec.capability, actor=actor, grant=grant,
+                eff_cap, actor=actor, grant=grant,
                 confirmation=confirmation,
                 routine_grant=routine_grant,
                 context={
                     "tool": name,
                     "args_digest": digest,
                     "oversight": is_oversight_target(
-                        name, spec.capability, kwargs),
+                        name, eff_cap, kwargs),
                     "routine_mode": routine_mode or self.routine_confirm_mode,
                     "routine_allowlist": self.routine_allowlist,
                     "paths": self._path_args(kwargs),
@@ -4861,16 +4913,16 @@ class ToolRegistry:
                 },
             )
             if not decision.allowed:
-                self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error=decision.reason)
+                self._audit(name, actor, eff_cap, "deny", kwargs, 0.0, error=decision.reason)
                 self._bump_stats(denied=1)
-                return Err(CapabilityDenied(decision.reason, capability=spec.capability, actor=actor))
-        elif self.enforce and spec.capability and spec.capability != "none" and not grant.grants(spec.capability):
-            self._audit(name, actor, spec.capability, "deny", kwargs, 0.0, error="not granted")
+                return Err(CapabilityDenied(decision.reason, capability=eff_cap, actor=actor))
+        elif self.enforce and eff_cap and eff_cap != "none" and not grant.grants(eff_cap):
+            self._audit(name, actor, eff_cap, "deny", kwargs, 0.0, error="not granted")
             self._bump_stats(denied=1)
             return Err(
                 CapabilityDenied(
-                    f"actor {actor!r} lacks {spec.capability!r}",
-                    capability=spec.capability, actor=actor,
+                    f"actor {actor!r} lacks {eff_cap!r}",
+                    capability=eff_cap, actor=actor,
                 )
             )
 
@@ -4885,7 +4937,7 @@ class ToolRegistry:
         # doc-20 P2 healer's posture at this same funnel).
         lease_holds, contention = self._acquire_declared_leases(spec)
         if contention is not None:
-            self._audit(name, actor, spec.capability, "deny", kwargs,
+            self._audit(name, actor, eff_cap, "deny", kwargs,
                         0.0, error=contention)
             self._bump_stats(denied=1)
             return Err(ToolError(contention))
@@ -4899,7 +4951,7 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 - tool failures are results
                 elapsed = time.perf_counter() - started
                 error = classify(exc)
-                self._audit(name, actor, spec.capability, "allow", kwargs, elapsed, error=error.message)
+                self._audit(name, actor, eff_cap, "allow", kwargs, elapsed, error=error.message)
                 self._bump_stats(errors=1, calls=1, seconds=elapsed)
                 _log.debug("tool %s failed: %s", name, error.message)
                 self._record_failure_ledger(name, error.message, str(exc))
@@ -4908,7 +4960,7 @@ class ToolRegistry:
             elapsed = time.perf_counter() - started
             outcome = self._translate_result(spec, result)
             if outcome.ok:
-                self._audit(name, actor, spec.capability, "allow", kwargs,
+                self._audit(name, actor, eff_cap, "allow", kwargs,
                             elapsed, ok=True)
                 self._bump_stats(calls=1, seconds=elapsed)
             else:
@@ -4917,7 +4969,7 @@ class ToolRegistry:
                 # and the failure ledger exactly like a raised one — F08:
                 # it must not flow down the successful-call path.
                 error = outcome.error
-                self._audit(name, actor, spec.capability, "allow", kwargs,
+                self._audit(name, actor, eff_cap, "allow", kwargs,
                             elapsed, error=error.message)
                 self._bump_stats(errors=1, calls=1, seconds=elapsed)
                 _log.debug("tool %s reported failure: %s", name, error.message)
@@ -6015,7 +6067,8 @@ class ToolRegistry:
 
 
     # ── grant inspector / simulator / dashboard ──────────────────────────
-    def least_privilege(self, name: str) -> dict[str, Any]:
+    def least_privilege(self, name: str,
+                        action: str = "") -> dict[str, Any]:
         """The minimal grant that runs ``name`` — exactly its declared
         capability, nothing more — plus what confirmation it needs."""
         from ..core.policy import Capability as _Cap
@@ -6023,9 +6076,10 @@ class ToolRegistry:
         spec = self._tools.get(name)
         if spec is None:
             return {"ok": False, "error": _unknown_tool_message(name, self._tools)}
-        cap = spec.capability or ""
+        cap = spec.capability_for({"action": action}) or ""
         return {
             "ok": True, "tool": name, "capability": cap,
+            "action_capabilities": dict(spec.action_capabilities),
             "minimal_grant": [cap] if cap and cap != "none" else [],
             "confirm": spec.confirm,
             "confirmable": cap in _Cap.CONFIRMABLE,
@@ -6063,6 +6117,7 @@ class ToolRegistry:
                     "error": _unknown_tool_message(name, self._tools),
                     "would_allow": False}
         kwargs = dict(args or {})
+        eff_cap = spec.capability_for(kwargs)
         grant = self._resolve_grant(capabilities)
         mode = str(routine_mode or self.routine_confirm_mode).lower()
         # The policy first: the dry-run grant must share the policy's
@@ -6073,7 +6128,7 @@ class ToolRegistry:
         routine_grant = None
         if routine_job:
             routine_grant = RoutineGrant(
-                job=routine_job, tool=name, capability=spec.capability,
+                job=routine_job, tool=name, capability=eff_cap,
                 clock=policy.clock)
         gates: list[dict[str, Any]] = []
         health = self._health.get(name)
@@ -6083,23 +6138,23 @@ class ToolRegistry:
             health_down and self.health_mode == "refuse"),
             "detail": (f"down: {health.last_error}" if health_down
                        else "not down")})
-        granted = (not spec.capability or spec.capability == "none"
-                   or grant.grants(spec.capability))
+        granted = (not eff_cap or eff_cap == "none"
+                   or grant.grants(eff_cap))
         gates.append({"gate": "capability grant", "pass": bool(granted),
-                      "detail": (f"actor holds {spec.capability!r}"
+                      "detail": (f"actor holds {eff_cap!r}"
                                  if granted else
-                                 f"actor lacks {spec.capability!r}; "
+                                 f"actor lacks {eff_cap!r}; "
                                  f"grant={grant.as_list()}")})
         decision = None
-        if spec.capability and spec.capability != "none":
+        if eff_cap and eff_cap != "none":
             decision = policy.check(
-                spec.capability, actor=actor, grant=grant,
+                eff_cap, actor=actor, grant=grant,
                 confirmation=confirmation, routine_grant=routine_grant,
                 dry_run=True,
                 context={
                     "tool": name, "args_digest": args_digest(kwargs),
                     "oversight": is_oversight_target(
-                        name, spec.capability, kwargs),
+                        name, eff_cap, kwargs),
                     "routine_mode": mode,
                     "routine_allowlist": self.routine_allowlist,
                     "paths": self._path_args(kwargs),
@@ -6116,22 +6171,22 @@ class ToolRegistry:
             rok, rmode, rreason = self._routine_peek(
                 spec, kwargs, routine_grant, mode=mode)
             token_ok = bool(confirmation) and policy._peek_confirmation(
-                confirmation, spec.capability,
+                confirmation, eff_cap,
                 args_digest=args_digest(kwargs))
             gates.append({"gate": "spec.confirm", "pass": bool(
-                rok or token_ok or spec.capability in _Cap.CONFIRMABLE
+                rok or token_ok or eff_cap in _Cap.CONFIRMABLE
                 and decision is not None and decision.allowed),
                 "detail": (rreason or
                            f"confirm={spec.confirm!r}; token "
                            f"{'valid' if token_ok else 'absent/invalid'}")})
         would_allow = all(g["pass"] for g in gates)
         excess = [c for c in grant.as_list()
-                  if c != spec.capability and c != "*"]
+                  if c != eff_cap and c != "*"]
         if "*" in grant.patterns:
             excess = ["* (full grant)"]
         return {
             "ok": True, "tool": name, "actor": actor,
-            "capability": spec.capability, "confirm": spec.confirm,
+            "capability": eff_cap, "confirm": spec.confirm,
             "would_allow": would_allow,
             "verdict": ("WOULD ALLOW" if would_allow else "WOULD DENY"),
             "reason": (decision.reason if decision is not None else

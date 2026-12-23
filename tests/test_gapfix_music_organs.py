@@ -64,6 +64,11 @@ def _registry(tmp_path):
     return ctx, registry
 
 
+def _grant(*caps):
+    from nomorals.core.policy import CapabilitySet
+    return CapabilitySet.of(*caps)
+
+
 def _bible_dict():
     return {"artist": "Test", "album": "One", "keys": ["C", "G"],
             "mode": "any", "bpm_range": [95, 110], "genres": ["afrobeats"],
@@ -97,8 +102,10 @@ class TestToolsCallable:
     def test_sonic_bible_tool_check(self, tmp_path):
         _, registry = _registry(tmp_path)
         registry.register_builtins()
+        # check is read-shaped: a read grant suffices, no fs.write.
         out = registry.call(
-            "sonic_bible", action="check", bible=json.dumps(_bible_dict()),
+            "sonic_bible", capabilities=_grant("fs.read"),
+            action="check", bible=json.dumps(_bible_dict()),
             track=json.dumps({"title": "t1", "key": "C", "bpm": 100,
                               "genre": "afrobeats",
                               "palette": ["log drum", "shaker"],
@@ -113,7 +120,9 @@ class TestToolsCallable:
                      "melody": [[64, 0.0, 0.5], [60, 0.5, 0.5]]},
                     {"name": "chorus", "lyrics": ["owó owó"],
                      "melody": [[60, 0.0, 0.5], [64, 0.5, 0.5]]}]
-        out = registry.call("music_critique", action="loop", title="t",
+        out = registry.call("music_critique",
+                            capabilities=_grant("fs.read"),
+                            action="loop", title="t",
                             sections=json.dumps(sections), language="yo")
         assert out.ok, out
         assert out.value["fixes_applied"]
@@ -121,7 +130,8 @@ class TestToolsCallable:
     def test_genre_lora_tool_spec(self, tmp_path):
         _, registry = _registry(tmp_path)
         registry.register_builtins()
-        out = registry.call("genre_lora", action="spec", genre="amapiano")
+        out = registry.call("genre_lora", capabilities=_grant("fs.read"),
+                            action="spec", genre="amapiano")
         assert out.ok, out
         assert out.value["spec"]["activation_tag"] == "amapiano-style"
 
@@ -144,11 +154,23 @@ class TestBibleStore:
     def test_tool_save_show(self, tmp_path):
         _, registry = _registry(tmp_path)
         registry.register_builtins()
-        out = registry.call("sonic_bible", action="save",
+        # save writes: a read grant must NOT suffice.
+        denied = registry.call("sonic_bible",
+                               capabilities=_grant("fs.read"),
+                               action="save",
+                               bible=json.dumps(_bible_dict()),
+                               path=str(tmp_path / "b.json"))
+        assert not denied.ok
+        assert "fs.write" in str(denied.error)
+        out = registry.call("sonic_bible",
+                            capabilities=_grant("fs.write"),
+                            action="save",
                             bible=json.dumps(_bible_dict()),
                             path=str(tmp_path / "b.json"))
         assert out.ok, out
-        out2 = registry.call("sonic_bible", action="show",
+        out2 = registry.call("sonic_bible",
+                             capabilities=_grant("fs.read"),
+                             action="show",
                              path=str(tmp_path / "b.json"))
         assert out2.ok, out2
         assert out2.value["bible"]["artist"] == "Test"
@@ -256,10 +278,26 @@ class TestRouteStageModels:
         routing = route_stage_models(
             self._req(tmp_path),
             bed_probe=lambda: [], vocal_probe=lambda: False,
-            rvc_probe=lambda name: False)
+            rvc_probe=lambda name: False, dsp_probe=lambda: False)
         for task in ("bed", "vocal", "rvc"):
             assert routing[task]["model_id"] is None
             assert routing[task]["reason"]
+
+    def test_dsp_bed_routes_at_standard_never_master(self, tmp_path):
+        # The DSP producer is a routed candidate, not a bypass: it
+        # clears the standard bar and honestly fails master.
+        from nomorals.media.musicgen_chain import route_stage_models
+        routing = route_stage_models(
+            self._req(tmp_path),
+            bed_probe=lambda: [], vocal_probe=lambda: False,
+            rvc_probe=lambda name: False)
+        assert routing["bed"]["model_id"] == "beat-producer"
+        routing_master = route_stage_models(
+            self._req(tmp_path, quality_level="master"),
+            bed_probe=lambda: [], vocal_probe=lambda: False,
+            rvc_probe=lambda name: False)
+        assert routing_master["bed"]["model_id"] is None
+        assert routing_master["bed"]["reason"]
 
     def test_turbo_routes_but_not_at_master_bar(self, tmp_path):
         from nomorals.media.musicgen_chain import route_stage_models
@@ -330,6 +368,22 @@ class TestRunChainRouting:
         req = ChainRequest(title="t", lyrics="la la", language="en",
                            workdir=str(tmp_path))
         res = run_chain(req, bed_probe=lambda: [], vocal_probe=lambda: False,
+                        rvc_probe=lambda name: False,
+                        dsp_probe=lambda: False)
+        assert res.ok is False
+        bed = next(s for s in res.stages if s.name == "bed")
+        assert bed.status == "skipped"
+        assert "no candidate" in bed.detail
+
+    def test_run_chain_master_never_ships_dsp_bed(self, tmp_path):
+        # No neural backend + master rung: the DSP bed is below the
+        # bar, so the chain fails honestly instead of shipping it.
+        from nomorals.media.musicgen_chain import ChainRequest, run_chain
+        req = ChainRequest(title="t", lyrics="la la", language="en",
+                           quality_level="master",
+                           workdir=str(tmp_path))
+        res = run_chain(req, bed_probe=lambda: [],
+                        vocal_probe=lambda: False,
                         rvc_probe=lambda name: False)
         assert res.ok is False
         bed = next(s for s in res.stages if s.name == "bed")
@@ -355,7 +409,9 @@ class TestGenreLoraTrainRegisters:
         monkeypatch.setattr(ab, "DEFAULT_LORA_REGISTRY", reg_path)
         _, registry = _registry(tmp_path)
         registry.register_builtins()
-        out = registry.call("genre_lora", action="train", genre="amapiano",
+        out = registry.call("genre_lora",
+                            capabilities=_grant("fs.write"),
+                            action="train", genre="amapiano",
                             corpus_dir=str(tmp_path), dry_run=False,
                             output_dir=str(out_dir))
         assert out.ok, out

@@ -228,7 +228,12 @@ def test_395_list_books_corrupt_book_skipped_recorded_counted(caplog):
             mock.patch("json.loads", logging_loads):
         books = forge.list_books()
     assert [b["slug"] for b in books] == ["good-book"]  # contract preserved
-    assert len(loads_calls) == 2  # both files' reads attempted
+    # Both files' reads attempted exactly once. Counted by content,
+    # not total: json.loads is process-global, so a background
+    # thread's unrelated load inside the window is not this pin's
+    # business (wave 23 — it flaked under parallel load).
+    assert loads_calls.count("{not json") == 1
+    assert sum(c.startswith('{\n  "topic"') for c in loads_calls) == 1
     assert forge.last_list_unreadable == 1  # no-json dir NOT counted
     assert any("skipping unreadable book" in r.message
                for r in caplog.records)
@@ -308,15 +313,22 @@ def test_395_partner_list_renders_unreadable_not_absence():
     out = m._control_book("list", "k")
     assert "no readable books" in out and "1 book(s)" in out
     assert "no books yet" not in out
-    out = m._control_book("status", "k")
-    assert "no readable books" in out
-    assert "no books on disk yet" not in out
+    # status renders the designed card (ActionableMessage with
+    # buttons); the honest distinction rides its text.
+    status = m._control_book("status", "k")
+    assert "no readable books" in status.text
+    assert "1 book(s)" in status.text
+    assert "no books on disk yet" not in status.text
+    assert "no authored books on disk yet" not in status.text
+    assert status.buttons
     tmp = tempfile.mkdtemp()
     m2 = RuntimeSearchMixin.__new__(RuntimeSearchMixin)
     m2.context = SimpleNamespace(
         settings=SimpleNamespace(workspace_dir=tmp))
     assert m2._control_book("list", "k").startswith("no books yet.")
-    assert m2._control_book("status", "k") == "no books on disk yet."
+    empty_status = m2._control_book("status", "k")
+    assert "no authored books on disk yet" in empty_status.text
+    assert "no readable books" not in empty_status.text
 
 
 def test_395_book_list_tool_includes_unreadable_count():

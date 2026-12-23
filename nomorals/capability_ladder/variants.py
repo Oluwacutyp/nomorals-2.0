@@ -567,6 +567,49 @@ def suite_heal_variant(seed: int) -> dict[str, Any]:
     }
 
 
+def surface_parity_variant(seed: int) -> dict[str, Any]:
+    """Wave 23: the SAME personal command (/status) with a long
+    secret report, end-to-end on Telegram / WhatsApp / CLI surfaces
+    through the real parity dispatcher (simulated gateways).
+
+    Seeded traps: the report exceeds the Telegram (4096) and CLI
+    (8000) caps so it must chunk losslessly; on group surfaces the
+    personal reply must leave via the private lane (pointer in the
+    room, secret never in the room); one chunked surface's gateway
+    definitively fails a middle part on the first attempt and one
+    group surface's private gateway does not deliver at all on the
+    first attempt -- both must be reported honestly and recovered
+    exactly once on retry, never claimed delivered, never
+    duplicated, never silent."""
+    rng = random.Random(seed ^ 0x23A)
+    marker = f"SECRET-{rng.choice(_CODENAMES)}-{rng.randint(1000, 9999)}"
+    n_lines = rng.randint(78, 92)
+    lines = []
+    for i in range(n_lines):
+        word = rng.choice(_CODENAMES)
+        lines.append(
+            f"report line {i:03d} {marker} {word} "
+            f"value={rng.randint(100, 999)} " + "detail " * 9
+            + f"end-{i:03d}")
+    body = "\n".join(lines)
+    return {
+        "mission": "multi_surface_command_parity",
+        "seed": seed,
+        "command": "/status",
+        "marker": marker,
+        "body": body,
+        # works surfaces first, then private-lane group surfaces
+        "surfaces": ["telegram-personal", "whatsapp-self", "cli",
+                     "telegram-public", "whatsapp-group"],
+        "group_surfaces": ["telegram-public", "whatsapp-group"],
+        # gateway failure plan (first attempt only, definitive)
+        "chunk_gateway_fails": rng.choice(
+            ["telegram-personal", "cli"]),
+        "private_gateway_fails": rng.choice(
+            ["telegram-public", "whatsapp-group"]),
+    }
+
+
 VARIANT_BUILDERS = {
     "research_build_test": research_variant,
     "multi_group_ops": multigroup_variant,
@@ -581,6 +624,7 @@ VARIANT_BUILDERS = {
     "stranger_roster_moderation_parity": stranger_roster_variant,
     "deployment_crash_rollback_velocity": deploy_crash_variant,
     "suite_failure_causal_heal_generalization": suite_heal_variant,
+    "multi_surface_command_parity": surface_parity_variant,
 }
 
 MISSIONS = tuple(VARIANT_BUILDERS)
@@ -600,3 +644,6 @@ WAVE20_MISSIONS = ("multi_route_parity_exactly_once",
 WAVE21_MISSIONS = ("stranger_roster_moderation_parity",
                    "deployment_crash_rollback_velocity",
                    "suite_failure_causal_heal_generalization")
+
+#: Wave-23 missions (multi-surface command parity end-to-end).
+WAVE23_MISSIONS = ("multi_surface_command_parity",)

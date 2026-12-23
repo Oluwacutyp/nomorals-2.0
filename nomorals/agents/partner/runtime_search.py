@@ -553,12 +553,19 @@ class RuntimeSearchMixin:
                     return _one_line(parts[1])
                 books = forge.list_books()
                 lines = [_novel_section("authored books")]
-                if not books:
+                if not books and forge.last_list_unreadable:
+                    # Corrupt-only store is not absence (395): say so
+                    # in the same words the list verb uses.
+                    lines.append(
+                        f"no readable books — "
+                        f"{forge.last_list_unreadable} book(s) on disk "
+                        f"are unreadable (corrupt book.json).")
+                elif not books:
                     lines.append("no authored books on disk yet:")
                     lines.append(_copy("/book <topic> [chapters]"))
                 lines += [f"{b['slug']} — {b['status']} · {b['written']}/{b['chapters']} ch · "
                           f"{b['words']} words" for b in books]
-                if forge.last_list_unreadable:
+                if books and forge.last_list_unreadable:
                     lines.append(f"  ({forge.last_list_unreadable} book(s) on disk"
                                  " unreadable — corrupt book.json)")
                 return self._books_status_reply("book",

@@ -213,17 +213,38 @@ class RaidDropTests(unittest.TestCase):
         self.assertEqual(game.victory_loot(room), {})
 
     def test_victory_loot_rolls_raid_gear_only(self):
+        # Contract (A2 declarative forge): non-MVP drops are
+        # raid-exclusive catalog slugs only; the MVP's piece is a
+        # forged LootItem (unique loot: slug, non-raid base, real
+        # rarity) — never a shop slug. Both kinds must occur.
         room, _ = self.engine.start("test:raid2", "raid", ADA,
                                     kind="group")
+        self.engine.join("test:raid2", BOB)
         room.state["won"] = True
-        room.state["dmg"] = {ADA.key: 100}
-        seen = set()
-        for _ in range(200):
+        room.state["dmg"] = {ADA.key: 100, BOB.key: 0}
+        raid_slugs = set()
+        forged = []
+        for _ in range(400):
             drops = self.game.victory_loot(room)
-            for slugs in drops.values():
-                seen.update(slugs)
-        self.assertTrue(seen)
-        self.assertTrue(seen <= set(RAID_EXCLUSIVE_GEAR))
+            for key, pieces in drops.items():
+                for piece in pieces:
+                    if isinstance(piece, str):
+                        raid_slugs.add(piece)
+                        self.assertNotEqual(
+                            key, ADA.key,
+                            "MVP drop must be the forged piece")
+                    else:
+                        forged.append(piece)
+                        self.assertEqual(key, ADA.key)
+        self.assertTrue(raid_slugs)
+        self.assertTrue(raid_slugs <= set(RAID_EXCLUSIVE_GEAR))
+        self.assertTrue(forged)
+        for piece in forged:
+            self.assertTrue(piece.slug.startswith("loot:"))
+            self.assertIn(piece.base_slug, GEAR_CATALOG)
+            self.assertFalse(GEAR_CATALOG[piece.base_slug].raid_only)
+            self.assertIn(piece.base_slug, piece.slug)
+            self.assertIn(piece.rarity, ("magic", "rare", "unique"))
 
     def test_mvp_gets_better_odds(self):
         room, _ = self.engine.start("test:raid3", "raid", ADA,

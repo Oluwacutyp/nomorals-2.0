@@ -505,7 +505,17 @@ def test_tool_trends_renders_claims_without_internal_ids(
     store = _trend_store(base=time.time() - 20000.0)
     registry = _tool_registry(tmp_path, monkeypatch, store)
 
-    out = registry.call("video_explore", action="trends")
+    from nomorals.core.policy import CapabilitySet
+    # trends evaluates + writes claims to the local store: fs.write,
+    # NOT net.out (only run/sweep touch the network).
+    denied = registry.call(
+        "video_explore", capabilities=CapabilitySet.of("net.out"),
+        action="trends")
+    assert not denied.ok
+    assert "fs.write" in str(denied.error)
+    out = registry.call(
+        "video_explore", capabilities=CapabilitySet.of("fs.write"),
+        action="trends")
     assert out.ok, out.error if not out.ok else ""
     payload = out.unwrap()
     assert payload["count"] == 1
@@ -523,7 +533,9 @@ def test_tool_trends_renders_claims_without_internal_ids(
     assert claim["claim_id"] in str(payload["claims"])
 
     # refresh=false renders the stored set without re-evaluating
-    out = registry.call("video_explore", action="trends", refresh=False)
+    out = registry.call(
+        "video_explore", capabilities=CapabilitySet.of("fs.write"),
+        action="trends", refresh=False)
     assert out.ok
     assert out.unwrap()["evaluation"] is None
     assert out.unwrap()["count"] == 1

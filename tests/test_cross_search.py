@@ -34,6 +34,7 @@ one cap, every hit naming its platform and its chat.
 from __future__ import annotations
 
 import itertools
+import uuid
 
 import pytest
 
@@ -295,7 +296,25 @@ def composed(tmp_path_factory):
     })
     context = build_context(settings, with_executor=False,
                             with_tools=False)
-    gateway = ChatGateway({"local": LocalAdapter()}, db=None)
+    class _PrivateLaneAdapter:
+        """Gateway-side WhatsApp adapter: records the parity
+        funnel's private-lane delivery (the search adapter above
+        is stubbed separately via _adapter_for)."""
+        name = "whatsapp"
+        platform = "whatsapp"
+
+        def __init__(self):
+            self.sent = []
+
+        def send(self, chat, text, **kwargs):
+            from nomorals.social.chat.base import SendResult
+            self.sent.append((chat, text))
+            return SendResult(ok=True, platform="whatsapp",
+                              message_id=f"priv-{len(self.sent)}")
+
+    private_lane = _PrivateLaneAdapter()
+    gateway = ChatGateway({"local": LocalAdapter(),
+                           "whatsapp": private_lane}, db=None)
     runtime = PartnerRuntime(context, gateway=gateway)
     sup = runtime._pairing_supervisor()
     ws = Path(settings.workspace_dir)
@@ -315,7 +334,8 @@ def composed(tmp_path_factory):
     runtime._adapter_for = (  # type: ignore[method-assign]
         lambda platform: wa
         if platform == "whatsapp" else None)
-    env = {"runtime": runtime, "wa": wa, "sup": sup, "tmp": tmp}
+    env = {"runtime": runtime, "wa": wa, "sup": sup,
+           "tmp": tmp, "private": private_lane}
     yield env
     runtime.stop()
     runtime.gateway.stop()
@@ -328,19 +348,31 @@ def _op(env, text, *, platform="whatsapp",
     msg = ChatMessage(
         chat=chat, incoming=True, text=text, sender="Owner",
         sender_id=OWNER,
-        message_id=f"op-{next(_MSG_SEQ)}",
+        message_id=f"op-{next(_MSG_SEQ)}-{uuid.uuid4().hex[:8]}",
         ts=MIDDAY_TS, meta={"owner_command": True})
     return env["runtime"].handle_control(
         text, chat.key, message=msg)
 
 
+
+def _private_reply(env, out, needle):
+    """Wave 23 contract pin: searchall/findall are personal scope
+    on a WhatsApp contact DM, so the full reply (the owner's own
+    message hits) lands in the private lane and the room return
+    is only the pointer. Assert both halves + no leak in room."""
+    assert "answered in your private lane" in out, out
+    assert needle not in out, out
+    texts = [text for _chat, text in env["private"].sent]
+    assert any(needle in text for text in texts), texts[-3:]
+    return texts[-1]
+
 def test_searchall_composed_lists_whatsapp_hit(composed):
     out = _op(composed, "/searchall invoice")
-    assert "1 message match “invoice”" in out
-    assert "the invoice is ready" in out
-    assert "WhatsApp · Poster Pal ·" in out
-    assert "Telegram" in out  # unpaired surface named
-    assert "no paired" in out
+    full = _private_reply(composed, out, "1 message match “invoice”")
+    assert "the invoice is ready" in full
+    assert "WhatsApp · Poster Pal ·" in full
+    assert "Telegram" in full  # unpaired surface named
+    assert "no paired" in full
     assert composed["wa"].queries == ["invoice"]
 
 
@@ -362,7 +394,7 @@ def test_searchall_is_a_read_not_an_act_under_owner_stop(
         "whatsapp", True)
     try:
         out = _op(composed, "/searchall invoice")
-        assert "the invoice is ready" in out
+        _private_reply(composed, out, "the invoice is ready")
     finally:
         composed["sup"].registry.set_owner_stopped(
             "whatsapp", False)
@@ -372,7 +404,7 @@ def test_findall_rendering_unchanged(composed):
     # /findall still renders per-surface with no platform
     # label — the opt-in flag changes nothing for it.
     out = _op(composed, "/findall invoice")
-    assert "1 message match “invoice”" in out
-    assert "every chat on this surface" in out
-    assert "Poster Pal" in out
-    assert "WhatsApp ·" not in out
+    full = _private_reply(composed, out, "1 message match “invoice”")
+    assert "every chat on this surface" in full
+    assert "Poster Pal" in full
+    assert "WhatsApp ·" not in full

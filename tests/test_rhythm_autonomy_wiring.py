@@ -525,20 +525,68 @@ def test_owner_sends_when_bot_absent(split_homes):
         chat, "notice", "hello room", bot_wait_s=0.1) is True
 
 
-def test_owner_sends_immediately_when_bot_demoted(split_homes, tmp_path):
-    """A VERIFIED demotion (bot_admin False) means the bot is not
-    the sender — the owner surface does not wait at all."""
+class _FakeClock:
+    """Deterministic clock seam for the claim gate: monotonic
+    advances ONLY through sleep, so waits are counted, not timed
+    against a wall bound that contention can break (wave 23)."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def time(self):
+        return time.time()
+
+
+def _fake_gate_clock(monkeypatch):
+    from nomorals.agents.partner import runtime_group
+    clock = _FakeClock()
+    monkeypatch.setattr(runtime_group, "time", clock)
+    return clock
+
+
+def test_owner_sends_immediately_when_bot_absent(
+        split_homes, tmp_path, monkeypatch):
+    """VERIFIED absence (bot_present False) means the bot is not
+    the sender — the owner surface does not wait at all: zero
+    poll sleeps on the fake clock, however long the window."""
+    (_rt_bot, _ad_a, _ctx_a), (rt_owner, _ad_b, _ctx_b) = split_homes
+    surface = _surface(tmp_path)
+    surface.update_settings(KEY, system_claim={"bot_present": False})
+    chat = ChatRef(platform="telegram-personal", chat_id=GROUP_ID,
+                   kind=ChatKind.GROUP)
+    clock = _fake_gate_clock(monkeypatch)
+    assert rt_owner._claim_system_send(
+        chat, "notice", "hello room", surface=surface, group_key=KEY,
+        bot_wait_s=5.0) is True
+    assert clock.sleeps == [], \
+        "a verified-absent bot must not cost the owner a wait"
+
+
+def test_owner_still_yields_when_bot_merely_demoted(
+        split_homes, tmp_path, monkeypatch):
+    """bot_admin False alone is NOT absence: a member-but-not-admin
+    bot is present and is the sender, so the owner surface yields
+    the full window (counted on the fake clock: 20 x 0.25s polls)
+    before claiming — the old pin read demotion as absence and
+    paid the whole 5s wall wait it asserted against."""
     (_rt_bot, _ad_a, _ctx_a), (rt_owner, _ad_b, _ctx_b) = split_homes
     surface = _surface(tmp_path)
     surface.update_settings(KEY, system_claim={"bot_admin": False})
     chat = ChatRef(platform="telegram-personal", chat_id=GROUP_ID,
                    kind=ChatKind.GROUP)
-    started = time.monotonic()
+    clock = _fake_gate_clock(monkeypatch)
     assert rt_owner._claim_system_send(
         chat, "notice", "hello room", surface=surface, group_key=KEY,
         bot_wait_s=5.0) is True
-    assert time.monotonic() - started < 1.0, \
-        "a demoted bot must not cost the owner a wait"
+    assert clock.sleeps == [0.25] * 20
 
 
 def test_exactly_once_two_runtimes_same_notice(split_homes):

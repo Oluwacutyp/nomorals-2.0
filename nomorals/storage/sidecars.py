@@ -1962,10 +1962,10 @@ _register(_S(
 # surgery the three P5 ports demonstrate. Residue is a queue, not a
 # verdict of unimportance, and never a pin.
 #
-# The queue is currently EMPTY: the last residue store
-# (music-placements) ported in the census-unwired round. The helper
-# stays — a newly found store is classified residue here until its
-# port lands, and the drift guard keeps the queue honest.
+# The queue refilled in wave 23: fourteen modules that grew durable
+# (or scan-visible) sqlite use since the census are classified at
+# the end of this file — eight residue stores, five ephemeral
+# proof/scratch uses, one reader. The drift guard keeps it honest.
 
 _RESIDUE_TAIL = (
     " Classified in P5 with its live path still on the file: the "
@@ -2105,6 +2105,118 @@ _register(_S(
         "not terminal-by-design."),
 ))
 
+
+# ── wave 23: the fourteen unclassified modules, classified ──────────────
+#
+# Each verdict below was read off the module's actual connect site:
+# durable file + own tables = residue (port queued, never a pin);
+# :memory:/tempdir proof scratch = ephemeral; mode=ro census of
+# other stores' files = reader.
+
+_residue(
+    "group-inbox", "agents/partner/group_actors.py",
+    ("group_inbox_events",),
+    "DurableInbox: append-only group inbound event log with dedupe "
+    "+ crash replay on its own WAL file.")
+_residue(
+    "phone-presence", "agents/phone_osint.py",
+    ("tracked", "events"),
+    "presence recorder: tracked numbers + online/offline session "
+    "events on its own WAL file (presence_db_path).")
+_residue(
+    "companion-sync", "community/companion_sync.py",
+    ("consents", "consent_events", "sync_state", "meta",
+     "group_policies", "user_optouts", "identity_current",
+     "identity_events", "identity_memberships",
+     "announcement_outbox", "sync_runtime_state"),
+    "companion consent/policy/identity sync stores on organ-owned "
+    "files; three store classes share the module.")
+_residue(
+    "member-registry", "community/member_registry.py",
+    ("meta", "identities", "identity_surfaces", "memberships",
+     "groups", "removal_plans", "removal_audit",
+     "identity_history", "runtime_event_claims",
+     "runtime_group_state"),
+    "cross-surface member identity registry + removal audit on its "
+    "own file.")
+_residue(
+    "mesh-shard", "mesh/shard.py",
+    ("mesh_shard_membership", "mesh_shard_state",
+     "mesh_shard_inbox", "mesh_shard_kv", "mesh_shard_outbox"),
+    "ShardBox per-node durable membership/inbox/KV/outbox; "
+    ":memory: by default, a real WAL file when db_path is given — "
+    "the file shape is the durable one and is what must port.")
+_residue(
+    "notification-ledger", "social/chat/notification_ledger.py",
+    ("notification_ledger",),
+    "exactly-once notification claims shared across surfaces/"
+    "processes on its own WAL file (path shape); Database and "
+    ":memory: shapes ride their caller's store.")
+_residue(
+    "route-dedupe", "social/chat/route_router.py",
+    ("route_dedupe",),
+    "SqliteDedupeLedger: durable exactly-once send claims (BEGIN "
+    "IMMEDIATE across processes) on its own WAL file.")
+_residue(
+    "vision-store", "vision/store.py",
+    ("meta", "outcomes", "analysis_cache", "backend_stats"),
+    "VisionStore outcome ledger + analysis cache + backend stats "
+    "at $NM_HOME/vision/vision.db (in-memory only when pinned off).")
+
+_register(_S(
+    name="autonomy-department-proof", verdict="ephemeral",
+    kind="none", modules=("autonomy/department.py",),
+    reason=(
+        "not a store: the department self-proof exercises the "
+        "weakness ledger against a :memory: connection. No durable "
+        "state exists to federate."),
+))
+_register(_S(
+    name="backup-department-proof", verdict="ephemeral",
+    kind="none", modules=("backup/department.py",),
+    reason=(
+        "not a store: the self-proof seeds a throwaway nomorals.db "
+        "inside a TemporaryDirectory so snapshot/encrypt/drill have "
+        "a real file to carry. Deleted with the proof."),
+))
+_register(_S(
+    name="core-namespaces", verdict="ephemeral", kind="none",
+    modules=("core/namespaces.py",),
+    reason=(
+        "NamespaceDB is ephemeral by construction: a named "
+        ":memory: SQLite scratchpad with provenance, path=None. "
+        "No durable state exists to federate."),
+))
+_register(_S(
+    name="goals-department-proof", verdict="ephemeral",
+    kind="none", modules=("goals/department.py",),
+    reason=(
+        "not a store: the self-proof raw-connects its own tempdir "
+        "goals.db to inject corruption the routed Database "
+        "connection would refuse, proving audit/repair. The live "
+        "goals tables ride the central Database."),
+))
+_register(_S(
+    name="scheduler-department-proof", verdict="ephemeral",
+    kind="none", modules=("scheduler/department.py",),
+    reason=(
+        "not a store: the self-proof builds legacy scheduler "
+        "tables in :memory: to prove migration classification. "
+        "No durable state exists to federate."),
+))
+_register(_S(
+    name="scheduler-migration", verdict="reader", kind="none",
+    modules=("scheduler/migration.py",),
+    tables=("scheduler_migration_journal", "scheduler_migrations",
+            "scheduler_migration_lock"),
+    reason=(
+        "its only raw connect is the read-only census "
+        "(mode=ro + query_only) over legacy database files it does "
+        "not own. The journal/ledger/lock tables are created on "
+        "the caller's central Database handle, not an organ file, "
+        "so there is no sidecar file to port; the tables ride the "
+        "central store's dispositions."),
+))
 
 def sidecar_status() -> dict[str, Any]:
     """JSON-able federation summary for status surfaces.

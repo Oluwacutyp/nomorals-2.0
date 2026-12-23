@@ -233,6 +233,18 @@ def register(registry: Any) -> None:
             "reads, metadata only — no files are downloaded."
         ),
         capability=Capability.NET_OUT,
+        # Only run/sweep touch the network. Read actions serve the
+        # local store; trends/adopt/dismiss write it.
+        action_capabilities={"run": Capability.NET_OUT,
+                             "sweep": Capability.NET_OUT,
+                             "status": Capability.FS_READ,
+                             "observations": Capability.FS_READ,
+                             "candidates": Capability.FS_READ,
+                             "beats": Capability.FS_READ,
+                             "niches": Capability.FS_READ,
+                             "trends": Capability.FS_WRITE,
+                             "adopt": Capability.FS_WRITE,
+                             "dismiss": Capability.FS_WRITE},
     )
     def video_explore(action: str = "status", beat: str = "",
                       limit: int = 20,

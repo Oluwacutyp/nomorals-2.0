@@ -278,6 +278,45 @@ class DevonEndpointsTest(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
         self.assertEqual(job["error"]["code"], "download_failed")
 
+    def test_weather_unreachable_is_502_not_404(self):
+        # Geocode transport failure = service unreachable (502);
+        # only an answered no-match is place_not_found (404).
+        from unittest import mock
+
+        from nomorals.agents import weather as wx
+        with mock.patch.object(
+                wx, "geocode",
+                side_effect=wx.GeocodeUnavailable("down")):
+            status, body = self.call_json(
+                "GET", "/v1/devon/weather?place=Lagos")
+        self.assertEqual(status, 502)
+        self.assertEqual(body["error"]["code"], "weather_failed")
+        with mock.patch.object(wx, "geocode", return_value=None):
+            status, body = self.call_json(
+                "GET", "/v1/devon/weather?place=Nowheresville")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"]["code"], "place_not_found")
+
+    def test_download_without_ytdlp_still_queues_job(self):
+        # The downloader is a fallback chain; yt-dlp absence must
+        # not 503 the endpoint before the chain runs. Hermetic:
+        # the chain itself is doubled to an honest failure report.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from nomorals.media import downloader as dl_mod
+        report = SimpleNamespace(ok=False, error="all rungs failed")
+        with mock.patch.object(
+                dl_mod.MediaDownloader, "download",
+                return_value=report):
+            status, body = self.call_json(
+                "POST", "/v1/devon/download",
+                {"url": "https://example.com/no-such-video.mp4"})
+            self.assertEqual(status, 202)
+            job = self.poll_job(body["id"], timeout=60)
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["error"]["code"], "download_failed")
+
     def test_jobs_list(self):
         status, body = self.call_json("GET", "/v1/jobs?limit=5")
         self.assertEqual(status, 200)

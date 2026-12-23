@@ -46,6 +46,7 @@ import socketserver
 import sys
 import threading
 import time
+import uuid
 import types as _types
 from pathlib import Path
 
@@ -152,10 +153,19 @@ def rig(tmp_path_factory):
     from nomorals.agents.context import build_context
     from nomorals.agents.partner_runtime import PartnerRuntime
     from nomorals.core.config import load_settings
+    from nomorals.social.chat import baileys_guard
     from nomorals.social.chat.gateway import ChatGateway
     from nomorals.social.chat.local import LocalAdapter
     from nomorals.social.pairing import AccountRecord
 
+    # Wave 23: the parity funnel's private-lane send rides beside
+    # every pin/card send, so the composed chain legitimately
+    # exceeds the Baileys burst cap (5/60s) against the FAKE
+    # bridge. Pacing a fake account proves nothing here — the
+    # guard is pinned in test_gapfix_baileys_guard/cap — so the
+    # cap is lifted for this rig and restored after.
+    _burst_max = baileys_guard.BURST_MAX
+    baileys_guard.BURST_MAX = 0
     tmp = tmp_path_factory.mktemp("parity9")
     bridge = FakeBridge()
     settings = load_settings(overrides={
@@ -204,6 +214,7 @@ def rig(tmp_path_factory):
     runtime.stop()
     runtime.gateway.stop()
     bridge.close()
+    baileys_guard.BURST_MAX = _burst_max
 
 
 def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
@@ -215,7 +226,7 @@ def _op(rig, text, *, platform="whatsapp", chat_id=PN_POSTER,
     msg = ChatMessage(
         chat=chat, incoming=True, text=text, sender="Owner",
         sender_id=sender_id,
-        message_id=mid or f"op-{next(_MSG_SEQ)}",
+        message_id=mid or f"op-{next(_MSG_SEQ)}-{uuid.uuid4().hex[:8]}",
         ts=MIDDAY_TS, meta={"owner_command": True})
     return rig["runtime"].handle_control(
         text, chat.key, message=msg)
@@ -709,9 +720,23 @@ def test_chatop_bot_surface_posts_without_personal_home():
 
 # ── composed chain: /sendloc + /sendcontact on WhatsApp ────
 
+def _private_reply(rig, out, needle):
+    """Wave 23 contract pin: /sendloc + /sendcontact are personal
+    scope on a contact-DM/group surface, so the parity funnel
+    delivers the full reply in the owner's private lane and the
+    room return is only the pointer (wave-20 private_lane_pointer
+    remedy). Assert both halves: pointer in the room, full text
+    on the bridge's private send, needle NOT leaked in the room."""
+    assert "answered in your private lane" in out, out
+    assert needle not in out, out
+    sends = [str(c.get("text") or "")
+             for c in rig["bridge"].cmds("send")]
+    assert any(needle in text for text in sends), sends[-3:]
+
+
 def test_sendloc_bare_pin_fires_and_journals(rig):
     out = _op(rig, "/sendloc 6.5244, 3.3792")
-    assert "location pin (6.5244, 3.3792) sent" in out
+    _private_reply(rig, out, "location pin (6.5244, 3.3792) sent")
     cmds = rig["bridge"].cmds("send_location")
     assert cmds and cmds[-1]["chat"] == PN_POSTER
     assert cmds[-1]["latitude"] == 6.5244
@@ -727,7 +752,7 @@ def test_sendloc_named_place_fires_venue_fields(rig):
     out = _op(rig, "/sendloc 6.5244, 3.3792 | Lekki Gate | "
                    "Admiralty Way", chat_id=GROUP,
               kind=ChatKind.GROUP, title="Test Group")
-    assert "Lekki Gate (6.5244, 3.3792) sent" in out
+    _private_reply(rig, out, "Lekki Gate (6.5244, 3.3792) sent")
     cmds = rig["bridge"].cmds("send_location")
     assert cmds[-1]["chat"] == GROUP
     assert cmds[-1]["name"] == "Lekki Gate"
@@ -741,9 +766,9 @@ def test_sendloc_named_place_fires_venue_fields(rig):
 def test_sendloc_bad_shape_refuses_before_traffic(rig):
     before = len(rig["bridge"].cmds("send_location"))
     out = _op(rig, "/sendloc 91, 0")
-    assert "latitude" in out
+    _private_reply(rig, out, "latitude")
     out = _op(rig, "/sendloc over there")
-    assert "usage: /sendloc" in out
+    _private_reply(rig, out, "usage: /sendloc")
     assert len(rig["bridge"].cmds("send_location")) == before
 
 
@@ -753,14 +778,14 @@ def test_sendloc_bridge_refusal_is_named(rig):
         out = _op(rig, "/sendloc 6.5244, 3.3792")
     finally:
         rig["bridge"].location_error = ""
-    assert "couldn't send the location" in out
-    assert "bridge is not logged in" in out
+    _private_reply(rig, out, "couldn't send the location")
+    _private_reply(rig, out, "bridge is not logged in")
 
 
 def test_sendcontact_fires_and_journals(rig):
     out = _op(rig, "/sendcontact Ada Lovelace | "
                    "+2348000000000")
-    assert "contact card shared: Ada Lovelace" in out
+    _private_reply(rig, out, "contact card shared: Ada Lovelace")
     cmds = rig["bridge"].cmds("send_contact")
     assert cmds and cmds[-1]["chat"] == PN_POSTER
     assert cmds[-1]["name"] == "Ada Lovelace"
@@ -776,9 +801,9 @@ def test_sendcontact_fires_and_journals(rig):
 def test_sendcontact_bad_shape_refuses_before_traffic(rig):
     before = len(rig["bridge"].cmds("send_contact"))
     out = _op(rig, "/sendcontact Ada | 123")
-    assert "7–15 digits" in out
+    _private_reply(rig, out, "7–15 digits")
     out = _op(rig, "/sendcontact Ada")
-    assert "usage: /sendcontact" in out
+    _private_reply(rig, out, "usage: /sendcontact")
     assert len(rig["bridge"].cmds("send_contact")) == before
 
 
@@ -788,10 +813,10 @@ def test_send_family_honors_owner_stop(rig):
         before_loc = len(rig["bridge"].cmds("send_location"))
         before_card = len(rig["bridge"].cmds("send_contact"))
         out = _op(rig, "/sendloc 6.5244, 3.3792")
-        assert "standing stop" in out
+        _private_reply(rig, out, "standing stop")
         out = _op(rig, "/sendcontact Ada Lovelace | "
                        "+2348000000000")
-        assert "standing stop" in out
+        _private_reply(rig, out, "standing stop")
         assert len(rig["bridge"].cmds("send_location")) == before_loc
         assert len(rig["bridge"].cmds("send_contact")) == before_card
     finally:

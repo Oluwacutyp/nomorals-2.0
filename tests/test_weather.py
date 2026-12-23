@@ -103,6 +103,27 @@ class GeocodeTests(unittest.TestCase):
         self.assertIsNone(parse_geocode({"results": []}))
         self.assertIsNone(parse_geocode({}))
 
+    def test_unreachable_is_not_absent(self):
+        # Transport failure raises GeocodeUnavailable; only an
+        # answered no-match returns None. Collapsing them made the
+        # weather endpoint 404 Lagos whenever the network was down.
+        from unittest import mock
+        with mock.patch.object(
+                wx, "_get_json",
+                side_effect=OSError("network down")):
+            with self.assertRaises(wx.GeocodeUnavailable):
+                wx.geocode("Lagos")
+        with mock.patch.object(wx, "_get_json",
+                               return_value={"results": []}):
+            self.assertIsNone(wx.geocode("Nowheresville"))
+        # The facade says unreachable, not place-not-found.
+        with mock.patch.object(
+                wx, "_get_json",
+                side_effect=OSError("network down")):
+            out = wx.Weather().now("Lagos")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error"], "weather service unreachable")
+
 
 class ForecastParseTests(unittest.TestCase):
     def test_current(self):
