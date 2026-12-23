@@ -150,14 +150,14 @@ def test_tool_registers_on_real_registry_idempotently():
 
 def test_status_is_honest_about_sources_and_gaps():
     report = status()
-    assert report["surfaces"]["cli"] is None
+    assert "python -m nomorals.property" in report["surfaces"]["cli"]
     assert "owner-only" in report["surfaces"]["chat"]["passport"]
     norms = report["data_sources"]["area_norms"]
     assert norms["live"] is False and "lekki" in norms["areas"]
     assert report["data_sources"]["listing_fetch"]["wired"] is False
     assert report["data_sources"]["reverse_image"]["wired"] is False
     gaps = " ".join(report["gaps"])
-    assert "no CLI" in gaps and "not fetched" in gaps
+    assert "TOOL_SPEC" in gaps and "not fetched" in gaps
     rendered = render_status(report)
     assert "`/scamcheck`" in rendered  # individually copyable
 

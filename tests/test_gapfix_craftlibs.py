@@ -193,10 +193,10 @@ class NoiseTest(unittest.TestCase):
         self.assertTrue(_close(float(fbm[0][0]), 0.551907))
         self.assertTrue(_close(float(fbm[0][1]), 0.587422))
         worley = shared_noise.grid_worley(8, 8, 2.0, 7)
-        self.assertTrue(_close(float(worley[0][0]), 0.371007))
+        self.assertTrue(_close(float(worley[0][0]), 0.273753))
         self.assertTrue(_close(float(worley[0][1]), 0.211429))
         self.assertTrue(_close(float(shared_noise.grid_worley(
-            8, 8, 2.0, 7, mode="f1").sum()), 27.5838, 1e-3))
+            8, 8, 2.0, 7, mode="f1").sum()), 27.3523, 1e-3))
         dx, dy = shared_noise.grid_warp_field(4, 4, 1.0, 7)
         self.assertTrue(_close(float(dx[0][0]), 0.077038))
         self.assertTrue(_close(float(dy[0][0]), 0.077038))

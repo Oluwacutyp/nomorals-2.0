@@ -256,14 +256,34 @@ class AcceptanceGateTests(unittest.TestCase):
         self.assertEqual(
             m.state["verification"]["required_criteria_failed"], ["q"])
 
-    def test_no_acceptance_skips_verifying(self):
+    def test_no_acceptance_skips_verifying_but_records_not_verified(self):
+        # No criteria: completion is not blocked and there is no
+        # VERIFYING detour — but the DONE must be honestly recorded
+        # as unverified, never indistinguishable from a verified
+        # completion (or from a mission that never reached the gate).
         runner = self._runner()
         result = runner.start("plain", reflect=False)
         m = self.store.get(result.mission_id)
         self.assertTrue(result.ok)
+        self.assertEqual(m.status, MissionStatus.DONE)
         states = [to for _, to in transition_log(m)]
         self.assertNotIn("VERIFYING", states)
-        self.assertNotIn("verification", m.state)
+        verification = m.state.get("verification") or {}
+        self.assertEqual(verification.get("status"), "not_verified")
+        self.assertIsNone(verification.get("passed"))
+        self.assertIn("no acceptance criteria", verification.get("reason", ""))
+        self.assertEqual(verification.get("criteria"), [])
+        self.assertEqual(verification.get("required_criteria_failed"), [])
+        # The effect projection surfaces the same honesty: reported
+        # as not_verified, and not laundered into passed or failed.
+        projection = self.store.effect_outcome(m.id)
+        self.assertEqual(projection.verification, "not_verified")
+        self.assertNotEqual(projection.effect, "failed")
+        summaries = [e["summary"] for e in projection.evidence
+                     if e["source"] == "missions.verification"]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("not_verified", summaries[0])
+        self.assertIn("no acceptance criteria", summaries[0])
 
     def test_required_artifact_type_missing_fails(self):
         result, m = self._run_with(

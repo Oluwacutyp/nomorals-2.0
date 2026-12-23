@@ -51,6 +51,12 @@ class _Harness:
         rt._stopped = threading.Event()
         rt._inflight = set()
         rt._inflight_guard = threading.Lock()
+        rt._pump_gen = {}
+        rt._pump_state = {}
+        rt._pump_threads = set()
+        rt._last_inbound_at = None
+        rt._last_processed_at = None
+        rt._group_runtime = None
         rt._owner_chats = {"telegram-personal:123"}
         rt._owner_sender_ids = {OWNER_ID}
         rt.gateway = SimpleNamespace(stop=lambda: None)
@@ -103,6 +109,8 @@ class _Harness:
 
     def close(self):
         self.rt._stopped.set()
+        if getattr(self.rt, "_group_runtime", None) is not None:
+            self.rt._group_runtime.shutdown(wait=False)
         for pool in (self.rt._pool, self.rt._owner_pool):
             pool.shutdown(wait=False)
 
@@ -133,8 +141,8 @@ def test_owner_command_jumps_busy_groups(harness):
         timeout=3.0), "owner command waited behind the busy groups"
     assert not release.is_set()
     assert harness.threads["owner"].startswith("partner-owner")
-    assert harness.threads["g1"].startswith("partner-chat")
-    assert harness.threads["g2"].startswith("partner-chat")
+    assert harness.threads["g1"].startswith("nm-group")
+    assert harness.threads["g2"].startswith("nm-group")
     release.set()
     assert harness.done.setdefault("g1", threading.Event()).wait(timeout=5.0)
     assert harness.done.setdefault("g2", threading.Event()).wait(timeout=5.0)
@@ -170,12 +178,15 @@ def test_group_messages_never_use_owner_pool(harness):
     for text in ("owner-in-group", "stranger", "gated-owner"):
         assert harness.done.setdefault(text, threading.Event()).wait(
             timeout=5.0), text
-        assert harness.threads[text].startswith("partner-chat"), text
+        # Groups ride the group lanes; DMs ride the chat pool. Neither
+        # ever touches the owner pool.
+        expected = "nm-group" if text == "owner-in-group" else "partner-chat"
+        assert harness.threads[text].startswith(expected), text
 
 
 def test_group_behind_busy_groups_still_completes(harness):
-    """A group message queued behind busy groups still completes once
-    a worker frees — the owner lane takes nothing from groups."""
+    """Group lanes: a third group runs in parallel while two groups
+    are blocked — groups no longer queue behind each other."""
     release = threading.Event()
     harness.gates["g1"] = release
     harness.gates["g2"] = release
@@ -186,11 +197,11 @@ def test_group_behind_busy_groups_still_completes(harness):
     assert harness.wait_started({"g1", "g2"})
     harness.rt.on_message(_msg(
         "telegram-bot", "g3", kind=ChatKind.GROUP, text="g3"))
-    assert not harness.done.setdefault("g3", threading.Event()).wait(
-        timeout=1.0), "g3 ran while both workers were busy"
+    assert harness.done.setdefault("g3", threading.Event()).wait(
+        timeout=5.0), "g3 queued behind busy groups"
+    assert not release.is_set()
     release.set()
-    assert harness.done["g3"].wait(timeout=5.0)
-    assert harness.threads["g3"].startswith("partner-chat")
+    assert harness.threads["g3"].startswith("nm-group")
 
 
 def test_stop_drains_owner_pool_too(harness):

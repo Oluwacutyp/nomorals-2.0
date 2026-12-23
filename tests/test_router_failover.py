@@ -13,7 +13,7 @@ import unittest
 from nomorals.llm.base import Message
 from nomorals.core.errors import ModelError, ProviderUnavailable
 from nomorals.llm.providers.mock import MockProvider
-from nomorals.llm.router import LLMRouter
+from nomorals.llm.router import LLMRouter, ProviderHealth
 
 
 class _BoomChat(MockProvider):
@@ -164,6 +164,83 @@ class RepairHookTests(unittest.TestCase):
         r.chat([Message.user("hi")])  # hook raises — dispatch must survive
         r.chat([Message.user("hi")])
         self.assertEqual(r.stats["failures"], 2)
+
+
+class _FlakyHealth(MockProvider):
+    """Health probe flips with ``healthy`` — a fixed config, re-verified."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.healthy = False
+
+    def health_detail(self):
+        if self.healthy:
+            return True, ""
+        return False, "404 model not found"
+
+
+class HealthRehabilitationTests(unittest.TestCase):
+    """A provider that just proved it works must not stay parked.
+
+    Regression: verify() reported "ok" after the operator fixed a
+    config error, yet the 1h cooldown from the earlier failed verify
+    kept every dispatch skipping the provider; likewise a routed
+    success left cooldown/failure_class/last_error standing, so status
+    reported a working provider as cooling/auth-failed.
+    """
+
+    def test_verify_ok_rehabilitates_cooling_provider(self):
+        clock = [1000.0]
+        r = LLMRouter(clock=lambda: clock[0], budget_mode="unlimited")
+        provider = _FlakyHealth(model="m")
+        r.add(provider, name="flaky", primary=True)
+        report = r.verify()
+        self.assertEqual(report["failed"], ["flaky"])
+        self.assertTrue(r.is_cooling_down("flaky"))
+        self.assertGreater(r.cooldown_remaining("flaky"), 0.0)
+        # Operator fixes the model name and re-verifies: ok must mean
+        # routable, not ok-but-parked for the rest of the hour.
+        provider.healthy = True
+        report = r.verify()
+        self.assertEqual(report["ok"], ["flaky"])
+        self.assertTrue(report["details"]["flaky"]["rehabilitated"])
+        self.assertFalse(r.is_cooling_down("flaky"))
+        self.assertEqual(r.cooldown_remaining("flaky"), 0.0)
+        resp = r.chat([Message.user("hi")])
+        self.assertTrue(resp.ok, resp.error)
+
+    def test_record_success_clears_current_failure_surface(self):
+        health = ProviderHealth(name="y")
+        health.failure_class = "auth"
+        health.record_failure("401 invalid api key", cooldown=600.0, now=100.0)
+        self.assertFalse(health.available(100.0))
+        health.record_success(12.0)
+        self.assertEqual(health.cooldown_until, 0.0)
+        self.assertEqual(health.failure_class, "")
+        self.assertEqual(health.last_error, "")
+        self.assertTrue(health.available(100.0))
+        # History is kept, not erased.
+        self.assertEqual((health.calls, health.failures), (2, 1))
+
+    def test_available_at_clock_origin(self):
+        # now=0.0 is a valid injected-clock reading, not "no clock".
+        health = ProviderHealth(name="x")
+        health.record_failure("boom", cooldown=30.0, now=0.0)
+        self.assertFalse(health.available(0.0))
+        self.assertTrue(health.available(30.0))
+
+    def test_snapshot_cooling_down_uses_router_clock(self):
+        clock = [1_000_000_000.0]
+        r = LLMRouter(clock=lambda: clock[0], budget_mode="unlimited")
+        r.add(MockProvider(model="m"), name="m")
+        # Cooldown lapsed in router-clock units: dispatch would attempt
+        # it, so the snapshot must not report it cooling.
+        r._health["m"].cooldown_until = clock[0] - 60.0
+        snap = r.stats_snapshot()
+        self.assertFalse(snap["health"]["m"]["cooling_down"])
+        r._health["m"].cooldown_until = clock[0] + 60.0
+        snap = r.stats_snapshot()
+        self.assertTrue(snap["health"]["m"]["cooling_down"])
 
 
 if __name__ == "__main__":

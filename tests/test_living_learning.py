@@ -84,6 +84,50 @@ def test_run_pass_reports_shape(tmp_path):
     assert "command:status" in out["strong"]
 
 
+def test_tool_ledger_grades_outcomes_not_permission(tmp_path):
+    """Failed tasks teach: allowed-but-errored calls grade as
+    failures, stale pending grades as failure, and denials are
+    learned as a separate access-path slice — never as success,
+    and never as tool incompetence."""
+    import time
+    import uuid
+
+    db = _db(tmp_path)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS tool_calls ("
+        "id TEXT PRIMARY KEY, tool TEXT NOT NULL, "
+        "decision TEXT NOT NULL DEFAULT '', "
+        "status TEXT NOT NULL DEFAULT 'pending', "
+        "error TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL)")
+    now = time.time()
+    rows = (
+        # (decision, status, error, count, age_s)
+        ("allow", "ok", "", 2, 0),
+        ("allow", "error", "boom", 18, 0),
+        ("deny", "denied", "", 30, 0),
+        ("allow", "pending", "", 30, 0),       # fresh: ungraded
+        ("allow", "pending", "", 10, 7200),    # stale: failure
+    )
+    for decision, status, error, count, age_s in rows:
+        for _ in range(count):
+            db.execute(
+                "INSERT INTO tool_calls "
+                "(id, tool, decision, status, error, created_at) "
+                "VALUES (?, 'flaky_tool', ?, ?, ?, ?)",
+                (uuid.uuid4().hex, decision, status, error,
+                 now - age_s))
+    grades = {g["name"]: g for g in grade_slices(db, kind="tool")}
+    assert grades["flaky_tool"]["n"] == 30
+    assert grades["flaky_tool"]["rate"] < 0.1
+    assert grades["flaky_tool"]["verdict"] == "failing"
+    access = {g["name"]: g
+              for g in grade_slices(db, kind="tool_access")}
+    # 60 allowed attempts vs 30 denied: the access path is learned
+    # separately from the tool's own competence.
+    assert access["flaky_tool"]["n"] == 90
+    assert access["flaky_tool"]["rate"] > 0.6
+
+
 def test_record_action_fail_open():
     assert record_action(None, kind="command", name="x",
                          success=True) is False

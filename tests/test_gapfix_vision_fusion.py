@@ -31,6 +31,11 @@ class StubVisionProvider(LLMProvider):
     """Vision-capable provider with a scripted reply. No network."""
 
     name = "stub-vision"
+    # Zero-cost by construction (scripted reply, no network), like
+    # the stub in tests/test_vision.py: the router budget gate
+    # (budget_mode="required") blocks spendable providers until a
+    # daily budget is set, exempting only zero-cost chains.
+    zero_cost = True
 
     def __init__(self, text: str = "[stub] a red square", **kw: Any) -> None:
         super().__init__(**kw)

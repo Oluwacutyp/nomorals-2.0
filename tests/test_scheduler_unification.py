@@ -2,8 +2,9 @@
 
 Proves the census fix #1 landing:
 
-* the legacy user scheduler is constructed in production in exactly
-  one place — the context-less ``TriggerEngine`` fallback;
+* the legacy user scheduler is constructed in NO production path
+  (the context-less ``TriggerEngine`` builds an owned canonical
+  scheduler); it remains only as migration source + legacy tests;
 * schedule triggers wire onto the canonical agent scheduler as
   ``__trigger_fire__`` tool jobs, and the engine never starts or
   stops the shared canonical loop;
@@ -277,20 +278,38 @@ class TriggerEngineCanonicalTests(_Base):
         self.addCleanup(engine.stop)
         self.assertTrue(canon.running())
 
-    def test_contextless_engine_falls_back_to_legacy(self) -> None:
-        from nomorals.scheduler.scheduler import Scheduler as LegacyScheduler
+    def test_contextless_engine_uses_owned_canonical(self) -> None:
+        # No production path constructs the legacy scheduler any
+        # more: a context-less engine builds an owned minimal
+        # context and wires onto the canonical ONE job store.
+        from nomorals.core.policy import CapabilitySet
         from nomorals.triggers.engine import TriggerEngine
 
-        engine = TriggerEngine(self.db)
+        sent: list = []
+        engine = TriggerEngine(
+            self.db,
+            send_message=lambda chat, text: sent.append((chat, text)))
         sch = engine._ensure_scheduler()
-        self.assertIsInstance(sch, LegacyScheduler)
-        self.assertFalse(engine._scheduler_canonical)
+        self.assertIsInstance(sch, agent_mod.Scheduler)
+        self.assertTrue(engine._scheduler_canonical)
+        self.assertTrue(engine._scheduler_owned)
         trigger = engine.add(
             "morning", "schedule", {"cron": "0 9 * * *"},
             "message", {"chat": "owner", "text": "good morning"})
-        self.assertEqual(legacy_store_status(self.db)["live_rows"], 1)
-        # The legacy fallback still fires through its own worker path.
+        self.assertEqual(legacy_store_status(self.db)["live_rows"], 0)
+        jobs = {j["name"]: j for j in sch.list_jobs()}
+        self.assertIn(f"trigger:{trigger.id}", jobs)
         self.assertEqual(engine.next_run(trigger.id) is not None, True)
+        engine.start()
+        self.addCleanup(engine.stop)
+        self.assertTrue(sch.running())
+        out = sch.context.tools.call(
+            "__trigger_fire__", trigger_id=trigger.id,
+            capabilities=CapabilitySet.all())
+        self.assertTrue(out.ok, out.error)
+        self.assertEqual(sent, [("owner", "good morning")])
+        engine.stop()
+        self.assertFalse(sch.running())
 
     def test_trigger_fire_tool_fires_through_the_live_engine(self) -> None:
         # Register ONLY the scheduling module: the full
@@ -375,16 +394,16 @@ class BackupRegisterJobsTests(unittest.TestCase):
             {BACKUP_DAILY_JOB, BACKUP_DRILL_JOB})
 
 
-# ── static guard: one legacy construction site ───────────────────────────
+# ── static guard: zero legacy construction sites ─────────────────────────
 
 class LegacyConstructionGuardTests(unittest.TestCase):
-    def test_legacy_scheduler_constructed_only_in_trigger_fallback(self):
+    def test_legacy_scheduler_constructed_nowhere_in_production(self):
         """Production code must not construct the retired engine.
 
-        The single allowlisted site is the context-less
-        ``TriggerEngine`` fallback (``nomorals/triggers/engine.py``).
-        Tests may construct it (they prove the migration + the
-        fallback); anything else is a regression to two engines.
+        Zero allowlisted sites: the context-less ``TriggerEngine``
+        now builds an owned canonical scheduler.  Tests may still
+        construct the legacy engine (they prove the migration);
+        any production import is a regression to two engines.
         """
         root = Path(__file__).resolve().parent.parent / "nomorals"
         legacy_import = re.compile(
@@ -397,7 +416,7 @@ class LegacyConstructionGuardTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8", errors="ignore")
             if legacy_import.search(text) or package_import.search(text):
                 hits.append(str(path.relative_to(root)))
-        self.assertEqual(hits, ["triggers/engine.py"])
+        self.assertEqual(hits, [])
 
 
 # ── health honesty + CLI migrate ─────────────────────────────────────────

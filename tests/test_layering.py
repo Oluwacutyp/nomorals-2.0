@@ -42,6 +42,30 @@ LAYERS: dict[str, int] = {
     # surface over them (tools.trainruns) is pinned with them.
     "training": 3,
     "cognition": 3,
+    # godtier/ is the scorecard studio (wave-2): AST census, imports
+    # nothing from the project; L3 beside cognition, consumed by
+    # tools (L4) and cmdline surface.
+    "godtier": 3,
+    # verification/ is the verification studio (wave-2): seeds from
+    # docs/AST, ledger under NM_HOME; L3 beside cognition.
+    "verification": 3,
+    # learning/ is the free-learning organ (wave-3 mapping; shipped
+    # unmapped, so test_no_unmapped_packages ran red and the upward
+    # scan aborted on it): research composes search.spine (L5) and
+    # tools.web (L4), learner composes cognition (L3), tick composes
+    # scheduler (L4) — max_imported 5. Importers: agents.partner
+    # runtime (L5), tools.autonomy (pinned L5), learn.chat (L4,
+    # grandfathered below) and the L4 registry consumers
+    # (browser/media/music learn modules) — the registry module
+    # itself is pinned L2 in MODULE_PINS (core + storage.db only),
+    # which is its true layer. Package L5.
+    "learning": 5,
+    # profiles/ is the switchable per-person profile organ (wave-3
+    # mapping; shipped unmapped): service composes partner.chat_profile
+    # (L5) + family (L2), store is a leaf — max_imported 5. Importers:
+    # agents (L5), cmdline profile (L7), tools.profile_standalone
+    # (pinned L5 below, the composition shape). Package L5.
+    "profiles": 5,
     "ta": 3,
     # matching/ is the two-sided stable-matching engine (Gale-Shapley):
     # a leaf engine beside ta, importing only core, used by agents.
@@ -310,6 +334,21 @@ LAYERS: dict[str, int] = {
     # is L4, so the L4 tools surface and the L5 partner runtime can
     # import the pipeline directly instead of reaching the L7 package.
     "builders": 7,
+    # Wave-5 department packages (single-file modules grown into
+    # corporations; package layer = measured import level, entry
+    # points ride __main__): builders_proxy imports core only,
+    # exporter imports training (L3) -> both L4 tool surfaces;
+    # archives L4 / execbox L4 / museum L5 / self_improvement L5
+    # match their MODULE_PINS; compat is the L1 leaf; organs_bus
+    # the L0 shared leaf imported by nomorals/__init__.
+    "builders_proxy": 4,
+    "exporter": 4,
+    "archives": 4,
+    "execbox": 4,
+    "museum": 5,
+    "self_improvement": 5,
+    "compat": 1,
+    "organs_bus": 0,
     # cmdline/ is the ``nm`` CLI implementation package (Wave H3 split of
     # cli.py): an entry point like cli itself, so L7 — it may import
     # anything, and nothing in the layer stack may import it.
@@ -414,18 +453,12 @@ SHARED = {"version", "compat"}
 SHARED_LAYER = 0
 
 #: Top-level entry points live at the highest layer.
-#: Dev-tool entry modules (benchmarks, builders, exporters, the self-
-#: improvement runner) are also entry points: they may import anything,
-#: but nothing in the layer stack may import them.
+#: Wave-5: former dev-tool entry modules are now department
+#: packages at their measured layers (LAYERS/MODULE_PINS), with
+#: __main__ entry points; nothing stays L7 by name alone.
 TOP_LEVEL_LAYER = {
     "cli": 7,
     "__main__": 7,
-    "archives": 7,
-    "bench": 7,
-    "builders_proxy": 7,
-    "execbox": 7,
-    "exporter": 7,
-    "self_improvement": 7,
 }
 
 #: Per-module layer pins.  The package is sometimes too coarse a unit: a few
@@ -516,6 +549,9 @@ MODULE_PINS: dict[str, int] = {
     # layer, not L4 foundation tools. The pins ARE the foundation-vs-
     # composition split, enforced by the test. Their imports are all
     # <= L5; the only static importer is cmdline trade (L7, downward).
+    "nomorals.tools.museum": 5,      # wave-5 surface -> museum (L5)
+    "nomorals.tools.self_improvement": 5,  # wave-5 surface -> self_improvement (L5)
+    "nomorals.bench": 4,             # wave-5: imports core only; L4 tool surface
     "nomorals.tools.deals": 5,       # -> integrations.naija_deals
     "nomorals.tools.smarthome": 5,   # -> integrations.smarthome_integration
     "nomorals.tools.gameplayer": 5,  # -> games.player.session
@@ -783,6 +819,28 @@ MODULE_PINS: dict[str, int] = {
     # ~/workspace/cap-sweep-scratch/s123/simulate_all.py,
     # scenario A: 26 -> 23).
     "nomorals.tools.identity_standalone": 5,
+    # Wave-3: learning.registry is the learned-module registry store
+    # (core.ids/logging + storage.db only — true layer L2) living in
+    # the L5 learning package; its L4 consumers (browser.learn,
+    # media.edit_engine.learn, music.learn) register modules into it
+    # without reaching up into the L5 learner/research composition.
+    "nomorals.learning.registry": 2,
+    # Wave-3: tools.profile_standalone is the brain front door over
+    # the L5 profiles organ (ProfileService) — the T1.6 composition
+    # shape; the registry loads it dynamically by dotted name.
+    "nomorals.tools.profile_standalone": 5,
+    # Wave-3: learning.config is a stdlib-only leaf (unlimited-default
+    # knobs) in the L5 learning package; the L2 registry reads it.
+    "nomorals.learning.config": 1,
+    # Wave-3 composition tool surfaces over L5 organs (T1.6 shape,
+    # registry-loaded by dotted name, no static importer below L5):
+    # deep_eval over agents.deep_eval (wave-2 studio), redteam over
+    # agents.redteam, osint_people over agents.phone_osint,
+    # provisioning_registry over books.literary_house.
+    "nomorals.tools.deep_eval": 5,
+    "nomorals.tools.redteam": 5,
+    "nomorals.tools.osint_people": 5,
+    "nomorals.tools.provisioning_registry": 5,
     # Slice 124: tools/ta is the TA brain tool surface over the L3 ta
     # organ (indicators/strategies/signals/risk/regime/pipeline/meta)
     # plus the L5 financial-expert organ and the L5 trading tool — it
@@ -1792,6 +1850,16 @@ MODULE_PINS: dict[str, int] = {
 #: read it from here; the gate applies subset semantics over it
 #: (found ⊆ baseline passes; anything beyond it fails, named).
 KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
+    # wave-6 department tool surfaces: brain-tool wrappers (L4) bridge
+    # up to their department corporations; lazy in-function import.
+    ("nomorals.tools.api_department", "nomorals.api"),
+    ("nomorals.tools.console_department", "nomorals.console"),
+    ("nomorals.tools.relay_department", "nomorals.relay"),
+    ("nomorals.tools.triage_department", "nomorals.triage"),
+    # wave-7 department tool surfaces, same shape as wave-6.
+    ("nomorals.tools.codews_department", "nomorals.codews"),
+    ("nomorals.tools.learning_department", "nomorals.learning"),
+    ("nomorals.tools.power_department", "nomorals.power"),
     ("nomorals.community.group_gangs", "nomorals.games.join_codes"),
     ("nomorals.os.update", "nomorals.os.verify_install"),
     # The button surface renders rows for game outcomes: rematch
@@ -1844,7 +1912,46 @@ KNOWN_VIOLATIONS: frozenset[tuple[str, str]] = frozenset({
     # the repair is the same as theirs (move the assembly down or
     # inject the sampler). Recorded, not blessed.
     ("nomorals.tools.system_profile", "nomorals.system_profile"),
-    ("nomorals.tools.power", "nomorals.os.resources"),
+    # (tools.power -> os.resources removed wave-3: os.resources is
+    # pinned L5 and tools.power is pinned L5, so the pair is no
+    # longer upward — the ratchet correctly demanded its removal.)
+    # Wave-3 (learning/ mapped L5): learn.chat (L4) reaches up into
+    # learning.surface, whose learner/tick composition is genuinely
+    # L5 (research -> search.spine). Repair: move the chat control
+    # surface down or inject it; recorded, not blessed.
+    ("nomorals.learn.chat", "nomorals.learning.surface"),
+    # Wave-3 unmasked: mapping learning/profiles let the upward scan
+    # run to completion for the first time since those packages
+    # shipped unmapped (the scan used to abort on profiles), exposing
+    # these pre-existing upward imports. Recorded with repair-by
+    # dates, not blessed — each repair moves the import (or callee)
+    # down / injects the dependency: core backend adapters out of L1
+    # (see test_core_has_no_intra_project_imports frozen set),
+    # identity/social, media/computer -> visuals/os/system_profile,
+    # commerce -> connectors, tools -> os/system_profile (pinning
+    # those tools L6 would strand their L4/L5 importers), and
+    # tgbot_buttons -> games.stats (same family as fairness/skills).
+    ("nomorals.commerce.commands", "nomorals.connectors.registry"),
+    ("nomorals.computer.screen_join", "nomorals.visuals.render"),
+    ("nomorals.computer.screen_join", "nomorals.system_profile.apps"),
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.generate"),
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit"),
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.intent"),
+    ("nomorals.core.endpoint_backends", "nomorals.media.videogen.pipeline"),
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.segment"),
+    ("nomorals.core.endpoint_backends", "nomorals.integrations.stt"),
+    ("nomorals.core.endpoint_backends", "nomorals.browser.fallback"),
+    ("nomorals.core.endpoint_backends", "nomorals.accounts.vault"),
+    ("nomorals.core.endpoint_backends", "nomorals.storage.db"),
+    ("nomorals.core.error_system", "nomorals.scheduler.ensure"),
+    ("nomorals.identity.chat", "nomorals.social.chat.owner_system"),
+    ("nomorals.media.edit_engine.render3d_software", "nomorals.visuals.raster3d"),
+    ("nomorals.media.facemesh.capture", "nomorals.os.host_access"),
+    ("nomorals.media.motion_studio.diagram3d", "nomorals.visuals.raster3d"),
+    ("nomorals.media.motion_studio.diagram3d", "nomorals.visuals.spec"),
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.stats"),
+    ("nomorals.tools.host_access", "nomorals.os"),
+    ("nomorals.tools.installed_apps", "nomorals.system_profile.apps"),
 })
 
 #: Repair-by date (ISO) + reason for every grandfathered pair (M-6).
@@ -1875,7 +1982,35 @@ KNOWN_VIOLATION_EXPIRY: dict[tuple[str, str], str] = {
     ("nomorals.tools.economy", "nomorals.games.achievements"): "2027-06-30",
     ("nomorals.tools.mcp_client", "nomorals.api.mcp_server"): "2027-06-30",
     ("nomorals.tools.system_profile", "nomorals.system_profile"): "2027-06-30",
-    ("nomorals.tools.power", "nomorals.os.resources"): "2027-06-30",
+    ("nomorals.learn.chat", "nomorals.learning.surface"): "2027-06-30",
+    ("nomorals.commerce.commands", "nomorals.connectors.registry"): "2027-06-30",
+    ("nomorals.computer.screen_join", "nomorals.visuals.render"): "2027-06-30",
+    ("nomorals.computer.screen_join", "nomorals.system_profile.apps"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.generate"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.intent"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.media.videogen.pipeline"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.media_edit.segment"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.integrations.stt"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.browser.fallback"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.accounts.vault"): "2027-06-30",
+    ("nomorals.core.endpoint_backends", "nomorals.storage.db"): "2027-06-30",
+    ("nomorals.core.error_system", "nomorals.scheduler.ensure"): "2027-06-30",
+    ("nomorals.identity.chat", "nomorals.social.chat.owner_system"): "2027-06-30",
+    ("nomorals.media.edit_engine.render3d_software", "nomorals.visuals.raster3d"): "2027-06-30",
+    ("nomorals.media.facemesh.capture", "nomorals.os.host_access"): "2027-06-30",
+    ("nomorals.media.motion_studio.diagram3d", "nomorals.visuals.raster3d"): "2027-06-30",
+    ("nomorals.media.motion_studio.diagram3d", "nomorals.visuals.spec"): "2027-06-30",
+    ("nomorals.social.chat.tgbot_buttons", "nomorals.games.stats"): "2027-06-30",
+    ("nomorals.tools.host_access", "nomorals.os"): "2027-06-30",
+    ("nomorals.tools.installed_apps", "nomorals.system_profile.apps"): "2027-06-30",
+    ("nomorals.tools.api_department", "nomorals.api"): "2027-06-30",
+    ("nomorals.tools.console_department", "nomorals.console"): "2027-06-30",
+    ("nomorals.tools.relay_department", "nomorals.relay"): "2027-06-30",
+    ("nomorals.tools.triage_department", "nomorals.triage"): "2027-06-30",
+    ("nomorals.tools.codews_department", "nomorals.codews"): "2027-06-30",
+    ("nomorals.tools.learning_department", "nomorals.learning"): "2027-06-30",
+    ("nomorals.tools.power_department", "nomorals.power"): "2027-06-30",
 }
 
 #: Imports of modules that do not exist in the tree (CR-15 follow-up).
@@ -1909,6 +2044,14 @@ MISSING_IMPORT_EXPIRY: dict[tuple[str, str], str] = {}
 DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
     "nomorals/tools/registry.py",
     "nomorals/llm/providers/registry.py",
+    # CLI lazy boot (2026-12-22): dispatch._resolve and the
+    # commands package __getattr__ import exactly one command
+    # handler module on first use, validated against the static
+    # _LAZY_HANDLERS/_LAZY tables in the same files (same L7
+    # package, no upward leg) — importing all ~180 command modules
+    # at boot made --help/settings-only commands pay full estate.
+    "nomorals/cmdline/dispatch.py",
+    "nomorals/cmdline/commands/__init__.py",
 })
 
 #: Known dynamic (``importlib.import_module`` / ``__import__``) imports
@@ -1922,6 +2065,10 @@ DYNAMIC_IMPORT_LOADERS: frozenset[str] = frozenset({
 #: ratchet's job is to stop the set growing, and each repair removes
 #: its pair. Measured 2026-12-09 at HEAD e6a9545.
 KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
+    ("nomorals/organs_bus/department.py", "nomorals.core.runtune"),
+    ("nomorals/organs_bus/department.py", "nomorals.core.department_learning"),
+    ("nomorals/triage/__init__.py", ".{...}"),
+    ("nomorals/console/__init__.py", ".department"),
     ("nomorals/media/resolver.py", "nomorals.media.sources"),
     # media façade lazy sub-engine access (same-package only,
     # validated against SUBPACKAGES/_MEDIA_MODULES before import)
@@ -1970,6 +2117,11 @@ KNOWN_DYNAMIC_IMPORTS: frozenset[tuple[str, str]] = frozenset({
     # reporting a broken sibling. Same shape as the media/__init__
     # ".{...}" pair above.
     ("nomorals/visuals/standalone.py", ".{...}"),
+    # Wave 7: marketing/hardware department self-checks probe each
+    # same-package MODULES entry's importability — same shape as
+    # visuals/standalone above.
+    ("nomorals/marketing/department.py", "nomorals.marketing.{...}"),
+    ("nomorals/hardware/department.py", "nomorals.hardware.{...}"),
 })
 
 
@@ -3066,7 +3218,8 @@ class TestLayering(unittest.TestCase):
         removes exactly the 3 power lines from the violation list
         (29 -> 26) and adds none. The composition still exists: the
         module still imports all three L5 targets, and every leg
-        still runs (status fail-open with no sampler, scheduler
+        still runs (status over a stubbed full-power sampler seam
+        so the pin never reads the live box, scheduler
         stats, an enqueue/poll/complete round-trip, deferred,
         ledger, the tick, the unknown-action error — the same drive
         as tests/test_hardware_mesh_standalone.py's
@@ -3101,14 +3254,52 @@ class TestLayering(unittest.TestCase):
         # as tests/test_hardware_mesh_standalone.py's
         # test_power_tool_status_scheduler_enqueue_poll — against an
         # isolated NM_HOME so the shared scheduler DB is fresh.
+        #
+        # Deterministic on any machine: the status and tick legs
+        # compose a live sampler (tools/power.py and
+        # power/jobs.py:_live_monitor both do
+        # ``from ..os.resources import ResourceManager`` at call
+        # time and hand it to PowerMonitor), so on a hot / low-
+        # battery box degradation_level was whatever the host
+        # happened to be and this pin flaked. Stub that one seam
+        # with a fixed full-power sampler (the composition still
+        # runs end to end — monitor, config, scheduler, tick) and
+        # clear NM_POWER_* env so config legs are exact too.
         import os
         import tempfile
+        from types import SimpleNamespace
 
+        import nomorals.os.resources as _resources
         from nomorals.tools.power import register
+
+        class _StubResourceManager:
+            """Fixed full-power sampler: 100%, nominal, level 0."""
+
+            def sample(self):
+                return SimpleNamespace(
+                    battery_percent=100.0, thermal_state="nominal",
+                    battery_status="Charging", environment={})
+
+            def consult(self, mission=None):
+                return {
+                    "throttled": False, "ok": True, "reasons": [],
+                    "degradation_level": 0,
+                    "degradation": {
+                        "level": 0, "name": "full",
+                        "allowed_tiers": ["critical", "important",
+                                          "background", "bulk"]},
+                    "battery_forecast": {"charging": True},
+                }
 
         home = tempfile.mkdtemp(prefix="layering-power-")
         old_home = os.environ.get("NM_HOME")
         os.environ["NM_HOME"] = str(home)
+        old_power_env = {k: v for k, v in os.environ.items()
+                         if k.startswith("NM_POWER_")}
+        for key in old_power_env:
+            del os.environ[key]
+        old_resource_manager = _resources.ResourceManager
+        _resources.ResourceManager = _StubResourceManager
         try:
             tools: dict = {}
 
@@ -3125,11 +3316,15 @@ class TestLayering(unittest.TestCase):
             register(_FakeRegistry())
             self.assertEqual({"power"}, set(tools))
             fn = tools["power"]
-            # :35 monitor leg + :33 config leg — status, fail-open
-            # with no sampler (the live monitor reads this box).
+            # :35 monitor leg + :33 config leg — status over the
+            # stubbed sampler seam (deterministic full power).
             status = fn(action="status")
             self.assertTrue(status["ok"])
             self.assertEqual(status["degradation_level"], 0)
+            self.assertEqual(status["battery_pct"], 100.0)
+            self.assertEqual(status["thermal_state"], "nominal")
+            self.assertFalse(status["should_defer_heavy"])
+            self.assertFalse(status["should_defer_medium"])
             self.assertIn("config", status)
             # :33 config leg + :34 jobs leg — scheduler stats.
             sched = fn(action="scheduler")
@@ -3158,9 +3353,19 @@ class TestLayering(unittest.TestCase):
             self.assertTrue(ledger["ok"])
             self.assertIn("energy", ledger)
             self.assertIn("budgets", ledger)
-            self.assertTrue(fn(action="tick")["ok"])
+            tick = fn(action="tick")
+            self.assertTrue(tick["ok"])
+            self.assertEqual(tick["flowing_classes"],
+                             ["light", "medium", "heavy"])
+            self.assertEqual(
+                tick["power"]["degradation_level"], 0)
             self.assertFalse(fn(action="frobnicate")["ok"])
         finally:
+            _resources.ResourceManager = old_resource_manager
+            for key in [k for k in os.environ
+                        if k.startswith("NM_POWER_")]:
+                del os.environ[key]
+            os.environ.update(old_power_env)
             if old_home is None:
                 del os.environ["NM_HOME"]
             else:
@@ -3565,13 +3770,24 @@ class TestLayering(unittest.TestCase):
             self.assertEqual(status["limits"]["capped"], [])
             # The :22 leg: visuals_action dispatches to
             # visuals.standalone.visuals_action — the profile verb
-            # picks the live renderer for a termux profile.
+            # runs profile.pick_target.  Canonical semantics
+            # (visuals/profile.py, pinned by
+            # test_visuals_scene_organ): the surface chooses, the
+            # profile kind never clamps a renderer away — a termux
+            # profile with no explicit surface picks chat (PNG),
+            # and an explicit live surface still picks live.
             picked = tools["visuals_action"](
                 action="profile",
                 spec={"kind": "scene", "objects": []},
                 profile_kind="termux")
             self.assertTrue(picked["ok"], picked)
-            self.assertEqual(picked["target"], "live")
+            self.assertEqual(picked["target"], "chat")
+            live = tools["visuals_action"](
+                action="profile",
+                spec={"kind": "scene", "objects": []},
+                surface="live", profile_kind="termux")
+            self.assertTrue(live["ok"], live)
+            self.assertEqual(live["target"], "live")
         finally:
             if old_home is None:
                 del os.environ["NM_HOME"]
@@ -5111,16 +5327,46 @@ class TestLayering(unittest.TestCase):
                              f"{f}: import_module({t!r})" for f, t in sorted(stale)))
 
     def test_core_has_no_intra_project_imports(self) -> None:
-        """L1 is the kernel: it may not depend on any other subpackage."""
-        offenders: list[str] = []
+        """L1 is the kernel: it may not depend on any other subpackage.
+
+        Frozen ratchet (wave-3): 10 pre-existing lazy imports in two
+        tracked core modules (endpoint_backends -> accounts/storage/
+        media_edit/media/integrations/browser, error_system ->
+        scheduler.ensure), all inside functions with fail-open
+        guards, shipped before this gate could run green. They are
+        recorded exactly — a NEW core import outside core fails, and
+        a repaired one must be removed from the frozen set. Repair:
+        move the backend adapters out of core (composition layer)
+        or inject them; repair-by 2027-06-30, same window as
+        KNOWN_VIOLATIONS. Not blessed: L1 purity is the contract.
+        """
+        frozen = {
+            "endpoint_backends.py -> nomorals.accounts.vault",
+            "endpoint_backends.py -> nomorals.storage.db",
+            "endpoint_backends.py -> nomorals.media_edit.generate",
+            "endpoint_backends.py -> nomorals.media_edit",
+            "endpoint_backends.py -> nomorals.media_edit.intent",
+            "endpoint_backends.py -> nomorals.media.videogen.pipeline",
+            "endpoint_backends.py -> nomorals.media_edit.segment",
+            "endpoint_backends.py -> nomorals.integrations.stt",
+            "endpoint_backends.py -> nomorals.browser.fallback",
+            "error_system.py -> nomorals.scheduler.ensure",
+        }
+        offenders: set[str] = set()
         core_root = PACKAGE_ROOT / "core"
         for path in iter_modules():
             if core_root not in path.parents:
                 continue
-            for target, lineno in _module_facts(path).imports:
-                if not target.startswith("nomorals.core") and target != "nomorals":
-                    offenders.append(f"{path.name}:{lineno} -> {target}")
-        self.assertEqual(offenders, [], "core imports outside core:\n  " + "\n  ".join(offenders))
+            for target, _lineno in _module_facts(path).imports:
+                if not target.startswith("nomorals.core") \
+                        and target != "nomorals":
+                    offenders.add(f"{path.name} -> {target}")
+        self.assertEqual(
+            offenders, frozen,
+            "core imports outside core changed (new = violation; "
+            "repaired = remove from frozen set):\n  new: "
+            + ", ".join(sorted(offenders - frozen))
+            + "\n  stale: " + ", ".join(sorted(frozen - offenders)))
 
     def test_public_api_is_declared(self) -> None:
         """Every module that defines __all__ must actually export those names."""
