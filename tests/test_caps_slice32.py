@@ -789,7 +789,7 @@ def _museum(tmp_path: Path):
 def test_museum_zip_files_cap_at_zero(monkeypatch, tmp_path):
     """Museum zip file cap: a 3-member zip refuses to unpack at cap
     2 and unpacks fine at 0."""
-    import nomorals.museum as museum_mod
+    import nomorals.museum.core as museum_mod
 
     museum = _museum(tmp_path)
     monkeypatch.setattr(museum_mod, "_ZIP_MAX_FILES", 2)
@@ -804,7 +804,7 @@ def test_museum_zip_bytes_cap_at_zero(monkeypatch, tmp_path):
     """Museum zip byte cap: the 104-byte wav refuses to zip at a
     10-byte cap and zips fine at 0; the 60-byte three-pack refuses
     to unpack at 10 bytes and unpacks fine at 0."""
-    import nomorals.museum as museum_mod
+    import nomorals.museum.core as museum_mod
 
     museum = _museum(tmp_path)
     monkeypatch.setattr(museum_mod, "_ZIP_MAX_BYTES", 10)

@@ -91,7 +91,9 @@ def test_owner_modules_cover_slice21():
 
 def test_context_caps_table_registered_with_right_defaults():
     specs = {s.env_key: s for s in registered_caps()}
-    assert len(CONTEXT_CAPS) == 11
+    # 11 at slice 21; +2 wave 16 (NM_CONTEXT_BUDGET_TOKENS,
+    # NM_CONTEXT_WORKERS — see caps_census accounting)
+    assert len(CONTEXT_CAPS) == 13
     for env, default, _what, protective in CONTEXT_CAPS:
         assert env in specs, env
         assert specs[env].default == default, env

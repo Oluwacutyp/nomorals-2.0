@@ -15,6 +15,13 @@ device through :class:`ControlGate` (surfaced on
 ``disable_device_control``).  A control call on a non-enabled device
 raises :class:`ControlNotEnabledError` before any transport use.
 
+Wave 27 adds the department layers above the backends: unified
+device registry (multi-route dedupe), local scenes/routines,
+presence, energy, safety interlocks with owner sovereignty,
+Matter/HomeKit/Alexa/Google/HA bridge translation + multi-admin,
+and away parity (offline queue, state sync), composed by
+:class:`HomeHub`.  See ``docs/WAVE27_HOME.md``.
+
 The emulator doubles in :mod:`.emulators` are the test oracles: strict
 protocol servers with assertion logs, implemented independently of
 the backends.
@@ -22,9 +29,25 @@ the backends.
 
 from __future__ import annotations
 
+from .away import Command, CommandQueue, StateSync
+from .bridges import (
+    ECOSYSTEMS,
+    FakeEcosystemTransport,
+    MultiAdmin,
+    export_devices,
+    import_devices,
+    parity_report,
+)
 from .contract import BackendCapabilities, HomeBackend, HomeDevice, clamp_int
+from .energy import EnergyLedger, Tariff
 from .errors import ControlNotEnabledError, HomeDeviceNotFoundError
+from .fakes import FakeHomeBackend
 from .gate import ControlGate
+from .hub import HomeHub
+from .presence import Person, PresenceTracker
+from .registry import DeviceRecord, DeviceRegistry, Route
+from .safety import InterlockEngine, Principal
+from .scenes import Action, Routine, RoutineEngine, Scene, Trigger
 from .subscriptions import (
     WemoSubscription,
     WemoSubscriptionManager,
@@ -34,7 +57,32 @@ from .wemo import UrllibWemoTransport, WemoBackend
 from .zwave import RazberryBackend, UrllibZwaveTransport
 
 __all__ = [
+    "ECOSYSTEMS",
+    "Action",
     "BackendCapabilities",
+    "Command",
+    "CommandQueue",
+    "DeviceRecord",
+    "DeviceRegistry",
+    "EnergyLedger",
+    "FakeEcosystemTransport",
+    "FakeHomeBackend",
+    "HomeHub",
+    "InterlockEngine",
+    "MultiAdmin",
+    "Person",
+    "PresenceTracker",
+    "Principal",
+    "Route",
+    "Routine",
+    "RoutineEngine",
+    "Scene",
+    "StateSync",
+    "Tariff",
+    "Trigger",
+    "export_devices",
+    "import_devices",
+    "parity_report",
     "ControlGate",
     "ControlNotEnabledError",
     "HomeBackend",

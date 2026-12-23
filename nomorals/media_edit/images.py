@@ -38,22 +38,73 @@ def _require_pillow() -> Any:
     return Image
 
 
-def load_image(path: str | os.PathLike[str]) -> Any:
+def load_image(source: str | os.PathLike[str] | bytes | bytearray
+               | memoryview | Any) -> Any:
     """Load an image with EXIF auto-orientation applied (phone photos).
 
+    ``source`` is a filesystem path, raw image bytes, or a binary
+    file-like stream (the chat makers hand over downloaded bytes, not
+    paths — Pillow opens all three, so this loader does too).
+
     No size cap by default; NM_MEDIA_EDIT_MAX_IMAGE_BYTES opts into one
-    (0/unset = unlimited, see :mod:`.limits`)."""
+    (0/unset = unlimited, see :mod:`.limits`), and it applies to bytes
+    and seekable streams exactly as it does to files."""
+    import io
+
     from .limits import check_file_size, max_image_bytes
-    if Path(path).exists():
-        check_file_size(path, max_image_bytes(), kind="image",
-                        env_name="NM_MEDIA_EDIT_MAX_IMAGE_BYTES")
+    cap = max_image_bytes()
+    label: str
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        data = bytes(source)
+        label = f"<{len(data)} image bytes>"
+        if cap and len(data) > cap:
+            raise MediaEditError(
+                f"image bytes are {len(data) / 1e6:.1f}MB, over the "
+                f"owner-set {cap / 1e6:.1f}MB image cap (raise it or "
+                f"set NM_MEDIA_EDIT_MAX_IMAGE_BYTES=0 for unlimited)")
+        source = io.BytesIO(data)
+    elif isinstance(source, (str, os.PathLike)):
+        label = str(source)
+        if Path(source).exists():
+            check_file_size(source, cap, kind="image",
+                            env_name="NM_MEDIA_EDIT_MAX_IMAGE_BYTES")
+    elif hasattr(source, "read"):
+        label = "<image stream>"
+        if cap:
+            # Measure a seekable stream without consuming it; a
+            # non-seekable one is read once into memory so the cap
+            # still binds and Pillow gets a rewindable buffer.
+            try:
+                pos = source.tell()
+                source.seek(0, io.SEEK_END)
+                size = source.tell()
+                source.seek(pos)
+            except (OSError, ValueError, AttributeError):
+                data = source.read()
+                if isinstance(data, str):
+                    raise MediaEditError(
+                        "could not load image <image stream>: stream "
+                        "yielded text, not bytes")
+                size = len(data)
+                source = io.BytesIO(data)
+            if size > cap:
+                raise MediaEditError(
+                    f"image stream is {size / 1e6:.1f}MB, over the "
+                    f"owner-set {cap / 1e6:.1f}MB image cap (raise it "
+                    f"or set NM_MEDIA_EDIT_MAX_IMAGE_BYTES=0 for "
+                    f"unlimited)")
+    else:
+        raise MediaEditError(
+            f"could not load image: expected a path, bytes, or a "
+            f"binary stream, got {type(source).__name__}")
     Image = _require_pillow()
     from PIL import ImageOps
     try:
-        img = Image.open(path)
+        img = Image.open(source)
         img.load()
     except Exception as exc:
-        raise MediaEditError(f"could not load image {path}: {exc}") from exc
+        raise MediaEditError(
+            f"could not load image {label}: {exc}") from exc
     img = ImageOps.exif_transpose(img)
     return img
 

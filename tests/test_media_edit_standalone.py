@@ -70,6 +70,33 @@ def test_image_size_cap_only_when_owner_sets_it(tmp_path, monkeypatch):
         load_image(p)
 
 
+def test_load_image_accepts_bytes_and_streams(monkeypatch):
+    """Wave-27 queue root: the chat makers hand load_image a BytesIO
+    of downloaded photo bytes; Path(BytesIO) raised TypeError, which
+    removebg surfaced as "that file isn't an image" for every photo.
+    Bytes and binary streams load exactly like paths, and the
+    owner-set size cap binds them too."""
+    import io
+
+    buf = io.BytesIO()
+    _subject_image().save(buf, "PNG")
+    data = buf.getvalue()
+    monkeypatch.delenv("NM_MEDIA_EDIT_MAX_IMAGE_BYTES", raising=False)
+    assert load_image(data).size == (400, 200)
+    assert load_image(bytearray(data)).size == (400, 200)
+    assert load_image(io.BytesIO(data)).size == (400, 200)
+    monkeypatch.setenv("NM_MEDIA_EDIT_MAX_IMAGE_BYTES", "10")
+    with pytest.raises(MediaEditError, match="NM_MEDIA_EDIT_MAX_IMAGE_BYTES"):
+        load_image(data)
+    with pytest.raises(MediaEditError, match="NM_MEDIA_EDIT_MAX_IMAGE_BYTES"):
+        load_image(io.BytesIO(data))
+    monkeypatch.delenv("NM_MEDIA_EDIT_MAX_IMAGE_BYTES", raising=False)
+    with pytest.raises(MediaEditError, match="could not load image"):
+        load_image(b"not an image at all")
+    with pytest.raises(MediaEditError, match="expected a path"):
+        load_image(42)
+
+
 def test_caption_grouping_configurable(monkeypatch):
     from nomorals.media_edit.captions import Word, _group_events
     words = [Word(i * 0.4, i * 0.4 + 0.3, f"w{i}") for i in range(9)]

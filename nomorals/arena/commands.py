@@ -1,0 +1,894 @@
+"""Command catalog surface: all 43 arena intents, dispatched.
+
+Wave 27 (builder A).  Wave 26 declared ``menus.COMMAND_INTENTS``
+(43) and left wiring to an integrator who owns the shared
+registries (control catalog, WA routes, parity).  Editing those
+shared files from the arena department would collide with every
+other builder, so this module is the complete arena-owned
+surface the integrator plugs in with ONE route:
+
+* :func:`catalog_entries` — the 43 intents as catalog data
+  (name, verb, aliases, args, arity, phase, menu, usage,
+  example, admin/mutating flags), shaped to drop into a command
+  catalog / help / parity table without translation.
+* :func:`resolve_command` / :func:`parse_command_text` — resolve
+  ``/arena_checkin``, ``arena checkin``, a bare verb, or an alias
+  to an intent.  Primary names are all ``arena_*`` (collision-
+  free); aliases are suggestions the integrator must check
+  against the live catalog before registering bare (``menu``,
+  ``wallet``, ``arena`` itself are taken elsewhere — see docs).
+* :func:`dispatch` — execute any of the 43 against the engine
+  with real argument parsing: amounts (``1.5k``, ``all``),
+  fuzzy bottle/asset/property/region/destination matching,
+  implicit ids (open heist lobby, live party, member's monopoly
+  game, latest referendum — members are never asked for an id
+  they were not shown), config patch parsing, referendum law
+  parsing.  Returns ``{ok, command, result, reply, notify}``;
+  ``reply`` is a ready-to-send text, ``result`` the engine dict,
+  ``notify`` the exactly-once intents to deliver.
+* :func:`dispatch_menu_reply` — button payload / bare number /
+  label through the member's live menu session, then straight
+  into :func:`dispatch` for leaf actions (menu-to-menu actions
+  return the next menu render).  This closes the wave-26 gap
+  where ``handle_menu_reply`` returned an intent nobody ran.
+* :func:`help_text` — grouped help for every intent.
+
+Idempotency: pass the platform message id as ``op_id`` and a
+redelivered command replays the original result, moving nothing
+twice (engine receipts).  No network; fake transport in tests.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shlex
+from typing import Any, Iterable
+
+from .config import ASSETS, BOTTLES, HEIST_ROLES, HEIST_TARGETS, \
+    JOB_LADDER, PROPERTIES
+from .menus import COMMAND_INTENTS, MENUS
+
+__all__ = [
+    "catalog_entries", "resolve_command", "parse_command_text",
+    "dispatch", "dispatch_menu_reply", "help_text",
+    "parse_amount", "HANDLERS",
+]
+
+_ADMIN = {"arena_config"}
+_READ_ONLY = {
+    "arena_wallet", "arena_jobs", "arena_markets",
+    "arena_portfolio", "arena_season", "arena_offices",
+    "arena_tax",
+}
+# menu-opening intents (also mutating: they set the menu session)
+_MENU_FOR = {
+    "arena_home": "home", "arena_night": "night_menu",
+    "arena_heist": "heist_menu", "arena_gov": "gov_menu",
+}
+
+
+def _verb(name: str) -> str:
+    return name[len("arena_"):] if name.startswith("arena_") \
+        else name
+
+
+def _arity(args: str) -> tuple[int, int | None]:
+    text = str(args or "").strip()
+    if not text:
+        return (0, 0)
+    required = len(re.findall(r"<[^>]+>", text))
+    optional = len(re.findall(r"\[[^\]]+\]", text))
+    if "|" in text and required == 0:
+        optional = max(optional, 1)
+    return (required, None if optional else required)
+
+
+def catalog_entries() -> list[dict[str, Any]]:
+    """All 43 intents as integrator-ready catalog data."""
+    entries = []
+    for intent in COMMAND_INTENTS:
+        name = intent["name"]
+        verb = _verb(name)
+        entries.append({
+            "name": name, "verb": verb,
+            "aliases": list(intent.get("aliases") or []),
+            "args": intent.get("args") or "",
+            "arity": _arity(intent.get("args") or ""),
+            "phase": intent.get("phase") or "any",
+            "menu": intent.get("menu"),
+            "blurb": intent.get("blurb") or "",
+            "usage": f"/{name} {intent.get('args') or ''}".strip(),
+            "verb_usage": f"/arena {verb} "
+                          f"{intent.get('args') or ''}".strip(),
+            "example": f"/arena {verb}",
+            "handler": "nomorals.arena.commands.dispatch",
+            "scope": "group",
+            "admin_only": name in _ADMIN,
+            "mutating": name not in _READ_ONLY,
+            "department": "arena",
+        })
+    return entries
+
+
+_BY_NAME = {e["name"]: e for e in catalog_entries()}
+_BY_TOKEN: dict[str, str] = {}
+for _entry in catalog_entries():
+    _BY_TOKEN[_entry["name"]] = _entry["name"]
+    _BY_TOKEN[_entry["verb"]] = _entry["name"]
+    for _alias in _entry["aliases"]:
+        # first claim wins; collisions are the integrator's to
+        # adjudicate against the live catalog (documented)
+        _BY_TOKEN.setdefault(_alias, _entry["name"])
+
+
+def resolve_command(token: Any) -> dict[str, Any] | None:
+    """Resolve a command token (``/arena_checkin``, ``checkin``,
+    ``daily2``) to its catalog entry, or None."""
+    raw = str(token or "").strip().lower().lstrip("/")
+    raw = raw.split("@")[0]  # telegram /cmd@botname
+    name = _BY_TOKEN.get(raw)
+    return dict(_BY_NAME[name]) if name else None
+
+
+def parse_command_text(text: Any) -> dict[str, Any] | None:
+    """Parse ``/arena checkin``, ``/arena_checkin``, ``checkin``
+    style text into ``{command, args}``; None if not arena."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = shlex.split(raw)
+    except ValueError:
+        parts = raw.split()
+    if not parts:
+        return None
+    head = parts[0].lower().lstrip("/").split("@")[0]
+    if head == "arena" and len(parts) > 1:
+        entry = resolve_command(parts[1])
+        if entry:
+            return {"command": entry["name"], "args": parts[2:],
+                    "entry": entry}
+        return None
+    entry = resolve_command(head)
+    if entry and (head.startswith("arena_")
+                  or head == entry["verb"]
+                  or head in entry["aliases"]):
+        return {"command": entry["name"], "args": parts[1:],
+                "entry": entry}
+    return None
+
+
+def parse_amount(raw: Any, *, all_value: int | None = None
+                 ) -> int | None:
+    """``500`` / ``1,500`` / ``1.5k`` / ``2m`` / ``all`` -> int."""
+    text = str(raw or "").strip().lower().replace(",", "")
+    if text in ("all", "max", "everything"):
+        return all_value
+    mult = 1
+    if text.endswith("k"):
+        mult, text = 1_000, text[:-1]
+    elif text.endswith("m"):
+        mult, text = 1_000_000, text[:-1]
+    try:
+        value = int(round(float(text) * mult))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _fuzzy(raw: str, options: Iterable[dict[str, Any]],
+           key: str = "id") -> dict[str, Any] | None:
+    needle = re.sub(r"[^a-z0-9]", "", str(raw or "").lower())
+    if not needle:
+        return None
+    for option in options:
+        for field in (option.get(key), option.get("name")):
+            if field and re.sub(r"[^a-z0-9]", "",
+                                str(field).lower()) == needle:
+                return option
+    for option in options:
+        for field in (option.get(key), option.get("name")):
+            if field and needle in re.sub(
+                    r"[^a-z0-9]", "", str(field).lower()):
+                return option
+    return None
+
+
+def _usage_error(entry: dict[str, Any], detail: str
+                 ) -> dict[str, Any]:
+    return {"ok": False, "reason": "usage", "detail": detail,
+            "usage": entry["verb_usage"]}
+
+
+# ── dispatch ────────────────────────────────────────────────────
+
+def dispatch(arena: Any, tenant: str, member: str,
+             command: str, args: Iterable[Any] = (), *,
+             role: str = "member", now: float | None = None,
+             op_id: str = "", rng: Any = None) -> dict[str, Any]:
+    """Execute one of the 43 arena commands against the engine."""
+    entry = resolve_command(command)
+    if entry is None:
+        return {"ok": False, "command": str(command),
+                "reason": "unknown_command",
+                "reply": f"Unknown arena command: {command}. "
+                         f"Try /arena home.",
+                "result": {"ok": False,
+                           "reason": "unknown_command"},
+                "notify": []}
+    name = entry["name"]
+    argv = [str(a) for a in (args or ())]
+    handler = HANDLERS[name]
+    try:
+        result = handler(arena, tenant, member, argv,
+                         role=role, now=now, op_id=op_id, rng=rng,
+                         entry=entry)
+    except Exception as exc:  # noqa: BLE001 - surface, never crash chat
+        result = {"ok": False, "reason": "arena_error",
+                  "detail": f"{type(exc).__name__}: {exc}"}
+    if not isinstance(result, dict):
+        result = {"ok": False, "reason": "bad_result"}
+    return {"ok": bool(result.get("ok")), "command": name,
+            "verb": entry["verb"], "result": result,
+            "reply": _reply(entry, result),
+            "notify": list(result.get("notify") or [])}
+
+
+def dispatch_menu_reply(arena: Any, tenant: str, member: str,
+                        text: str, *, role: str = "member",
+                        now: float | None = None,
+                        op_id: str = "",
+                        rng: Any = None) -> dict[str, Any]:
+    """Button/number/label reply -> next menu or leaf dispatch."""
+    opened = arena.handle_menu_reply(tenant, member, text,
+                                     now=now, op_id=op_id)
+    if not opened.get("ok"):
+        return {"ok": False, "command": None, "result": opened,
+                "reply": _reply(None, opened), "notify": []}
+    if opened.get("opened_menu"):
+        return {"ok": True, "command": None,
+                "opened_menu": opened["opened_menu"],
+                "result": opened,
+                "reply": opened.get("numbered") or "",
+                "notify": []}
+    command = opened.get("command")
+    if not command:
+        return {"ok": False, "command": None, "result": opened,
+                "reply": "That menu action has no command.",
+                "notify": []}
+    # leaf action: distinct op_id so the menu receipt and the
+    # command receipt never collide on redelivery
+    leaf_op = f"{op_id}:leaf" if op_id else ""
+    out = dispatch(arena, tenant, member, command, (),
+                   role=role, now=now, op_id=leaf_op, rng=rng)
+    out["action"] = opened.get("action")
+    return out
+
+
+def _reply(entry: dict[str, Any] | None,
+           result: dict[str, Any]) -> str:
+    if result.get("numbered"):
+        return str(result["numbered"])
+    if not result.get("ok"):
+        reason = str(result.get("reason") or "refused")
+        detail = result.get("detail")
+        usage = result.get("usage") or \
+            (entry or {}).get("verb_usage")
+        text = f"⚠️ {reason.replace('_', ' ')}"
+        if detail:
+            text += f" — {detail}"
+        if usage and reason in ("usage", "unknown_command"):
+            text += f"\nUsage: {usage}"
+        return text
+    lines: list[str] = []
+    display = result.get("display") or {}
+    if display:
+        lines.append("👛 wallet {wallet} (clean {clean}, "
+                     "dirty {dirty}) · bank {bank}".format(
+                         **{k: display.get(k, "?") for k in
+                            ("wallet", "clean", "dirty", "bank")}))
+        if result.get("heat") is not None:
+            lines.append(f"{result.get('heat_name', 'heat')}: "
+                         f"{float(result['heat']):.0f}% · raid "
+                         f"odds {result.get('raid_odds_pct', 0)}%")
+    for key, label in (
+            ("streak", "🔥 streak"), ("reward", "reward"),
+            ("pay", "pay"), ("amount", "amount"),
+            ("balance", "balance"), ("interest", "interest"),
+            ("laundered", "laundered"), ("fee", "fee"),
+            ("prestige", "prestige"), ("loot", "loot"),
+            ("game_id", "🎲 game"), ("heist_id", "🦹 heist"),
+            ("party_id", "🎉 party"), ("job", "job"),
+            ("asset", "asset"), ("units", "units"),
+            ("price", "price"), ("cost", "cost")):
+        if key in result and result[key] not in (None, "", {}):
+            value = result[key]
+            if isinstance(value, dict):
+                value = value.get("title") or value.get("id") \
+                    or value
+            lines.append(f"{label}: {value}")
+    if result.get("assets"):
+        lines.append("📈 " + " · ".join(
+            f"{a.get('id')} {a.get('price')}"
+            for a in result["assets"]))
+    if result.get("offices"):
+        lines.append("🏛 " + " · ".join(
+            f"{o.get('title')}: {o.get('holder') or 'vacant'}"
+            for o in result["offices"]))
+    if result.get("leaderboard"):
+        lines.append("🏆 " + " · ".join(
+            f"{row.get('member')} {row.get('score')}"
+            for row in result["leaderboard"][:5]
+            if isinstance(row, dict)))
+    ladder = result.get("ladder") or result.get("jobs")
+    if ladder:
+        lines.append("💼 " + " · ".join(
+            f"{j.get('title')} ({j.get('pay')})"
+            + ("" if j.get("unlocked", True) else " 🔒")
+            for j in ladder if isinstance(j, dict)))
+    if result.get("tax_rate_pct") is not None and not lines:
+        lines.append(f"🧾 tax rate: {result['tax_rate_pct']}%")
+    if result.get("citizen"):
+        lines.append(f"🪪 citizen of "
+                     f"{result['citizen'].get('region')}")
+    if result.get("passport"):
+        lines.append("🛂 passport "
+                     f"{result['passport'].get('number', 'valid')}")
+    if result.get("visa"):
+        lines.append("🛂 visa: "
+                     f"{result['visa'].get('destination')}")
+    if result.get("referendum"):
+        ref = result["referendum"]
+        lines.append(f"🗳 referendum {ref.get('id') if isinstance(ref, dict) else ref}")
+    if result.get("config") and not lines:
+        cfg = result["config"]
+        lines.append(f"⚙️ {cfg.get('timezone')} · "
+                     f"day {cfg.get('day_window')} · "
+                     f"night {cfg.get('night_window')} · "
+                     f"preset {cfg.get('preset') or 'none'}")
+    if not lines:
+        lines.append("✅ done")
+    return "\n".join(lines)
+
+
+# ── handlers (one per intent; HANDLERS proves 43/43) ───────────
+
+def _menu(menu_id: str):
+    def handler(arena, tenant, member, argv, **kw):
+        return arena.open_menu(tenant, member, menu_id,
+                               now=kw["now"], op_id=kw["op_id"])
+    return handler
+
+
+def _simple(method: str, **extra: Any):
+    def handler(arena, tenant, member, argv, **kw):
+        call = getattr(arena, method)
+        kwargs = {"now": kw["now"]}
+        if "op_id" in extra or extra.get("mutating", True):
+            kwargs["op_id"] = kw["op_id"]
+        if extra.get("rng"):
+            kwargs["rng"] = kw["rng"]
+        if extra.get("tenant_only"):
+            return call(tenant, **{k: v for k, v in kwargs.items()
+                                   if k == "now"})
+        return call(tenant, member, **kwargs)
+    return handler
+
+
+def _amount_command(method: str, all_key: str):
+    def handler(arena, tenant, member, argv, **kw):
+        if not argv:
+            return _usage_error(kw["entry"], "amount required")
+        all_value = None
+        if argv[0].lower() in ("all", "max", "everything"):
+            wallet = arena.wallet(tenant, member, now=kw["now"])
+            all_value = int(wallet.get(all_key) or 0)
+            if all_value <= 0:
+                return {"ok": False, "reason": "nothing_to_move",
+                        all_key: 0}
+        amount = parse_amount(argv[0], all_value=all_value)
+        if amount is None:
+            return _usage_error(kw["entry"],
+                                f"bad amount: {argv[0]}")
+        return getattr(arena, method)(
+            tenant, member, amount, now=kw["now"],
+            op_id=kw["op_id"])
+    return handler
+
+
+def _work(arena, tenant, member, argv, **kw):
+    job_id = ""
+    if argv:
+        job = _fuzzy(" ".join(argv), JOB_LADDER)
+        if job is None:
+            return {"ok": False, "reason": "unknown_job",
+                    "jobs": [j["id"] for j in JOB_LADDER]}
+        job_id = job["id"]
+    return arena.work(tenant, member, job_id, now=kw["now"],
+                      op_id=kw["op_id"])
+
+
+def _bottle(arena, tenant, member, argv, **kw):
+    bottle = _fuzzy(" ".join(argv), BOTTLES) if argv \
+        else BOTTLES[0]
+    if bottle is None:
+        return {"ok": False, "reason": "unknown_bottle",
+                "bottles": [b["id"] for b in BOTTLES]}
+    return arena.buy_bottle(tenant, member, bottle["id"],
+                            now=kw["now"], op_id=kw["op_id"])
+
+
+def _party(arena, tenant, member, argv, **kw):
+    verb = argv[0].lower() if argv else ""
+    if verb == "host":
+        return arena.host_party(tenant, member, now=kw["now"],
+                                op_id=kw["op_id"])
+    party_id = argv[1] if verb == "join" and len(argv) > 1 \
+        else (argv[0] if verb.startswith("party-") else None)
+    if verb == "join" or party_id:
+        if not party_id:
+            party_id = arena.open_lobbies(
+                tenant, member, now=kw["now"]).get("party_id")
+        if not party_id:
+            return {"ok": False, "reason": "no_live_party",
+                    "detail": "host one: /arena party host"}
+        return arena.join_party(tenant, member, party_id,
+                                now=kw["now"], op_id=kw["op_id"])
+    # bare /arena party: join the live party, else host
+    live = arena.open_lobbies(tenant, member,
+                              now=kw["now"]).get("party_id")
+    if live:
+        return arena.join_party(tenant, member, live,
+                                now=kw["now"], op_id=kw["op_id"])
+    return arena.host_party(tenant, member, now=kw["now"],
+                            op_id=kw["op_id"])
+
+
+def _spray(arena, tenant, member, argv, **kw):
+    if not argv:
+        return _usage_error(kw["entry"], "amount required")
+    amount = parse_amount(argv[0])
+    if amount is None:
+        return _usage_error(kw["entry"], f"bad amount: {argv[0]}")
+    return arena.spray(tenant, member, amount, now=kw["now"],
+                       op_id=kw["op_id"])
+
+
+def _heist_start(arena, tenant, member, argv, **kw):
+    target = _fuzzy(argv[0], HEIST_TARGETS) if argv \
+        else HEIST_TARGETS[0]
+    if target is None:
+        return {"ok": False, "reason": "unknown_target",
+                "targets": [t["id"] for t in HEIST_TARGETS]}
+    role = argv[1].lower() if len(argv) > 1 else "leader"
+    if role not in HEIST_ROLES:
+        return {"ok": False, "reason": "unknown_role",
+                "roles": sorted(HEIST_ROLES)}
+    return arena.heist_start(tenant, member, target["id"], role,
+                             now=kw["now"], op_id=kw["op_id"])
+
+
+def _heist_join(arena, tenant, member, argv, **kw):
+    role = "lookout"
+    heist_id = None
+    for token in argv:
+        if token.lower() in HEIST_ROLES:
+            role = token.lower()
+        elif token.startswith("heist-"):
+            heist_id = token
+    if not heist_id:
+        heist_id = arena.open_lobbies(
+            tenant, member, now=kw["now"]).get("heist_id")
+    if not heist_id:
+        return {"ok": False, "reason": "no_open_heist",
+                "detail": "start one: /arena heist_start "
+                          "<target>"}
+    return arena.heist_join(tenant, member, heist_id, role,
+                            now=kw["now"], op_id=kw["op_id"])
+
+
+def _heist_go(arena, tenant, member, argv, **kw):
+    heist_id = next((t for t in argv if t.startswith("heist-")),
+                    None) or arena.open_lobbies(
+                        tenant, member, now=kw["now"]
+                    ).get("heist_id")
+    if not heist_id:
+        return {"ok": False, "reason": "no_open_heist"}
+    return arena.heist_go(tenant, member, heist_id, rng=kw["rng"],
+                          now=kw["now"], op_id=kw["op_id"])
+
+
+def _target_command(method: str):
+    def handler(arena, tenant, member, argv, **kw):
+        if not argv:
+            return _usage_error(kw["entry"], "member required")
+        target = argv[0].lstrip("@")
+        return getattr(arena, method)(
+            tenant, member, target, rng=kw["rng"], now=kw["now"],
+            op_id=kw["op_id"])
+    return handler
+
+
+def _asset_command(method: str):
+    def handler(arena, tenant, member, argv, **kw):
+        if len(argv) < 2:
+            return _usage_error(kw["entry"],
+                                "<asset> <units> required")
+        asset = _fuzzy(argv[0], ASSETS)
+        if asset is None:
+            return {"ok": False, "reason": "unknown_asset",
+                    "assets": [a["id"] for a in ASSETS]}
+        try:
+            units = float(argv[1].replace(",", ""))
+        except ValueError:
+            return _usage_error(kw["entry"],
+                                f"bad units: {argv[1]}")
+        return getattr(arena, method)(
+            tenant, member, asset["id"], units, now=kw["now"],
+            op_id=kw["op_id"])
+    return handler
+
+
+def _property(arena, tenant, member, argv, **kw):
+    verb = argv[0].lower() if argv else ""
+    if verb == "buy":
+        tier = _fuzzy(argv[1], PROPERTIES) if len(argv) > 1 \
+            else PROPERTIES[0]
+        if tier is None:
+            return {"ok": False, "reason": "unknown_property",
+                    "properties": [p["id"] for p in PROPERTIES]}
+        return arena.buy_property(tenant, member, tier["id"],
+                                  now=kw["now"],
+                                  op_id=kw["op_id"])
+    if verb == "sell":
+        if len(argv) < 2:
+            return _usage_error(kw["entry"], "sell <id> required")
+        return arena.sell_property(tenant, member, argv[1],
+                                   now=kw["now"],
+                                   op_id=kw["op_id"])
+    portfolio = arena.portfolio(tenant, member, now=kw["now"])
+    return {**portfolio,
+            "property_tiers": [dict(p) for p in PROPERTIES]}
+
+
+def _season(arena, tenant, member, argv, **kw):
+    board = arena.leaderboard(tenant, now=kw["now"])
+    status = arena.status(tenant, member, now=kw["now"])
+    return {**board, "season": status.get("season"),
+            "season_score": status.get("season_score")}
+
+
+def _citizen(arena, tenant, member, argv, **kw):
+    region = " ".join(argv)
+    if not region:
+        regions = arena.open_lobbies(
+            tenant, member, now=kw["now"]).get("regions") or []
+        if not regions:
+            return _usage_error(kw["entry"], "region required")
+        region = regions[0]
+    return arena.register_citizen(tenant, member, region,
+                                  now=kw["now"],
+                                  op_id=kw["op_id"])
+
+
+def _nominate(arena, tenant, member, argv, **kw):
+    office = " ".join(argv).strip().lower() or "president"
+    return arena.nominate(tenant, member, office, now=kw["now"],
+                          op_id=kw["op_id"])
+
+
+def _vote(arena, tenant, member, argv, **kw):
+    if len(argv) < 2:
+        return _usage_error(kw["entry"],
+                            "<office> <candidate> required")
+    office, candidate = argv[0].lower(), argv[1].lstrip("@")
+    return arena.vote(tenant, member, office, candidate,
+                      now=kw["now"], op_id=kw["op_id"])
+
+
+_LAW_VALUE_KEYS = {
+    "tax_rate": "rate_pct", "tax_holiday": "days",
+    "launder_fee": "fee_pct", "interest_rate": "rate_pct",
+    "work_pay_mult": "mult",
+}
+
+
+def _referendum(arena, tenant, member, argv, **kw):
+    verb = argv[0].lower() if argv else ""
+    if verb == "propose":
+        if len(argv) < 3:
+            return _usage_error(
+                kw["entry"],
+                "propose <law> <value> (tax_rate, tax_holiday, "
+                "launder_fee, interest_rate, work_pay_mult, "
+                "club_hours HH:MM-HH:MM, daily_cap <cat> <cap>, "
+                "recall <office>)")
+        kind = argv[1].lower()
+        if kind == "club_hours":
+            match = re.match(r"^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$",
+                             argv[2])
+            if not match:
+                return _usage_error(kw["entry"],
+                                    "club_hours HH:MM-HH:MM")
+            params = {"start": match.group(1),
+                      "end": match.group(2)}
+        elif kind == "daily_cap":
+            if len(argv) < 4:
+                return _usage_error(kw["entry"],
+                                    "daily_cap <category> <cap>")
+            cap = None if argv[3].lower() in ("none", "unlimited") \
+                else parse_amount(argv[3])
+            params = {"category": argv[2], "cap": cap}
+        elif kind == "recall":
+            params = {"office": argv[2].lower()}
+        elif kind in _LAW_VALUE_KEYS:
+            try:
+                value = float(argv[2])
+            except ValueError:
+                return _usage_error(kw["entry"],
+                                    f"bad value: {argv[2]}")
+            params = {_LAW_VALUE_KEYS[kind]: value}
+        else:
+            return {"ok": False, "reason": "unknown_law",
+                    "kind": kind}
+        return arena.propose_referendum(
+            tenant, member, kind, params, now=kw["now"],
+            op_id=kw["op_id"])
+    if verb == "vote":
+        tokens = [t.lower() for t in argv[1:]]
+        yes = next((t in ("yes", "y", "true") for t in tokens
+                    if t in ("yes", "no", "y", "n", "true",
+                             "false")), None)
+        if yes is None:
+            return _usage_error(kw["entry"], "vote yes|no [id]")
+        ref_id = next((t for t in argv[1:]
+                       if t.startswith("ref-")), None) \
+            or arena.open_lobbies(tenant, member,
+                                  now=kw["now"]
+                                  ).get("referendum_id")
+        if not ref_id:
+            return {"ok": False, "reason": "no_open_referendum"}
+        return arena.referendum_vote(
+            tenant, member, ref_id, yes, now=kw["now"],
+            op_id=kw["op_id"])
+    if verb == "close":
+        ref_id = next((t for t in argv[1:]
+                       if t.startswith("ref-")), None) \
+            or arena.open_lobbies(tenant, member,
+                                  now=kw["now"]
+                                  ).get("referendum_id")
+        if not ref_id:
+            return {"ok": False, "reason": "no_open_referendum"}
+        return arena.close_referendum(tenant, ref_id,
+                                      now=kw["now"],
+                                      op_id=kw["op_id"])
+    offices = arena.offices(tenant, now=kw["now"])
+    return {**offices,
+            "referendum_id": arena.open_lobbies(
+                tenant, member, now=kw["now"]
+            ).get("referendum_id")}
+
+
+def _tax(arena, tenant, member, argv, **kw):
+    offices = arena.offices(tenant, now=kw["now"])
+    status = arena.status(tenant, member, now=kw["now"])
+    return {"ok": True,
+            "tax_rate_pct": status.get("tax_rate_pct"),
+            "base_tax_rate_pct": offices.get("tax_rate_pct"),
+            "tax_holiday_until": offices.get("tax_holiday_until"),
+            "laws": offices.get("laws")}
+
+
+def _passport(arena, tenant, member, argv, **kw):
+    if argv and argv[0].lower() == "menu":
+        return arena.open_menu(tenant, member, "passport_menu",
+                               now=kw["now"], op_id=kw["op_id"])
+    return arena.apply_passport(tenant, member, now=kw["now"],
+                                op_id=kw["op_id"])
+
+
+def _visa(arena, tenant, member, argv, **kw):
+    destination = " ".join(argv)
+    if not destination:
+        destinations = arena.open_lobbies(
+            tenant, member, now=kw["now"]).get("destinations") \
+            or []
+        if not destinations:
+            return _usage_error(kw["entry"],
+                                "destination required")
+        destination = destinations[0]
+    return arena.apply_visa(tenant, member, destination,
+                            now=kw["now"], op_id=kw["op_id"])
+
+
+def _monopoly(arena, tenant, member, argv, **kw):
+    verb = argv[0].lower() if argv else ""
+    if verb in ("create", "new"):
+        return arena.monopoly_create(tenant, member,
+                                     now=kw["now"],
+                                     op_id=kw["op_id"])
+    game_id = next((t for t in argv if t.startswith("mono-")),
+                   None) or arena.open_lobbies(
+                       tenant, member, now=kw["now"]
+                   ).get("game_id")
+    if verb == "start":
+        if not game_id:
+            return {"ok": False, "reason": "no_game",
+                    "detail": "create one: /arena monopoly"}
+        return arena.monopoly_start(tenant, member, game_id,
+                                    now=kw["now"],
+                                    op_id=kw["op_id"])
+    if verb in ("state", "board") or (not verb and game_id):
+        return arena.monopoly_state(tenant, game_id,
+                                    now=kw["now"])
+    return arena.monopoly_create(tenant, member, now=kw["now"],
+                                 op_id=kw["op_id"])
+
+
+def _monopoly_join(arena, tenant, member, argv, **kw):
+    game_id = next((t for t in argv if t.startswith("mono-")),
+                   None)
+    if not game_id:
+        # join the newest lobby even if not yet a player
+        lobbies = arena.open_lobbies(tenant, "", now=kw["now"])
+        game_id = lobbies.get("game_id")
+    if not game_id:
+        return {"ok": False, "reason": "no_game",
+                "detail": "create one: /arena monopoly"}
+    return arena.monopoly_join(tenant, member, game_id,
+                               now=kw["now"], op_id=kw["op_id"])
+
+
+def _monopoly_roll(arena, tenant, member, argv, **kw):
+    game_id = next((t for t in argv if t.startswith("mono-")),
+                   None) or arena.open_lobbies(
+                       tenant, member, now=kw["now"]
+                   ).get("game_id")
+    if not game_id:
+        return {"ok": False, "reason": "no_game"}
+    return arena.monopoly_roll(tenant, member, game_id,
+                               rng=kw["rng"], now=kw["now"],
+                               op_id=kw["op_id"])
+
+
+def _monopoly_buy(arena, tenant, member, argv, **kw):
+    game_id = next((t for t in argv if t.startswith("mono-")),
+                   None) or arena.open_lobbies(
+                       tenant, member, now=kw["now"]
+                   ).get("game_id")
+    if not game_id:
+        return {"ok": False, "reason": "no_game"}
+    decline = bool(argv) and argv[0].lower() in (
+        "decline", "no", "skip")
+    return arena.monopoly_buy(tenant, member, game_id,
+                              decline=decline, now=kw["now"],
+                              op_id=kw["op_id"])
+
+
+def _config_value(key: str, raw: str) -> Any:
+    if key in ("day_window", "night_window"):
+        match = re.match(r"^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$", raw)
+        if match:
+            return [match.group(1), match.group(2)]
+        return [p.strip() for p in raw.split(",")]
+    if key == "regions":
+        return [p.strip() for p in raw.split(",") if p.strip()]
+    if raw.lower() in ("true", "false"):
+        return raw.lower() == "true"
+    if raw.lower() in ("none", "null"):
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def _config(arena, tenant, member, argv, **kw):
+    if not argv or argv[0].lower() in ("show", "status"):
+        return arena.config(tenant, now=kw["now"])
+    patch: dict[str, Any] = {}
+    tokens = list(argv)
+    if len(tokens) == 1 and "=" not in tokens[0]:
+        # bare preset name: /arena config london
+        patch = {"preset": tokens[0]}
+    else:
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if "=" in token:
+                key, _, raw = token.partition("=")
+                i += 1
+            elif i + 1 < len(tokens):
+                key, raw = token, tokens[i + 1]
+                i += 2
+            else:
+                return _usage_error(kw["entry"],
+                                    "<key> <value> or key=value")
+            key = key.strip().lower()
+            if "." in key:  # theme.world_name=... / dirty.fee...
+                head, _, tail = key.partition(".")
+                patch.setdefault(head, {})[tail] = \
+                    _config_value(tail, raw)
+            else:
+                patch[key] = _config_value(key, raw)
+    return arena.configure(tenant, member, kw["role"], patch,
+                           now=kw["now"], op_id=kw["op_id"])
+
+
+HANDLERS: dict[str, Any] = {
+    "arena_home": _menu("home"),
+    "arena_checkin": _simple("checkin"),
+    "arena_wallet": _simple("wallet", mutating=False),
+    "arena_deposit": _amount_command("deposit", "clean"),
+    "arena_withdraw": _amount_command("withdraw", "bank"),
+    "arena_interest": _simple("claim_interest"),
+    "arena_launder": _amount_command("launder", "dirty"),
+    "arena_shield": _simple("buy_shield"),
+    "arena_work": _work,
+    "arena_jobs": _simple("jobs", mutating=False),
+    "arena_rent": _simple("claim_rent"),
+    "arena_night": _menu("night_menu"),
+    "arena_club": _simple("enter_club"),
+    "arena_bottle": _bottle,
+    "arena_party": _party,
+    "arena_spray": _spray,
+    "arena_hustle": _simple("hustle", rng=True),
+    "arena_heist": _menu("heist_menu"),
+    "arena_heist_start": _heist_start,
+    "arena_heist_join": _heist_join,
+    "arena_heist_go": _heist_go,
+    "arena_rob": _target_command("rob"),
+    "arena_snitch": _target_command("snitch"),
+    "arena_markets": _simple("markets", mutating=False,
+                             tenant_only=True),
+    "arena_buy": _asset_command("buy_asset"),
+    "arena_sell": _asset_command("sell_asset"),
+    "arena_portfolio": _simple("portfolio", mutating=False),
+    "arena_property": _property,
+    "arena_season": _season,
+    "arena_gov": _menu("gov_menu"),
+    "arena_citizen": _citizen,
+    "arena_offices": _simple("offices", mutating=False,
+                             tenant_only=True),
+    "arena_nominate": _nominate,
+    "arena_vote": _vote,
+    "arena_referendum": _referendum,
+    "arena_tax": _tax,
+    "arena_passport": _passport,
+    "arena_visa": _visa,
+    "arena_monopoly": _monopoly,
+    "arena_monopoly_join": _monopoly_join,
+    "arena_monopoly_roll": _monopoly_roll,
+    "arena_monopoly_buy": _monopoly_buy,
+    "arena_config": _config,
+}
+
+# import-time proof: every declared intent has a handler, and no
+# handler exists without a declared intent (43/43, both ways)
+assert set(HANDLERS) == {c["name"] for c in COMMAND_INTENTS}, \
+    "arena command handlers must cover COMMAND_INTENTS exactly"
+assert all(a.command in HANDLERS
+           for menu in MENUS.values() for a in menu["actions"]), \
+    "every menu action must dispatch"
+
+
+def help_text() -> str:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for entry in catalog_entries():
+        groups.setdefault(entry["menu"] or "home",
+                          []).append(entry)
+    lines = ["🏟️ Arena — living-world commands "
+             "(/arena <verb> or /arena_<verb>)"]
+    for menu in ("home", "wallet", "work_menu", "night_menu",
+                 "heist_menu", "markets_menu", "gov_menu",
+                 "passport_menu", "monopoly_menu"):
+        entries = groups.get(menu) or []
+        if not entries:
+            continue
+        lines.append(f"\n[{menu}]")
+        for entry in entries:
+            gate = "" if entry["phase"] in ("any", "24/7") \
+                else f" ({entry['phase']})"
+            lines.append(f"  {entry['verb_usage']}{gate} — "
+                         f"{entry['blurb']}")
+    return "\n".join(lines)

@@ -404,7 +404,10 @@ def test_upgraded_rows_partial_with_matching_probes():
         row = rows[fid]
         assert row.status.value == "partial", fid   # code-side, not live
         assert "platform_gaps" in row.evidence, fid
+        # wave26: "not live-wired"; wave27 wired the transport seam
+        # code-side -- either way the row stays partial, live owed.
         assert "not live-wired" in row.remedy or \
+            "wired code-side" in row.remedy or \
             "fallback" in row.remedy, fid
         hits = [f for f in row.files()
                 if re.search(row.probe, (ROOT / f).read_text())]

@@ -15,11 +15,24 @@ NM_CONTEXT_WORKERS — the latter default 0, hence unlimited +1),
 wiki 1 -> 2 (NM_WIKI_AUDIT_MAX), workspace 8 -> 9
 (NM_INBOX_SWEEP_WORKERS). No cap was removed or re-defaulted;
 ``caps_data()["unavailable"]`` is empty.
+
+Re-pinned wave 27 (2026-12-23, base cbb6ab22), measured live the
+same way: 1019 -> 1021 caps, unlimited 266 and protective 284
+unchanged. The +2, both social 61 -> 63, landed wave 17 with the
+pending-input prompt store (``social/chat/control.py``):
+NM_SOCIAL_CONTROL_PENDING_INPUT_TTL_S (default 300) and
+NM_SOCIAL_CONTROL_PENDING_INPUT_MAX (default 1024) — finite,
+non-protective defaults (0 is each one's unlimited opt-in, not its
+default), hence neither subtotal moves. This was the wave-26 suite
+queue's census item, held for the integrator then; no cap was
+removed or re-defaulted, ``unavailable`` still empty. If a parallel
+wave-27 lane adds caps, the integrator re-pins once more from the
+live measurement — the accounting rule does not change.
 """
 
 from __future__ import annotations
 
-CAPS_TOTAL = 1019
+CAPS_TOTAL = 1021
 CAPS_UNLIMITED = 266
 CAPS_PROTECTIVE = 284
 
@@ -43,7 +56,7 @@ EXPECTED_AREAS = {
     "prompt": 4, "property": 7, "relay": 4, "research": 14,
     "resource": 1, "retrieval": 2, "scam": 3, "scheduler": 8,
     "search": 7, "security": 16, "shows": 5, "skill": 9,
-    "social": 61, "specialist": 1, "storage": 11, "stream": 2,
+    "social": 63, "specialist": 1, "storage": 11, "stream": 2,
     "studio": 15, "sync": 14, "ta": 2, "tools": 44,
     "train": 6, "training": 2, "travel": 7, "triage": 1,
     "trigger": 26, "tui": 2, "vision": 1, "visuals": 16,

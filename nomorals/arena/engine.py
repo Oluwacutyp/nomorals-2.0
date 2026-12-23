@@ -2874,17 +2874,71 @@ class Arena:
     # ── tick: the living world advances ──────────────────────────
     def tick(self, tenant: str, *, rng: Any = None,
              generator: Any = None,
+             living_generator: Any = None,
              now: float | None = None,
-             op_id: str = "") -> dict[str, Any]:
+             op_id: str = "",
+             slot: int | None = None,
+             source: str = "manual",
+             interval_s: float | None = None) -> dict[str, Any]:
         """Advance the world: generate/announce/activate/resolve
-        living events, close seasons/elections/referendums whose
-        clock ran out, expire laws + terms (auto-open elections),
-        raid high-heat members, expire lobbies/parties.  Returns
-        notification intents for exactly-once delivery."""
+        living events, advance NPCs/factions/news/social dynamics
+        (wave 27, exactly-once per tenant-local day), close
+        seasons/elections/referendums whose clock ran out, expire
+        laws + terms (auto-open elections), raid high-heat
+        members, expire lobbies/parties.  Returns notification
+        intents for exactly-once delivery.
+
+        With ``slot`` (the scheduler seam, see .scheduling) the
+        tick is claimed in the tenant's tick ledger first: a
+        duplicate firing for the same slot advances nothing and
+        returns ``duplicate_tick=True``.  Catch-up gaps are
+        planned (replay small, coalesce large) and recorded.
+        Without ``slot`` the manual tick behaves as wave 26."""
         rng = rng or random
         def fn(state, cfg, moment, base_op):
             events_out: list[dict[str, Any]] = []
             notify: list[dict[str, Any]] = []
+            catch_up = None
+            if slot is not None:
+                from .scheduling import (DEFAULT_INTERVAL_S,
+                                         catch_up_plan,
+                                         claim_tick_slot)
+                interval = float(interval_s or DEFAULT_INTERVAL_S)
+                catch_up = catch_up_plan(state, moment,
+                                         interval_s=interval)
+                # the claimed slot is the caller's slot; the plan
+                # describes what was missed before it
+                covered = catch_up["covered_from"] \
+                    if catch_up["mode"] in ("replay", "coalesce") \
+                    and catch_up["covered_from"] is not None \
+                    and int(catch_up["covered_from"]) < int(slot) \
+                    else None
+                if not claim_tick_slot(state, int(slot), moment,
+                                       source=source,
+                                       covered_from=covered):
+                    return {"ok": True, "duplicate_tick": True,
+                            "slot": int(slot), "source": source,
+                            "events": [], "notify": [],
+                            "catch_up": catch_up,
+                            "clock": phase_at(cfg, moment)}
+                catch_up = {**catch_up, "slot": int(slot),
+                            "source": source}
+            # living world people/factions/news (see .living)
+            from .living import advance_living
+            living = advance_living(
+                self, tenant, state, cfg, moment,
+                generator=living_generator)
+            if living["news"] or living["days_advanced"]:
+                events_out.append({
+                    "kind": "living_advance",
+                    "days_advanced": living["days_advanced"],
+                    "compressed_days": living["compressed_days"],
+                    "mood": living["mood"],
+                    "tension": living["tension"],
+                    "news": living["news"],
+                    "happenings": living["happenings"][:20],
+                    "arc": living["arc"]})
+            notify += living["notify"]
             # living-world events (see .events)
             from .events import advance_events
             ev = advance_events(self, tenant, state, cfg, moment,
@@ -2982,9 +3036,71 @@ class Arena:
                     events_out.append({"kind": "heist_expired",
                                        "heist": heist_id})
             return {"ok": True, "events": events_out,
-                    "notify": notify,
+                    "notify": notify, "catch_up": catch_up,
+                    "duplicate_tick": False,
                     "clock": phase_at(cfg, moment)}
         return self._run(tenant, op_id, now, fn)
+
+    # ── wave 27 read helpers (command dispatch + living) ────────
+    def living_world(self, tenant: str, *,
+                     now: float | None = None) -> dict[str, Any]:
+        """NPCs/factions/news/arc snapshot (see .living)."""
+        def fn(state, cfg, moment):
+            from .living import living_snapshot
+            return living_snapshot(state, cfg)
+        return self._read(tenant, now, fn)
+
+    def news_feed(self, tenant: str, *, limit: int = 10,
+                  now: float | None = None) -> dict[str, Any]:
+        def fn(state, cfg, moment):
+            from .living import news_feed
+            return news_feed(state, limit=limit)
+        return self._read(tenant, now, fn)
+
+    def tick_status(self, tenant: str, *,
+                    now: float | None = None) -> dict[str, Any]:
+        """Tick-ledger view: last claimed slot, duplicates
+        suppressed, coalesced catch-up accounting."""
+        def fn(state, cfg, moment):
+            from .scheduling import tick_ledger_view
+            return {"ok": True, **tick_ledger_view(state),
+                    "clock": phase_at(cfg, moment)}
+        return self._read(tenant, now, fn)
+
+    def open_lobbies(self, tenant: str, member: str = "", *,
+                     now: float | None = None) -> dict[str, Any]:
+        """Resolve implicit ids for command dispatch: the open
+        heist lobby, live party, member's monopoly game, and
+        latest voting referendum — so ``arena_heist_join <role>``
+        needs no id the member was never shown."""
+        def fn(state, cfg, moment):
+            key = canonical_member_key(member) if member else ""
+            heists = [h for h in state["heists"].values()
+                      if h.get("status") == "lobby"
+                      and float(h.get("expires_at") or 0) > moment]
+            heists.sort(key=lambda h: float(
+                h.get("created_at") or 0), reverse=True)
+            parties = [p for p in state["parties"].values()
+                       if float(p.get("ends_at") or 0) > moment]
+            games = [g for g in state["monopoly_games"].values()
+                     if g.get("status") in ("lobby", "active")
+                     and (not key or key in g.get("players", {}))]
+            games.sort(key=lambda g: float(
+                g.get("created_at") or 0), reverse=True)
+            refs = [r for r in state["governance"]["referendums"]
+                    if r.get("status") == "voting"]
+            return {"ok": True,
+                    "heist_id": heists[0]["id"] if heists else None,
+                    "party_id": parties[0]["id"]
+                    if parties else None,
+                    "game_id": games[0]["id"] if games else None,
+                    "referendum_id": refs[-1]["id"]
+                    if refs else None,
+                    "regions": list(cfg.get("regions") or []),
+                    "destinations": list(
+                        (cfg.get("passport") or {}).get(
+                            "destinations") or [])}
+        return self._read(tenant, now, fn)
 
     # ── notification delivery (exactly-once) ─────────────────────
     @staticmethod

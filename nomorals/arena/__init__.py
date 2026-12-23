@@ -1,32 +1,54 @@
-"""Arena: living-world economy/governance department (wave 26).
+"""Arena: living-world economy/governance department.
 
-Benchmarked against Septorch-class arena bots and built to
-surpass them globally: tenant-configured clock/theme/currency/
-locale with world presets as seeds, seasons, check-in streaks,
-jobs, nightlife, co-op heists, monopoly, wallet/bank with
-clean/dirty money + heat/raids/snitching/laundering, 24/7
-markets + rent, daytime passport/visa, president/governors,
-referendum laws + tax holidays, button menus for WA/TG with
-numbered fallback, and a generative living-world event engine
-(seeded + injectable LLM/anticipation generator, novelty eval,
-lifecycle, culture learning).
+Wave 26 benchmarked Septorch-class arena bots and surpassed them
+globally: tenant-configured clock/theme/currency/locale with
+world presets as seeds, seasons, check-in streaks, jobs,
+nightlife, co-op heists, monopoly, wallet/bank with clean/dirty
+money + heat/raids/snitching/laundering, 24/7 markets + rent,
+daytime passport/visa, president/governors, referendum laws +
+tax holidays, button menus for WA/TG with numbered fallback, and
+a generative living-world event engine (seeded + injectable
+LLM/anticipation generator, novelty eval, lifecycle, culture
+learning).
 
-Integrator contract: declared command intents in
-:mod:`.menus` (``COMMAND_INTENTS``); dispatch to :class:`Arena`
-methods by action/command name; call :meth:`Arena.tick`
-periodically per tenant; deliver ``notify`` intents through the
-shared notification ledger.  See docs/WAVE26_ARENA.md.
+Wave 27 closes the declared-but-unwired gaps arena-side:
+
+* :mod:`.scheduling` — canonical ``schedule_jobs`` registrar
+  seam (heartbeat + daily backstop cron, dry-run validation),
+  exactly-once tick-slot ledger, bounded catch-up/coalescing,
+  per-tenant fairness batching.  Integrator binds the
+  ``__arena_tick__`` tool to ``run_tick_batch``.
+* :mod:`.commands` — all 43 ``COMMAND_INTENTS`` as catalog data
+  plus a full dispatch surface (arg parsing, implicit ids, menu
+  reply -> leaf dispatch, help).  Integrator adds ONE route.
+* :mod:`.living` — NPCs, factions, news and social dynamics:
+  generative real random daily/seasonal happenings and season
+  arcs, seeded reproducibility + headline novelty, tenant
+  isolation, catch-up digests.
+
+See docs/WAVE26_ARENA.md and docs/WAVE27_ARENA.md.
 """
 from .clock import local_date, phase_at
+from .commands import (HANDLERS, catalog_entries, dispatch,
+                       dispatch_menu_reply, help_text,
+                       parse_command_text, resolve_command)
 from .config import PRESETS, format_money, resolve_config
 from .engine import Arena, ArenaError
 from .events import (advance_events, calendar_anchors,
                      culture_profile, generate_event,
                      novelty_score, validate_candidate)
+from .living import (advance_living, headline_novelty,
+                     living_effects, living_snapshot, news_feed)
 from .menus import (COMMAND_INTENTS, MENUS, build_menu,
                     declared_commands, parse_reply,
                     render_numbered, render_telegram,
                     render_whatsapp)
+from .scheduling import (ARENA_TICK_BACKSTOP_JOB, ARENA_TICK_JOB,
+                         ARENA_TICK_TOOL, catch_up_plan,
+                         dry_run_plan, ensure_arena_tick_jobs,
+                         plan_tick_batch, run_tick_batch,
+                         tenant_daily_spec, tick_job_specs,
+                         tick_slot)
 
 __all__ = [
     "Arena", "ArenaError", "PRESETS", "resolve_config",
@@ -36,4 +58,15 @@ __all__ = [
     "render_whatsapp", "generate_event", "advance_events",
     "novelty_score", "validate_candidate", "culture_profile",
     "calendar_anchors",
+    # wave 27: scheduling seam
+    "ARENA_TICK_JOB", "ARENA_TICK_BACKSTOP_JOB", "ARENA_TICK_TOOL",
+    "tick_job_specs", "tenant_daily_spec", "dry_run_plan",
+    "ensure_arena_tick_jobs", "tick_slot", "catch_up_plan",
+    "plan_tick_batch", "run_tick_batch",
+    # wave 27: command catalog surface
+    "catalog_entries", "resolve_command", "parse_command_text",
+    "dispatch", "dispatch_menu_reply", "help_text", "HANDLERS",
+    # wave 27: living world depth
+    "advance_living", "living_snapshot", "news_feed",
+    "living_effects", "headline_novelty",
 ]

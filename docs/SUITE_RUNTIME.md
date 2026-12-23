@@ -10,14 +10,14 @@ shard records its executed-vs-collected counts.
 
 ## Current measured shape
 
-- **Date:** 2026-12-23, wave-26 working tree (counts re-derived by the wave-25 integrator; tool census unchanged)
-- **Test files:** 2,796 (`tests/test_*.py`)
-- **Test functions:** 57,372 test functions (`def test_` in
+- **Date:** 2026-12-23, wave-27 working tree (counts re-derived by the wave-25 integrator; tool census unchanged)
+- **Test files:** 2,799 (`tests/test_*.py`)
+- **Test functions:** 57,463 test functions (`def test_` in
   `tests/*.py`; names re-used across *different classes* in the same
   file are distinct tests, not shadowed duplicates; the
   per-class/module duplicate gate in `tests/test_audit_fix_docs.py`
   finds 0 true shadowed definitions at this HEAD)
-- **Python in repo:** 2,605,899 non-blank, non-comment lines across 6,731 files (1,739,053 lines in `nomorals/` across 3,893 files)
+- **Python in repo:** 2,612,637 non-blank, non-comment lines across 6,747 files (1,744,375 lines in `nomorals/` across 3,906 files)
 - **Tool census:** 1178 tools (measured live 2026-12-22 wave-14M final reconciler
   with numpy/Pillow installed): 1178 names, 1178 schemas, 0 failed
   modules, 0 aliases, 0 deprecated, 83 needs-brain; 254 `nm` CLI
@@ -679,6 +679,37 @@ core-libraries repins); queued: caps census 1,021 vs pin 1,019
 Details: `docs/WAVE26_SUITE.md`. Resume:
 `scripts/suite_shards.py --root <snapshot> --out
 ~/workspace/suite-runs-w26/campaign --shards 4 --parallel 2
+--chunk-files 25 --chunk-timeout 800 --resume`.
+Until a campaign lands complete executed == collected with zero
+failures/errors: **not green, not claimed green.**
+
+## Wave-27 — wave-26 queue root-fixed + campaign slice (2026-12-23)
+
+Status: **NOT GREEN — campaign INCOMPLETE.** Wave-26 queue 3/3
+root-fixed at base `cbb6ab22`: caps census re-pinned 1,019 -> 1,021
+(social 61 -> 63, wave-17 pending-input caps; unlimited/protective
+unchanged; all 18 registry-totals tests pass) and
+image_audience_tails ×2 (one root: `load_image` rejected the
+BytesIO of photo bytes removebg hands it — loader now accepts
+path/bytes/stream with the owner size cap binding all three).
+Sibling sweep of every caps slice found 5 more pre-existing
+failures, also root-fixed (slice21 env-map entries for wave-16
+context caps + pin 13, slice29 `_MAX_LABEL` name collision renamed
+`_MAX_BUTTON_LABEL`, slice32 museum zip-cap patch target moved to
+`museum.core`).
+
+Campaign: fresh snapshot (`git archive HEAD` + suite fixes;
+parallel builders on the main tree) at `~/workspace/suite-runs-w27/`:
+6/112 chunks, 141/2,796 files, executed 3,412, passed 2,748,
+failed 26, errors 9, skipped 629, wall 842 s, exit INCOMPLETE.
+Queue 35 by file: apkforge_a3 9 errors (SSRF private-resolution in
+this env), gapfix_av_wiring 5 (no clamscan — `unknown` honest,
+tests not hermetic), telegram_bot_public_gate 5, wisdom_read_buttons
+4 (`⚪ ` label prefix), gapfix_owner_priority 3, singles 9 (incl.
+wave3_adoption owner-memory-in-DM-snapshot, leakage-shaped).
+Details: `docs/WAVE27_SUITE.md`. Resume:
+`scripts/suite_shards.py --root <snapshot> --out
+~/workspace/suite-runs-w27/campaign --shards 4 --parallel 2
 --chunk-files 25 --chunk-timeout 800 --resume`.
 Until a campaign lands complete executed == collected with zero
 failures/errors: **not green, not claimed green.**

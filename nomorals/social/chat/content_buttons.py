@@ -129,11 +129,11 @@ def _registry() -> tuple[dict[str, Any], frozenset[str],
 #: Longest button label this layer ships. A longer label is
 #: OMITTED, never truncated — a cut-off label ("…Shows The Usa")
 #: is the wave-17 nonsense-button bug in miniature.
-_MAX_LABEL = 40
+_MAX_BUTTON_LABEL = 40
 
 
 def _btn(label: str, data: str) -> Button | None:
-    if len(label) > _MAX_LABEL:
+    if len(label) > _MAX_BUTTON_LABEL:
         return None
     try:
         check_callback_data(data)
