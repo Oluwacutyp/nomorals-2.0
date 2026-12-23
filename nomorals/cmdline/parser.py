@@ -9173,7 +9173,8 @@ def _build_cmd_workspace_196(sub: Any, _shared: dict[str, Any]) -> None:
         "action", nargs="?", default="status",
         choices=["status", "scale", "up", "down", "pause", "resume",
                  "add", "remove", "remote", "boxes", "spawn", "shed",
-                 "workers", "metrics", "stores", "disk"],
+                 "workers", "metrics", "vcpu", "util", "idle",
+                 "stores", "disk"],
         help="status: the whole farm (default); scale <n>, up, down; "
              "pause/resume <vcpu>; add <kind>; remove <vcpu>; remote …; "
              "boxes: registered boxes + worker pools; spawn <box> <n>; "

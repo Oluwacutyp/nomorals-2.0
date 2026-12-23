@@ -140,3 +140,142 @@ store exists, so there is nothing to preserve unknown lines in.
 * Not verified live: EC2 behaviour after the owner's pull — as with
   every wave, "shipped" means pushed + verified on the remote;
   "live" waits for the pull + restart.
+
+## Wave 15 C — legacy live-row migration proof + deletion checklist
+
+Base `60e0ce67`. Scope: `scheduler/migration.py`,
+`scheduler/recurrence.py`, this ledger,
+`tests/test_wave15_legacy_migration.py`. Legacy
+`scheduler/scheduler.py` (4,628 lines) was **not** deleted and not
+edited: proof is complete for the migration path, but deletion
+gates below are not all clear, and several live outside this
+worker's edit scope. It stays frozen/deprecated until they clear.
+
+### What the old migration silently lost (found by audit, now fixed)
+
+1. **RRULE rows migrated as bogus cron** — `metadata.recurrence=
+   "rrule"` rows store RRULE text in `cron_jobs.cron_expr`; the old
+   code emitted `cron FREQ=...`, which the canonical engine refuses.
+   Now emitted as `rrule <canonical body>`; re-anchoring at
+   migration time is a named caveat, `max_runs` remaining becomes
+   `COUNT=` when the rule has none.
+2. **Crash recovery was a permanent false conflict** — `list_jobs()`
+   hides payloads, so a job created by a run that died before
+   marking the legacy row compared payload-unknown vs wanted and
+   reported a name conflict forever. Payload is now verified against
+   `schedule_jobs` in the same DB; one-shot specs compare by instant
+   (stored float vs declared `at <iso>` could never text-match).
+3. **`skip_dates` / `jitter_s` dropped without a caveat** — now
+   `blackout_dates` / `start_jitter_s` (per-firing vs start jitter
+   named as a caveat).
+4. **Past-due one-shots/reminders refused** by canonical
+   `at`-in-the-past — now fire immediately under `fire_now`
+   (original due in journal), or `missed_skip` unmigrated under
+   `skip`/stale semantics. Overdue cron firings owed under
+   `fire_now` become a deterministic catch-up one-shot.
+5. **Nag reminders collapsed to one firing** — now expanded to
+   deterministic one-shots (cap 100, remainder caveated + journaled;
+   ack-not-cancelling named). Quiet-hours on one-shots/reminders is
+   honoured exactly by shifting to the window end; recurring
+   quiet-hours remains a named caveat.
+6. **Corrupt parameters/metadata read as `{}`** — now
+   `corrupt_row` unmigrated with the original preserved.
+   Reminder rows with a non-`send_reminder` closure action were
+   silently turned into message jobs — now closure-classified.
+   `max_runs` with one run left converts losslessly to a one-shot;
+   exhausted rows are `exhausted`, not resurrected.
+
+### Exactly-once, journal, rollback, reconcile
+
+Deterministic names + registrar upsert + ledger PK + legacy mark in
+the same transaction as the journal entry + single-writer lock
+(fresh lock: run moves nothing, every row `migration_locked`;
+stale >900s: stolen — never blocks forever). Every outcome lands in
+`scheduler_migration_journal` (run id, original status, full joined
+row snapshot, canonical jobs created, caveats).
+`rollback_legacy_migration` removes only jobs the run created
+(`already` jobs survive), restores original statuses, deletes
+ledger rows, refuses owner-diverged jobs unless `force=True`, and
+is idempotent. Dry-run writes nothing — no jobs, marks, or
+journal/lock/ledger tables. Every result reconciles:
+`live == migrated + already + unmigrated` (`counts.reconciled`),
+terminal + previously-migrated counted separately.
+
+Proof (`tests/test_wave15_legacy_migration.py`, 13 tests): an
+18-live-row census (8 migrated incl. cron/RRULE/paused+blackout/
+max_runs-1/overdue-catch-up/nag-expansion/past-due, 10 unmigrated
+across 9 classes, 1 terminal, 1 previously migrated) reconciles,
+re-run is a no-op with identical canonical name set; crash-recovery,
+conflict, same-text reminders, lock held/stale, paused-without-
+disable, rollback + diverged-refusal + force, quiet-shift exactness,
+deletion gates fail-closed. Adjacent: `test_scheduler_unification`
++ `test_scheduler_facade_parity` green (26 tests).
+
+### Unmigratable classes (honest remainder)
+
+`event_hook_no_timed_twin` (data-arrival firing; no generic
+`event_type` -> trigger-source mapping — conditions/cooldown/
+max_triggers journaled), `closure_action_no_tool_twin` (handler
+state was in-process, not in the row), `in_flight_or_quarantined`,
+`unknown_status`, `unknown_kind`, `corrupt_row`,
+`missing_schedule`, `invalid_schedule`, `invalid_timezone`,
+`exhausted`, `missed_skip`, `name_conflict`, `canonical_refused`,
+`paused_preservation_failed`, `migration_locked`, `row_error`.
+Caveat-only losses: recurring quiet-hours, `max_runs` >1 remaining
+(cron), `goal_id`, nag ack, RRULE re-anchor, per-firing jitter,
+timeout semantics, `pause_on_failure`, run history staying in
+`task_runs`. All preserved in journal snapshots; originals of
+unmigrated rows are untouched in place.
+
+### Recurrence: one parser truth
+
+The canonical engine has **no** cron/RRULE parser of its own:
+`agents/scheduler.py` imports `CronSpec` / `next_cron` /
+`parse_rrule` from `scheduler/recurrence.py` (identity pinned by
+test: `agent_mod.CronSpec is recurrence.CronSpec`); its
+`parse_schedule_spec` only splits prefixes. Legacy `CronParser`,
+unified view store, facade and `storage.queue` likewise delegate
+here, so delegation runs into `recurrence.py` — importing agents
+from it would cycle and break the L2 pin. Added semantic identity:
+`CronSpec.semantic_key/__eq__/__hash__`,
+`cron_expressions_equivalent` (MON==1, JAN==1, @daily, */15 list,
+full-range dom — without crossing dom/dow OR semantics:
+`1-31 + MON` != `* + MON`), `canonical_rrule_expression` /
+`rrule_expressions_equivalent`. Residual duplicate:
+`agents/scheduler.py::_parse_cron_field` is dead code (no callers,
+flagged in Wave 5, still present) — deletion is that file's owner.
+
+### Deletion checklist for `scheduler/scheduler.py` (evidence 2026-12-22)
+
+Audit: **0** production import sites under `nomorals/` (only lazy
+package exports in `scheduler/__init__.py` + docstring/string
+mentions); **16** test files import it directly (3 import
+`CronParser`: `test_gapfix_crontab_c10`, `test_scheduler_section_b`,
+`test_scheduler_sweep`).
+
+- [x] Live-row migration proof complete (above); boot + CLI
+      `nm schedule migrate [--dry-run]` wired; rollback available.
+- [x] Zero production construction/import of the legacy engine.
+- [ ] Retire/rewrite the 16 legacy test files against
+      canonical/facade; relocate or retire the `CronParser`
+      surface (its parse/next already delegate to `recurrence.py`,
+      so relocation is a shim move, not a rewrite).
+- [ ] Remove injected-legacy seams: `marketing/jobs.py`
+      (`schedule_cron` shape), `triggers/engine.py`
+      (`register_action` + `schedule_cron` for injected
+      legacy-shaped schedulers), and the `hasattr(register_action)`
+      compat branches (shorts/content-pipeline/voice/travel/
+      saved-search/drafts installers) once no caller can inject
+      the legacy engine.
+- [ ] Remove lazy exports (`Scheduler`/`CronJob`/`Reminder`/
+      `EventHook`/`ScheduledTask`) from `scheduler/__init__.py`
+      and the department census strings naming the module.
+- [ ] Per owner machine: `legacy_store_status` live_rows == 0, or
+      every remaining row migrated / explicitly accepted as
+      unmigratable by class (journal is the evidence).
+      `migration.deletion_readiness(db, production_imports=0,
+      test_imports=N)` is fail-closed until each gate is proven.
+- [ ] Then delete `scheduler/scheduler.py` + its tables' DDL
+      ownership; keep `migration.py` + journal/ledger tables until
+      every store's legacy rows are proven gone (migration source
+      must outlive the engine it drains).

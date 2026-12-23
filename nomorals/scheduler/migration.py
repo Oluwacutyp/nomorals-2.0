@@ -1,67 +1,104 @@
 """One-way migration: legacy user-scheduler rows -> canonical engine.
 
-The scheduler round (``feat/scheduler``, merged) made
-:mod:`nomorals.agents.scheduler` (``schedule_jobs`` / ``schedule_runs``)
-the ONE job store. The legacy user scheduler
+The canonical job store is :mod:`nomorals.agents.scheduler`
+(``schedule_jobs`` / ``schedule_runs``).  The retired legacy scheduler
 (:mod:`nomorals.scheduler.scheduler`) kept its own tables
 (``scheduled_tasks`` / ``cron_jobs`` / ``reminders`` / ``event_hooks``)
-and its own tick loop. Rows written there before the unification
-never fire on the canonical engine — this module moves them, exactly
-once, and never silently drops one:
+and tick loop.  This module moves its live rows onto the canonical
+engine exactly once, or honestly reports why a row cannot move and
+preserves the original — never a silent drop, never a silent loss:
 
-* every live row (``pending`` / ``paused`` / ``snoozed`` / ``parked``)
-  is either migrated to an equivalent canonical job, reported as
-  already-there (a canonical job with the same name + spec already
-  exists), or reported as unmigrated with a reason — and left
-  untouched in the last case so a later slice (or a human) can still
-  see it;
-* migrated rows are marked ``status='migrated'`` in place and recorded
-  in the ``scheduler_migrations`` ledger, so a re-run is a no-op;
-* terminal rows (``completed`` / ``cancelled`` / ``missed`` / ``dead``)
-  are history, not work — counted, never moved, never deleted.
+* **Lossless where a canonical twin exists.**  Cron *and* RRULE rows
+  (``metadata.recurrence == "rrule"`` — the RRULE text lives in
+  ``cron_jobs.cron_expr``), ``skip_dates`` -> ``blackout_dates``,
+  ``jitter_s`` -> ``start_jitter_s``, quiet-hours on one-shot /
+  reminder rows (the due instant is shifted to the window end,
+  exactly the legacy semantics), reminder nag re-fires (expanded to
+  deterministic one-shot jobs), an overdue cron firing owed under
+  ``missed_fire_policy=fire_now`` (a deterministic catch-up one-shot),
+  ``max_runs`` with one run remaining (converted to a one-shot at the
+  next firing), paused/parked state (migrated disabled — owner pause
+  is sticky), timezone, missed/overlap policies, retries (exponential
+  backoff, legacy jitter factor, 24h cap), heavy/weight, timeout.
+* **Honest where it does not.**  Every semantic that cannot survive
+  is a per-row ``caveats`` entry naming what changed (recurring
+  quiet-hours windows, ``max_runs`` > 1 remaining, ``goal_id`` link,
+  nag acknowledgement, RRULE re-anchoring, per-firing jitter becoming
+  start jitter, timeout wall-cap becoming a silence window,
+  ``pause_on_failure``, run history staying in ``task_runs`` …), and
+  the full original row is preserved in the migration journal
+  snapshot either way.
+* **Unmigratable classes** (``class`` on every unmigrated entry, the
+  original row left untouched in place): event hooks (they fire on
+  data arrival; the canonical scheduler is a clock, and no generic
+  ``event_type`` -> trigger-source mapping exists), closure actions
+  with no canonical tool twin (the handler state lived in-process,
+  not in the row), in-flight (``running``) / ``quarantined`` rows,
+  unknown status/kind, corrupt parameters/metadata, invalid
+  schedule/timezone, exhausted ``max_runs``/RRULE, missed-and-``skip``
+  one-shots, and name conflicts (a canonical job already owns the
+  deterministic name with a different schedule/payload — never
+  overwritten).
 
-Action mapping (legacy action handlers were in-process closures or
-registered names — only actions with a canonical tool twin migrate):
+Exactly-once: deterministic canonical names + the registrar upsert
+(:func:`nomorals.scheduler.ensure.ensure_job`), the
+``scheduler_migrations`` ledger (primary key ``task_id``), legacy
+rows marked ``status='migrated'`` in the same transaction as their
+journal entry, a single-writer migration lock (stale locks are
+stolen after a bound, never waited on forever), and crash recovery —
+a canonical job created by a run that died before marking the legacy
+row is recognised on re-run (spec + payload verified against the
+canonical store when readable) and reconciled as ``already``, not
+duplicated and not reported as a false conflict.  A re-run of a
+completed migration moves nothing.
 
-* ``__trigger_fire__`` -> tool ``__trigger_fire__`` (same args);
-* ``social.post_draft`` -> tool ``__draft_post__`` (same args);
-* ``email_triage.daily`` -> tool ``__email_triage_tick__``;
-* ``finance.alerts_evaluate`` -> tool ``finance_alert``
-  (``{"action": "check", "deliver": True}`` — the canonical finance
-  alerts job);
-* ``redteam_weekly_run`` -> tool ``__redteam_tick__``;
-* ``saved_search_check`` -> tool ``__saved_search_tick__``;
-* ``__presence_heartbeat__`` -> tool ``__presence_heartbeat__``;
-* reminders (``send_reminder``) -> message jobs named ``reminder: …``
-  (the canonical reminder shape).
+Journal + rollback: every outcome of a real run (migrated / already /
+unmigrated) lands in ``scheduler_migration_journal`` with the run id,
+the original status, a full snapshot of the joined legacy row, the
+canonical jobs created, and the caveats.
+:func:`rollback_legacy_migration` reverses a run: canonical jobs the
+run created are removed (pre-existing ``already`` jobs are never
+removed), legacy rows return to their original status, ledger rows
+are deleted, and journal entries are stamped rolled back.  Rollback
+refuses — by name, per row — to remove a canonical job that has
+diverged from what the migration created, unless ``force=True``
+(owner override wins, explicitly).  Rollback is itself idempotent.
 
-Anything else — per-job closure actions (shorts/content-pipeline
-``task_id`` actions), event hooks (no timed equivalent on a time
-scheduler), unknown actions — is reported unmigrated, never dropped.
+Counts reconcile: ``live_rows == migrated + already + unmigrated``
+on every result (``counts.reconciled``), with terminal history and
+previously-migrated rows counted separately and never moved.
 
-Caveats that do not survive the move are recorded per row in the
-result (``caveats``): legacy quiet-hours windows, reminder nag
-re-fires, cron ``max_runs`` / ``goal_id``. The migrated job fires;
-the caveat says what it no longer does.
+``dry_run`` writes nothing: no canonical jobs, no legacy marks, no
+journal/lock/ledger tables created.
 
 Run at boot (best-effort, ``PartnerRuntime.start``) and on demand
 via ``nm schedule migrate`` (``--dry-run`` previews without writing).
+No moral/content filtering anywhere in this path: action mapping is
+a capability question (does a canonical tool twin exist), never a
+judgement about the job's content.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
+import uuid
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.logging_setup import get_logger
 from .ensure import ensure_job
 
 _log = get_logger(__name__)
 
-__all__ = ["legacy_store_status", "migrate_legacy_jobs",
-           "LIVE_STATUSES", "TERMINAL_STATUSES"]
+__all__ = [
+    "legacy_store_status", "migrate_legacy_jobs",
+    "rollback_legacy_migration", "migration_journal",
+    "deletion_readiness",
+    "LIVE_STATUSES", "TERMINAL_STATUSES", "UNMIGRATABLE_CLASSES",
+]
 
 #: Statuses that still mean "this job is owed a firing".
 LIVE_STATUSES = ("pending", "paused", "snoozed", "parked",
@@ -70,6 +107,28 @@ LIVE_STATUSES = ("pending", "paused", "snoozed", "parked",
 TERMINAL_STATUSES = ("completed", "cancelled", "missed", "dead")
 #: Rows already moved by a previous migration run.
 MIGRATED_STATUS = "migrated"
+
+#: The unmigratable taxonomy.  Every unmigrated entry carries one of
+#: these as ``class`` so a census of what blocks legacy deletion is
+#: mechanical, not prose-mining.
+UNMIGRATABLE_CLASSES = (
+    "event_hook_no_timed_twin",
+    "closure_action_no_tool_twin",
+    "in_flight_or_quarantined",
+    "unknown_status",
+    "unknown_kind",
+    "corrupt_row",
+    "missing_schedule",
+    "invalid_schedule",
+    "invalid_timezone",
+    "exhausted",
+    "missed_skip",
+    "name_conflict",
+    "canonical_refused",
+    "paused_preservation_failed",
+    "migration_locked",
+    "row_error",
+)
 
 #: Legacy action -> (canonical tool, fixed args or None for passthrough).
 #: ``None`` args means "keep the legacy parameters object as the args".
@@ -84,10 +143,19 @@ _ACTION_TO_TOOL: dict[str, tuple[str, dict[str, Any] | None]] = {
     "__presence_heartbeat__": ("__presence_heartbeat__", {}),
 }
 
-#: Missed/overlap policies the canonical engine accepts.
 _CANON_MISSED = ("fire_now", "skip", "next_only")
 _CANON_OVERLAP = ("concurrent", "skip", "queue")
 
+#: A migration lock older than this is presumed abandoned (crashed
+#: run) and stolen.  Owner override: the lock never blocks forever.
+_LOCK_STALE_S = 900.0
+#: Nag expansion bound per reminder.  Beyond this the remaining nags
+#: are named in a caveat and preserved in the journal snapshot rather
+#: than minting unbounded canonical jobs in one migration.
+_NAG_EXPANSION_CAP = 100
+
+
+# ── small helpers ────────────────────────────────────────────────────
 
 def _table_exists(db: Any, name: str) -> bool:
     try:
@@ -99,6 +167,14 @@ def _table_exists(db: Any, name: str) -> bool:
         return False
 
 
+def _columns(db: Any, table: str) -> list[str]:
+    try:
+        rows = db.query(f"PRAGMA table_info({table})") or []
+        return [str(r.get("name")) for r in rows if r.get("name")]
+    except Exception:  # noqa: BLE001 - probe, never raise
+        return []
+
+
 def _rows(db: Any, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
     try:
         return list(db.query(sql, params) or [])
@@ -107,22 +183,75 @@ def _rows(db: Any, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         return []
 
 
-def _json(value: Any) -> dict[str, Any]:
+def _json_obj(value: Any) -> tuple[dict[str, Any], str | None]:
+    """Parse a stored JSON object; ``(obj, error)`` — corruption is
+    reported, never silently read as ``{}`` (that would migrate a job
+    with its arguments amputated)."""
+    if value is None or value == "":
+        return {}, None
     if isinstance(value, dict):
-        return value
-    if isinstance(value, str) and value.strip():
+        return value, None
+    if isinstance(value, str):
         try:
             parsed = json.loads(value)
-            return parsed if isinstance(parsed, dict) else {}
-        except (ValueError, TypeError):
-            return {}
-    return {}
+        except (ValueError, TypeError) as exc:
+            return {}, f"unparseable JSON: {exc}"
+        if isinstance(parsed, dict):
+            return parsed, None
+        return {}, f"JSON is {type(parsed).__name__}, not an object"
+    return {}, f"stored value is {type(value).__name__}, not JSON text"
+
+
+def _json(value: Any) -> dict[str, Any]:
+    return _json_obj(value)[0]
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _fmt_at(ts: float) -> str:
-    """Canonical ``at`` spec for an absolute timestamp (server-local)."""
-    return "at " + datetime.fromtimestamp(float(ts)).strftime(
-        "%Y-%m-%d %H:%M:%S")
+    """Canonical ``at`` spec preserving the exact instant.
+
+    ISO-8601 UTC with offset (fractional seconds kept): the canonical
+    timestamp parser reads it as the same instant in any server zone,
+    unlike a naive local rendering which truncates to seconds and
+    depends on the migrating host's zone.
+    """
+    return "at " + datetime.fromtimestamp(
+        float(ts), tz=timezone.utc).isoformat()
+
+
+def _at_ts(spec: Any, kind: str = "") -> float | None:
+    """Unix ts denoted by an ``at`` spec in any stored/declared form."""
+    text = str(spec if spec is not None else "").strip()
+    if not text:
+        return None
+    if kind == "at":
+        try:
+            return float(text)
+        except ValueError:
+            pass
+    body = text[3:].strip() if text.lower().startswith("at ") else text
+    try:
+        return float(body)
+    except ValueError:
+        pass
+    iso = body[:-1] + "+00:00" if body.upper().endswith("Z") else body
+    try:
+        parsed = datetime.fromisoformat(iso)
+        return parsed.timestamp()  # naive reads as server-local
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(body, fmt).timestamp()
+        except ValueError:
+            continue
+    return None
 
 
 def _policy(meta: dict[str, Any], key: str, allowed: tuple[str, ...],
@@ -133,13 +262,12 @@ def _policy(meta: dict[str, Any], key: str, allowed: tuple[str, ...],
 
 def _canonical_name_for(action: str, task_id: str,
                         params: dict[str, Any]) -> str:
-    """Canonical job name for a migrated row.
+    """Deterministic canonical job name for a migrated row.
 
-    Trigger jobs keep the ``trigger:<id>`` name the engine wires
-    (so a later re-wire upserts the same row); draft posts take the
-    canonical ``draft post <id>`` name (so a later canonical
-    re-schedule replaces, never duplicates, the migrated job);
-    everything else keeps its legacy task id (stable, traceable).
+    Trigger jobs keep ``trigger:<id>`` (a later re-wire upserts the
+    same row); draft posts take ``draft post <id>`` (a later canonical
+    re-schedule replaces, never duplicates); everything else keeps
+    its legacy task id (stable, traceable, exactly-once by name).
     """
     if action == "__trigger_fire__":
         trigger_id = str(params.get("trigger_id") or "")
@@ -152,15 +280,63 @@ def _canonical_name_for(action: str, task_id: str,
     return task_id
 
 
+def _quiet_window(meta: dict[str, Any]) -> tuple[str, str] | None:
+    quiet = meta.get("quiet_hours")
+    if isinstance(quiet, (list, tuple)) and len(quiet) == 2 \
+            and all(str(q).strip() for q in quiet):
+        return str(quiet[0]).strip(), str(quiet[1]).strip()
+    if isinstance(quiet, str) and "-" in quiet:
+        start, _, end = quiet.partition("-")
+        if start.strip() and end.strip():
+            return start.strip(), end.strip()
+    return None
+
+
+def _quiet_shift(ts: float, quiet: tuple[str, str],
+                 tz: str) -> float | None:
+    """Window-end ts when ``ts`` falls inside quiet hours (legacy
+    semantics, overnight windows included); None when outside or the
+    window is malformed."""
+    try:
+        sh, sm = (int(x) for x in quiet[0].split(":"))
+        eh, em = (int(x) for x in quiet[1].split(":"))
+        if not (0 <= sh <= 23 and 0 <= eh <= 23
+                and 0 <= sm <= 59 and 0 <= em <= 59):
+            return None
+    except (ValueError, AttributeError):
+        return None
+    zone = None
+    if tz:
+        try:
+            zone = ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            return None
+    dt = datetime.fromtimestamp(ts, tz=zone)
+    start = dt.replace(hour=sh, minute=sm, second=0, microsecond=0)
+    end = dt.replace(hour=eh, minute=em, second=0, microsecond=0)
+    if end <= start:  # overnight window
+        if dt >= start:
+            end += timedelta(days=1)
+        else:
+            start -= timedelta(days=1)
+    if start <= dt < end:
+        return end.timestamp()
+    return None
+
+
+# ── census ───────────────────────────────────────────────────────────
+
 def legacy_store_status(db: Any) -> dict[str, Any]:
     """Honest census of the legacy store: what is still owed work.
 
     Always returns a dict (never raises): ``tables_present`` is False
-    on a database the legacy engine never touched.
+    on a database the legacy engine never touched.  Unknown statuses
+    count as live — owed work is never hidden by a label the census
+    does not recognise.
     """
     out: dict[str, Any] = {
         "tables_present": False, "live_rows": 0, "live_by_kind": {},
-        "migrated_rows": 0, "terminal_rows": 0,
+        "migrated_rows": 0, "terminal_rows": 0, "by_status": {},
     }
     if db is None or not _table_exists(db, "scheduled_tasks"):
         return out
@@ -172,6 +348,7 @@ def legacy_store_status(db: Any) -> dict[str, Any]:
             kind = str(row.get("task_type") or "?")
             status = str(row.get("status") or "?")
             n = int(row.get("n") or 0)
+            out["by_status"][status] = out["by_status"].get(status, 0) + n
             if status in LIVE_STATUSES:
                 out["live_rows"] += n
                 out["live_by_kind"][kind] = (
@@ -189,8 +366,143 @@ def legacy_store_status(db: Any) -> dict[str, Any]:
     return out
 
 
+# ── journal / ledger / lock ──────────────────────────────────────────
+
+_JOURNAL_DDL = (
+    "CREATE TABLE IF NOT EXISTS scheduler_migration_journal ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+    "run_id TEXT NOT NULL, task_id TEXT NOT NULL, kind TEXT NOT NULL, "
+    "action TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL, "
+    "class TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', "
+    "canonical_name TEXT, canonical_id TEXT, "
+    "canonical_jobs TEXT NOT NULL DEFAULT '[]', "
+    "original_status TEXT NOT NULL DEFAULT '', "
+    "snapshot TEXT NOT NULL DEFAULT '{}', "
+    "caveats TEXT NOT NULL DEFAULT '[]', "
+    "created_at REAL NOT NULL, rolled_back_at REAL, "
+    "UNIQUE(run_id, task_id))")
+
+_LEDGER_DDL = (
+    "CREATE TABLE IF NOT EXISTS scheduler_migrations ("
+    "task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+    "canonical_name TEXT NOT NULL, canonical_id TEXT, "
+    "migrated_at REAL NOT NULL, note TEXT NOT NULL DEFAULT '')")
+
+_LOCK_DDL = (
+    "CREATE TABLE IF NOT EXISTS scheduler_migration_lock ("
+    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+    "run_id TEXT NOT NULL, acquired_at REAL NOT NULL)")
+
+
+def _ensure_tables(db: Any) -> None:
+    db.execute(_JOURNAL_DDL)
+    db.execute(_LEDGER_DDL)
+    db.execute(_LOCK_DDL)
+
+
+def _acquire_lock(db: Any, run_id: str, now: float) -> bool:
+    """Single-writer lock.  A fresh lock means another migration is
+    running (report, don't race it); a stale lock is stolen."""
+    try:
+        db.execute(
+            "INSERT INTO scheduler_migration_lock (id, run_id, acquired_at) "
+            "VALUES (1, ?, ?)", (run_id, now))
+        return True
+    except Exception:  # noqa: BLE001 - held (or unwritable): inspect
+        pass
+    rows = _rows(db, "SELECT run_id, acquired_at "
+                      "FROM scheduler_migration_lock WHERE id = 1")
+    if rows and now - _num(rows[0].get("acquired_at")) <= _LOCK_STALE_S:
+        return False
+    try:  # stale or vanished: steal / retry once
+        db.execute("DELETE FROM scheduler_migration_lock WHERE id = 1")
+        db.execute(
+            "INSERT INTO scheduler_migration_lock (id, run_id, acquired_at) "
+            "VALUES (1, ?, ?)", (run_id, now))
+        return True
+    except Exception:  # noqa: BLE001 - fail closed, reported upstream
+        return False
+
+
+def _release_lock(db: Any, run_id: str) -> None:
+    try:
+        db.execute("DELETE FROM scheduler_migration_lock "
+                   "WHERE id = 1 AND run_id = ?", (run_id,))
+    except Exception as exc:  # noqa: BLE001 - stale-steal covers us
+        _log.debug("migration lock release failed: %s", exc)
+
+
+def _journal(db: Any, run_id: str, entry: dict[str, Any],
+             snapshot: dict[str, Any], caveats: list[str],
+             canonical_jobs: list[dict[str, Any]], now: float) -> None:
+    db.execute(
+        "INSERT OR REPLACE INTO scheduler_migration_journal "
+        "(run_id, task_id, kind, action, outcome, class, reason, "
+        "canonical_name, canonical_id, canonical_jobs, "
+        "original_status, snapshot, caveats, created_at, "
+        "rolled_back_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+        "?, ?, NULL)",
+        (run_id, entry.get("task_id"), entry.get("kind"),
+         entry.get("action", ""), entry.get("outcome", ""),
+         entry.get("class", ""), entry.get("reason", ""),
+         entry.get("canonical_name"),
+         None if entry.get("canonical_id") is None
+         else str(entry["canonical_id"]),
+         json.dumps(canonical_jobs, default=str),
+         entry.get("original_status", ""),
+         json.dumps(snapshot, default=str),
+         json.dumps(caveats), now))
+
+
+def _mark_migrated(db: Any, task_id: str, kind: str, name: str,
+                   job_id: Any, note: str = "") -> None:
+    db.execute(_LEDGER_DDL)
+    db.execute(
+        "UPDATE scheduled_tasks SET status = ?, updated_at = ? "
+        "WHERE task_id = ? AND status != ?",
+        (MIGRATED_STATUS, time.time(), task_id, MIGRATED_STATUS))
+    db.execute(
+        "INSERT OR REPLACE INTO scheduler_migrations "
+        "(task_id, kind, canonical_name, canonical_id, migrated_at, note) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (task_id, kind, name,
+         None if job_id is None else str(job_id), time.time(), note))
+
+
+def migration_journal(db: Any, *, run_id: str | None = None,
+                      task_id: str | None = None,
+                      limit: int = 200) -> list[dict[str, Any]]:
+    """Read the migration journal (newest first).  ``[]`` when no
+    migration has ever run on this store."""
+    if db is None or not _table_exists(db, "scheduler_migration_journal"):
+        return []
+    sql = "SELECT * FROM scheduler_migration_journal"
+    clauses, params = [], []
+    if run_id:
+        clauses.append("run_id = ?")
+        params.append(run_id)
+    if task_id:
+        clauses.append("task_id = ?")
+        params.append(task_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, int(limit)))
+    out = []
+    for row in _rows(db, sql, tuple(params)):
+        row = dict(row)
+        for key in ("canonical_jobs", "snapshot", "caveats"):
+            try:
+                row[key] = json.loads(row.get(key) or "null")
+            except (ValueError, TypeError):
+                pass
+        out.append(row)
+    return out
+
+
+# ── canonical-store inspection ───────────────────────────────────────
+
 def _existing_canonical(scheduler: Any, name: str) -> dict[str, Any] | None:
-    """The canonical job with ``name``, if one already exists."""
     try:
         jobs = scheduler.list_jobs() or []
     except Exception as exc:  # noqa: BLE001 - caller treats as none
@@ -205,47 +517,772 @@ def _existing_canonical(scheduler: Any, name: str) -> dict[str, Any] | None:
     return None
 
 
+def _canonical_payload(db: Any, existing: dict[str, Any]) -> Any:
+    """Payload of an existing canonical job, or None when unreadable.
+
+    ``list_jobs()`` deliberately hides payloads, so a same-name job
+    cannot be verified from the listing alone — that gap used to turn
+    crash recovery into a permanent false conflict.  When the
+    canonical store is in the same database (the production shape),
+    read the payload row directly by id.
+    """
+    if existing.get("payload") is not None:
+        return existing["payload"]
+    job_id = existing.get("id")
+    if db is None or job_id is None \
+            or not _table_exists(db, "schedule_jobs"):
+        return None
+    rows = _rows(db, "SELECT payload FROM schedule_jobs WHERE id = ?",
+                 (str(job_id),))
+    return rows[0].get("payload") if rows else None
+
+
 def _payloads_equal(want: dict[str, Any], have: Any) -> bool:
     if isinstance(have, dict):
         return have == want
     if isinstance(have, str):
-        return _json(have) == want
+        parsed, err = _json_obj(have)
+        return err is None and parsed == want
     return False
 
 
 def _specs_equal(existing: dict[str, Any], want_spec: str,
                  want_tz: str) -> bool:
-    """Canonical spec equivalence (stored detail + kind vs declared)."""
+    """Canonical spec equivalence, semantic where it matters.
+
+    Cron compares by schedule identity (``MON`` == ``1``), RRULE by
+    canonical body, one-shots by instant (stored detail is a float
+    ts, declared form is ``at <iso>`` — text comparison could never
+    match those, which broke already-detection for reminders).
+    """
+    have_spec = str(existing.get("spec") or "")
+    have_kind = str(existing.get("kind") or "")
+    have_tz = str(existing.get("timezone") or "")
+    want = want_spec.strip()
+    low = want.lower()
+    try:
+        if low.startswith("cron ") or have_kind == "cron":
+            from .recurrence import cron_expressions_equivalent
+
+            have_expr = have_spec[5:].strip() \
+                if have_spec.lower().startswith("cron ") else have_spec
+            have_expr = have_expr.split(" [")[0].strip()
+            want_expr = want[5:].strip() if low.startswith("cron ") else want
+            return (cron_expressions_equivalent(have_expr, want_expr)
+                    and (not want_tz or not have_tz or have_tz == want_tz))
+        if low.startswith("rrule ") or have_kind == "rrule":
+            from .recurrence import rrule_expressions_equivalent
+
+            have_body = have_spec[6:].strip() \
+                if have_spec.lower().startswith("rrule ") else have_spec
+            have_body = have_body.split(" [")[0].strip()
+            want_body = want[6:].strip() if low.startswith("rrule ") else want
+            return (rrule_expressions_equivalent(have_body, want_body)
+                    and (not want_tz or not have_tz or have_tz == want_tz))
+        if low.startswith("at ") or have_kind == "at":
+            have_ts = _at_ts(have_spec, have_kind)
+            want_ts = _at_ts(want, "at")
+            return (have_ts is not None and want_ts is not None
+                    and abs(have_ts - want_ts) < 1.0)
+    except Exception:  # noqa: BLE001 - fall through to generic compare
+        pass
     try:
         from .ensure import specs_equivalent
 
         return bool(specs_equivalent(
-            existing.get("spec"), want_spec,
-            kind_a=str(existing.get("kind") or ""),
-            timezone_a=str(existing.get("timezone") or ""),
-            timezone_b=want_tz))
-    except Exception:  # noqa: BLE001 - fall back to text compare
-        return str(existing.get("spec") or "").strip() == want_spec.strip()
+            existing.get("spec"), want_spec, kind_a=have_kind,
+            timezone_a=have_tz, timezone_b=want_tz))
+    except Exception:  # noqa: BLE001 - last resort: text compare
+        return have_spec.strip() == want
 
 
-def _mark_migrated(db: Any, task_id: str, kind: str, name: str,
-                   job_id: Any, note: str = "") -> None:
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS scheduler_migrations ("
-        "task_id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
-        "canonical_name TEXT NOT NULL, canonical_id TEXT, "
-        "migrated_at REAL NOT NULL, note TEXT NOT NULL DEFAULT '')")
-    db.execute(
-        "UPDATE scheduled_tasks SET status = ?, updated_at = ? "
-        "WHERE task_id = ? AND status != ?",
-        (MIGRATED_STATUS, time.time(), task_id, MIGRATED_STATUS))
-    db.execute(
-        "INSERT OR REPLACE INTO scheduler_migrations "
-        "(task_id, kind, canonical_name, canonical_id, migrated_at, note) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (task_id, kind, name,
-         None if job_id is None else str(job_id), time.time(), note))
+# ── row loading (schema-tolerant) ────────────────────────────────────
 
+def _load_rows(db: Any) -> list[dict[str, Any]]:
+    """All legacy rows with their kind-table companions joined.
+
+    Column-probed: older/partial legacy schemas (a ``cron_jobs``
+    without ``next_run``, an ``event_hooks`` without ``conditions``)
+    still load, with the missing fields absent from the snapshot
+    rather than the whole migration failing on one SELECT.
+    """
+    task_cols = _columns(db, "scheduled_tasks")
+    if not task_cols:
+        return []
+    selects = [f"t.{c} AS {c}" for c in task_cols]
+    joins = []
+    companions = (
+        ("cron_jobs", "c", ("cron_expr", "next_run", "last_run",
+                            "run_count", "max_runs", "goal_id")),
+        ("reminders", "r", ("text", "due_at", "user_id",
+                            "snooze_count", "completed_at")),
+        ("event_hooks", "h", ("event_type", "conditions",
+                              "trigger_count", "max_triggers")),
+    )
+    for table, alias, wanted in companions:
+        cols = _columns(db, table)
+        if not cols:
+            continue
+        joins.append(f"LEFT JOIN {table} {alias} "
+                     f"ON {alias}.task_id = t.task_id")
+        for col in wanted:
+            if col in cols:
+                prefix = {"c": "cron", "r": "reminder", "h": "hook"}[alias]
+                selects.append(f"{alias}.{col} AS {prefix}_{col}")
+    order = " ORDER BY t.created_at ASC" if "created_at" in task_cols else ""
+    return _rows(db, "SELECT " + ", ".join(selects)
+                 + " FROM scheduled_tasks t " + " ".join(joins) + order)
+
+
+# ── planning one row ─────────────────────────────────────────────────
+
+def _unmigrated(task_id: str, kind: str, action: str, status: str,
+                cls: str, reason: str) -> dict[str, Any]:
+    return {"task_id": task_id, "kind": kind, "action": action,
+            "original_status": status, "outcome": "unmigrated",
+            "class": cls, "reason": reason}
+
+
+def _tool_payload(action: str, params: dict[str, Any],
+                  caveats: list[str]) -> dict[str, Any] | None:
+    mapping = _ACTION_TO_TOOL.get(action)
+    if mapping is None:
+        return None
+    tool, fixed = mapping
+    if fixed is not None and params:
+        caveats.append(
+            f"legacy parameters for {action!r} replaced by the "
+            f"canonical {tool!r} fixed args (original preserved in "
+            "the migration journal snapshot)")
+    return {"tool": tool,
+            "args": dict(params) if fixed is None else dict(fixed)}
+
+
+def _plan_row(row: dict[str, Any], *, now: float) -> dict[str, Any]:
+    """Plan one live row: a migration plan or an unmigrated verdict.
+
+    Pure (no writes) so dry-run and real run share one truth.
+    """
+    task_id = str(row.get("task_id") or "")
+    kind = str(row.get("task_type") or "?")
+    action = str(row.get("action") or "")
+    status = str(row.get("status") or "")
+    params, params_err = _json_obj(row.get("parameters"))
+    meta, meta_err = _json_obj(row.get("metadata"))
+    caveats: list[str] = []
+
+    if status in ("running", "quarantined"):
+        return _unmigrated(
+            task_id, kind, action, status, "in_flight_or_quarantined",
+            f"legacy row is {status} — an in-flight/quarantined "
+            "firing is not migrated mid-flight; it resolves or is "
+            "recovered on the legacy store, then migrates")
+    if status not in LIVE_STATUSES:
+        return _unmigrated(
+            task_id, kind, action, status, "unknown_status",
+            f"legacy status {status!r} is not a live status the "
+            "migration can honour — left in place, still listed")
+    if params_err or meta_err:
+        which = "parameters" if params_err else "metadata"
+        return _unmigrated(
+            task_id, kind, action, status, "corrupt_row",
+            f"legacy {which} is corrupt ({params_err or meta_err}) — "
+            "migrating would amputate the job; original preserved")
+    if kind == "event_hook":
+        return _unmigrated(
+            task_id, kind, action, status,
+            "event_hook_no_timed_twin",
+            "event hooks have no timed equivalent on the canonical "
+            "scheduler (they fire on data arrival, not on a clock; "
+            f"event_type={row.get('hook_event_type')!r}, conditions/"
+            "cooldown/max_triggers preserved in the journal "
+            "snapshot) — left in place, still listed")
+    if kind not in ("cron", "reminder", "one_time"):
+        return _unmigrated(
+            task_id, kind, action, status, "unknown_kind",
+            f"unknown legacy task type {kind!r} — left in place")
+
+    tz = str(meta.get("tz") or "").strip()
+    if tz:
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            return _unmigrated(
+                task_id, kind, action, status, "invalid_timezone",
+                f"legacy timezone {tz!r} does not resolve — "
+                "scheduling in a guessed zone would fire at the "
+                "wrong wall time; left in place")
+    missed = _policy(meta, "missed_fire_policy", _CANON_MISSED, "fire_now")
+    overlap = _policy(meta, "overlap_policy", _CANON_OVERLAP, "concurrent")
+    paused = status in ("paused", "parked")
+    quiet = _quiet_window(meta)
+    if meta.get("quiet_hours") and quiet is None:
+        caveats.append("malformed legacy quiet_hours ignored "
+                       "(original preserved in the journal snapshot)")
+
+    # Policies with canonical twins.
+    policies: dict[str, Any] = {
+        "missed_fire_policy": missed,
+        "overlap_policy": overlap,
+        "timezone": tz,
+        "run_timeout_s": max(0.0, _num(meta.get("timeout_s"))),
+        "max_retries": max(0, int(_num(meta.get("max_attempts"), 1)) - 1),
+        "retry_delay": max(5.0, _num(meta.get("retry_base_s"), 60.0)),
+        "backoff": "exponential",
+        "backoff_jitter": 0.25,   # legacy retry jitter factor ±25%
+        "backoff_max_s": 24 * 3600.0,  # legacy retry cap
+        "heavy": bool(meta.get("heavy"))
+        or _num(meta.get("weight")) >= 1.0,
+        "weight": _num(meta.get("weight")),
+        "routine": False,
+    }
+    if policies["run_timeout_s"] > 0:
+        caveats.append(
+            "legacy timeout_s was a wall-clock cap; canonical "
+            "run_timeout_s is a silence/progress window — a slow "
+            "but progressing job is no longer abandoned for age")
+    if policies["retry_delay"] < 10.0:
+        caveats.append(
+            "legacy retry_base_s below the canonical retry-delay "
+            "floor; canonical floor applies")
+    if meta.get("pause_on_failure"):
+        caveats.append(
+            "legacy pause_on_failure has no canonical twin "
+            "(canonical retries/alerts instead of pausing)")
+    if meta.get("missed_grace_s") is not None:
+        caveats.append(
+            "legacy missed_grace_s has no canonical twin "
+            "(canonical grace is engine-wide)")
+    if meta.get("resume_shift") is False:
+        caveats.append(
+            "legacy resume_shift=False has no canonical twin "
+            "(canonical enable-missed policy governs resumption)")
+    fail_count = int(_num(meta.get("fail_count")) or
+                     _num(row.get("fail_count")))
+    if fail_count > 0:
+        caveats.append(
+            f"legacy fail_count={fail_count} does not carry over; "
+            "canonical retry budget starts fresh")
+
+    skip_dates = meta.get("skip_dates") or []
+    if skip_dates:
+        if not isinstance(skip_dates, (list, tuple)) or not all(
+                isinstance(d, str) and len(d) == 10
+                for d in skip_dates):
+            return _unmigrated(
+                task_id, kind, action, status, "corrupt_row",
+                "legacy skip_dates is malformed — refusing to drop "
+                "exclusion dates silently; original preserved")
+        policies["blackout_dates"] = sorted(set(skip_dates))
+    jitter = _num(meta.get("jitter_s"))
+    if jitter > 0:
+        policies["start_jitter_s"] = jitter
+        caveats.append(
+            "legacy per-firing jitter_s becomes canonical "
+            "start_jitter_s (first firing spread; later firings "
+            "land on the nominal schedule)")
+
+    extra_jobs: list[dict[str, Any]] = []
+    name = spec = payload_kind = None
+    payload: dict[str, Any] | None = None
+
+    def _message_or_tool(text_fallback: str = ""):
+        """(payload_kind, payload, name) for this row's action."""
+        if action in ("send_reminder", ""):
+            text = str(params.get("text") or text_fallback or "")
+            if not text.strip():
+                return None
+            return ("message",
+                    {"text": f"⏰ reminder: {text}",
+                     "legacy_task_id": task_id},
+                    "reminder: " + text.strip()[:48])
+        tool_payload = _tool_payload(action, params, caveats)
+        if tool_payload is None:
+            return None
+        return ("tool", tool_payload,
+                _canonical_name_for(action, task_id, params))
+
+    def _closure_verdict() -> dict[str, Any]:
+        return _unmigrated(
+            task_id, kind, action, status,
+            "closure_action_no_tool_twin",
+            f"action {action!r} has no canonical tool twin "
+            "(in-process closure / unregistered handler; its state "
+            "lived in the legacy process, not in the row) — left "
+            "in place, still listed")
+
+    if kind == "reminder":
+        text = str(row.get("reminder_text") or params.get("text") or "")
+        due = row.get("reminder_due_at")
+        if due is None:
+            return _unmigrated(
+                task_id, kind, action, status, "missing_schedule",
+                "reminder has no due_at — cannot schedule it")
+        shaped = _message_or_tool(text)
+        if shaped is None:
+            return _closure_verdict() if action not in (
+                "send_reminder", "") else _unmigrated(
+                task_id, kind, action, status, "missing_schedule",
+                "reminder has no text — cannot schedule it")
+        payload_kind, payload, name = shaped
+        if payload_kind == "message" and row.get("reminder_user_id"):
+            payload["legacy_user_id"] = str(row["reminder_user_id"])
+        due_ts = _num(due)
+        if quiet:
+            shifted = _quiet_shift(due_ts, quiet, tz)
+            if shifted is not None:
+                caveats.append(
+                    "quiet-hours window honoured by shifting the "
+                    f"due instant to the window end ({shifted:.0f})")
+                due_ts = shifted
+        verdict = _past_due_verdict(
+            task_id, kind, action, status, due_ts, now, missed, meta,
+            default_stale=6 * 3600)
+        if verdict is not None:
+            return verdict
+        effective_due = due_ts if due_ts > now else now + 2.0
+        if due_ts <= now:
+            caveats.append(
+                "reminder was already due; migrated to fire "
+                "immediately (missed_fire_policy=fire_now), "
+                f"original due {due_ts:.0f} in the journal snapshot")
+        spec = _fmt_at(effective_due)
+        # Nag re-fires expand to deterministic one-shots.
+        nag_every = _num(meta.get("nag_every_s"))
+        max_nags = int(_num(meta.get("max_nags")))
+        nag_count = int(_num(meta.get("nag_count")))
+        remaining_nags = max(0, max_nags - nag_count) if nag_every > 0 else 0
+        if remaining_nags:
+            expand = min(remaining_nags, _NAG_EXPANSION_CAP)
+            for k in range(1, expand + 1):
+                nag_payload = dict(payload)
+                if payload_kind == "message":
+                    nag_payload["legacy_nag"] = nag_count + k
+                extra_jobs.append({
+                    "name": f"{name} [{task_id} nag {nag_count + k}]",
+                    "spec": _fmt_at(effective_due + k * nag_every),
+                    "payload_kind": payload_kind,
+                    "payload": nag_payload})
+            caveats.append(
+                f"nag re-fires expanded to {expand} one-shot job(s) "
+                f"every {nag_every:g}s; acknowledging the first "
+                "firing does not cancel the expanded nags (canonical "
+                "has no ack-linked series)")
+            if remaining_nags > expand:
+                caveats.append(
+                    f"{remaining_nags - expand} further nag(s) beyond "
+                    f"the {_NAG_EXPANSION_CAP}-job expansion bound are "
+                    "preserved in the journal snapshot only")
+    elif kind == "one_time":
+        run_at = meta.get("run_at")
+        if run_at is None:
+            return _unmigrated(
+                task_id, kind, action, status, "missing_schedule",
+                "one-time row has no run_at — cannot schedule it")
+        shaped = _message_or_tool()
+        if shaped is None:
+            return _closure_verdict()
+        payload_kind, payload, name = shaped
+        due_ts = _num(run_at)
+        if quiet:
+            shifted = _quiet_shift(due_ts, quiet, tz)
+            if shifted is not None:
+                caveats.append(
+                    "quiet-hours window honoured by shifting the "
+                    f"due instant to the window end ({shifted:.0f})")
+                due_ts = shifted
+        verdict = _past_due_verdict(
+            task_id, kind, action, status, due_ts, now, missed, meta,
+            default_stale=3600)
+        if verdict is not None:
+            return verdict
+        effective_due = due_ts if due_ts > now else now + 2.0
+        if due_ts <= now:
+            caveats.append(
+                "one-time job was already due; migrated to fire "
+                "immediately (missed_fire_policy=fire_now), "
+                f"original run_at {due_ts:.0f} in the journal snapshot")
+        spec = _fmt_at(effective_due)
+    else:  # cron (incl. RRULE rows stored in cron_jobs)
+        expr = str(row.get("cron_cron_expr") or "").strip()
+        if not expr:
+            return _unmigrated(
+                task_id, kind, action, status, "missing_schedule",
+                "cron row has no expression — cannot schedule it")
+        shaped = _message_or_tool()
+        if shaped is None:
+            return _closure_verdict()
+        payload_kind, payload, name = shaped
+        is_rrule = str(meta.get("recurrence") or "").lower() == "rrule" \
+            or expr.upper().startswith(("FREQ=", "RRULE:"))
+        max_runs = row.get("cron_max_runs")
+        run_count = int(_num(row.get("cron_run_count")))
+        remaining = None
+        if max_runs is not None:
+            remaining = int(_num(max_runs)) - run_count
+            if remaining <= 0:
+                return _unmigrated(
+                    task_id, kind, action, status, "exhausted",
+                    f"max_runs={max_runs} already reached "
+                    f"(run_count={run_count}) — nothing left to "
+                    "migrate; row preserved as history-in-place")
+        if row.get("cron_goal_id"):
+            caveats.append(
+                f"legacy goal_id {row['cron_goal_id']!r} link does "
+                "not survive (preserved in the journal snapshot)")
+        if run_count > 0:
+            caveats.append(
+                f"run history (run_count={run_count}) stays in the "
+                "legacy task_runs table / journal snapshot; "
+                "canonical history starts fresh")
+        if quiet:
+            caveats.append(
+                "legacy quiet-hours window does not survive on a "
+                "recurring job (canonical has blackout dates, not "
+                "daily windows; window preserved in the journal)")
+        next_run = row.get("cron_next_run")
+        next_ts = _num(next_run) if next_run is not None else None
+        if is_rrule:
+            from .recurrence import (canonical_rrule_expression,
+                                     parse_rrule)
+            try:
+                body = canonical_rrule_expression(expr)
+                created = _num(row.get("created_at"), now)
+                zone = ZoneInfo(tz) if tz else None
+                rule = parse_rrule(
+                    body, datetime.fromtimestamp(created, tz=zone))
+                upcoming = rule.after(
+                    datetime.fromtimestamp(now, tz=zone))
+            except Exception as exc:  # noqa: BLE001 - named verdict
+                return _unmigrated(
+                    task_id, kind, action, status, "invalid_schedule",
+                    f"RRULE {expr!r} does not parse: {exc}")
+            if upcoming is None:
+                return _unmigrated(
+                    task_id, kind, action, status, "exhausted",
+                    f"RRULE {expr!r} yields no future occurrences "
+                    "(COUNT/UNTIL exhausted) — row preserved")
+            if remaining is not None and "COUNT=" not in body:
+                body = f"{body};COUNT={remaining}"
+                caveats.append(
+                    f"max_runs remaining ({remaining}) encoded as "
+                    "RRULE COUNT on the migrated series")
+            elif remaining is not None:
+                caveats.append(
+                    f"legacy max_runs={max_runs} (remaining "
+                    f"{remaining}) does not survive alongside the "
+                    "RRULE's own COUNT/UNTIL (preserved in journal)")
+            caveats.append(
+                "RRULE series re-anchors at migration time "
+                "(canonical anchor is the job's creation); "
+                "INTERVAL phase / COUNT consumption before "
+                "migration are preserved in the journal snapshot")
+            spec = f"rrule {body}"
+        else:
+            from .recurrence import validate_cron
+            try:
+                spec_expr = validate_cron(expr, tz).expression
+            except Exception as exc:  # noqa: BLE001 - named verdict
+                return _unmigrated(
+                    task_id, kind, action, status, "invalid_schedule",
+                    f"cron {expr!r} is not schedulable: {exc}")
+            if remaining == 1:
+                # One firing left: a one-shot at the next firing is
+                # the lossless form of max_runs=run_count+1.
+                due_ts = next_ts
+                if due_ts is None:
+                    from .recurrence import next_cron
+                    due_ts = next_cron(
+                        expr, datetime.fromtimestamp(now), tz)
+                if due_ts <= now and missed != "fire_now":
+                    return _unmigrated(
+                        task_id, kind, action, status, "missed_skip",
+                        "final max_runs firing is already due and "
+                        f"missed_fire_policy={missed} — preserved, "
+                        "not resurrected")
+                effective = due_ts if due_ts > now else now + 2.0
+                spec = _fmt_at(effective)
+                caveats.append(
+                    "max_runs had one run remaining; migrated as a "
+                    "one-shot at the next firing instead of a "
+                    "recurring cron job")
+                policies.pop("blackout_dates", None)
+                policies.pop("start_jitter_s", None)
+            else:
+                if remaining is not None:
+                    caveats.append(
+                        f"legacy max_runs={max_runs} (remaining "
+                        f"{remaining}) does not survive (canonical "
+                        "cron runs until removed; preserved in the "
+                        "journal snapshot)")
+                spec = f"cron {spec_expr}"
+        # Overdue recurring firing owed under fire_now: catch-up job.
+        if spec and not spec.startswith("at ") and next_ts is not None \
+                and next_ts <= now and not paused:
+            if missed == "fire_now":
+                extra_jobs.append({
+                    "name": f"{name} [{task_id} catch-up]",
+                    "spec": _fmt_at(now + 2.0),
+                    "payload_kind": payload_kind,
+                    "payload": dict(payload)})
+                caveats.append(
+                    f"overdue firing (next_run {next_ts:.0f}) owed "
+                    "under missed_fire_policy=fire_now migrated as "
+                    "a catch-up one-shot")
+            else:
+                caveats.append(
+                    f"overdue firing (next_run {next_ts:.0f}) "
+                    f"dropped per missed_fire_policy={missed}; "
+                    "series resumes on its own grid")
+
+    return {
+        "task_id": task_id, "kind": kind, "action": action,
+        "original_status": status, "outcome": "plan",
+        "name": name, "spec": spec, "payload_kind": payload_kind,
+        "payload": payload, "policies": policies, "paused": paused,
+        "extra_jobs": extra_jobs, "caveats": caveats,
+    }
+
+
+def _past_due_verdict(task_id: str, kind: str, action: str,
+                      status: str, due_ts: float, now: float,
+                      missed: str, meta: dict[str, Any], *,
+                      default_stale: float) -> dict[str, Any] | None:
+    """Unmigrated verdict for a past-due one-shot, or None to fire now.
+
+    Mirrors legacy semantics: past ``stale_after_s`` the firing is
+    missed regardless of policy; ``skip``/``next_only`` past the
+    grace window drops it.  Either way the row is preserved and
+    reported — never resurrected against its own policy, never
+    silently dropped.
+    """
+    if due_ts > now or status in ("paused", "parked"):
+        return None  # paused jobs migrate disabled at their due time
+    lateness = now - due_ts
+    stale = _num(meta.get("stale_after_s"), default_stale)
+    if stale > 0 and lateness > stale:
+        return _unmigrated(
+            task_id, kind, action, status, "missed_skip",
+            f"due {lateness:.0f}s ago, past stale_after_s={stale:g} "
+            "— legacy semantics mark this missed; preserved for "
+            "owner revival, not resurrected")
+    grace = meta.get("missed_grace_s")
+    grace_s = _num(grace, 300.0) if grace is not None else 300.0
+    if missed != "fire_now" and lateness > grace_s:
+        return _unmigrated(
+            task_id, kind, action, status, "missed_skip",
+            f"due {lateness:.0f}s ago and missed_fire_policy="
+            f"{missed} — preserved, not resurrected")
+    return None
+
+
+# ── executing one plan ───────────────────────────────────────────────
+
+def _disable(scheduler: Any, job_id: Any) -> bool:
+    set_enabled = getattr(scheduler, "set_enabled", None)
+    if not callable(set_enabled) or job_id is None:
+        return False
+    try:
+        set_enabled(job_id, False)
+        return True
+    except Exception as exc:  # noqa: BLE001 - caller decides
+        _log.warning("migration disable failed for %s: %s", job_id, exc)
+        return False
+
+
+def _remove(scheduler: Any, job_id: Any) -> bool:
+    remove = getattr(scheduler, "remove", None)
+    if not callable(remove) or job_id is None:
+        return False
+    try:
+        return bool(remove(job_id))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _execute_plan(db: Any, scheduler: Any, plan: dict[str, Any],
+                  *, dry_run: bool) -> dict[str, Any]:
+    """Execute (or preview) one plan.  Returns the outcome entry with
+    ``canonical_jobs`` (created/verified) for the journal."""
+    task_id, kind = plan["task_id"], plan["kind"]
+    name, spec = plan["name"], plan["spec"]
+    payload_kind, payload = plan["payload_kind"], plan["payload"]
+    caveats = list(plan["caveats"])
+    base = {"task_id": task_id, "kind": kind, "action": plan["action"],
+            "original_status": plan["original_status"]}
+
+    existing = _existing_canonical(scheduler, name)
+    if existing is not None:
+        have_payload = _canonical_payload(db, existing)
+        payload_same = None if have_payload is None else (
+            _payloads_equal(payload, have_payload))
+        spec_same = _specs_equal(
+            existing, spec, str(plan["policies"].get("timezone") or ""))
+        kind_same = str(existing.get("payload_kind") or "") == payload_kind
+        want_blackout = set(plan["policies"].get("blackout_dates") or [])
+        have_blackout = existing.get("blackout_dates")
+        blackout_same = have_blackout is None or (
+            set(have_blackout or []) == want_blackout)
+        same = spec_same and kind_same and blackout_same and (
+            payload_same is True
+            or (payload_same is None and payload_kind == "tool"))
+        if same:
+            if payload_same is None:
+                caveats.append(
+                    "canonical payload not readable from this "
+                    "store; already-detection verified name + "
+                    "schedule + payload kind only")
+            if not dry_run and plan["paused"] \
+                    and existing.get("enabled", True):
+                if _disable(scheduler, existing.get("id")):
+                    caveats.append(
+                        f"legacy status {plan['original_status']} "
+                        "preserved as disabled on the canonical engine")
+                else:
+                    return {**base, "outcome": "unmigrated",
+                            "class": "paused_preservation_failed",
+                            "reason": "canonical job already exists "
+                            "enabled and could not be disabled to "
+                            "preserve the legacy pause — left "
+                            "unmigrated rather than firing a paused job",
+                            "caveats": caveats, "canonical_jobs": []}
+            if not plan["paused"] and existing.get("enabled") is False:
+                caveats.append(
+                    "canonical job is currently disabled (owner "
+                    "state preserved; migration does not re-enable)")
+            return {**base, "outcome": "already",
+                    "canonical_name": name,
+                    "canonical_id": existing.get("id"),
+                    "reason": f"canonical job {name!r} already exists "
+                    "with the same schedule",
+                    "caveats": caveats,
+                    "canonical_jobs": [{
+                        "id": existing.get("id"), "name": name,
+                        "spec": spec, "payload_kind": payload_kind,
+                        "payload": payload, "created": False}]}
+        if kind == "reminder" and payload_kind == "message":
+            # Same-text reminders are distinct jobs, not a collision:
+            # disambiguate deterministically with the legacy id.
+            alt = f"{name} [{task_id}]"
+            alt_existing = _existing_canonical(scheduler, alt)
+            if alt_existing is None:
+                caveats.append(
+                    f"reminder name {name!r} already taken by a "
+                    f"different job; migrated as {alt!r}")
+                name = alt
+                existing = None
+            else:
+                alt_payload = _canonical_payload(db, alt_existing)
+                if _specs_equal(alt_existing, spec, "") and (
+                        alt_payload is None
+                        or _payloads_equal(payload, alt_payload)):
+                    return {**base, "outcome": "already",
+                            "canonical_name": alt,
+                            "canonical_id": alt_existing.get("id"),
+                            "reason": f"canonical job {alt!r} already "
+                            "exists with the same schedule",
+                            "caveats": caveats,
+                            "canonical_jobs": [{
+                                "id": alt_existing.get("id"),
+                                "name": alt, "spec": spec,
+                                "payload_kind": payload_kind,
+                                "payload": payload, "created": False}]}
+                return {**base, "outcome": "unmigrated",
+                        "class": "name_conflict",
+                        "reason": f"canonical jobs {name!r} and "
+                        f"{alt!r} already exist with different "
+                        "schedules — refusing to overwrite",
+                        "caveats": caveats, "canonical_jobs": []}
+        else:
+            diffs = [label for label, ok in (
+                ("schedule", spec_same), ("payload kind", kind_same),
+                ("payload", payload_same is not False),
+                ("blackout dates", blackout_same)) if not ok]
+            return {**base, "outcome": "unmigrated",
+                    "class": "name_conflict",
+                    "reason": f"canonical job {name!r} already exists "
+                    f"with a different {'/'.join(diffs)} — refusing "
+                    "to overwrite it; legacy row preserved",
+                    "caveats": caveats, "canonical_jobs": []}
+
+    if dry_run:
+        return {**base, "outcome": "migrated", "canonical_name": name,
+                "canonical_id": None, "dry_run": True,
+                "extra_jobs": [e["name"] for e in plan["extra_jobs"]],
+                "caveats": caveats, "canonical_jobs": []}
+
+    created: list[dict[str, Any]] = []
+    try:
+        job = ensure_job(scheduler, name, spec, payload_kind, payload,
+                         **plan["policies"])
+    except Exception as exc:  # noqa: BLE001 - report, never drop
+        _log.warning("legacy migration failed for %s: %s", task_id, exc)
+        return {**base, "outcome": "unmigrated",
+                "class": "canonical_refused",
+                "reason": f"canonical add refused: "
+                f"{type(exc).__name__}: {exc}",
+                "caveats": caveats, "canonical_jobs": []}
+    job_id = job.get("id") if isinstance(job, dict) else None
+    created.append({"id": job_id, "name": name, "spec": spec,
+                    "payload_kind": payload_kind, "payload": payload,
+                    "created": True})
+    # Extra jobs (nags / catch-up): deterministic names, never
+    # overwrite a divergent pre-existing job.
+    for extra in plan["extra_jobs"]:
+        extra_existing = _existing_canonical(scheduler, extra["name"])
+        if extra_existing is not None:
+            extra_payload = _canonical_payload(db, extra_existing)
+            if _specs_equal(extra_existing, extra["spec"], "") and (
+                    extra_payload is None
+                    or _payloads_equal(extra["payload"], extra_payload)):
+                created.append({**extra, "id": extra_existing.get("id"),
+                                "created": False})
+            else:
+                caveats.append(
+                    f"extra job {extra['name']!r} already exists "
+                    "with a different schedule — not overwritten")
+            continue
+        try:
+            extra_job = ensure_job(
+                scheduler, extra["name"], extra["spec"],
+                extra["payload_kind"], extra["payload"],
+                **{k: v for k, v in plan["policies"].items()
+                   if k not in ("blackout_dates", "start_jitter_s")})
+            created.append({
+                **extra,
+                "id": extra_job.get("id")
+                if isinstance(extra_job, dict) else None,
+                "created": True})
+        except Exception as exc:  # noqa: BLE001 - named, not silent
+            caveats.append(
+                f"extra job {extra['name']!r} refused by canonical "
+                f"engine: {type(exc).__name__}: {exc}")
+    if plan["paused"]:
+        failed = [c for c in created
+                  if c["created"] and not _disable(scheduler, c["id"])]
+        if failed:
+            # Owner pause is sticky: a paused job that would come
+            # back firing is worse than an unmigrated row.
+            for entry in created:
+                if entry["created"]:
+                    _remove(scheduler, entry["id"])
+            return {**base, "outcome": "unmigrated",
+                    "class": "paused_preservation_failed",
+                    "reason": "could not preserve legacy "
+                    f"{plan['original_status']} state as disabled "
+                    "on the canonical engine — created job(s) "
+                    "removed, legacy row left unmigrated",
+                    "caveats": caveats, "canonical_jobs": []}
+        caveats.append(
+            f"legacy status {plan['original_status']} preserved "
+            "as disabled on the canonical engine")
+    return {**base, "outcome": "migrated", "canonical_name": name,
+            "canonical_id": job_id,
+            "extra_jobs": [c["name"] for c in created[1:]],
+            "caveats": caveats, "canonical_jobs": created}
+
+
+# ── the migration ────────────────────────────────────────────────────
 
 def migrate_legacy_jobs(db: Any, scheduler: Any, *,
                         dry_run: bool = False,
@@ -253,267 +1290,278 @@ def migrate_legacy_jobs(db: Any, scheduler: Any, *,
     """Move live legacy rows onto the canonical scheduler.
 
     ``scheduler`` is duck-typed (``list_jobs`` / ``ensure_job`` or
-    ``add`` / ``remove`` — the canonical agent scheduler, or a test
-    fake). With ``dry_run`` nothing is written: the result previews
-    exactly what a real run would do.
+    ``add`` / ``remove`` / ``set_enabled`` — the canonical agent
+    scheduler, or a test fake).  With ``dry_run`` nothing is written:
+    the result previews exactly what a real run would do.
     """
     at = now if now is not None else time.time()
+    run_id = None if dry_run else (
+        f"mig-{int(at * 1000)}-{uuid.uuid4().hex[:8]}")
     result: dict[str, Any] = {
         "dry_run": bool(dry_run), "tables_present": False,
+        "run_id": run_id, "journal_id": run_id,
         "live_rows": 0, "terminal_rows": 0, "already_migrated_rows": 0,
         "migrated": [], "already": [], "unmigrated": [], "caveats": [],
+        "counts": {}, "classes": {},
     }
     if db is None:
         result["unmigrated"].append(
-            {"task_id": "?", "kind": "?",
+            {"task_id": "?", "kind": "?", "class": "row_error",
              "reason": "no database — nothing to migrate from"})
+        result["counts"] = {"live": 0, "migrated": 0, "already": 0,
+                            "unmigrated": 1, "reconciled": False}
         return result
     status = legacy_store_status(db)
     result["tables_present"] = bool(status.get("tables_present"))
     result["terminal_rows"] = int(status.get("terminal_rows") or 0)
     result["already_migrated_rows"] = int(status.get("migrated_rows") or 0)
     if not result["tables_present"]:
+        result["counts"] = {"live": 0, "migrated": 0, "already": 0,
+                            "unmigrated": 0, "reconciled": True}
         return result
-    live = _rows(
-        db,
-        "SELECT t.task_id, t.task_type, t.action, t.parameters, t.status, "
-        "t.metadata, c.cron_expr, c.max_runs, c.goal_id, "
-        "r.text AS reminder_text, "
-        "r.due_at AS reminder_due, r.user_id AS reminder_user, "
-        "h.event_type AS hook_event "
-        "FROM scheduled_tasks t "
-        "LEFT JOIN cron_jobs c ON c.task_id = t.task_id "
-        "LEFT JOIN reminders r ON r.task_id = t.task_id "
-        "LEFT JOIN event_hooks h ON h.task_id = t.task_id "
-        "ORDER BY t.created_at ASC")
-    live = [row for row in live
-            if str(row.get("status") or "") in LIVE_STATUSES
-            or str(row.get("status") or "") not in (
-                *LIVE_STATUSES, *TERMINAL_STATUSES, MIGRATED_STATUS)]
+
+    rows = _load_rows(db)
+    live = [row for row in rows
+            if str(row.get("status") or "") not in (
+                *TERMINAL_STATUSES, MIGRATED_STATUS)]
     result["live_rows"] = len(live)
-    for row in live:
-        task_id = str(row.get("task_id") or "")
-        kind = str(row.get("task_type") or "?")
-        action = str(row.get("action") or "")
-        params = _json(row.get("parameters"))
-        meta = _json(row.get("metadata"))
-        _migrate_one(db, scheduler, result, row, task_id, kind, action,
-                     params, meta, dry_run=dry_run, now=at)
+
+    locked = False
+    if not dry_run:
+        _ensure_tables(db)
+        locked = not _acquire_lock(db, run_id, at)
+    try:
+        for row in live:
+            task_id = str(row.get("task_id") or "")
+            kind = str(row.get("task_type") or "?")
+            if locked:
+                entry = _unmigrated(
+                    task_id, kind, str(row.get("action") or ""),
+                    str(row.get("status") or ""), "migration_locked",
+                    "another migration run holds the lock — this "
+                    "run moved nothing; re-run after it finishes")
+                entry.update(caveats=[], canonical_jobs=[])
+            else:
+                try:
+                    plan = _plan_row(row, now=at)
+                    entry = plan if plan["outcome"] == "unmigrated" \
+                        else _execute_plan(db, scheduler, plan,
+                                           dry_run=dry_run)
+                    if entry["outcome"] == "unmigrated" \
+                            and "caveats" not in entry:
+                        entry.update(caveats=[], canonical_jobs=[])
+                except Exception as exc:  # noqa: BLE001 - per-row fence
+                    _log.warning("legacy migration row %s failed: %s",
+                                 task_id, exc)
+                    entry = _unmigrated(
+                        task_id, kind, str(row.get("action") or ""),
+                        str(row.get("status") or ""), "row_error",
+                        f"migration error: {type(exc).__name__}: {exc}")
+                    entry.update(caveats=[], canonical_jobs=[])
+            caveats = entry.pop("caveats", [])
+            canonical_jobs = entry.pop("canonical_jobs", [])
+            for note in caveats:
+                result["caveats"].append({"task_id": task_id,
+                                          "note": note})
+            if caveats:
+                entry["caveats"] = caveats
+            result[entry["outcome"]].append(entry)
+            if not dry_run:
+                # Journal + legacy mark + ledger in ONE transaction:
+                # a crash cannot leave a row marked without its
+                # snapshot, or journaled as migrated while still live.
+                with db.transaction():
+                    _journal(db, run_id, entry, row, caveats,
+                             canonical_jobs, at)
+                    if entry["outcome"] in ("migrated", "already"):
+                        _mark_migrated(
+                            db, task_id, kind,
+                            entry.get("canonical_name") or task_id,
+                            entry.get("canonical_id"),
+                            note="; ".join(caveats))
+    finally:
+        if not dry_run and not locked:
+            _release_lock(db, run_id)
+
+    counts = {
+        "live": result["live_rows"],
+        "migrated": len(result["migrated"]),
+        "already": len(result["already"]),
+        "unmigrated": len(result["unmigrated"]),
+        "terminal": result["terminal_rows"],
+        "already_migrated_before": result["already_migrated_rows"],
+        "migrated_with_caveats": sum(
+            1 for e in result["migrated"] + result["already"]
+            if e.get("caveats")),
+        "caveats": len(result["caveats"]),
+    }
+    counts["reconciled"] = (
+        counts["live"] == counts["migrated"] + counts["already"]
+        + counts["unmigrated"])
+    result["counts"] = counts
+    result["classes"] = dict(Counter(
+        e.get("class", "?") for e in result["unmigrated"]))
+    if not dry_run:
+        result["post_status"] = legacy_store_status(db)
+    _log.info("legacy migration %s: live=%d migrated=%d already=%d "
+              "unmigrated=%d reconciled=%s",
+              run_id or "dry-run", counts["live"], counts["migrated"],
+              counts["already"], counts["unmigrated"],
+              counts["reconciled"])
     return result
 
 
-def _migrate_one(db: Any, scheduler: Any, result: dict[str, Any],
-                 row: dict[str, Any], task_id: str, kind: str, action: str,
-                 params: dict[str, Any], meta: dict[str, Any], *,
-                 dry_run: bool, now: float) -> None:
-    """Migrate one live legacy row (or report why it cannot move)."""
-    tz = str(meta.get("tz") or "")
-    missed = _policy(meta, "missed_fire_policy", _CANON_MISSED, "fire_now")
-    overlap = _policy(meta, "overlap_policy", _CANON_OVERLAP, "concurrent")
-    caveats: list[str] = []
-    if meta.get("quiet_hours"):
-        caveats.append("legacy quiet-hours window does not survive "
-                       "(canonical has blackout dates, not daily windows)")
-    if kind == "cron" and row.get("max_runs") is not None:
-        caveats.append("legacy max_runs does not survive "
-                       "(canonical cron runs until removed)")
-    if kind == "cron" and row.get("goal_id"):
-        caveats.append("legacy goal_id link does not survive "
-                       "(note kept in the migration ledger)")
-    if kind == "reminder" and float(meta.get("nag_every_s") or 0) > 0:
-        caveats.append("legacy nag re-fires do not survive "
-                       "(migrated as a single firing)")
+# ── rollback ─────────────────────────────────────────────────────────
 
-    if str(row.get("status") or "") in ("running", "quarantined"):
-        result["unmigrated"].append({
-            "task_id": task_id, "kind": kind,
-            "reason": f"legacy row is {row.get('status')} — an "
-                      "in-flight/quarantined firing is not migrated "
-                      "mid-flight; it resolves on the legacy store "
-                      "or is recovered, then migrates"})
-        return
-    if kind == "event_hook":
-        result["unmigrated"].append({
-            "task_id": task_id, "kind": kind,
-            "reason": "event hooks have no timed equivalent on the "
-                      "canonical scheduler (they fire on data arrival, "
-                      "not on a clock) — left in place, still listed"})
-        return
+def rollback_legacy_migration(db: Any, scheduler: Any, *,
+                              run_id: str | None = None,
+                              task_id: str | None = None,
+                              dry_run: bool = False,
+                              force: bool = False,
+                              now: float | None = None) -> dict[str, Any]:
+    """Reverse a migration run (latest run when neither id is given).
 
-    if kind == "reminder":
-        text = str(row.get("reminder_text") or params.get("text") or "")
-        due = row.get("reminder_due")
-        if due is None:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": "reminder has no due_at — cannot schedule it"})
-            return
-        name = "reminder: " + text.strip()[:48]
-        spec = _fmt_at(float(due))
-        payload: dict[str, Any] = {
-            "text": f"⏰ reminder: {text}",
-            "legacy_task_id": task_id,
-        }
-        if row.get("reminder_user"):
-            payload["legacy_user_id"] = str(row["reminder_user"])
-        payload_kind = "message"
-        tool_args: dict[str, Any] | None = None
-    elif kind == "cron":
-        cron_expr = str(row.get("cron_expr") or "")
-        if not cron_expr:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": "cron row has no expression — cannot schedule it"})
-            return
-        mapping = _ACTION_TO_TOOL.get(action)
-        if mapping is None:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": f"action {action!r} has no canonical tool twin "
-                          "(in-process closure / unregistered handler) — "
-                          "left in place, still listed"})
-            return
-        tool, fixed_args = mapping
-        name = _canonical_name_for(action, task_id, params)
-        spec = f"cron {cron_expr}"
-        payload = {"tool": tool,
-                   "args": dict(params) if fixed_args is None
-                   else dict(fixed_args)}
-        payload_kind = "tool"
-        tool_args = None
-    elif kind == "one_time":
-        run_at = meta.get("run_at")
-        if run_at is None:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": "one-time row has no run_at — cannot schedule it"})
-            return
-        mapping = _ACTION_TO_TOOL.get(action)
-        if mapping is None:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": f"action {action!r} has no canonical tool twin — "
-                          "left in place, still listed"})
-            return
-        tool, fixed_args = mapping
-        name = _canonical_name_for(action, task_id, params)
-        spec = _fmt_at(float(run_at))
-        payload = {"tool": tool,
-                   "args": dict(params) if fixed_args is None
-                   else dict(fixed_args)}
-        payload_kind = "tool"
-        tool_args = None
-    else:
-        result["unmigrated"].append({
-            "task_id": task_id, "kind": kind,
-            "reason": f"unknown legacy task type {kind!r} — left in place"})
-        return
-    _ = tool_args
-
-    # A canonical job with this name already exists: same schedule +
-    # same payload means the job survived already (mark the legacy
-    # row migrated); a different schedule is a real conflict — never
-    # overwrite the live job, never drop the legacy row.
-    existing = _existing_canonical(scheduler, name)
-    if existing is not None:
-        have_payload = existing.get("payload")
-        if payload_kind == "message":
-            # Reminder payloads carry migration provenance extras
-            # (legacy_task_id / legacy_user_id) — compare the text,
-            # not the extras.
-            have_text = (_json(have_payload).get("text")
-                         if have_payload is not None else None)
-            same_payload = have_text == payload.get("text")
-        else:
-            same_payload = _payloads_equal(payload, have_payload)
-        same = (_specs_equal(existing, spec, tz)
-                and same_payload
-                and str(existing.get("payload_kind") or "")
-                == payload_kind)
-        if same:
-            if not dry_run:
-                with db.transaction():
-                    _mark_migrated(db, task_id, kind, name,
-                                   existing.get("id"),
-                                   note="already on canonical engine")
-            result["already"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": f"canonical job {name!r} already exists with "
-                          "the same schedule"})
-            for note in caveats:
-                result["caveats"].append({"task_id": task_id, "note": note})
-            return
-        if kind == "reminder":
-            # Same-text reminders are two jobs, not one collision:
-            # disambiguate with the legacy id instead of refusing.
-            alt = f"{name} [{task_id}]"
-            if _existing_canonical(scheduler, alt) is None:
-                caveats.append(
-                    f"reminder name {name!r} already taken by a "
-                    f"different job; migrated as {alt!r}")
-                name = alt
+    Canonical jobs the run *created* are removed; ``already`` jobs
+    (pre-existing) are never removed — only the legacy row's status
+    is restored.  A created job that has diverged from what the
+    migration made (spec/payload changed by the owner since) is
+    refused by name unless ``force=True``.  Idempotent: rolled-back
+    entries are skipped, so a second rollback is a no-op report.
+    """
+    at = now if now is not None else time.time()
+    result: dict[str, Any] = {
+        "dry_run": bool(dry_run), "run_id": run_id,
+        "rolled_back": [], "refused": [], "counts": {},
+    }
+    if db is None or not _table_exists(db, "scheduler_migration_journal"):
+        result["counts"] = {"entries": 0, "rolled_back": 0,
+                            "refused": 0, "reconciled": True}
+        result["note"] = "no migration journal on this store"
+        return result
+    if run_id is None and task_id is None:
+        rows = _rows(db, "SELECT run_id FROM scheduler_migration_journal "
+                          "ORDER BY id DESC LIMIT 1")
+        run_id = rows[0]["run_id"] if rows else None
+        result["run_id"] = run_id
+    entries = migration_journal(db, run_id=run_id, task_id=task_id,
+                                limit=100000)
+    entries = [e for e in entries
+               if e.get("outcome") in ("migrated", "already")
+               and not e.get("rolled_back_at")]
+    entries.reverse()  # undo in reverse creation order
+    for entry in entries:
+        tid = entry["task_id"]
+        created = [c for c in (entry.get("canonical_jobs") or [])
+                   if isinstance(c, dict) and c.get("created")]
+        refusal = None
+        if created and scheduler is None:
+            refusal = "no canonical scheduler supplied to remove " \
+                      "the created job(s) from"
+        diverged = []
+        if refusal is None and not force:
+            for job in created:
+                current = _existing_canonical(scheduler, job["name"])
+                if current is None:
+                    continue  # already gone: nothing to remove
+                have_payload = _canonical_payload(db, current)
+                if not _specs_equal(current, job.get("spec") or "", "") \
+                        or (have_payload is not None
+                            and not _payloads_equal(
+                                job.get("payload") or {}, have_payload)):
+                    diverged.append(job["name"])
+            if diverged:
+                refusal = ("canonical job(s) diverged since "
+                           f"migration: {', '.join(diverged)} — "
+                           "refusing to remove owner-edited jobs "
+                           "(force=True overrides)")
+        if refusal:
+            result["refused"].append({"task_id": tid, "reason": refusal})
+            continue
+        if dry_run:
+            result["rolled_back"].append(
+                {"task_id": tid, "dry_run": True,
+                 "would_remove": [c["name"] for c in created],
+                 "restore_status": entry.get("original_status")})
+            continue
+        removed, failed = [], []
+        for job in created:
+            current = _existing_canonical(scheduler, job["name"])
+            if current is None:
+                continue
+            if _remove(scheduler, current.get("id")):
+                removed.append(job["name"])
             else:
-                result["unmigrated"].append({
-                    "task_id": task_id, "kind": kind,
-                    "reason": f"canonical jobs {name!r} and {alt!r} "
-                              "already exist with different "
-                              "schedules — refusing to overwrite"})
-                return
-        else:
-            result["unmigrated"].append({
-                "task_id": task_id, "kind": kind,
-                "reason": f"canonical job {name!r} already exists "
-                          "with a different schedule — refusing "
-                          "to overwrite it"})
-            return
+                failed.append(job["name"])
+        if failed:
+            result["refused"].append({
+                "task_id": tid,
+                "reason": f"canonical remove failed for "
+                f"{', '.join(failed)} — legacy row left migrated"})
+            continue
+        with db.transaction():
+            db.execute(
+                "UPDATE scheduled_tasks SET status = ?, updated_at = ? "
+                "WHERE task_id = ? AND status = ?",
+                (entry.get("original_status") or "pending", at, tid,
+                 MIGRATED_STATUS))
+            if _table_exists(db, "scheduler_migrations"):
+                db.execute("DELETE FROM scheduler_migrations "
+                           "WHERE task_id = ?", (tid,))
+            db.execute(
+                "UPDATE scheduler_migration_journal "
+                "SET rolled_back_at = ? WHERE id = ?", (at, entry["id"]))
+        result["rolled_back"].append(
+            {"task_id": tid, "removed": removed,
+             "restored_status": entry.get("original_status")})
+    result["counts"] = {
+        "entries": len(entries),
+        "rolled_back": len(result["rolled_back"]),
+        "refused": len(result["refused"]),
+        "reconciled": len(entries) == len(result["rolled_back"])
+        + len(result["refused"]),
+    }
+    return result
 
-    if dry_run:
-        result["migrated"].append({
-            "task_id": task_id, "kind": kind, "canonical_name": name,
-            "canonical_id": None, "dry_run": True})
-        for note in caveats:
-            result["caveats"].append({"task_id": task_id, "note": note})
-        return
-    try:
-        job = ensure_job(
-            scheduler, name, spec, payload_kind, payload,
-            missed_fire_policy=missed, overlap_policy=overlap,
-            timezone=tz,
-            run_timeout_s=max(0.0, float(meta.get("timeout_s") or 0.0)),
-            max_retries=max(0, int(meta.get("max_attempts") or 1) - 1),
-            retry_delay=max(0.0, float(meta.get("retry_base_s") or 60.0)),
-            heavy=bool(meta.get("heavy"))
-            or float(meta.get("weight") or 0.0) >= 1.0,
-            routine=False)
-        if str(row.get("status") or "") in ("paused", "parked"):
-            # Owner pause is sticky across migration: a paused
-            # legacy job must not come back enabled and firing.
-            set_enabled = getattr(scheduler, "set_enabled", None)
-            job_id_tmp = job.get("id") if isinstance(job, dict) else None
-            if callable(set_enabled) and job_id_tmp is not None:
-                try:
-                    set_enabled(job_id_tmp, False)
-                    caveats.append(
-                        f"legacy status {row.get('status')} preserved "
-                        "as disabled on the canonical engine")
-                except Exception as exc:  # noqa: BLE001
-                    caveats.append(
-                        f"could not preserve legacy "
-                        f"{row.get('status')} state: {exc}")
-    except Exception as exc:  # noqa: BLE001 - report, never drop
-        _log.warning("legacy migration failed for %s: %s", task_id, exc)
-        result["unmigrated"].append({
-            "task_id": task_id, "kind": kind,
-            "reason": f"canonical add refused: {type(exc).__name__}: {exc}"})
-        return
-    job_id = job.get("id") if isinstance(job, dict) else None
-    with db.transaction():
-        _mark_migrated(db, task_id, kind, name, job_id,
-                       note="; ".join(caveats))
-    result["migrated"].append({
-        "task_id": task_id, "kind": kind, "canonical_name": name,
-        "canonical_id": job_id})
-    for note in caveats:
-        result["caveats"].append({"task_id": task_id, "note": note})
-    _log.info("legacy scheduler job migrated: %s (%s) -> %s",
-              task_id, kind, name)
+
+# ── deletion readiness ───────────────────────────────────────────────
+
+def deletion_readiness(db: Any = None, *,
+                       production_imports: int | None = None,
+                       test_imports: int | None = None) -> dict[str, Any]:
+    """Can ``nomorals.scheduler.scheduler`` be deleted yet?
+
+    Evidence-based and fail-closed: import counts come from a source
+    audit supplied by the caller (this module does not scan the tree
+    at runtime and pretend that is proof); unknown counts are
+    blockers, not zeroes.  Live-row evidence comes from the store
+    when ``db`` is given.  Deletable only when every gate is proven
+    clear — see PARITY.md for the wave-15 audit numbers.
+    """
+    blockers: list[str] = []
+    if production_imports is None:
+        blockers.append("production import count not audited")
+    elif production_imports > 0:
+        blockers.append(
+            f"{production_imports} production import site(s) remain")
+    if test_imports is None:
+        blockers.append("test import count not audited")
+    elif test_imports > 0:
+        blockers.append(
+            f"{test_imports} test file(s) still import the legacy "
+            "module (incl. CronParser surface)")
+    status = legacy_store_status(db) if db is not None else None
+    if status is None:
+        blockers.append("no store supplied — live legacy rows on "
+                        "owner machines unproven")
+    elif status["live_rows"] > 0:
+        blockers.append(
+            f"{status['live_rows']} live legacy row(s) in this store "
+            f"({status['live_by_kind']}) — migrate or explicitly "
+            "accept each unmigratable row first")
+    return {
+        "deletable_now": not blockers,
+        "blockers": blockers,
+        "store_status": status,
+        "production_imports": production_imports,
+        "test_imports": test_imports,
+    }

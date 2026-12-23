@@ -189,9 +189,16 @@ class WhatsAppFormPersistenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory(prefix="nm-wa-") as tmp:
             adapter = WhatsAppAdapter(outbox_dir=tmp)
+            # Exact default shape, incl. the wave-14 button-overflow /
+            # unverified-threshold fields (suite-campaign drift pin).
             self.assertEqual(
                 adapter.buttons_form_state(),
-                {"preference": "quick", "last_form": ""})
+                {"preference": "quick", "last_form": "",
+                 "proven": False, "unacked_interactive": 0,
+                 "unacked_list": 0, "unverified_threshold": 3,
+                 "list_unverified_threshold": 10,
+                 "button_overflow": "paginate",
+                 "button_page_size": None})
 
 
 # ── 3 · Telegram derivation scope ───────────────────────────────

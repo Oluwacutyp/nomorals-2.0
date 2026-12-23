@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import threading
+import time
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
@@ -27,7 +28,9 @@ from ..core.profile import resolve_profile
 from ..tier0_rollback import record_promotion
 from ..workspace.vcpu import KINDS
 
-__all__ = ["RuntimeVCPUAdapter", "register_promotion", "promotion_active"]
+__all__ = ["RuntimeVCPUAdapter", "register_promotion", "promotion_active",
+           "IdleWorkRegistry", "file_index_idle", "module_warm_idle",
+           "batch_idle"]
 
 _log = get_logger(__name__)
 
@@ -68,6 +71,9 @@ class RuntimeVCPUAdapter:
         farm: Any | None = None,
         farm_factory: Callable[..., Any] | None = None,
         autoscale: bool = False,
+        physical_threads: int | None = None,
+        borrow_peers: list[Any] | None = None,
+        always_borrow: bool = False,
     ) -> None:
         """Build the adapter.
 
@@ -111,6 +117,21 @@ class RuntimeVCPUAdapter:
                 "RuntimeVCPUAdapter: VCPU farm unavailable (%s); "
                 "using local thread-pool fallback — NOT the farm",
                 self.fallback_reason or "unknown")
+        # Virtual CPU farm: many virtual cores (per group/department/
+        # command) time-sliced onto few physical threads, owner lane
+        # reserved, idle work filling otherwise-idle slices, peer /
+        # process capacity borrowed when saturated.  Physical width
+        # stays inside the profile envelope; virtual cores and
+        # capability never design down on a tiny host.
+        from ..core.lanes import VirtualCPUFarm
+        from ..workspace.remote_vcpu import BorrowFarm
+        physical = (max(1, min(int(physical_threads), envelope_max))
+                    if physical_threads else max(1, min(effective, 4)))
+        self.virtual_farm = VirtualCPUFarm(physical_threads=physical)
+        self.borrow_farm = BorrowFarm(
+            self.virtual_farm, peers=list(borrow_peers or []),
+            always_borrow=always_borrow)
+        self.idle_registry = IdleWorkRegistry(self.virtual_farm)
 
     def _build_farm(
         self,
@@ -244,6 +265,72 @@ class RuntimeVCPUAdapter:
         return [self.submit(fn, x, affinity=affinity, priority=priority)
                 for x in items]
 
+
+    # ── virtual farm consumers (groups / departments / commands) ────────
+    def submit_virtual(self, fn: Callable[..., Any], *args: Any,
+                       group: str = "", department: str = "",
+                       command: str = "", vcore: str = "",
+                       priority: int = 10, key: str | None = None,
+                       label: str = "", borrow: bool | None = None,
+                       idempotent: bool = False,
+                       idempotency_key: str = "",
+                       **kwargs: Any) -> cf.Future:
+        """Run work on its own virtual core, borrowing peer/process
+        capacity transparently when the local farm saturates."""
+        return self.borrow_farm.submit(
+            fn, *args, vcore=vcore, group=group, department=department,
+            command=command, priority=priority, key=key, label=label,
+            borrow=borrow, idempotent=idempotent,
+            idempotency_key=idempotency_key, **kwargs)
+
+    def submit_group(self, fn: Callable[..., Any], *args: Any,
+                     group: str, key: str | None = None,
+                     **kwargs: Any) -> cf.Future:
+        """One virtual core per group; per-key FIFO inside the group."""
+        return self.submit_virtual(fn, *args, group=group,
+                                   key=key or f"group:{group}", **kwargs)
+
+    def submit_department(self, fn: Callable[..., Any], *args: Any,
+                          department: str, **kwargs: Any) -> cf.Future:
+        return self.submit_virtual(fn, *args, department=department,
+                                   **kwargs)
+
+    def submit_command(self, fn: Callable[..., Any], *args: Any,
+                       command: str, owner: bool = False,
+                       **kwargs: Any) -> cf.Future:
+        if owner:
+            return self.virtual_farm.submit_owner(
+                fn, *args, label=f"cmd:{command}", **kwargs)
+        return self.submit_virtual(fn, *args, command=command, **kwargs)
+
+    def submit_owner(self, fn: Callable[..., Any], *args: Any,
+                     **kwargs: Any) -> cf.Future:
+        """Owner lane: reserved, unlimited, never borrowed, never queued
+        behind farm/background/idle work."""
+        return self.virtual_farm.submit_owner(fn, *args, **kwargs)
+
+    def submit_idle(self, work: Any, *args: Any, category: str,
+                    label: str = "", **kwargs: Any) -> cf.Future:
+        """Labelled useful idle work; yields instantly to real work."""
+        return self.virtual_farm.submit_idle(
+            work, *args, category=category, label=label, **kwargs)
+
+    def utilization(self) -> dict[str, Any]:
+        return self.virtual_farm.utilization()
+
+    def attach_to_context(self, context: Any) -> Any:
+        """Publish the farm where surfaces look for it (cmdline
+        ``nm workspace vcpu`` dashboard, tools, departments)."""
+        for attr, value in (("virtual_farm", self.virtual_farm),
+                            ("borrow_farm", self.borrow_farm),
+                            ("idle_registry", self.idle_registry),
+                            ("runtime_vcpu_adapter", self)):
+            try:
+                setattr(context, attr, value)
+            except Exception:  # noqa: BLE001 - best-effort publish
+                pass
+        return context
+
     # ── pause / resume ───────────────────────────────────────────────────────
     def pause(self) -> int:
         """Pause every farm VCPU (queues keep accepting work).
@@ -307,6 +394,11 @@ class RuntimeVCPUAdapter:
             "fallback_paused": self._fallback_paused,
             "stats": dict(self.stats),
             "farm": farm_status,
+            "virtual_farm": self.virtual_farm.stats(),
+            "borrow": {k: v for k, v in self.borrow_farm.status().items()
+                       if k != "local"},
+            "idle_work": self.idle_registry.status(),
+            "utilization": self.virtual_farm.utilization(),
         }
 
     def shutdown(self, *, wait: bool = True) -> None:
@@ -323,6 +415,11 @@ class RuntimeVCPUAdapter:
                 _log.debug("farm shutdown error", exc_info=True)
         if self._fallback is not None:
             self._fallback.shutdown(wait=wait)
+        try:
+            self.idle_registry.stop()
+            self.virtual_farm.shutdown(wait=wait)
+        except Exception:  # noqa: BLE001 - shutdown never raises
+            _log.debug("virtual farm shutdown error", exc_info=True)
 
     def __enter__(self) -> "RuntimeVCPUAdapter":
         return self
@@ -332,3 +429,187 @@ class RuntimeVCPUAdapter:
 
 
 register_promotion()
+
+
+# ── Idle work: why the farm was idle, and what fills it usefully ────
+# Audit (wave 15): the only production consumer submitting to the
+# Workspace VCPU farm was chat turns via ConversationRouter
+# (workspace/spawn.py Workspace.submit, default-on NM_VCPU_ROUTER) —
+# bursty work with idle gaps between messages.  RuntimeVCPUAdapter
+# and RemoteFarm had no production submitters; departments run 132
+# private PriorityLaneExecutor pools and the tree constructs ~190
+# ThreadPoolExecutors, all bypassing the farm.  So cores sat idle
+# not because capacity is useless but because nothing fed them
+# between turns.  The registry below is the feeding mechanism:
+# departments register labelled, cooperative, preemptible idle jobs
+# (prefetch / indexing / evals / learning / cache warming /
+# speculative department work).  They run only in otherwise-idle
+# slices, yield instantly to owner/standard work, and every run is
+# accounted by category — utilization earned by useful work only,
+# never busywork for metrics.
+
+
+class IdleWorkRegistry:
+    """Labelled idle jobs filling otherwise-idle farm slices."""
+
+    def __init__(self, farm: Any) -> None:
+        self.farm = farm
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._ticker: threading.Thread | None = None
+
+    def register(self, name: str, *, category: str,
+                 factory: Callable[[], Any], interval_s: float = 0.0,
+                 label: str = "") -> None:
+        """Register idle work.  ``factory()`` returns a generator;
+        ``interval_s>0`` re-runs it periodically while the farm has
+        no real work pending.  Category must be a useful-work label."""
+        from ..core.lanes import IDLE_CATEGORIES
+        if category not in IDLE_CATEGORIES:
+            raise ValueError(
+                f"idle category {category!r} not in {IDLE_CATEGORIES}")
+        with self._lock:
+            self._jobs[str(name)] = {
+                "name": str(name), "category": category,
+                "factory": factory, "interval_s": float(interval_s),
+                "label": label or str(name), "runs": 0, "completed": 0,
+                "failed": 0, "last_result": None, "last_error": "",
+                "last_run_at": 0.0, "running": False}
+
+    def run_once(self, name: str) -> cf.Future:
+        with self._lock:
+            job = self._jobs[name]
+            job["runs"] += 1
+            job["running"] = True
+            job["last_run_at"] = time.monotonic()
+            factory, category, label = (job["factory"], job["category"],
+                                        job["label"])
+        future = self.farm.submit_idle(factory, category=category,
+                                       label=label)
+
+        def _done(f: cf.Future) -> None:
+            with self._lock:
+                job["running"] = False
+                try:
+                    job["last_result"] = f.result()
+                    job["completed"] += 1
+                except BaseException as exc:  # noqa: BLE001
+                    job["failed"] += 1
+                    job["last_error"] = f"{type(exc).__name__}: {exc}"
+
+        future.add_done_callback(_done)
+        return future
+
+    def start(self, tick_s: float = 1.0) -> None:
+        """Periodic idle filling: due jobs run only when no real
+        (non-idle) work is pending — idle work never competes."""
+        if self._ticker is not None and self._ticker.is_alive():
+            return
+        self._stop.clear()
+
+        def _tick() -> None:
+            while not self._stop.wait(max(0.05, float(tick_s))):
+                try:
+                    if self.farm.pending_count(include_idle=False) > 0:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                now = time.monotonic()
+                with self._lock:
+                    due = [name for name, job in self._jobs.items()
+                           if job["interval_s"] > 0
+                           and not job["running"]
+                           and now - job["last_run_at"]
+                           >= job["interval_s"]]
+                for name in due:
+                    try:
+                        self.run_once(name)
+                    except Exception:  # noqa: BLE001 - keep ticking
+                        _log.debug("idle job %s failed to start", name,
+                                   exc_info=True)
+
+        self._ticker = threading.Thread(target=_tick, daemon=True,
+                                        name="nm-idle-registry")
+        self._ticker.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            jobs = [{k: v for k, v in job.items() if k != "factory"}
+                    for job in self._jobs.values()]
+        return {"jobs": jobs,
+                "registered": len(jobs),
+                "utilization": self.farm.utilization()}
+
+
+def file_index_idle(root: str, index: dict[str, Any] | None = None,
+                    *, max_files: int = 10000,
+                    hash_bytes: int = 65536) -> Any:
+    """Indexing idle job: walk ``root``, record size+hash per file.
+
+    Cooperative — yields after every file, so owner/standard work
+    preempts between files.  Real work: the index dict is the
+    product (change detection / search warm-up), counts returned."""
+    import hashlib
+    import os
+    store = index if index is not None else {}
+
+    def _gen():
+        seen = 0
+        for dirpath, _dirs, files in os.walk(root):
+            for name in sorted(files):
+                if seen >= max_files:
+                    return {"indexed": seen, "root": root,
+                            "truncated": True}
+                path = os.path.join(dirpath, name)
+                try:
+                    with open(path, "rb") as fh:
+                        digest = hashlib.sha256(
+                            fh.read(hash_bytes)).hexdigest()[:16]
+                    store[path] = {"size": os.path.getsize(path),
+                                   "hash": digest}
+                except OSError:
+                    continue
+                seen += 1
+                yield seen
+        return {"indexed": seen, "root": root, "truncated": False}
+
+    return _gen()
+
+
+def module_warm_idle(modules: list[str]) -> Any:
+    """Cache-warming idle job: pre-import department modules so the
+    first real command does not pay import latency.  Yields per
+    module; failures are reported, never hidden."""
+    import importlib
+
+    def _gen():
+        warmed, failed = [], []
+        for name in modules:
+            try:
+                importlib.import_module(name)
+                warmed.append(name)
+            except Exception as exc:  # noqa: BLE001 - reported
+                failed.append(f"{name}: {type(exc).__name__}")
+            yield len(warmed)
+        return {"warmed": warmed, "failed": failed}
+
+    return _gen()
+
+
+def batch_idle(items: list[Any], fn: Callable[[Any], Any]) -> Any:
+    """Generic labelled batch: evals, learning updates, prefetch,
+    speculative department work — one item per slice, results
+    collected.  The caller labels the category at registration;
+    this only provides the cooperative shape."""
+    def _gen():
+        results = []
+        for item in items:
+            results.append(fn(item))
+            yield len(results)
+        return results
+
+    return _gen()

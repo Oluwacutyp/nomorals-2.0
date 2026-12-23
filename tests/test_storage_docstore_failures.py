@@ -21,8 +21,9 @@ insert_one raises the real pymongo DuplicateKeyError, never a swallow.
 import time
 from types import SimpleNamespace
 
-import pymongo
 import pytest
+
+pymongo = pytest.importorskip('pymongo', reason='optional extra absent; docstore pins need real DuplicateKeyError')
 
 from nomorals.storage import failures as st_fail
 from nomorals.storage.docstore import MongoDocumentStore, StorageError

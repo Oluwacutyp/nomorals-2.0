@@ -47,6 +47,21 @@ Stdlib only (``datetime`` / ``zoneinfo`` / ``calendar``).  Two engines:
    "every 2nd Tuesday" = ``FREQ=MONTHLY;BYDAY=2TU``.
    "last weekday of the month" = ``FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1``.
 
+One parser truth (wave 15): this module IS the canonical recurrence
+parser.  The canonical engine (``nomorals.agents.scheduler``) has no
+cron/RRULE parser of its own — it imports :class:`CronSpec`,
+:func:`next_cron` and :func:`parse_rrule` from here (its
+``parse_schedule_spec`` only splits the spec prefix and delegates the
+recurrence body).  The legacy ``CronParser``
+(``nomorals.scheduler.scheduler``), the unified view store, the
+facade and ``storage.queue`` likewise delegate here.  Delegation
+therefore runs INTO this module, never out of it: importing the
+agents layer from here would be a cycle and would break the L2 pin.
+Semantic identity is :meth:`CronSpec.semantic_key` /
+:func:`cron_expressions_equivalent` — ``0 9 * * MON`` and
+``0 9 * * 1`` are the same schedule even though their preserved
+``expression`` strings differ.
+
 Layering: pure math — no imports from anywhere else in nomorals.
 The module is pinned at L2 in ``tests/test_layering.py`` (its true
 dependency layer: a stdlib-only leaf) so L2 storage shares this one
@@ -85,6 +100,10 @@ __all__ = [
     "parse_natural_schedule",
     "parse_natural_datetime",
     "parse_rrule_set",
+    "canonical_cron_expression",
+    "cron_expressions_equivalent",
+    "canonical_rrule_expression",
+    "rrule_expressions_equivalent",
     "RRule",
     "parse_rrule",
     "WEEKDAYS",
@@ -430,6 +449,56 @@ class CronSpec:
             f"{month_s.strip().upper()} {dow_s.strip().upper()}"
         )
 
+    def semantic_key(self) -> tuple:
+        """Hashable identity of the schedule this spec denotes.
+
+        Two expressions with the same key fire at exactly the same
+        instants (``MON`` vs ``1``, ``JAN`` vs ``1``, ``@daily`` vs
+        ``0 0 * * *``, ``*/15`` vs ``0,15,30,45``).  The dom/dow
+        ``restricted`` flags are part of the key: ``*`` (unrestricted)
+        and a full explicit range (restricted) differ under classic
+        dom/dow OR semantics, so they must not compare equal.
+        """
+        dom = self.dom
+        dow = self.dow
+        dom_key = (dom.restricted, frozenset(dom.days), dom.last_day,
+                   dom.last_weekday, frozenset(dom.nearest))
+        dow_key = (dow.restricted, frozenset(dow.days),
+                   frozenset((day, frozenset(ks))
+                             for day, ks in dow.nth.items()),
+                   frozenset(dow.last))
+        # A full explicit range is the unrestricted field in disguise
+        # ONLY when the other day field is unrestricted: with both
+        # restricted, classic OR semantics make "1-31 + MON" fire
+        # daily while "* + MON" fires Mondays, so no normalization
+        # may cross that line.
+        if not dow.restricted and dom.days == set(range(1, 32)) \
+                and not (dom.last_day or dom.last_weekday or dom.nearest):
+            dom_key = (False, frozenset(), False, False, frozenset())
+        if not dom.restricted and dow.days == set(range(7)) \
+                and not (dow.nth or dow.last):
+            dow_key = (False, frozenset(), frozenset(), frozenset())
+        return (
+            frozenset(self.minute), frozenset(self.hour),
+            dom_key, frozenset(self.month), dow_key,
+        )
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, CronSpec):
+            return self.semantic_key() == other.semantic_key()
+        if isinstance(other, str):
+            try:
+                return self.semantic_key() == CronSpec(other).semantic_key()
+            except ValueError:
+                return False
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.semantic_key())
+
+    def __repr__(self) -> str:
+        return f"CronSpec({self.expression!r})"
+
     def matches(self, dt: datetime) -> bool:
         """True if ``dt`` (minute precision) matches."""
         if dt.minute not in self.minute:
@@ -453,6 +522,61 @@ def parse_cron(expr: str) -> CronSpec:
 def cron_matches(expr: str, dt: datetime) -> bool:
     """True if ``dt`` matches the cron expression (minute precision)."""
     return CronSpec(expr).matches(dt)
+
+
+def canonical_cron_expression(expr: str) -> str:
+    """Preserved-form canonical expression (names kept, alias expanded).
+
+    Raises ValueError on garbage — canonicalization never guesses.
+    For schedule identity use :func:`cron_expressions_equivalent`;
+    this string is for storage/display, where the owner's ``MON``
+    spelling is worth keeping.
+    """
+    return CronSpec(expr).expression
+
+
+def cron_expressions_equivalent(a: str, b: str) -> bool:
+    """True when two cron expressions denote the same schedule.
+
+    Semantic, not textual (see :meth:`CronSpec.semantic_key`).
+    Unparseable input is equivalent to nothing, not even itself —
+    a corrupt stored expression must surface as a mismatch, never
+    as a silent match.
+    """
+    try:
+        return CronSpec(a).semantic_key() == CronSpec(b).semantic_key()
+    except (ValueError, AttributeError):
+        return False
+
+
+def canonical_rrule_expression(text: str) -> str:
+    """Canonical RRULE body: ``RRULE:`` stripped, parts sorted/upper.
+
+    Validates by parsing (raises ValueError on garbage).  Part order
+    carries no meaning in RFC 5545, so sorting is identity-safe;
+    values are uppercased (day names / FREQ are case-insensitive in
+    every parser here, UNTIL digits are unaffected).
+    """
+    body = (text or "").strip()
+    if body.upper().startswith("RRULE:"):
+        body = body[6:].strip()
+    parse_rrule(body, datetime(2024, 1, 1))  # validate eagerly
+    parts = [p.strip().upper() for p in body.split(";") if p.strip()]
+    return ";".join(sorted(parts))
+
+
+def rrule_expressions_equivalent(a: str, b: str) -> bool:
+    """True when two RRULE bodies canonicalize identically.
+
+    Conservative: ``COUNT``/``UNTIL``/anchor differences are real
+    differences and compare unequal.  Unparseable input matches
+    nothing.
+    """
+    try:
+        return (canonical_rrule_expression(a)
+                == canonical_rrule_expression(b))
+    except (ValueError, AttributeError):
+        return False
 
 
 # ── next/prev solver ─────────────────────────────────────────────────────

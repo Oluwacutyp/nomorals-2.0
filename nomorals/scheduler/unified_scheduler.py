@@ -1,28 +1,42 @@
-"""One scheduler, four views, one store.
+"""SchedulerView: read/timing projection over the canonical scheduler.
 
-Consolidation for the four time systems that previously each kept
-their own timing:
+Wave-15 fold: the class formerly named ``UnifiedScheduler`` here is
+renamed :class:`SchedulerView` — ``UnifiedScheduler`` is now only a
+back-compat alias, so the name no longer collides with
+``nomorals.autonomy.unified.UnifiedScheduler`` (the autonomy loop's
+own scheduler, a different system).
 
-* ``nomorals.scheduler`` (user-facing cron / reminders / event hooks)
-* ``nomorals.agents.scheduler`` (agent-internal jobs: every / daily /
-  cron / rrule / one-shot)
-* ``nomorals.missions.runner`` (mission scheduling: steps queued,
-  schedule-to-start timeouts)
-* ``nomorals.autonomy.idle`` (idle-stage ticks that unlock maintenance)
+The ONE production job store and firing truth is the canonical agent
+scheduler (``nomorals.agents.scheduler`` — ``schedule_jobs`` /
+``schedule_runs``, atomic firing claim, missed-fire / overlap / retry
+policies). When a canonical scheduler is attached
+(``SchedulerView(canonical=...)`` / :meth:`SchedulerView.attach_canonical`,
+which is what :class:`nomorals.scheduler.facade.SchedulerFacade` does
+whenever an agent scheduler is injected), this view is a pure
+projection of canonical job state:
 
-Those four stay as they are (facades preserve their existing APIs).
-This module is the *single* store + *single* ``next_run()`` they can
-all converge on: one JSON job store, one recurrence computation, and
-four read-only views (cron / interval / mission / organ-tick) that all
-derive from the same rows, so the views can never disagree about when
-a job fires next.
+* ``list_jobs`` / ``get_job`` / ``next_run`` / the four views derive
+  from canonical rows — the local JSON store is not consulted;
+* ``add_job`` / ``remove_job`` emit / remove canonical jobs;
+* ``due_jobs(mode="peek")`` derives its verdict from the canonical
+  row's ``next_run`` + ``missed_fire_policy`` (+ grace) — it mints no
+  claim token and applies no second missed-fire regime;
+* ``due_jobs(mode="claim")`` / ``next_run(mode="claim")`` delegate
+  firing to the canonical ``tick()`` (claim fencing, missed-fire,
+  overlap, blackout and retry decisions are canonical's alone);
+* ``mark_fired`` delegates to canonical ``run_now(consume=...)``; a
+  supplied claim token is only *checked against* canonical claim
+  state when the row exposes it, never fenced by a second regime.
 
-Unification note (games-classes slice 2): this is a VIEW library,
-not a production job store. The ONE production store is the canonical
-agent scheduler's ``schedule_jobs`` table; nothing in production
-constructs this class with a store path or drives its ``due_jobs``.
-Keep it for the timing math, the views, and the facade's
-compatibility backend — do not install production jobs here.
+Without a canonical scheduler attached the class remains the
+standalone timing-math library it always was (one JSON store, one
+``next_run()``, missed-policy arithmetic, four views) for tests,
+department self-proofs and offline what-if computation. That mode
+decides nothing in production: nothing ticks it, and the facade only
+uses it when no canonical scheduler was injected. The pure functions
+(:func:`next_occurrence`, :func:`missed_firings`,
+:func:`apply_missed_policy`, :func:`decorrelated_jitter`) stay as
+timing math; in projection mode they are not a firing regime.
 
 Design rules:
 
@@ -30,7 +44,7 @@ Design rules:
   in the same directory + fsync + rename). No second table, no second
   in-memory copy that can drift.
 * **One ``next_run()``.** Every view calls the same
-  :meth:`UnifiedScheduler.next_run`. A view is a filter over the store,
+  :meth:`SchedulerView.next_run`. A view is a filter over the store,
   never a recomputation.
 * **Missed-run policy is per-job and explicit.** ``catch_up_once``
   (coalesce all missed firings into one run now), ``skip`` (advance
@@ -86,12 +100,85 @@ __all__ = [
     "DEFAULT_JITTER_FRAC",
     "MAX_BACKFILL",
     "UnifiedJob",
-    "UnifiedScheduler",
+    "SchedulerViewJob",
+    "SchedulerView",
+    "UnifiedScheduler",  # back-compat alias of SchedulerView
     "apply_missed_policy",
+    "canonical_missed_policy",
     "decorrelated_jitter",
     "missed_firings",
     "next_occurrence",
+    "recurrence_to_canonical_spec",
+    "view_missed_policy",
 ]
+
+#: Canonical ``missed_fire_policy`` values (agents.scheduler). The
+#: view's richer standalone vocabulary maps onto these when a job is
+#: emitted onto the canonical store; canonical has no backfill
+#: replay, so ``backfill`` coalesces to ``fire_now`` there (the
+#: original view policy is preserved in the emitted job's name
+#: provenance / payload metadata, and the mapping is reported, never
+#: silent — see SchedulerView.add_job's ``canonical_missed_policy``).
+CANONICAL_MISSED_POLICIES = frozenset({"fire_now", "skip", "next_only"})
+
+_VIEW_TO_CANONICAL_MISSED = {
+    "catch_up_once": "fire_now",
+    "backfill": "fire_now",  # canonical coalesces; no replay regime
+    "skip": "skip",
+}
+_CANONICAL_TO_VIEW_MISSED = {
+    "fire_now": "catch_up_once",
+    "skip": "skip",
+    "next_only": "skip",  # skip the missed firing, fire the next grid slot
+}
+
+
+def canonical_missed_policy(view_policy: str) -> str:
+    """Map a view missed policy onto the canonical vocabulary."""
+    policy = str(view_policy or "").strip().lower()
+    if policy in CANONICAL_MISSED_POLICIES:
+        return policy
+    try:
+        return _VIEW_TO_CANONICAL_MISSED[policy]
+    except KeyError:
+        raise ValueError(
+            f"unknown missed policy {view_policy!r} — want one of "
+            f"{sorted(set(_VIEW_TO_CANONICAL_MISSED) | CANONICAL_MISSED_POLICIES)}"
+        ) from None
+
+
+def view_missed_policy(canonical_policy: str) -> str:
+    """Map a canonical missed-fire policy onto the view vocabulary."""
+    policy = str(canonical_policy or "").strip().lower()
+    if policy in _VIEW_TO_CANONICAL_MISSED:
+        return policy
+    return _CANONICAL_TO_VIEW_MISSED.get(policy, "catch_up_once")
+
+
+def recurrence_to_canonical_spec(recurrence: dict[str, Any]) -> str:
+    """Render a view recurrence as a canonical scheduler spec string.
+
+    ``cron`` -> ``cron <expr>``; ``interval`` -> ``every <n>s``;
+    ``once`` -> ``at <ISO-8601 UTC>`` (microsecond-faithful: the
+    canonical parser reads offset-aware ISO timestamps). Mission /
+    organ-tick jobs carry one of those recurrences, so they render
+    the same way — kind is provenance, not a second clock.
+    """
+    rtype = str((recurrence or {}).get("type") or "").lower()
+    spec = (recurrence or {}).get("spec")
+    if rtype == "cron":
+        return f"cron {str(spec or '').strip()}"
+    if rtype == "interval":
+        seconds = float(spec)
+        label = (f"{seconds:.10f}".rstrip("0").rstrip(".")
+                 if seconds % 1 else str(int(seconds)))
+        return f"every {label}s"
+    if rtype == "once":
+        from datetime import timezone as _tz
+        at = datetime.fromtimestamp(float(spec), tz=_tz.utc)
+        return "at " + at.isoformat()
+    raise ValueError(
+        f"recurrence type {rtype!r} has no canonical spec rendering")
 
 #: Job kinds understood by the unified store.
 JOB_KINDS = frozenset({"cron", "interval", "once", "mission", "organ_tick"})
@@ -348,7 +435,7 @@ def apply_missed_policy(job: UnifiedJob, now: float,
     ``on_time`` and ``fire`` lists the nominal firing times the caller
     should execute (empty for ``skip`` / ``on_time``). The returned
     ``next_run`` is the job's new stored next run (jittered); the
-    caller persists it via :meth:`UnifiedScheduler.save` / by mutating
+    caller persists it via :meth:`SchedulerView.save` / by mutating
     the job in place (this function mutates ``job.next_run`` /
     ``job.last_run`` so the store and the decision cannot diverge).
 
@@ -418,29 +505,38 @@ def apply_missed_policy(job: UnifiedJob, now: float,
             "truncated_unknown": truncated < 0}
 
 
-class UnifiedScheduler:
-    """One scheduler, four views, one JSON store.
+class SchedulerView:
+    """Read/timing projection over the canonical scheduler.
 
-    Usage::
+    Projection mode (production)::
 
-        sched = UnifiedScheduler(Path("jobs.json"))
-        sched.add_job(UnifiedJob(job_id="daily", kind="cron",
-            recurrence={"type": "cron", "spec": "0 9 * * *"}))
-        sched.next_run("daily")          # single source of truth
-        sched.cron_view()                # [{"job_id": ..., "next_run": ...}]
-        sched.interval_view()            # same next_run for interval jobs
-        sched.mission_view()             # missions, with plans
-        sched.organ_tick_view()          # organ ticks, with organ names
-        sched.save()                     # atomic JSON persist
+        view = SchedulerView(canonical=agent_scheduler)
+        view.add_job(UnifiedJob(job_id="daily", kind="cron",
+            recurrence={"type": "cron", "spec": "0 9 * * *"},
+            payload={"tool": "digest", "args": {}}))  # canonical job
+        view.next_run("daily")   # canonical row's next_run
+        view.cron_view()         # derived from canonical rows
+        view.due_jobs()          # peek verdicts from canonical state
+        view.due_jobs(mode="claim")  # delegates firing to canonical tick
+
+    Standalone mode (no canonical attached) keeps the timing-math
+    library behaviour: one JSON store + four views, for tests and
+    offline computation. It is not a production firing regime.
     """
 
     def __init__(self, store_path: str | Path | None = None,
                  *, jobs: list[UnifiedJob] | None = None,
                  persist_due_decisions: bool = True,
                  backfill_cap: int | None = None,
-                 on_duplicate: str = "error") -> None:
+                 on_duplicate: str = "error",
+                 canonical: Any | None = None,
+                 agent_scheduler: Any | None = None) -> None:
+        #: Canonical scheduler this view projects (None = standalone
+        #: timing-math mode). ``agent_scheduler=`` is an alias.
+        self._canonical = canonical if canonical is not None \
+            else agent_scheduler
         # H-9, both options (new user rule): ``persist_due_decisions``
-        # (default True) persists UnifiedScheduler decisions made by
+        # (default True) persists SchedulerView decisions made by
         # ``due_jobs(mode="claim")`` via ``save()``; False keeps the
         # old pure-calculator behaviour (decisions in memory only,
         # caller persists). A bare ``due_jobs()`` is a pure peek
@@ -491,7 +587,312 @@ class UnifiedScheduler:
                 else:
                     self._jobs[job_id] = job
 
-    # ── store ────────────────────────────────────────────────────────
+    # ── canonical projection ─────────────────────────────────────────
+
+    @property
+    def canonical(self) -> Any | None:
+        """The attached canonical scheduler, or None (standalone)."""
+        return self._canonical
+
+    @property
+    def is_projection(self) -> bool:
+        """True when deriving from canonical state (production mode)."""
+        return self._canonical is not None
+
+    def attach_canonical(self, scheduler: Any) -> SchedulerView:
+        """Attach (or replace) the canonical scheduler; returns self.
+
+        From this point every read derives from canonical rows and
+        every firing/claim/missed-fire decision is canonical's. The
+        standalone store, if any, is left untouched on disk — it is
+        simply no longer consulted.
+        """
+        if scheduler is None:
+            raise ValueError("attach_canonical needs a scheduler")
+        self._canonical = scheduler
+        return self
+
+    def detach_canonical(self) -> Any | None:
+        """Return to standalone timing-math mode (owner override)."""
+        previous, self._canonical = self._canonical, None
+        return previous
+
+    def _canonical_rows(self) -> list[dict[str, Any]]:
+        rows = self._canonical.list_jobs() or []
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, dict):
+                out.append(row)
+            else:  # duck-typed row objects
+                out.append({k: getattr(row, k, None) for k in (
+                    "id", "name", "kind", "spec", "payload_kind",
+                    "payload", "enabled", "next_run", "last_run",
+                    "missed_fire_policy", "overlap_policy", "timezone",
+                    "firing_claim")})
+        return out
+
+    @staticmethod
+    def _view_name(job: UnifiedJob) -> str:
+        """Canonical name for a view-emitted job: provenance + kind +
+        job_id, mirroring the trigger engine's ``trigger:<id>``.
+        The kind segment is how mission/organ-tick classification
+        survives projection (canonical list rows do not expose the
+        payload, so plan/organ detail stays in the payload itself).
+        """
+        return f"schedview:{job.kind}:{job.job_id}"
+
+    @staticmethod
+    def _parse_view_name(name: str) -> tuple[str, str] | None:
+        parts = str(name or "").split(":", 2)
+        if len(parts) == 3 and parts[0] == "schedview" \
+                and parts[1] in JOB_KINDS and parts[2]:
+            return parts[1], parts[2]
+        return None
+
+    def _project_row(self, row: dict[str, Any]) -> UnifiedJob:
+        """One canonical row -> view job. Pure derivation: next_run,
+        last_run, enabled and missed policy are canonical's values,
+        never recomputed here."""
+        name = str(row.get("name") or "")
+        parsed = self._parse_view_name(name)
+        canon_kind = str(row.get("kind") or "").lower()
+        kind_map = {"cron": "cron", "daily": "cron", "rrule": "cron",
+                    "every": "interval", "at": "once"}
+        kind = parsed[0] if parsed else kind_map.get(canon_kind, "cron")
+        job_id = parsed[1] if parsed else str(row.get("id") or name)
+        spec = row.get("spec")
+        if canon_kind == "every":
+            text = str(spec or "").strip()
+            if text.startswith("every "):
+                text = text[6:].strip().rstrip("s")
+            try:
+                recurrence = {"type": "interval", "spec": float(text)}
+            except ValueError:
+                recurrence = {"type": "interval", "spec": spec}
+        elif canon_kind == "at":
+            recurrence = {"type": "once",
+                          "spec": row.get("next_run") or spec}
+        elif canon_kind == "daily":
+            text = str(spec or "").split("[")[0].strip()
+            hhmm = text.split()[0] if text else "00:00"
+            try:
+                hh, mm = hhmm.split(":")
+                recurrence = {"type": "cron",
+                              "spec": f"{int(mm)} {int(hh)} * * *"}
+            except (ValueError, IndexError):
+                recurrence = {"type": "cron", "spec": spec}
+        else:  # cron / rrule / unknown: keep canonical spec verbatim
+            text = str(spec or "").strip()
+            for prefix in ("cron ", "rrule "):
+                if text.startswith(prefix):
+                    text = text[len(prefix):].strip()
+            text = text.split("[")[0].strip()
+            recurrence = {"type": "cron" if canon_kind != "rrule"
+                          else "rrule", "spec": text}
+        # Bypass __post_init__ validation: a corrupt/foreign canonical
+        # row must still project (honestly, with its raw spec), not
+        # crash the whole view.
+        job = object.__new__(UnifiedJob)
+        job.job_id = job_id
+        job.name = job_id if parsed else name
+        job.kind = kind
+        job.recurrence = recurrence
+        job.payload = {"canonical_id": row.get("id"),
+                       "canonical_name": name,
+                       "canonical_kind": canon_kind,
+                       "payload_kind": row.get("payload_kind", ""),
+                       "missed_fire_policy": str(
+                           row.get("missed_fire_policy") or "fire_now"),
+                       "overlap_policy": str(
+                           row.get("overlap_policy") or "concurrent"),
+                       "firing_claim": str(
+                           row.get("firing_claim") or "")}
+        job.missed_policy = view_missed_policy(
+            job.payload["missed_fire_policy"])
+        job.jitter_frac = 0.0  # canonical owns jitter; view adds none
+        job.timezone = str(row.get("timezone") or "")
+        job.enabled = bool(row.get("enabled"))
+        job.next_run = row.get("next_run")
+        job.last_run = row.get("last_run")
+        job.run_count = int(row.get("run_count") or 0)
+        job.created_at = float(row.get("created_at") or 0.0)
+        job.plan = list(row.get("plan") or [])
+        job.organ = str(row.get("organ") or "")
+        job.allow_early = False
+        job.jitter_one_shot = False
+        job.priority = "scheduled"
+        # Claim state is canonical's, surfaced read-only.
+        job.claim_token = job.payload["firing_claim"]
+        job.claimed_at = 0.0
+        return job
+
+    def _find_canonical_row(self, ref: str) -> dict[str, Any] | None:
+        ref = str(ref)
+        for row in self._canonical_rows():
+            if ref in (str(row.get("id") or ""),
+                       str(row.get("name") or "")):
+                return row
+            parsed = self._parse_view_name(str(row.get("name") or ""))
+            if parsed and parsed[1] == ref:
+                return row
+        return None
+
+    def _canonical_payload(self, job: UnifiedJob,
+                           payload_kind: str | None
+                           ) -> tuple[str, dict[str, Any]]:
+        payload = dict(job.payload or {})
+        kind = (payload_kind or payload.pop("payload_kind", None)
+                or ("tool" if payload.get("tool")
+                    else "message" if payload.get("text")
+                    else "command" if payload.get("command")
+                    else "tool"))
+        if kind == "tool" and payload.get("tool"):
+            return kind, {"tool": payload["tool"],
+                          "args": dict(payload.get("args") or {})}
+        if kind == "message" and payload.get("text"):
+            return kind, {k: v for k, v in payload.items()
+                          if k in ("text", "chat", "chat_key", "channel")}
+        if kind == "command" and payload.get("command"):
+            return kind, {k: v for k, v in payload.items()
+                          if k in ("command", "env", "cwd")}
+        if kind not in ("tool", "message", "command"):
+            raise ValueError(
+                "payload_kind must be message, tool, or command")
+        # No executable payload declared: emit a named placeholder
+        # tool carrying the view metadata. Firing it records an
+        # honest unknown-tool failure on the canonical store rather
+        # than inventing a message to the owner.
+        return "tool", {"tool": "__scheduler_view_fire__",
+                        "args": {"job_id": job.job_id, "kind": job.kind,
+                                 "organ": job.organ, "plan": job.plan,
+                                 "missed_policy": job.missed_policy,
+                                 "payload": payload}}
+
+    def _add_canonical(self, job: UnifiedJob, *,
+                       payload_kind: str | None = None,
+                       replace: bool = False) -> UnifiedJob:
+        from .ensure import ensure_job
+
+        name = self._view_name(job)
+        existing = self._find_canonical_row(name) or \
+            self._find_canonical_row(job.job_id)
+        if existing is not None and not replace:
+            raise ValueError(f"job_id {job.job_id!r} already exists "
+                             f"on the canonical scheduler "
+                             f"({existing.get('name')!r})")
+        spec = recurrence_to_canonical_spec(job.recurrence)
+        kind, payload = self._canonical_payload(job, payload_kind)
+        policies: dict[str, Any] = {
+            "missed_fire_policy": canonical_missed_policy(
+                job.missed_policy),
+            "timezone": job.timezone or "",
+        }
+        overlap = str((job.payload or {}).get("overlap_policy") or "")
+        if overlap in ("concurrent", "skip", "queue"):
+            policies["overlap_policy"] = overlap
+        if job.jitter_frac and str(job.recurrence.get("type")) != "once":
+            policies["start_jitter_s"] = (
+                recurrence_period(job.recurrence, time.time(),
+                                  tz=job.timezone) * job.jitter_frac)
+        result = ensure_job(self._canonical, name, spec, kind, payload,
+                            **policies)
+        job.next_run = result.get("next_run", job.next_run)
+        if result.get("enabled") is False:
+            job.enabled = False
+        job.payload = {**(job.payload or {}),
+                       "canonical_id": result.get("id"),
+                       "canonical_name": name,
+                       "canonical_missed_policy":
+                           policies["missed_fire_policy"],
+                       "canonical_status": result.get("status")}
+        self._record_learning("view_add_job", True,
+                              detail=f"canonical job {name} emitted")
+        return job
+
+    def _due_verdict_canonical(self, row: dict[str, Any],
+                               at: float) -> dict[str, Any]:
+        """Peek verdict derived from canonical row state only.
+
+        No claim is minted and no schedule advanced: ``action`` is
+        what canonical's missed-fire policy *will* do at tick time
+        (inside grace = merely late, fires; beyond grace the stored
+        policy decides), ``next_run`` is canonical's stored value.
+        """
+        job = self._project_row(row)
+        next_run = float(row.get("next_run") or at)
+        lateness = at - next_run
+        grace = float(getattr(self._canonical, "missed_grace_s",
+                              300.0) or 0.0)
+        policy = job.payload["missed_fire_policy"]
+        missed = lateness > grace
+        if not missed or policy == "fire_now":
+            action, fire = "fire_once", [next_run]
+        else:  # skip / next_only: canonical advances past it at tick
+            action, fire = "skipped", []
+        return {"job": job, "id": row.get("id"), "action": action,
+                "fire": fire, "next_run": row.get("next_run"),
+                "missed_count": 1 if missed else 0,
+                "missed_count_basis": "canonical_row",
+                "coalesced": 0,
+                "skipped_count": 1 if action == "skipped" else 0,
+                "truncated": 0, "truncated_unknown": False,
+                "source": "canonical",
+                "missed_fire_policy": policy,
+                "lateness_s": lateness,
+                "claim_token": job.claim_token,
+                "claimed": bool(job.claim_token)}
+
+    def _due_canonical(self, *, now: float | None,
+                       mode: str) -> list[dict[str, Any]]:
+        at = now if now is not None else time.time()
+        due_rows = [r for r in self._canonical_rows()
+                    if r.get("enabled") and r.get("next_run")
+                    and float(r["next_run"]) <= at]
+        due_rows.sort(key=lambda r: (float(r["next_run"]),
+                                     str(r.get("name") or "")))
+        if mode == "peek":
+            return [self._due_verdict_canonical(r, at) for r in due_rows]
+        # Claim = firing, and firing truth is canonical's tick:
+        # atomic claim, missed-fire, overlap, blackout, retry and
+        # grants are decided there, never re-decided here.
+        tick = getattr(self._canonical, "tick", None)
+        if not callable(tick):
+            raise RuntimeError(
+                "canonical scheduler has no tick() — refusing to "
+                "invent a view-side claim/missed-fire regime")
+        outcomes = tick() or []
+        after = {str(r.get("id")): r for r in self._canonical_rows()}
+        verdicts = []
+        for row in due_rows:
+            verdict = self._due_verdict_canonical(row, at)
+            outcome = next(
+                (o for o in outcomes if isinstance(o, dict) and
+                 str(o.get("id") or o.get("job_id") or "") ==
+                 str(row.get("id")) or
+                 (isinstance(o, dict) and o.get("name") and
+                  o.get("name") == row.get("name"))), None)
+            current = after.get(str(row.get("id")))
+            if outcome is not None:
+                verdict["action"] = "fired"
+                verdict["fire"] = [float(row["next_run"])]
+            elif current is None or not current.get("enabled") or \
+                    float(current.get("next_run") or 0) > at:
+                # Canonical advanced/disabled it without executing:
+                # missed-fire skip, overlap skip, or blackout.
+                verdict["action"] = "skipped"
+                verdict["fire"] = []
+            else:
+                # Still due: claim held elsewhere, dependency, or
+                # pressure deferral — canonical will retry next tick.
+                verdict["action"] = "deferred"
+                verdict["fire"] = []
+            verdict["next_run"] = (current or {}).get("next_run")
+            verdict["tick_outcome"] = outcome
+            verdict["job"] = self._project_row(current or row)
+            verdicts.append(verdict)
+        return verdicts
+
+    # ── store (standalone timing-math mode) ──────────────────────────
 
     def load(self) -> None:
         """Load jobs from the JSON store (replaces in-memory state).
@@ -540,7 +941,19 @@ class UnifiedScheduler:
         self._jobs = jobs
 
     def health(self) -> dict[str, Any]:
-        """Store health: load damage and duplicates are visible."""
+        """Health: canonical's in projection mode; standalone store
+        damage/duplicates otherwise."""
+        if self._canonical is not None:
+            health = getattr(self._canonical, "health", None)
+            if callable(health):
+                out = dict(health() or {})
+                out.setdefault("ok", True)
+                out.update(source="canonical", projection=True,
+                           jobs=len(self._canonical_rows()))
+                return out
+            return {"ok": True, "reasons": [], "source": "canonical",
+                    "projection": True,
+                    "jobs": len(self._canonical_rows())}
         reasons = []
         if self.load_error:
             reasons.append(f"store quarantined: {self.load_error}")
@@ -637,16 +1050,27 @@ class UnifiedScheduler:
 
     def add_job(self, job: UnifiedJob, *,
                 now: float | None = None,
-                rng: random.Random | None = None) -> UnifiedJob:
-        """Add a job; computes + stores its first jittered ``next_run``.
+                rng: random.Random | None = None,
+                payload_kind: str | None = None,
+                replace: bool = False) -> UnifiedJob:
+        """Add a job.
 
-        ``now`` is injectable for tests; ``rng`` seeds the first jitter
-        draw (default: system randomness). A one-shot already in the
-        past is refused by name (silently disabling it would record
-        a schedule that can never fire as if it were live). When a
-        store is attached, persistence failure rolls the add back
-        and raises — success is never claimed for an undurable job.
+        Projection mode: emits a canonical job (recurrence rendered
+        to a canonical spec, missed policy mapped to canonical
+        vocabulary, jitter handed to canonical ``start_jitter_s``)
+        and returns the job with canonical ``next_run``/id stamped.
+        ``replace=True`` upserts via the canonical registrar instead
+        of refusing a duplicate.
+
+        Standalone mode: computes + stores its first jittered
+        ``next_run``. ``now`` is injectable for tests; ``rng`` seeds
+        the first jitter draw. A one-shot already in the past is
+        refused by name. When a store is attached, persistence
+        failure rolls the add back and raises.
         """
+        if self._canonical is not None:
+            return self._add_canonical(
+                job, payload_kind=payload_kind, replace=replace)
         with self._lock, self._file_lock():
             if self.store_path is not None and self.store_path.exists():
                 seeded = dict(self._jobs)
@@ -689,15 +1113,27 @@ class UnifiedScheduler:
             record_failure(f"unified_scheduler.{what}_save", exc)
 
     def remove_job(self, job_id: str) -> bool:
+        if self._canonical is not None:
+            row = self._find_canonical_row(job_id)
+            if row is None:
+                return False
+            return bool(self._canonical.remove(
+                row.get("id") or row.get("name")))
         removed = self._jobs.pop(job_id, None) is not None
         if removed:
             self._save_best_effort("remove_job")
         return removed
 
     def get_job(self, job_id: str) -> UnifiedJob | None:
+        if self._canonical is not None:
+            row = self._find_canonical_row(job_id)
+            return self._project_row(row) if row is not None else None
         return self._jobs.get(job_id)
 
     def list_jobs(self) -> list[UnifiedJob]:
+        if self._canonical is not None:
+            return [self._project_row(r)
+                    for r in self._canonical_rows()]
         return list(self._jobs.values())
 
     # ── the one next_run ─────────────────────────────────────────────
@@ -708,12 +1144,26 @@ class UnifiedScheduler:
         """When ``job_id`` fires next.
 
         ``mode="peek"`` (default) is a pure read: the stored value,
-        even when stale — views never consume a firing.
-        ``mode="claim"`` applies the missed-run policy, advances
-        the stored value and persists it.
+        even when stale — views never consume a firing. In
+        projection mode that is the canonical row's ``next_run``,
+        verbatim. ``mode="claim"`` delegates firing to canonical
+        ``tick()`` in projection mode (then re-reads the row);
+        standalone, it applies the timing-math missed policy.
         """
         if mode not in ("peek", "claim"):
             raise ValueError("mode must be peek|claim")
+        if self._canonical is not None:
+            row = self._find_canonical_row(job_id)
+            if row is None:
+                raise KeyError(f"unknown job: {job_id!r}")
+            if mode == "peek":
+                return row.get("next_run")
+            at = now if now is not None else time.time()
+            if row.get("next_run") and float(row["next_run"]) > at:
+                return row.get("next_run")
+            self._due_canonical(now=at, mode="claim")
+            current = self._find_canonical_row(job_id)
+            return current.get("next_run") if current else None
         job = self._jobs.get(job_id)
         if job is None:
             raise KeyError(f"unknown job: {job_id!r}")
@@ -736,10 +1186,18 @@ class UnifiedScheduler:
             "kind": job.kind,
             "missed_policy": job.missed_policy,
             "enabled": job.enabled,
-            "next_run": self.next_run(job.job_id, now=now),
+            "next_run": (job.next_run if self._canonical is not None
+                         else self.next_run(job.job_id, now=now)),
             "last_run": job.last_run,
             "run_count": job.run_count,
         }
+        if self._canonical is not None:
+            row["source"] = "canonical"
+            row["canonical_id"] = (job.payload or {}).get("canonical_id")
+            row["canonical_name"] = (job.payload or {}).get(
+                "canonical_name")
+            row["missed_fire_policy"] = (job.payload or {}).get(
+                "missed_fire_policy")
         if job.kind == "mission":
             row["plan"] = job.plan
         if job.kind == "organ_tick":
@@ -748,28 +1206,28 @@ class UnifiedScheduler:
 
     def cron_view(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """Cron-kind jobs (user cron + agent cron + daily), by next run."""
-        rows = [self._view_row(j, now=now) for j in self._jobs.values()
+        rows = [self._view_row(j, now=now) for j in self.list_jobs()
                 if j.kind == "cron" and j.enabled]
         return sorted(rows, key=lambda r: (r["next_run"] is None,
                                             r["next_run"] or 0.0))
 
     def interval_view(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """Interval-kind jobs (``every N seconds``), by next run."""
-        rows = [self._view_row(j, now=now) for j in self._jobs.values()
+        rows = [self._view_row(j, now=now) for j in self.list_jobs()
                 if j.kind == "interval" and j.enabled]
         return sorted(rows, key=lambda r: (r["next_run"] is None,
                                             r["next_run"] or 0.0))
 
     def mission_view(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """Mission jobs: scheduled work with a plan, by next run."""
-        rows = [self._view_row(j, now=now) for j in self._jobs.values()
+        rows = [self._view_row(j, now=now) for j in self.list_jobs()
                 if j.kind == "mission" and j.enabled]
         return sorted(rows, key=lambda r: (r["next_run"] is None,
                                             r["next_run"] or 0.0))
 
     def organ_tick_view(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """Organ-tick jobs (idle / presence / heartbeat ticks), by next run."""
-        rows = [self._view_row(j, now=now) for j in self._jobs.values()
+        rows = [self._view_row(j, now=now) for j in self.list_jobs()
                 if j.kind == "organ_tick" and j.enabled]
         return sorted(rows, key=lambda r: (r["next_run"] is None,
                                             r["next_run"] or 0.0))
@@ -779,20 +1237,25 @@ class UnifiedScheduler:
     def due_jobs(self, *, now: float | None = None,
                  mode: str = "peek",
                  claim_ttl_s: float = 300.0) -> list[dict[str, Any]]:
-        """Jobs due at ``now``, with missed-policy verdicts, oldest
-        first (fairness: no job starves behind dict order).
+        """Jobs due at ``now``, oldest first (no starvation).
 
-        ``mode="peek"`` (default) is a pure read — verdicts are
-        computed on copies and nothing advances until the caller
-        executes and calls :meth:`mark_fired`. ``mode="claim"``
-        applies the policy, advances, stamps a claim token (lease
-        fencing) and persists before execution; the verdict carries
-        ``claim_token`` and :meth:`mark_fired` with that token is
-        the fenced completion. A job under a live claim from
-        another instance is not re-claimed.
+        Projection mode: ``peek`` derives verdicts from canonical
+        row state (no token minted, nothing advanced); ``claim``
+        delegates firing to canonical ``tick()`` — claim fencing
+        and missed-fire decisions are canonical's alone — and
+        reports each due job as fired / skipped / deferred from
+        canonical state after the tick. ``claim_ttl_s`` is ignored
+        there (canonical owns claim staleness).
+
+        Standalone mode: ``peek`` computes verdicts on copies;
+        ``claim`` applies the timing-math policy, advances, stamps
+        a claim token and persists (the library contract the
+        department self-proof exercises).
         """
         if mode not in ("peek", "claim"):
             raise ValueError("mode must be peek|claim")
+        if self._canonical is not None:
+            return self._due_canonical(now=now, mode=mode)
         at = now if now is not None else time.time()
         with self._lock, self._file_lock():
             if mode == "claim" and self.store_path is not None \
@@ -814,7 +1277,8 @@ class UnifiedScheduler:
                 verdict = apply_missed_policy(
                     job, at, cap=self.backfill_cap,
                     mutate=(mode == "claim"))
-                entry = {"job": job, **verdict}
+                entry = {"job": job, "id": job.job_id,
+                         "source": "standalone", **verdict}
                 if mode == "claim":
                     job.claim_token = (
                         f"{self._instance_id}:{uuid.uuid4().hex[:12]}")
@@ -833,16 +1297,42 @@ class UnifiedScheduler:
     def mark_fired(self, job_id: str, *, now: float | None = None,
                    advance: bool = True,
                    claim_token: str | None = None) -> bool:
-        """Record a firing and (by default) advance the schedule to
-        the next occurrence after the firing; persists. One-shots
-        disable. ``advance=False`` only records last_run/count.
+        """Record/fire a job; returns whether it fired.
 
-        With ``claim_token`` the write is fenced: a stale executor
-        whose lease was reclaimed cannot advance the schedule a
-        second time (returns False, writes nothing). Without a
-        token the legacy unfenced path applies. Returns whether
-        the firing was recorded.
+        Projection mode: delegates to canonical
+        ``run_now(consume=advance)`` — canonical executes, advances
+        and records; the view records nothing itself. A supplied
+        ``claim_token`` is checked against canonical claim state
+        when the row exposes it (mismatch = stale executor, returns
+        False, fires nothing); when canonical does not expose claim
+        state the token cannot be verified here and canonical's own
+        claim inside ``run_now`` is the fence.
+
+        Standalone mode: records the firing, advances, persists;
+        ``claim_token`` fences against the standalone store.
         """
+        if self._canonical is not None:
+            row = self._find_canonical_row(job_id)
+            if row is None:
+                raise KeyError(f"unknown job: {job_id!r}")
+            exposed = str(row.get("firing_claim") or "")
+            if claim_token is not None and exposed and \
+                    exposed != claim_token:
+                self._record_learning(
+                    "view_mark_fired", False, status="denied",
+                    detail=f"stale canonical claim for {job_id}")
+                return False
+            run_now = getattr(self._canonical, "run_now", None)
+            if not callable(run_now):
+                raise RuntimeError(
+                    "canonical scheduler has no run_now() — refusing "
+                    "to record a view-side firing")
+            run_now(row.get("id") or row.get("name"),
+                    consume=bool(advance))
+            self._record_learning(
+                "view_mark_fired", True,
+                detail=f"canonical job {job_id} fired via run_now")
+            return True
         with self._lock, self._file_lock():
             if claim_token is not None and self.store_path is not None \
                     and self.store_path.exists():
@@ -884,3 +1374,12 @@ class UnifiedScheduler:
             self._record_learning("view_mark_fired", True,
                                   detail=f"job {job_id} fired")
             return True
+
+
+#: Back-compat alias (wave-15 rename): existing importers keep
+#: working, but new code must use SchedulerView — UnifiedScheduler
+#: is the autonomy loop's class name, not this view's.
+UnifiedScheduler = SchedulerView
+
+#: Back-compat / symmetric alias for the view job row.
+SchedulerViewJob = UnifiedJob

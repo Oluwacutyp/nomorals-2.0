@@ -1,11 +1,50 @@
-"""Unified scheduler — ONE scheduler for ambient + deliberate work.
+"""Autonomy queue client — budget/priority gate over the canonical queue.
 
-Replaces the split-brain pattern where idle ticks, presence heartbeats,
-and missions each ran on their own timing. Here there is one queue and
-one ``run_due()``:
+Wave 15 (scheduler stack consolidation): this module is NOT a second
+scheduler. The canonical scheduler is
+:class:`nomorals.agents.scheduler.Scheduler` (the ``schedule_jobs``
+table, its tick loop, its atomic firing claim). :class:`AutonomyQueueClient`
+is a *client* of it:
+
+* **Firing truth** — the canonical driver job
+  (``unified scheduler tick``, every 5m, see
+  :func:`ensure_unified_scheduler_job`) fires ``run_due()``; the client
+  never runs its own timer loop.
+* **Claim truth** — when a canonical scheduler is injected/wired
+  (``canonical_scheduler=`` / :meth:`AutonomyQueueClient.attach_canonical_scheduler`
+  / ``autonomy.wiring.build_stack`` discovery), every mission and organ
+  tick is submitted as a canonical job row (``autonomy mission <id>`` /
+  ``autonomy tick <name>``, routine, overlap=skip, disabled so the
+  canonical tick never fires the row itself — the canonical engine
+  holds its claim while a payload runs, so a self-firing row could
+  never be claimed by the client inside ``run_due()``). Before any
+  firing executes, the client takes the canonical atomic claim on that
+  row; a held claim defers the firing. Two stacks/processes sharing
+  the canonical DB therefore cannot double-fire, and a crashed
+  holder's claim goes stale and is stolen (at-least-once replay).
+  Terminal missions remove their canonical row; retries keep it.
+* **What stays local** — exactly what canonical jobs cannot carry:
+  the mission payload/plan + handler registry (callables cannot
+  survive a restart), organ-tick callables, and the autonomy
+  semantics that are this department's job: rhythm/budget governor
+  gates (0 = unlimited, owner-direct/force never gated), priority
+  ladder + fairness aging, why/preemption explanation, honest
+  ``not_verified`` completion. The local JSON queue is the budget
+  gate's durable record, no longer an independent firing authority
+  when canonical is attached.
+* **Standalone** — with no canonical scheduler injected the client
+  keeps its local claim lease (file lock + claim token + TTL) so the
+  department still stands alone and proves itself in isolation; that
+  is a fallback, not a second truth when canonical is wired.
+
+The old name ``UnifiedScheduler`` collided with
+``nomorals.scheduler.unified_scheduler.UnifiedScheduler`` and implied
+a rival scheduler; it remains as a deprecated-but-working alias.
+
+Ambient + deliberate work, one ``run_due()``:
 
 * **Ambient work** — organ ticks registered with
-  :meth:`UnifiedScheduler.register_organ_tick`. A tick is an organ's
+  :meth:`AutonomyQueueClient.register_organ_tick`. A tick is an organ's
   periodic job (e.g. presence heartbeat every 30 min). Ticks are
   in-memory registrations: callables cannot survive a restart, so after
   a restart the owner re-registers them (the same way the old
@@ -59,6 +98,7 @@ import os
 import threading
 import time
 import uuid
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -70,10 +110,26 @@ from .preemption import PriorityLadder
 
 _log = get_logger(__name__)
 
-__all__ = ["UnifiedScheduler", "atomic_write_json", "normalize_mission",
+__all__ = ["AutonomyQueueClient", "UnifiedScheduler",
+           "atomic_write_json", "normalize_mission",
            "UNIFIED_SCHEDULER_JOB", "UNIFIED_SCHEDULER_TOOL",
            "UNIFIED_SCHEDULER_SPEC", "ensure_unified_scheduler_job",
-           "run_unified_scheduler_tick_once"]
+           "run_unified_scheduler_tick_once",
+           "CANONICAL_MISSION_JOB_PREFIX", "CANONICAL_TICK_JOB_PREFIX",
+           "canonical_job_name"]
+
+#: Canonical job-row names for autonomy firings. The prefix is the
+#: ownership marker: rows under it belong to this client (submitted,
+#: claimed and removed by it), never hand-registered by registrars.
+CANONICAL_MISSION_JOB_PREFIX = "autonomy mission "
+CANONICAL_TICK_JOB_PREFIX = "autonomy tick "
+
+
+def canonical_job_name(kind: str, ident: str) -> str:
+    """Canonical ``schedule_jobs`` name for one autonomy firing."""
+    prefix = (CANONICAL_MISSION_JOB_PREFIX if kind == "mission"
+              else CANONICAL_TICK_JOB_PREFIX)
+    return f"{prefix}{ident}"
 
 #: Durable unified-scheduler driver job: name, tool payload, default
 #: cadence. The live scheduler fires ``run_due()`` on the boot-built
@@ -179,6 +235,12 @@ def normalize_mission(mission: Any, *, now: float | None = None) -> dict[str, An
         "completed_at": float(data.get("completed_at") or 0.0),
         "cancel_requested": bool(data.get("cancel_requested")),
         "verification": str(data.get("verification") or ""),
+        # Canonical-queue bookkeeping: the schedule_jobs row this
+        # mission was submitted as (claim truth lives there when a
+        # canonical scheduler is attached), and the last submission
+        # error when it could not be (honest, retried at claim time).
+        "canonical_job_id": str(data.get("canonical_job_id") or ""),
+        "canonical_error": str(data.get("canonical_error") or ""),
     }
     if record["status"] not in {"pending", "running", "done", "failed",
                                 "cancelled", "not_verified"}:
@@ -229,8 +291,17 @@ def _owner_forced(priority: str, metadata: dict[str, Any] | None,
                 or meta.get("owner_direct"))
 
 
-class UnifiedScheduler:
-    """ONE scheduler: ambient organ ticks + deliberate missions."""
+class AutonomyQueueClient:
+    """Queue client of the canonical scheduler: ambient organ ticks +
+    deliberate missions behind the rhythm/budget governor gates.
+
+    ``canonical_scheduler`` is the canonical
+    :class:`nomorals.agents.scheduler.Scheduler` (duck-typed at this
+    seam: ``ensure_job``/``add``, ``_claim_job``/``claim_job``,
+    ``_release_claim``/``release_claim``, ``remove``). When attached,
+    firing/claim truth is canonical (see module docstring); when
+    ``None`` the local lease is the standalone fallback.
+    """
 
     def __init__(self, queue_path: str | Path, *,
                  why_store: Any = None,
@@ -241,7 +312,8 @@ class UnifiedScheduler:
                  workers: int | None = None,
                  owner_reserve: int | None = None,
                  claim_ttl_s: float = 300.0,
-                 aging_s: float = 300.0) -> None:
+                 aging_s: float = 300.0,
+                 canonical_scheduler: Any = None) -> None:
         self.queue_path = Path(queue_path)
         self.why_store = why_store
         self.rhythm = rhythm
@@ -273,7 +345,18 @@ class UnifiedScheduler:
         #: handler name -> callable (mission plan steps)
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._missions: list[dict[str, Any]] = []
+        #: The canonical scheduler this client submits to / claims
+        #: through, or None for standalone local-lease mode.
+        self.canonical_scheduler: Any = None
+        #: "mission:<id>"/"tick:<name>" -> canonical job id (cache;
+        #: the durable copy for missions is canonical_job_id).
+        self._canonical_jobs: dict[str, str] = {}
+        #: Last canonical submission/claim error per firing key —
+        #: surfaced by canonical_status(), never silently swallowed.
+        self._canonical_errors: dict[str, str] = {}
         self._load()
+        if canonical_scheduler is not None:
+            self.attach_canonical_scheduler(canonical_scheduler)
 
     # ── locking / lanes ──────────────────────────────────────────
 
@@ -330,6 +413,353 @@ class UnifiedScheduler:
             lanes, self._lanes = self._lanes, None
         if lanes is not None:
             lanes.shutdown(wait=False)
+
+    # ── canonical queue seam ─────────────────────────────────────
+    # The canonical scheduler owns firing + claim truth when
+    # attached. This client submits one canonical job row per
+    # firing (disabled: the canonical tick must not fire the row
+    # itself, because the engine holds the row's claim while its
+    # payload runs and the client could then never claim it inside
+    # run_due) and takes the canonical atomic claim before
+    # executing. Local state remains the budget/rhythm gate record
+    # plus the payload (plan/handlers) canonical rows cannot carry.
+
+    def attach_canonical_scheduler(self, scheduler: Any) -> dict[str, Any]:
+        """Attach (or replace) the canonical scheduler and reconcile:
+        submit canonical rows for every pending/running mission and
+        registered tick that lacks one (crash-replay / late wiring —
+        a mission scheduled standalone becomes canonical-claimed from
+        the next firing). Idempotent: ensure_job upserts by name.
+        Returns a summary; submission failures are reported per
+        firing, never raised into boot."""
+        self.canonical_scheduler = scheduler
+        submitted: list[str] = []
+        errors: dict[str, str] = {}
+        if scheduler is None:
+            return {"attached": False, "submitted": submitted,
+                    "errors": errors}
+        with self._lock, self._file_lock():
+            self._load()
+            missions = [dict(m) for m in self._missions
+                        if m["status"] in ("pending", "running")]
+            ticks = [(n, dict(t)) for n, t in self._ticks.items()]
+        for mission in missions:
+            job_id = self._submit_canonical("mission", mission["id"])
+            if job_id:
+                submitted.append(f"mission:{mission['id']}")
+                self._stamp_canonical_job(mission["id"], job_id)
+            else:
+                errors[f"mission:{mission['id']}"] = \
+                    self._canonical_errors.get(
+                        f"mission:{mission['id']}", "submission failed")
+        for name, tick in ticks:
+            job_id = self._submit_canonical(
+                "tick", name, interval_s=tick.get("interval"),
+                slot={"next_due": tick.get("next_due")})
+            if job_id:
+                submitted.append(f"tick:{name}")
+            else:
+                errors[f"tick:{name}"] = self._canonical_errors.get(
+                    f"tick:{name}", "submission failed")
+        return {"attached": True, "submitted": submitted,
+                "errors": errors}
+
+    def canonical_status(self) -> dict[str, Any]:
+        """Honest delegation state: attached or standalone, which
+        firings have canonical rows, and the last error per firing
+        that does not. ``claim_truth`` names the authority a firing
+        will actually be fenced by."""
+        return {
+            "attached": self.canonical_scheduler is not None,
+            "claim_truth": ("canonical" if self.canonical_scheduler
+                            is not None else "local-lease"),
+            "canonical_jobs": dict(self._canonical_jobs),
+            "errors": dict(self._canonical_errors),
+        }
+
+    def _canonical_row(self, kind: str, ident: str) -> dict[str, Any] | None:
+        """Raw canonical row for one firing (payload included), or
+        None. Uses the canonical ``_find`` seam; formatted get_job
+        drops the payload slot fields this client reads."""
+        if self.canonical_scheduler is None:
+            return None
+        find = getattr(self.canonical_scheduler, "_find", None)
+        if not callable(find):
+            return None
+        try:
+            row = find(canonical_job_name(kind, ident))
+        except Exception:  # noqa: BLE001 - treated as absent; ensure heals
+            return None
+        return row if isinstance(row, dict) else None
+
+    @staticmethod
+    def _canonical_slot(row: dict[str, Any] | None) -> dict[str, Any]:
+        """Tick slot fields (last_fired_at/next_due) from a row's
+        payload args — the canonical record of which tick slot has
+        already fired, so a second stack whose local next_due is
+        stale cannot refire it after the claim is released."""
+        if not row:
+            return {}
+        try:
+            payload = json.loads(row.get("payload") or "{}")
+        except (ValueError, TypeError):
+            return {}
+        args = payload.get("args") if isinstance(payload, dict) else None
+        if not isinstance(args, dict):
+            return {}
+        return {k: args[k] for k in ("last_fired_at", "next_due")
+                if args.get(k) is not None}
+
+    def _submit_canonical(self, kind: str, ident: str, *,
+                          interval_s: float | None = None,
+                          reconcile: bool = True,
+                          slot: dict[str, Any] | None = None,
+                          ) -> str | None:
+        """Ensure the canonical job row for one firing; return its
+        job id or None (error recorded). Spec mirrors the firing's
+        cadence (mission: the 5m driver cadence; tick: its interval)
+        so the row reads truthfully in schedule surfaces, but the
+        row is disabled — firing is driven by the canonical driver
+        job, claiming is done here.
+
+        ``reconcile=False`` (claim path) is find-or-create only: it
+        must never overwrite the tick slot fields another stack
+        recorded. Reconciling submissions preserve recorded slot
+        fields (a fired slot stays fired across re-registration)."""
+        if self.canonical_scheduler is None:
+            return None
+        key = f"{kind}:{ident}"
+        existing = self._canonical_row(kind, ident)
+        if existing is not None and not reconcile:
+            job_id = str(existing.get("id") or "")
+            if job_id:
+                self._canonical_jobs[key] = job_id
+                return job_id
+        if interval_s and float(interval_s) > 0:
+            # The row is disabled (spec is descriptive, slot truth
+            # is in the payload), so clamp to the canonical engine's
+            # minimum interval instead of letting a sub-minimum tick
+            # fail submission and lose claim fencing.
+            floor = float(getattr(self.canonical_scheduler,
+                                  "min_interval_s", 0) or 0)
+            spec = f"every {max(float(interval_s), floor):g}s"
+        else:
+            spec = UNIFIED_SCHEDULER_SPEC
+        args: dict[str, Any] = {
+            f"{kind}_id" if kind == "mission" else "tick": ident,
+            "autonomy_client": True}
+        recorded = self._canonical_slot(existing)
+        if slot:
+            merged = dict(recorded)
+            for field, value in slot.items():
+                if field == "next_due" and recorded.get("last_fired_at"):
+                    merged[field] = max(float(recorded.get(field) or 0),
+                                        float(value))
+                else:
+                    merged[field] = value
+            args.update(merged)
+        elif recorded:
+            args.update(recorded)
+        payload = {"tool": UNIFIED_SCHEDULER_TOOL, "args": args}
+        try:
+            out = ensure_job(
+                self.canonical_scheduler,
+                canonical_job_name(kind, ident), spec, "tool", payload,
+                routine=True, overlap_policy="skip", enabled=False)
+            job_id = str((out or {}).get("id") or "")
+            if not job_id:
+                raise RuntimeError(f"canonical ensure_job returned {out!r}")
+        except Exception as exc:  # noqa: BLE001 - recorded, retried at claim
+            self._canonical_errors[key] = f"{type(exc).__name__}: {exc}"[:300]
+            record_failure("unified.canonical_submit", exc)
+            _log.warning("autonomy canonical submission failed for %s: %s",
+                         key, exc)
+            return None
+        self._canonical_jobs[key] = job_id
+        self._canonical_errors.pop(key, None)
+        return job_id
+
+    def _stamp_canonical_job(self, mission_id: str, job_id: str) -> None:
+        """Persist the canonical row id on the mission record (the
+        durable half of the cache; a fresh stack re-derives the row
+        by name at claim time regardless)."""
+        with self._lock, self._file_lock():
+            self._load()
+            for mission in self._missions:
+                if mission["id"] == mission_id and (
+                        mission.get("canonical_job_id") != job_id
+                        or mission.get("canonical_error")):
+                    mission["canonical_job_id"] = job_id
+                    mission["canonical_error"] = ""
+                    self._persist()
+                    return
+
+    def _claim_canonical(self, kind: str, ident: str, *,
+                         interval_s: float | None = None,
+                         now: float,
+                         ) -> tuple[str | None, str | None, str, float]:
+        """Take the canonical atomic claim for one firing.
+
+        Returns ``(token, job_id, error, canonical_next_due)``:
+        standalone mode is ``(None, None, "", 0.0)`` (proceed on the
+        local lease); attached mode yields a token, or ``error``
+        when another holder owns the claim / the row could not be
+        submitted / this tick slot already fired on another stack —
+        the caller defers, never executes unfenced and never drops
+        the firing. Submission is retried here so a row lost to a
+        crash between schedule and submit (or removed externally)
+        self-heals."""
+        if self.canonical_scheduler is None:
+            return None, None, "", 0.0
+        key = f"{kind}:{ident}"
+        job_id = self._submit_canonical(kind, ident,
+                                        interval_s=interval_s,
+                                        reconcile=False)
+        if not job_id:
+            return None, None, (
+                "canonical scheduler claim unavailable: "
+                + self._canonical_errors.get(key, "submission failed")), 0.0
+        claim = (getattr(self.canonical_scheduler, "claim_job", None)
+                 or getattr(self.canonical_scheduler, "_claim_job", None))
+        if not callable(claim):
+            return None, job_id, ("canonical scheduler exposes no "
+                                  "claim seam (claim_job/_claim_job)"), 0.0
+        try:
+            try:
+                token = claim(job_id, now=now)
+            except TypeError:
+                token = claim(job_id)
+        except Exception as exc:  # noqa: BLE001 - fail closed, defer
+            record_failure("unified.canonical_claim", exc)
+            return None, job_id, f"canonical claim error: {exc}"[:300], 0.0
+        if not token:
+            return None, job_id, ("claimed by another stack "
+                                  "(canonical scheduler claim)"), 0.0
+        if kind == "tick":
+            # Slot truth: another stack may have fired this slot and
+            # released the claim before this stack's stale local
+            # next_due noticed. The recorded canonical next_due is
+            # the authority; defer and let the caller resync local.
+            slot = self._canonical_slot(
+                self._canonical_row(kind, ident))
+            canonical_next = float(slot.get("next_due") or 0.0)
+            if slot.get("last_fired_at") and canonical_next > now:
+                self._release_canonical(job_id, str(token))
+                return None, job_id, (
+                    "tick slot already fired by another stack "
+                    "(canonical next_due)"), canonical_next
+        return str(token), job_id, "", 0.0
+
+    def _record_canonical_tick_firing(self, name: str,
+                                      tick: dict[str, Any],
+                                      *, now: float) -> None:
+        """Record a fired tick slot on its canonical row BEFORE the
+        claim is released, so no other stack can refire the slot in
+        the release window. ``next_due`` is the tick's post-firing
+        local next_due (interval or failure backoff)."""
+        if self.canonical_scheduler is None:
+            return
+        self._submit_canonical(
+            "tick", name, interval_s=tick.get("interval"),
+            slot={"last_fired_at": now,
+                  "next_due": float(tick.get("next_due") or now)})
+
+    def _release_canonical(self, job_id: str | None,
+                           token: str | None) -> None:
+        """Release our canonical claim (fenced by token on the
+        canonical side; a stolen/expired claim is not ours to free)."""
+        if not job_id or not token or self.canonical_scheduler is None:
+            return
+        release = (getattr(self.canonical_scheduler, "release_claim", None)
+                   or getattr(self.canonical_scheduler,
+                              "_release_claim", None))
+        if callable(release):
+            try:
+                release(job_id, token)
+            except Exception:  # noqa: BLE001 - stale claims expire
+                _log.debug("canonical claim release failed",
+                           exc_info=True)
+
+    def _remove_canonical(self, kind: str, ident: str) -> None:
+        """Retire a firing's canonical row (terminal mission /
+        unregistered tick / cancelled mission). Best-effort: a row
+        that survives is disabled, routine, and name-marked as
+        autonomy-owned; it can never fire work on its own."""
+        key = f"{kind}:{ident}"
+        job_id = self._canonical_jobs.pop(key, None)
+        if self.canonical_scheduler is None:
+            return
+        ref = job_id or canonical_job_name(kind, ident)
+        remove = getattr(self.canonical_scheduler, "remove", None)
+        if callable(remove):
+            try:
+                remove(ref)
+            except Exception:  # noqa: BLE001
+                _log.debug("canonical job removal failed for %s",
+                           key, exc_info=True)
+
+    @contextlib.contextmanager
+    def _lease_renewal(self, *, kind: str, ident: str,
+                       local_token: str = "",
+                       canonical_job_id: str | None = None,
+                       canonical_token: str | None = None):
+        """Keep claim leases alive while a firing executes.
+
+        A firing longer than the claim TTL would otherwise look
+        crashed: another stack could steal the canonical claim (and
+        reclaim the local lease) and double-fire live work. Renew
+        both leases at a third of the shortest finite TTL; a TTL of
+        0 means never-stale/unlimited and needs no renewal."""
+        ttls = []
+        if self.claim_ttl_s > 0:
+            ttls.append(self.claim_ttl_s)
+        stale = float(getattr(self.canonical_scheduler,
+                              "claim_stale_after_s", 0) or 0)
+        if canonical_token and stale > 0:
+            ttls.append(stale)
+        if not ttls or (not local_token and not canonical_token):
+            yield
+            return
+        interval = max(0.02, min(ttls) / 3.0)
+        stop = threading.Event()
+
+        def _renew() -> None:
+            while not stop.wait(interval):
+                if canonical_token and canonical_job_id:
+                    renew = (getattr(self.canonical_scheduler,
+                                     "renew_claim", None)
+                             or getattr(self.canonical_scheduler,
+                                        "_renew_claim", None))
+                    if callable(renew):
+                        try:
+                            renew(canonical_job_id, canonical_token)
+                        except Exception:  # noqa: BLE001
+                            _log.debug("canonical claim renewal failed",
+                                       exc_info=True)
+                if local_token and kind == "mission":
+                    try:
+                        with self._lock, self._file_lock():
+                            self._load()
+                            for mission in self._missions:
+                                if (mission["id"] == ident
+                                        and mission.get("claim_token")
+                                        == local_token):
+                                    mission["claimed_at"] = self._clock()
+                                    self._persist()
+                                    break
+                    except Exception:  # noqa: BLE001
+                        _log.debug("local lease renewal failed",
+                                   exc_info=True)
+
+        thread = threading.Thread(
+            target=_renew, name=f"nm-autonomy-lease-{kind}-{ident}",
+            daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=interval + 1.0)
 
     def _record_learning(self, action: str, success: bool, *,
                          detail: str = "",
@@ -413,6 +843,15 @@ class UnifiedScheduler:
                                   else now) + interval),
                 "failures": 0,
             }
+        # Submit the canonical claim row (no-op standalone; a
+        # sub-minimum interval the canonical engine refuses is
+        # recorded in canonical_status and retried at claim time,
+        # the tick itself still registers — capability preserved).
+        with self._lock:
+            next_due = self._ticks[str(name)]["next_due"]
+        self._submit_canonical("tick", str(name),
+                               interval_s=float(interval),
+                               slot={"next_due": next_due})
         return str(name)
 
     def register_handler(self, name: str, fn: Callable[..., Any]) -> str:
@@ -423,7 +862,10 @@ class UnifiedScheduler:
         return str(name)
 
     def unregister_tick(self, name: str) -> bool:
-        return self._ticks.pop(str(name), None) is not None
+        existed = self._ticks.pop(str(name), None) is not None
+        if existed:
+            self._remove_canonical("tick", str(name))
+        return existed
 
     def handler_names(self) -> list[str]:
         return sorted(self._handlers)
@@ -484,7 +926,24 @@ class UnifiedScheduler:
                 self._missions = [m for m in self._missions
                                   if m["id"] != record["id"]]
                 raise
-        _log.info("unified scheduler: mission %s scheduled (%s)",
+        # Durable locally first (kill-9 loses nothing), then submit
+        # the canonical claim row. A submission failure is stamped
+        # on the record and retried at claim time — the mission is
+        # never silently canonical-less, and never lost.
+        job_id = self._submit_canonical("mission", record["id"])
+        if job_id:
+            self._stamp_canonical_job(record["id"], job_id)
+        elif self.canonical_scheduler is not None:
+            error = self._canonical_errors.get(
+                f"mission:{record['id']}", "submission failed")
+            with self._lock, self._file_lock():
+                self._load()
+                for mission in self._missions:
+                    if mission["id"] == record["id"]:
+                        mission["canonical_error"] = error
+                        self._persist()
+                        break
+        _log.info("autonomy queue client: mission %s scheduled (%s)",
                   record["id"], record["goal"][:60])
         return record["id"]
 
@@ -515,6 +974,7 @@ class UnifiedScheduler:
                     mission["status"] = "cancelled"
                     mission["completed_at"] = self._clock()
                     self._persist()
+                    self._remove_canonical("mission", mission_id)
                     return True
                 if mission["status"] == "running":
                     mission["cancel_requested"] = True
@@ -742,8 +1202,9 @@ class UnifiedScheduler:
                     or mission.get("requires_verification"))
         if failure and attempts < max_attempts:
             try:
+                _delay = meta.get("retry_delay_s")
                 base_delay = max(0.0, float(
-                    meta.get("retry_delay_s") or 60.0))
+                    60.0 if _delay is None else _delay))
             except (TypeError, ValueError):
                 base_delay = 60.0
             delay = base_delay * (2.0 ** (attempts - 1))
@@ -918,9 +1379,12 @@ class UnifiedScheduler:
         owner-direct so aged background work runs but never jumps
         the owner. No starvation, no owner displacement."""
         rank = float(_priority_rank(priority))
-        if self.aging_s > 0 and rank > 1:
+        if self.aging_s > 0 and rank > 1.5:
             waited = max(0.0, now - float(due_at or now))
-            rank = max(1.0, rank - waited / self.aging_s)
+            # Floor at 1.5: below owner-direct (1), above scheduled
+            # (2). Flooring at 1.0 tied aged background with the
+            # owner and the due-time tiebreak put it first.
+            rank = max(1.5, rank - waited / self.aging_s)
         return rank
 
     def run_due(self, now: Any = None, *,
@@ -935,7 +1399,12 @@ class UnifiedScheduler:
         time, then ticks likewise) regardless of completion order.
         One result per firing, including deferred / already-running
         ones — deferral is a result, not silence. ``force`` is the
-        owner's override: gates do not defer forced work.
+        owner's override: gates do not defer forced work (claim
+        fencing still applies — force never double-fires work another
+        stack is already executing). When a canonical scheduler is
+        attached, each firing first takes the canonical atomic claim
+        on its submitted job row; that claim, not the local lease, is
+        the cross-stack exactly-once authority.
         """
         from ..core.lanes import BACKGROUND, INTERACTIVE, STANDARD
 
@@ -990,13 +1459,25 @@ class UnifiedScheduler:
                     "kind": "mission", "id": mission["id"],
                     "status": "deferred", "reason": reason}))
                 continue
+            # Canonical claim first (claim truth when attached): a
+            # held canonical claim defers before local state moves.
+            c_token, c_job, c_error, _c_next = self._claim_canonical(
+                "mission", mission["id"], now=now_ts)
+            if c_error:
+                plan.append(("mission", mission, {
+                    "kind": "mission", "id": mission["id"],
+                    "status": "deferred", "reason": c_error}))
+                continue
             claimed = self._claim_mission(mission["id"], now_ts)
             if claimed is None:
+                self._release_canonical(c_job, c_token)
                 plan.append(("mission", mission, {
                     "kind": "mission", "id": mission["id"],
                     "status": "deferred",
                     "reason": "claimed by another stack (live lease)"}))
                 continue
+            claimed["_canonical_job_id"] = c_job
+            claimed["_canonical_claim_token"] = c_token
             plan.append(("mission", claimed, None))
         for name, tick in due_ticks:
             key = f"tick:{name}"
@@ -1024,7 +1505,20 @@ class UnifiedScheduler:
                     "kind": "tick", "name": name,
                     "status": "deferred", "reason": reason}))
                 continue
-            plan.append(("tick", (name, tick), None))
+            c_token, c_job, c_error, c_next = self._claim_canonical(
+                "tick", name, interval_s=tick.get("interval"),
+                now=now_ts)
+            if c_error:
+                if c_next > now_ts:
+                    # Resync the stale local slot from canonical
+                    # truth instead of deferring every pass.
+                    with self._lock:
+                        tick["next_due"] = c_next
+                plan.append(("tick", (name, tick), {
+                    "kind": "tick", "name": name,
+                    "status": "deferred", "reason": c_error}))
+                continue
+            plan.append(("tick", (name, tick, c_job, c_token), None))
 
         runnable = [(kind, item) for kind, item, pre in plan
                     if pre is None]
@@ -1046,17 +1540,30 @@ class UnifiedScheduler:
             if kind == "mission":
                 key = f"mission:{item['id']}"
                 organ = item.get("organ") or item.get("name", "")
+                c_job = item.get("_canonical_job_id")
+                c_token = item.get("_canonical_claim_token")
+                local_token = str(item.get("claim_token") or "")
             else:
                 key = f"tick:{item[0]}"
                 organ = item[1].get("organ") or item[0]
+                c_job = item[2] if len(item) > 2 else None
+                c_token = item[3] if len(item) > 3 else None
+                local_token = ""
             with self._lock:
                 self._in_flight.add(key)
             started = time.monotonic()
+            result: dict[str, Any] = {}
             try:
-                if kind == "mission":
-                    result = self._run_mission(item, now_ts)
-                else:
-                    result = self._run_tick(item[0], item[1], now_ts)
+                with self._lease_renewal(
+                        kind=kind,
+                        ident=item["id"] if kind == "mission" else item[0],
+                        local_token=local_token,
+                        canonical_job_id=c_job,
+                        canonical_token=c_token):
+                    if kind == "mission":
+                        result = self._run_mission(item, now_ts)
+                    else:
+                        result = self._run_tick(item[0], item[1], now_ts)
             except Exception as exc:  # noqa: BLE001 - isolation
                 record_failure(f"unified.run_due.{kind}", exc)
                 result = ({"kind": "mission", "id": item["id"],
@@ -1069,6 +1576,18 @@ class UnifiedScheduler:
             finally:
                 with self._lock:
                     self._in_flight.discard(key)
+                # Canonical claim lifecycle: record a fired tick
+                # slot while still holding the claim, always release
+                # our claim; a terminal mission retires its canonical
+                # row, a retry/deferred mission keeps it.
+                if kind == "tick" and c_token and result.get(
+                        "status") in ("ok", "failed"):
+                    self._record_canonical_tick_firing(
+                        item[0], item[1], now=now_ts)
+                self._release_canonical(c_job, c_token)
+                if kind == "mission" and result.get("status") in (
+                        "done", "failed", "cancelled", "not_verified"):
+                    self._remove_canonical("mission", item["id"])
             if result.get("status") in ("done", "failed", "ok",
                                         "not_verified",
                                         "retry_scheduled"):
@@ -1102,8 +1621,27 @@ class UnifiedScheduler:
         return [results[i] for i in range(len(plan))]
 
 
+class UnifiedScheduler(AutonomyQueueClient):
+    """Deprecated alias for :class:`AutonomyQueueClient`.
+
+    The name collided with
+    ``nomorals.scheduler.unified_scheduler.UnifiedScheduler`` and
+    implied a second scheduler beside the canonical
+    ``nomorals.agents.scheduler.Scheduler``. Kept working for
+    existing callers; new code uses ``AutonomyQueueClient``.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        warnings.warn(
+            "nomorals.autonomy.unified.UnifiedScheduler is deprecated: "
+            "use AutonomyQueueClient (a queue client of the canonical "
+            "nomorals.agents.scheduler.Scheduler)",
+            DeprecationWarning, stacklevel=2)
+        super().__init__(*args, **kwargs)
+
+
 def run_unified_scheduler_tick_once(
-        scheduler: UnifiedScheduler) -> dict[str, Any]:
+        scheduler: AutonomyQueueClient) -> dict[str, Any]:
     """Run one unified-scheduler pass: every due mission and organ
     tick, under the rhythm + budget gates. Returns a summary dict
     (``ok`` / ``fired`` / ``deferred`` / ``failed`` / ``results``).

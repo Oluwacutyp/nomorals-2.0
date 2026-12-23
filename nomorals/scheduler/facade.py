@@ -11,11 +11,12 @@ Scheduling engines the facade still fronts for compatibility:
 * :mod:`nomorals.agents.scheduler` (``Scheduler`` — the canonical
   executor: tick loop, atomic firing claim, minimal grants,
   dependencies, blackouts, missed-fire / overlap / retry policies),
-* :mod:`nomorals.scheduler.unified_scheduler` (``UnifiedScheduler`` —
-  cron / interval / mission / organ-tick timing views over one JSON
-  store; a view/timing library, NOT a production job store — nothing
-  in production ticks it, and ``backend="unified"`` jobs never fire
-  unless a caller drives ``due_jobs`` itself),
+* :mod:`nomorals.scheduler.unified_scheduler` (``SchedulerView`` —
+  cron / interval / mission / organ-tick read/timing projection over
+  canonical job state; wave-15 fold: when an agent scheduler is
+  injected the view derives from it and ``add_job`` emits canonical
+  jobs that actually fire. Standalone, it is only the timing-math
+  library),
 * :mod:`nomorals.scheduler.scheduler` (user-facing ``Scheduler`` —
   RETIRED: its own DB tables + tick loop, superseded by the canonical
   engine; kept only for the context-less ``TriggerEngine`` fallback
@@ -33,8 +34,13 @@ same name, not a job store.
 This facade gives callers ONE API:
 
 * ``add_job`` / ``remove_job`` / ``list_jobs`` / ``due_jobs`` /
-  ``mark_fired`` — delegate to ``UnifiedScheduler`` (the default
-  backend), so one call site schedules anything.
+  ``mark_fired`` / ``cron_view`` / ``mission_view`` — the one public
+  seam. With an agent scheduler injected these go through the
+  SchedulerView projection over canonical state: firing, claim
+  fencing and missed-fire truth are canonical's (``due_jobs``
+  peek derives, ``due_jobs(mode="claim")`` delegates to canonical
+  ``tick()``, ``mark_fired`` to ``run_now``). Without one, they use
+  the standalone timing-math view and nothing fires.
 * ``parse_spec`` — delegates to the agent scheduler's full parser
   when the composition root injects it (``spec_parser=``; layering
   forbids importing it here).  Uninjected, it falls back to the
@@ -109,18 +115,26 @@ def parse_schedule_spec(spec: str) -> Any:
 class SchedulerFacade:
     """One API over the canonical agent scheduler + views + missions + idle.
 
-    Canonical scheduler (H-9, unification slice 2): the agent ``Scheduler``
+    Canonical scheduler (H-9; wave-15 fold): the agent ``Scheduler``
     (``nomorals/agents/scheduler.py``) is the canonical *executor* —
     it owns the tick loop, the atomic firing claim and the minimal
-    grants, and ``schedule_jobs`` is the ONE job store. The other
-    schedulers are compatibility backends, not production stores:
-    ``backend="unified"`` (default, the JSON timing store + views —
-    jobs installed there never fire unless a caller drives
-    ``due_jobs`` itself), ``"agent"`` (the canonical engine — the
-    only backend production uses) and ``"user"`` (the RETIRED
-    user-facing DB scheduler, injected as ``user_scheduler``).
-    ``set_backend()`` switches at runtime; an un-injected backend
-    falls back to unified with a warning instead of crashing.
+    grants, and ``schedule_jobs`` is the ONE job store. This facade
+    is the one public seam over it:
+
+    * Whenever an agent scheduler is injected, the SchedulerView
+      behind ``add_job``/``list_jobs``/``due_jobs``/``mark_fired``/
+      ``*_view`` is a projection over canonical state (attached in
+      :attr:`view`), regardless of the legacy ``backend`` label —
+      ``"unified"`` and ``"agent"`` are the same canonical truth,
+      differing only in that ``add_agent_job`` & friends speak the
+      canonical spec/policy vocabulary directly. Firing, claim
+      fencing and missed-fire decisions delegate to canonical
+      ``tick()``/``run_now()``; the view keeps no second regime.
+    * With no agent scheduler injected, ``backend="unified"`` is
+      the standalone timing-math view (nothing fires), and
+      ``backend="agent"`` refuses by name instead of split-brain.
+    * ``backend="user"`` is the RETIRED user-facing DB scheduler,
+      injected as ``user_scheduler``, legacy reads only.
     """
 
     SCHEDULER_BACKENDS = ("unified", "agent", "user")
@@ -158,14 +172,34 @@ class SchedulerFacade:
         return self.agent_scheduler.tick()
 
     @property
-    def unified(self) -> Any:
+    def view(self) -> Any:
+        """The SchedulerView behind the one public seam.
+
+        When an agent scheduler is injected the view is attached to
+        it as a read/timing projection (canonical = firing truth),
+        even if the caller supplied their own view instance. Only a
+        facade with no canonical scheduler gets the standalone
+        timing-math view.
+        """
         if self._unified is None:
-            from .unified_scheduler import UnifiedScheduler
-            self._unified = UnifiedScheduler(
-                store_path=str(self._store_path) if self._store_path else None)
+            from .unified_scheduler import SchedulerView
+            self._unified = SchedulerView(
+                store_path=str(self._store_path)
+                if self._store_path else None,
+                canonical=self._agent_scheduler)
+        elif self._agent_scheduler is not None:
+            attach = getattr(self._unified, "attach_canonical", None)
+            if callable(attach) and \
+                    getattr(self._unified, "canonical", None) is None:
+                attach(self._agent_scheduler)
         return self._unified
 
-    # ── UnifiedScheduler passthrough (the one scheduling API) ──────────────
+    @property
+    def unified(self) -> Any:
+        """Back-compat alias of :attr:`view`."""
+        return self.view
+
+    # ── SchedulerView seam (the one scheduling API) ────────────────────────
     def _require_backend(self, backend: str) -> Any:
         """The injected scheduler for ``backend``, or a named
         refusal. Silently falling back to the unified view store
@@ -189,35 +223,46 @@ class SchedulerFacade:
         return self.unified
 
     def add_job(self, job: Any, **kwargs: Any) -> Any:
-        if self.backend != "unified":
-            self._require_backend(self.backend)
+        """Install a view job through the one seam.
+
+        With a canonical scheduler injected this emits a real
+        canonical job (it fires; missed policy mapped to canonical
+        vocabulary). Without one it installs on the standalone
+        timing-math view. ``backend="agent"`` selected but never
+        injected refuses by name; ``backend="user"`` (retired)
+        refuses — use ``add_agent_job`` there.
+        """
+        if self.backend == "agent":
+            self._require_backend("agent")
+        elif self.backend == "user":
+            self._require_backend("user")
             raise RuntimeError(
-                f"add_job installs UnifiedJob rows on the view "
-                f"store; backend={self.backend!r} is selected — use "
-                "add_agent_job for the canonical store so the job "
-                "actually fires")
-        return self.unified.add_job(job, **kwargs)
+                "add_job does not install on the retired user "
+                "scheduler; use add_agent_job for the canonical "
+                "store so the job actually fires")
+        return self.view.add_job(job, **kwargs)
 
     def remove_job(self, job_id: str) -> bool:
-        return self.unified.remove_job(job_id)
+        return self.view.remove_job(job_id)
 
     def get_job(self, job_id: str) -> Any:
-        return self.unified.get_job(job_id)
+        return self.view.get_job(job_id)
 
     def list_jobs(self) -> list[Any]:
-        return self.unified.list_jobs()
+        return self.view.list_jobs()
 
     def due_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
+        """Due verdicts, oldest first.
+
+        Peek (default) derives from canonical row state when a
+        canonical scheduler is injected — each verdict carries
+        ``id``/``job``/``action``/``missed_fire_policy`` and mints
+        no claim. ``mode="claim"`` delegates firing to canonical
+        ``tick()``. Standalone, the timing-math view answers.
+        """
         if self.backend == "agent":
-            agent = self._require_backend("agent")
-            now = kwargs.get("now")
-            import time as _time
-            at = now if now is not None else _time.time()
-            due = [j for j in agent.list_jobs()
-                   if j.get("enabled") and j.get("next_run")
-                   and 0 < float(j["next_run"]) <= at]
-            due.sort(key=lambda j: float(j["next_run"]))
-            return due
+            self._require_backend("agent")
+            return self.view.due_jobs(**kwargs)
         if self.backend == "user":
             user = self._require_backend("user")
             getter = getattr(user, "list_jobs", None)
@@ -233,16 +278,32 @@ class SchedulerFacade:
                    if (r.get("next_run") or 0) <= at]
             due.sort(key=lambda r: float(r.get("next_run") or 0))
             return due
-        return self.unified.due_jobs(**kwargs)
+        return self.view.due_jobs(**kwargs)
 
-    def mark_fired(self, job_id: str, **kwargs: Any) -> None:
-        return self.unified.mark_fired(job_id, **kwargs)
+    def mark_fired(self, job_id: str, **kwargs: Any) -> Any:
+        """Fire/record through the seam: canonical ``run_now`` when
+        injected, standalone timing-math record otherwise."""
+        if self.backend == "agent":
+            self._require_backend("agent")
+        return self.view.mark_fired(job_id, **kwargs)
+
+    def next_run(self, job_id: str, **kwargs: Any) -> Any:
+        """Next firing for ``job_id`` (canonical row when injected)."""
+        if self.backend == "agent":
+            self._require_backend("agent")
+        return self.view.next_run(job_id, **kwargs)
 
     def cron_view(self, **kwargs: Any) -> list[dict[str, Any]]:
-        return self.unified.cron_view(**kwargs)
+        return self.view.cron_view(**kwargs)
+
+    def interval_view(self, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.view.interval_view(**kwargs)
 
     def mission_view(self, **kwargs: Any) -> list[dict[str, Any]]:
-        return self.unified.mission_view(**kwargs)
+        return self.view.mission_view(**kwargs)
+
+    def organ_tick_view(self, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.view.organ_tick_view(**kwargs)
 
     # ── agent scheduler: spec parsing passthrough ──────────────────────────
     def parse_spec(self, spec: str) -> Any:
@@ -334,7 +395,7 @@ class SchedulerFacade:
             if self.backend == "agent":
                 return self.agent_health()
             return backend.health()
-        return self.unified.health()
+        return self.view.health()
 
     # ── recurrence engine passthrough (schedule-time refusal) ──────────────
     def validate_cron(self, expr: str, timezone: str = "") -> Any:

@@ -6288,7 +6288,10 @@ class PartnerRuntime(
                     )
                     from ...autonomy.wiring import build_stack
 
-                    self._autonomy_stack = build_stack(self.settings.home)
+                    self._autonomy_stack = build_stack(
+                        self.settings.home,
+                        canonical_scheduler=getattr(
+                            self, "_scheduler", None))
                     self.context.extras["autonomy_stack"] = (
                         self._autonomy_stack)
                     ensure_unified_scheduler_job(self._scheduler)
@@ -6332,6 +6335,43 @@ class PartnerRuntime(
                 except Exception as exc:  # noqa: BLE001 - optional
                     _log.warning(
                         "unified scheduler job not registered: %s", exc)
+                # GoldenSwing adopted supervision (wave 15):
+                # supervised own-process with external fallback.
+                # Default off — nothing launches unless the owner
+                # configured NM_GS_* (mode/command; see mt5_bridge).
+                # Failure banners route through fingerprint
+                # coalescing into the owner Notifier; an external
+                # GoldenSwing is observed, never owned/killed.
+                # Best-effort; never breaks boot.
+                try:
+                    from ...connectors.mt5_bridge import (
+                        GoldenSwingConfig,
+                        GoldenSwingSupervisor,
+                        notifier_sink,
+                    )
+                    from ..notifier import Notifier as _GSNotifier
+
+                    _gs_config = GoldenSwingConfig.from_env()
+
+                    def _gs_banner_sink(kind, title, body, meta):
+                        # Fresh Notifier per banner so the live
+                        # gateway is resolved at delivery time.
+                        return notifier_sink(_GSNotifier(
+                            self.context,
+                            gateway=self.gateway))(
+                            kind, title, body, meta)
+
+                    self._goldenswing_supervisor = \
+                        GoldenSwingSupervisor(
+                            _gs_config, banner_sink=_gs_banner_sink)
+                    self.context.extras["goldenswing_supervisor"] = (
+                        self._goldenswing_supervisor)
+                    if _gs_config.enabled:
+                        self._goldenswing_supervisor.start(
+                            monitor_interval_s=2.0)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    _log.warning(
+                        "goldenswing supervision not started: %s", exc)
                 # Games seasons (AA-16): one durable "season tick"
                 # job (every 1h) rolling each group's quarterly
                 # season over at the boundary and paying closed
@@ -19342,3 +19382,9 @@ class PartnerRuntime(
         return self._send_long_checked(
             chat.platform, chat, text[:6000],
             title="proxy", frame_title="proxy")
+
+
+# Module-level seam restored (wave 15 suite campaign): the helper became
+# a PartnerRuntime staticmethod in a refactor, breaking importers that
+# pinned the original module-level name; both names are the same function.
+_control_output_kind = PartnerRuntime._control_output_kind

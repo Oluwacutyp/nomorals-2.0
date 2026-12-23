@@ -24,6 +24,26 @@ Design notes:
   Schemes: plain shared secret, GitHub-style HMAC-SHA256, or
   Stripe-style ``t=…,v1=…`` with timestamp tolerance + idempotency-key
   replay dedup.
+* **Matched events emit canonical wake-up jobs** (wave-15 fold):
+  trigger matching stays specialist here (sources, gates, cooldown,
+  modes, per-trigger parallel lanes), but firing truth is the
+  canonical scheduler. A matched non-schedule event is emitted as a
+  one-shot canonical ``tool`` job (``__trigger_fire__``, name
+  ``trigger-wakeup:<dedupe-key>``, ``missed_fire_policy=fire_now``)
+  and driven through canonical ``run_now(consume=True)`` so the
+  synchronous result contract is preserved; if the process dies
+  between emission and drive, the runtime tick fires the due job
+  instead. Exactly-once is layered: canonical ensure-by-name dedupe
+  + atomic firing claim, and this engine's ``trigger_wakeups``
+  ledger (dedupe key primary key, atomic emitted->claimed
+  transition — a duplicate delivery records ``duplicate_wakeup``
+  and never re-runs the action). Deterministic dedupe keys derive
+  from ``event_id``/``dedupe_key``/``idempotency_key`` evidence when
+  present; otherwise each matched event is its own wake-up. Owner
+  override: ``emit_canonical=False`` (constructor, per-trigger
+  ``emit_canonical`` condition/param, ``NM_TRIGGERS_EMIT_CANONICAL=0``,
+  or ``owner_override`` evidence) fires directly, as before. No
+  content/moral filtering is added anywhere in this path.
 * **Bus sources are event-driven** via :meth:`attach_bus`: any event on
   the shared event bus (scheduler job finished, mission terminal,
   another trigger fired, …) is matched against ``bus``-source triggers.
@@ -47,10 +67,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import json
 import os
 import hmac
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
@@ -74,6 +96,7 @@ from .models import (
     SKIP_CONDITION,
     SKIP_COOLDOWN,
     SKIP_DISABLED,
+    SKIP_DUPLICATE_WAKEUP,
     SOURCE_BUS,
     SOURCE_ENTITY_STATE,
     SOURCE_FILE,
@@ -216,7 +239,21 @@ class TriggerEngine:
         poll_interval: float = 30.0,
         clock: Callable[[], float] = time.time,
         workers: int | None = None,
+        emit_canonical: bool | None = None,
+        drive_wakeups: bool = True,
     ) -> None:
+        #: Canonical wake-up emission (wave-15): None = env
+        #: NM_TRIGGERS_EMIT_CANONICAL (default on); False = owner
+        #: override, fire directly as before. ``drive_wakeups``
+        #: False emits and leaves firing to the runtime tick.
+        self._emit_canonical = emit_canonical
+        self._drive_wakeups = bool(drive_wakeups)
+        self._wakeup_table_ready = False
+        self._wakeup_lock = threading.Lock()
+        #: exact in-process evidence by dedupe key (the ledger stores
+        #: a JSON projection for cross-process firing)
+        self._wakeup_evidence: dict[str, dict[str, Any]] = {}
+        self._wakeup_results: dict[str, dict[str, Any]] = {}
         self.db = db
         self.context = context
         self.store = TriggerStore(db)
@@ -261,6 +298,12 @@ class TriggerEngine:
         self._bus_depth = 0  # legacy mirror; authoritative is context-local
         self._bus_depth_var: contextvars.ContextVar[int] = (
             contextvars.ContextVar("nm_trigger_bus_depth", default=0))
+        #: active wake-up batch collector (parallel evaluation):
+        #: matched events in one batch emit ONE canonical job
+        self._batch_var: contextvars.ContextVar[Any] = (
+            contextvars.ContextVar("nm_trigger_wakeup_batch",
+                                   default=None))
+        self._batch_collectors: dict[str, Any] = {}
         self._running = False
         self._poll_thread: threading.Thread | None = None
         _log.info("TriggerEngine initialized")
@@ -292,14 +335,37 @@ class TriggerEngine:
         """Run ``fn`` over distinct triggers in parallel lanes,
         results in input order. Per-trigger ordering/mode locks are
         enforced inside ``_fire``; distinct triggers never wait
-        behind each other."""
+        behind each other.
+
+        Wake-up batching: matched events in one evaluation batch
+        register their exactly-once ledger rows in parallel, then
+        emit ONE canonical wake-up job for the batch and drive it —
+        canonical overhead is paid once per batch, actions still
+        execute in per-trigger lanes inside the batch firing.
+        Placeholder result dicts are filled in place before this
+        returns, so callers see final fired/skipped outcomes.
+        """
         if len(items) <= 1:
             return [fn(item) for item in items]
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(
-                max_workers=self.resolve_workers(len(items)),
-                thread_name_prefix="nm-trigger-eval") as pool:
-            return list(pool.map(fn, items))
+
+        collector: dict[str, Any] = {
+            "batch_key": uuid.uuid4().hex, "items": [],
+            "lock": threading.Lock()}
+        token = self._batch_var.set(collector)
+        try:
+            contexts = [contextvars.copy_context() for _ in items]
+            with ThreadPoolExecutor(
+                    max_workers=self.resolve_workers(len(items)),
+                    thread_name_prefix="nm-trigger-eval") as pool:
+                results = list(pool.map(
+                    lambda pair: pair[0].run(fn, pair[1]),
+                    zip(contexts, items)))
+        finally:
+            self._batch_var.reset(token)
+        if collector["items"]:
+            self._drive_wakeup_batch(collector)
+        return results
 
     def current_evidence(self) -> dict[str, Any]:
         """Evidence of the fire executing in THIS context."""
@@ -379,7 +445,7 @@ class TriggerEngine:
             triggers = self.store.list(enabled_only=True,
                                        source=SOURCE_BUS)
 
-            def _one(trigger: Trigger) -> str | None:
+            def _one(trigger: Trigger) -> tuple[str, dict[str, Any]] | None:
                 try:
                     hit, evidence = match_bus(trigger, event)
                 except Exception as exc:  # noqa: BLE001 - isolation
@@ -396,15 +462,15 @@ class TriggerEngine:
                 if hit:
                     result = self._fire(
                         trigger, {"source": "bus", **evidence})
-                    return trigger.id if result["fired"] else None
+                    return (trigger.id, result)  # interpreted post-batch
                 self.store.record(
                     trigger.id, OUTCOME_NO_MATCH,
                     {"source": "bus",
                      "topic": getattr(event, "topic", ""), **evidence})
                 return None
 
-            return [tid for tid in self._parallel(triggers, _one)
-                    if tid]
+            return [pair[0] for pair in self._parallel(triggers, _one)
+                    if pair and pair[1].get("fired")]
         finally:
             self._bus_depth_var.reset(token)
             self._bus_depth = depth
@@ -427,7 +493,7 @@ class TriggerEngine:
         ``send_message`` seam included)."""
         from types import SimpleNamespace
 
-        from ..tools import scheduling as scheduling_tools
+        from ..core.policy import Capability
         from ..tools.registry import ToolRegistry
 
         ctx = SimpleNamespace(
@@ -437,9 +503,78 @@ class TriggerEngine:
             tools=None)
         registry = ToolRegistry()
         registry.context = ctx
-        scheduling_tools.register(registry)
+        # Only the one tool canonical trigger jobs fire — registering
+        # the whole scheduling surface here made first-fire pay for
+        # dozens of unrelated tools. Same name/capability/protocol
+        # as tools.scheduling's registration.
+        registry.register(
+            SCHEDULER_ACTION,
+            lambda trigger_id: {"fire": self._fire_by_id(
+                str(trigger_id),
+                {"source": "schedule", "via": "scheduler"})},
+            description="Fire one trigger by id. Scheduler-internal.",
+            capability=Capability.EXEC_CODE, result_protocol="dict_ok",
+            parameters={"trigger_id": "str — trigger id to fire"})
         ctx.tools = registry
         return ctx
+
+    def _owned_scheduler(self) -> Any:
+        """Canonical scheduler over an owned minimal context.
+
+        Lane width matches this engine's per-trigger evaluation
+        lanes (bounded): wake-up driving must not re-serialize
+        triggers that matching already parallelised — no starving
+        behind a profile-narrow default when this engine owns the
+        scheduler instance. Shared runtime schedulers keep their
+        own profile width untouched.
+        """
+        from ..agents.scheduler import Scheduler as AgentScheduler
+
+        width = max(4, min(32, self.resolve_workers(32)))
+        return AgentScheduler(self._owned_context(),
+                              resources=self._resources,
+                              max_concurrent=width)
+
+    def _ensure_trigger_tool(self, scheduler: Any) -> bool:
+        """True when ``scheduler`` can actually execute a
+        ``__trigger_fire__`` tool job.
+
+        A canonical scheduler built over a context whose registry
+        never registered the scheduling tools (tests, partial
+        embeddings) would emit wake-ups that can never fire — the
+        exact silent-drop this fold must not introduce. Register
+        the scheduling tools into a real registry when the tool is
+        missing (and stash this engine live if none is stashed);
+        report False for a context with no callable tool surface so
+        the caller can fall back to an owned context over the same
+        canonical DB. Duck-typed schedulers with no context are
+        trusted: their ``run_now`` is their firing truth.
+        """
+        ctx = getattr(scheduler, "context", None)
+        if ctx is None:
+            return True
+        tools = getattr(ctx, "tools", None)
+        if tools is None or not callable(getattr(tools, "call", None)):
+            return False
+        registry = getattr(tools, "_tools", None)
+        if isinstance(registry, dict) and SCHEDULER_ACTION not in registry:
+            try:
+                from ..tools import scheduling as scheduling_tools
+
+                scheduling_tools.register(tools)
+            except Exception:  # noqa: BLE001 - caller falls back
+                _log.debug("trigger tool registration failed",
+                           exc_info=True)
+                return False
+            if SCHEDULER_ACTION not in registry:
+                return False
+        extras = getattr(ctx, "extras", None)
+        if isinstance(extras, dict):
+            extras.setdefault(ENGINE_KEY, self)
+            if self.send_message is not None:
+                extras.setdefault("trigger_send_message",
+                                  self.send_message)
+        return True
 
     def _canonical_scheduler(self) -> Any:
         """The canonical agent scheduler for this engine.
@@ -449,24 +584,34 @@ class TriggerEngine:
         context when the facade is not wired; a context-less engine
         builds an owned minimal context (see :meth:`_owned_context`)
         and owns that scheduler's loop.  There is no legacy
-        fallback: schedule triggers live in the ONE job store.
+        fallback: schedule triggers live in the ONE job store. A
+        resolved scheduler that cannot execute ``__trigger_fire__``
+        (partial context) is replaced by an owned-context scheduler
+        over the SAME canonical DB — same store, same claim fencing,
+        loop not owned (the runtime's tick remains the driver).
         """
         from ..agents.scheduler import Scheduler as AgentScheduler
 
         ctx = getattr(self, "context", None)
         if ctx is None:
-            owned = self._owned_context()
             self._scheduler_owned = True
-            return AgentScheduler(owned, resources=self._resources)
+            return self._owned_scheduler()
         facade = getattr(ctx, "scheduler_facade", None)
+        agent = None
         if facade is not None:
             try:
                 agent = facade.agent_scheduler
             except Exception:  # noqa: BLE001 - un-injected facade
                 agent = None
-            if agent is not None:
-                return agent
-        return AgentScheduler(ctx, resources=self._resources)
+        candidate = agent if agent is not None else AgentScheduler(
+            ctx, resources=self._resources)
+        if self._ensure_trigger_tool(candidate):
+            return candidate
+        _log.info("canonical scheduler context cannot execute %s; "
+                  "using owned-context scheduler over the same DB",
+                  SCHEDULER_ACTION)
+        self._scheduler_owned = False
+        return self._owned_scheduler()
 
     def _ensure_scheduler(self) -> Any:
         if self._scheduler is not None:
@@ -474,6 +619,10 @@ class TriggerEngine:
 
             self._scheduler_canonical = bool(
                 is_canonical_scheduler(self._scheduler))
+            if self._scheduler_canonical and \
+                    not self._ensure_trigger_tool(self._scheduler):
+                self._scheduler = self._owned_scheduler()
+                self._scheduler_owned = False
             return self._scheduler
         self._scheduler = self._canonical_scheduler()
         self._scheduler_canonical = True
@@ -492,9 +641,12 @@ class TriggerEngine:
                     sch.remove(job_id)
                 except Exception:  # noqa: BLE001 - missing is fine
                     pass
-        # Legacy rows too: a job wired before the unification must not
-        # linger in the old tables after a canonical re-wire. Missing
-        # tables (a DB the legacy engine never touched) are not an error.
+        self._clear_legacy_rows(job_id)
+
+    def _clear_legacy_rows(self, job_id: str) -> None:
+        """Delete pre-unification legacy-table rows for ``job_id``.
+        Missing tables (a DB the legacy engine never touched) are
+        not an error."""
         try:
             with self.db.transaction():
                 self.db.execute(
@@ -519,7 +671,14 @@ class TriggerEngine:
         """
         sch = self._ensure_scheduler()
         job_id = self._job_id(trigger.id)
-        self._clear_scheduler_job(job_id)
+        if getattr(self, "_scheduler_canonical", False):
+            # Canonical re-wire is an ensure-by-name upsert (dedupe):
+            # spec/policy reconcile in place, owner disable state,
+            # next_run phase and run history survive. Only stale
+            # legacy-table rows are cleared.
+            self._clear_legacy_rows(job_id)
+        else:
+            self._clear_scheduler_job(job_id)
         kind, plan = schedule_plan(trigger.condition)
         cond = trigger.condition
         missed_fire_policy = str(cond.get("misfire", "fire_now")
@@ -535,7 +694,7 @@ class TriggerEngine:
             # Canonical engine: a tool job calling __trigger_fire__.
             # The engine's own scheduler loop is owned by the runtime
             # (or the daemon sharing this DB) — this only registers.
-            from datetime import datetime as _dt
+            from datetime import datetime as _dt, timezone as _tz
 
             from ..scheduler.ensure import ensure_job
 
@@ -543,7 +702,7 @@ class TriggerEngine:
                 spec = f"cron {plan['cron_expr']}"
             else:
                 spec = "at " + _dt.fromtimestamp(
-                    float(plan["run_at"])).strftime("%Y-%m-%d %H:%M:%S")
+                    float(plan["run_at"]), tz=_tz.utc).isoformat()
             ensure_job(
                 sch, job_id, spec, "tool",
                 {"tool": SCHEDULER_ACTION,
@@ -593,6 +752,321 @@ class TriggerEngine:
         """The ``__trigger_fire__`` scheduler action handler."""
         self._fire_by_id(trigger_id, {"source": "schedule",
                                       "via": "scheduler"})
+
+    # ── canonical wake-up emission (event = wake-up, canonical = truth) ──
+
+    def _emit_enabled(self, trigger: Trigger,
+                      evidence: dict[str, Any]) -> bool:
+        """Owner-override resolution for canonical emission."""
+        if evidence.get("owner_override") or evidence.get("direct"):
+            return False
+        for holder in (trigger.condition or {},
+                       trigger.action_params or {}):
+            if holder.get("emit_canonical") is False:
+                return False
+        if self._emit_canonical is not None:
+            return bool(self._emit_canonical)
+        raw = (os.environ.get("NM_TRIGGERS_EMIT_CANONICAL")
+               or "").strip().lower()
+        return raw not in ("0", "false", "off", "no")
+
+    def _ensure_wakeup_table(self) -> None:
+        if self._wakeup_table_ready:
+            return
+        with self._wakeup_lock:
+            if self._wakeup_table_ready:
+                return
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS trigger_wakeups ("
+                "dedupe_key TEXT PRIMARY KEY, trigger_id TEXT NOT NULL, "
+                "job_name TEXT NOT NULL DEFAULT '', "
+                "job_id TEXT NOT NULL DEFAULT '', "
+                "state TEXT NOT NULL DEFAULT 'emitted', "
+                "evidence_json TEXT NOT NULL DEFAULT '{}', "
+                "result_json TEXT NOT NULL DEFAULT '', "
+                "created_at REAL NOT NULL DEFAULT 0, "
+                "claimed_at REAL NOT NULL DEFAULT 0, "
+                "finished_at REAL NOT NULL DEFAULT 0)")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trigger_wakeups_trigger "
+                "ON trigger_wakeups(trigger_id, state)")
+            self._wakeup_table_ready = True
+
+    @staticmethod
+    def dedupe_key_for(trigger_id: str,
+                       evidence: dict[str, Any]) -> tuple[str, bool]:
+        """(key, deterministic): caller event identity when present,
+        else a fresh key per matched event."""
+        for field in ("dedupe_key", "idempotency_key", "event_id"):
+            value = evidence.get(field)
+            if value:
+                digest = hashlib.sha256(
+                    f"{trigger_id}\0{evidence.get('source', '')}\0"
+                    f"{field}\0{value}".encode()).hexdigest()
+                return digest[:40], True
+        return uuid.uuid4().hex, False
+
+    def _wakeup_row(self, dedupe_key: str) -> dict[str, Any] | None:
+        self._ensure_wakeup_table()
+        return self.db.query_one(
+            "SELECT * FROM trigger_wakeups WHERE dedupe_key = ?",
+            (dedupe_key,))
+
+    def pending_wakeups(self, trigger_id: str | None = None
+                        ) -> list[dict[str, Any]]:
+        """Emitted-but-unclaimed canonical wake-ups (firing truth
+        still owed by the canonical scheduler)."""
+        self._ensure_wakeup_table()
+        if trigger_id:
+            return self.db.query(
+                "SELECT * FROM trigger_wakeups WHERE trigger_id = ? "
+                "AND state = 'emitted' ORDER BY created_at",
+                (trigger_id,)) or []
+        return self.db.query(
+            "SELECT * FROM trigger_wakeups WHERE state = 'emitted' "
+            "ORDER BY created_at") or []
+
+    def _register_wakeup(self, trigger: Trigger,
+                         evidence: dict[str, Any], dedupe_key: str,
+                         job_name: str) -> bool:
+        """Insert the exactly-once ledger row; False = duplicate."""
+        self._ensure_wakeup_table()
+        cursor = self.db.execute(
+            "INSERT OR IGNORE INTO trigger_wakeups "
+            "(dedupe_key, trigger_id, job_name, state, evidence_json, "
+            "created_at) VALUES (?, ?, ?, 'emitted', ?, ?)",
+            (dedupe_key, trigger.id, job_name,
+             json.dumps(_jsonable(dict(evidence)), sort_keys=True,
+                        default=str), self._clock()))
+        if not getattr(cursor, "rowcount", 1):
+            return False
+        with self._wakeup_lock:
+            self._wakeup_evidence[dedupe_key] = dict(evidence)
+        return True
+
+    def _drive_wakeup_batch(self, collector: dict[str, Any]) -> None:
+        """Emit ONE canonical job for a parallel batch and drive it.
+
+        Placeholder result dicts are filled in place. On emission/
+        drive failure placeholders become error+pending and the
+        batch job (if emitted) remains due for the runtime tick —
+        ledger rows stay 'emitted', exactly-once still holds.
+        """
+        from datetime import datetime, timezone
+
+        from ..scheduler.ensure import ensure_job
+
+        items = collector["items"]
+        batch_key = collector["batch_key"]
+        job_name = f"trigger-wakeup-batch:{batch_key}"
+        self._batch_collectors[batch_key] = collector
+        try:
+            sch = self._ensure_scheduler()
+            if not getattr(self, "_scheduler_canonical", False):
+                for item in items:
+                    result = self._execute_wakeup(
+                        item["trigger"], item["evidence"],
+                        item["dedupe_key"])
+                    item["placeholder"].clear()
+                    item["placeholder"].update(
+                        {**result, "emission": "legacy_direct"})
+                return
+            spec = "at " + datetime.fromtimestamp(
+                max(self._clock(), time.time()) + 5.0,
+                tz=timezone.utc).isoformat()
+            result = ensure_job(
+                sch, job_name, spec, "tool",
+                {"tool": SCHEDULER_ACTION,
+                 "args": {"trigger_id":
+                          f"__batch__#wakeup:{batch_key}"}},
+                missed_fire_policy="fire_now", overlap_policy="skip",
+                max_retries=0, routine=True)
+            if not self._drive_wakeups:
+                for item in items:
+                    item["placeholder"].update(
+                        pending_wakeup=True,
+                        canonical_job_id=result.get("id"),
+                        canonical_job_name=job_name)
+                return
+            sch.run_now(result.get("id") or job_name, consume=True)
+            with __import__("contextlib").suppress(Exception):
+                sch.remove(result.get("id") or job_name)
+        except Exception as exc:  # noqa: BLE001 - placeholders report it
+            _record_failure("engine.drive_wakeup_batch", exc)
+            _log.exception("wake-up batch drive failed; batch job "
+                           "remains due for tick")
+            for item in items:
+                if item["placeholder"].get("outcome") == "emitted":
+                    item["placeholder"].update(
+                        fired=False, outcome=OUTCOME_ERROR,
+                        error=f"{type(exc).__name__}: {exc}",
+                        pending_wakeup=True,
+                        canonical_job_name=job_name)
+        finally:
+            self._batch_collectors.pop(batch_key, None)
+
+    def _execute_wakeup_batch(self, batch_key: str) -> dict[str, Any]:
+        """Canonical batch firing: claim each ledger row exactly
+        once, execute actions in per-trigger parallel lanes."""
+        self._ensure_wakeup_table()
+        job_name = f"trigger-wakeup-batch:{batch_key}"
+        rows = self.db.query(
+            "SELECT * FROM trigger_wakeups WHERE job_name = ? "
+            "AND state = 'emitted' ORDER BY created_at",
+            (job_name,)) or []
+        collector = self._batch_collectors.get(batch_key)
+        placeholders = {}
+        if collector is not None:
+            placeholders = {i["dedupe_key"]: i["placeholder"]
+                            for i in collector["items"]}
+
+        def _one(row: dict[str, Any]) -> dict[str, Any]:
+            trigger = self.store.get(row["trigger_id"])
+            if trigger is None:
+                return {"fired": False, "outcome": "unknown_trigger"}
+            result = self._execute_wakeup(
+                trigger, {"source": "canonical_wakeup_batch"},
+                row["dedupe_key"])
+            placeholder = placeholders.get(row["dedupe_key"])
+            if placeholder is not None:
+                placeholder.clear()
+                placeholder.update(
+                    {**result, "canonical_job_name": job_name})
+            return result
+
+        if len(rows) <= 1:
+            results = [_one(r) for r in rows]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=self.resolve_workers(len(rows)),
+                    thread_name_prefix="nm-trigger-batch") as pool:
+                results = list(pool.map(_one, rows))
+        return {"fired": any(r.get("fired") for r in results),
+                "outcome": OUTCOME_FIRED if results else OUTCOME_SKIPPED,
+                "batch": len(results),
+                "results": results}
+
+    def emit_wakeup(self, trigger: Trigger,
+                    evidence: dict[str, Any]) -> dict[str, Any]:
+        """Emit one matched event as a canonical one-shot wake-up job.
+
+        Returns ``{dedupe_key, job_name, job_id, duplicate, ...}``.
+        A deterministic dedupe key that already exists returns
+        ``duplicate=True`` and emits nothing. Raises on canonical
+        emission failure (ledger marked ``emission_failed``) — the
+        caller must not direct-fire as a fallback, or a partially
+        emitted job could later tick and double-fire.
+        """
+        from datetime import datetime, timezone
+
+        from ..scheduler.ensure import ensure_job
+
+        dedupe_key, deterministic = self.dedupe_key_for(
+            trigger.id, evidence)
+        job_name = f"trigger-wakeup:{dedupe_key}"
+        now = self._clock()
+        if not self._register_wakeup(trigger, evidence, dedupe_key,
+                                     job_name):
+            return {"dedupe_key": dedupe_key, "job_name": job_name,
+                    "duplicate": True, "deterministic": deterministic}
+        sch = self._ensure_scheduler()
+        if not getattr(self, "_scheduler_canonical", False):
+            # Legacy injected scheduler: no canonical store to emit
+            # onto. Roll the ledger row back so the caller can use
+            # the legacy direct path exactly once.
+            self.db.execute(
+                "DELETE FROM trigger_wakeups WHERE dedupe_key = ?",
+                (dedupe_key,))
+            with self._wakeup_lock:
+                self._wakeup_evidence.pop(dedupe_key, None)
+            return {"dedupe_key": dedupe_key, "job_name": job_name,
+                    "duplicate": False, "legacy_scheduler": True}
+        # Due shortly: run_now drives it now; if we die first, the
+        # runtime tick fires it (missed_fire_policy=fire_now — a
+        # wake-up is never skipped for lateness). The encoded
+        # trigger_id carries the dedupe key through the existing
+        # __trigger_fire__ tool surface unchanged.
+        # Canonical validates against wall time; an injected engine
+        # clock (tests, replay) must not mint a past one-shot.
+        spec = "at " + datetime.fromtimestamp(
+            max(now, time.time()) + 5.0, tz=timezone.utc).isoformat()
+        try:
+            result = ensure_job(
+                sch, job_name, spec, "tool",
+                {"tool": SCHEDULER_ACTION,
+                 "args": {"trigger_id":
+                          f"{trigger.id}#wakeup:{dedupe_key}"}},
+                missed_fire_policy="fire_now", overlap_policy="skip",
+                max_retries=0, routine=True)
+        except Exception:
+            self.db.execute(
+                "UPDATE trigger_wakeups SET state = 'emission_failed', "
+                "finished_at = ? WHERE dedupe_key = ?",
+                (self._clock(), dedupe_key))
+            with self._wakeup_lock:
+                self._wakeup_evidence.pop(dedupe_key, None)
+            raise
+        job_id = str(result.get("id") or "")
+        _log.info("emitted canonical wake-up %s for trigger %s",
+                  job_name, trigger.id)
+        return {"dedupe_key": dedupe_key, "job_name": job_name,
+                "job_id": job_id, "duplicate": False,
+                "deterministic": deterministic,
+                "canonical_status": result.get("status")}
+
+    def _claim_wakeup(self, dedupe_key: str) -> dict[str, Any] | None:
+        """Atomic exactly-once claim; winner gets the ledger row."""
+        self._ensure_wakeup_table()
+        cursor = self.db.execute(
+            "UPDATE trigger_wakeups SET state = 'claimed', "
+            "claimed_at = ? WHERE dedupe_key = ? AND state = 'emitted'",
+            (self._clock(), dedupe_key))
+        if not getattr(cursor, "rowcount", 0):
+            return None
+        with self._wakeup_lock:
+            if dedupe_key in self._wakeup_evidence:
+                return {"dedupe_key": dedupe_key}
+        return self._wakeup_row(dedupe_key)
+
+    def _finish_wakeup(self, dedupe_key: str,
+                       result: dict[str, Any]) -> None:
+        with self._wakeup_lock:
+            self._wakeup_results[dedupe_key] = dict(result)
+        state = ("fired" if result.get("fired")
+                 else "error" if result.get("outcome") == OUTCOME_ERROR
+                 else "skipped")
+        try:
+            self.db.execute(
+                "UPDATE trigger_wakeups SET state = ?, "
+                "result_json = ?, finished_at = ? "
+                "WHERE dedupe_key = ?",
+                (state, json.dumps(_jsonable(result), sort_keys=True,
+                                   default=str),
+                 self._clock(), dedupe_key))
+        except Exception:  # noqa: BLE001 - ledger finish is bookkeeping
+            _log.debug("wakeup finish failed", exc_info=True)
+
+    def _cancel_wakeups(self, trigger_id: str) -> int:
+        """Owner disable/remove wins over pending wake-ups."""
+        try:
+            pending = self.pending_wakeups(trigger_id)
+        except Exception:  # noqa: BLE001
+            return 0
+        if not pending:
+            return 0
+        self.db.execute(
+            "UPDATE trigger_wakeups SET state = 'cancelled', "
+            "finished_at = ? WHERE trigger_id = ? "
+            "AND state = 'emitted'", (self._clock(), trigger_id))
+        try:
+            sch = self._ensure_scheduler()
+            for row in pending:
+                with __import__("contextlib").suppress(Exception):
+                    sch.remove(row.get("job_id") or row.get("job_name"))
+        except Exception:  # noqa: BLE001 - ledger cancel already wins
+            _log.debug("wakeup job removal failed", exc_info=True)
+        return len(pending)
 
     # ── lifecycle ────────────────────────────────────────────────────────
 
@@ -755,6 +1229,7 @@ class TriggerEngine:
                 self._unwire_schedule(trigger_id)
             except Exception:  # noqa: BLE001 - keep removing anyway
                 _log.exception("unwire failed for %s", trigger_id)
+        self._cancel_wakeups(trigger_id)
         self._source_state.pop(trigger_id, None)
         removed = self.store.delete(trigger_id)
         if removed:
@@ -775,6 +1250,9 @@ class TriggerEngine:
                 self._wire_schedule(trigger)
             else:
                 self._unwire_schedule(trigger_id)
+        if not enabled:
+            # Owner disable wins over already-emitted wake-ups too.
+            self._cancel_wakeups(trigger_id)
         _emit("trigger.enabled" if enabled else "trigger.disabled", {
             "trigger_id": trigger_id,
             "name": trigger.name,
@@ -831,7 +1309,7 @@ class TriggerEngine:
             due.append((trigger, fn))
         summary["evaluated"] = len(due)
 
-        def _one(pair: tuple[Trigger, Callable]) -> str:
+        def _one(pair: tuple[Trigger, Callable]) -> Any:
             trigger, fn = pair
             state = self._source_state[trigger.id]
             try:
@@ -847,21 +1325,21 @@ class TriggerEngine:
                             detail=f"errored: {exc}", status="errored")
                 return "error"
             if fired:
-                result = self._fire(
+                # Result dict (batch placeholder filled by
+                # _parallel before it returns) interpreted below.
+                return self._fire(
                     trigger, {"source": trigger.source, **evidence})
-                if result["fired"]:
-                    return "fired"
-                if result["outcome"] == OUTCOME_ERROR:
-                    return "error"
-                return "skipped"
             self.store.record(
                 trigger.id, OUTCOME_NO_MATCH,
                 {"source": trigger.source, **evidence})
             return "no_match"
 
         for outcome in self._parallel(due, _one):
-            if outcome == "fired":
-                summary["fired"] += 1
+            if isinstance(outcome, dict):
+                if outcome.get("fired"):
+                    summary["fired"] += 1
+                elif outcome.get("outcome") == OUTCOME_ERROR:
+                    summary["errors"] += 1
             elif outcome == "error":
                 summary["errors"] += 1
         try:
@@ -885,7 +1363,7 @@ class TriggerEngine:
         triggers = self.store.list(enabled_only=True,
                                    source=SOURCE_MESSAGE)
 
-        def _one(trigger: Trigger) -> str | None:
+        def _one(trigger: Trigger) -> tuple[str, dict[str, Any]] | None:
             try:
                 hit, evidence = match_message(trigger, text, chat_key,
                                               sender)
@@ -904,13 +1382,14 @@ class TriggerEngine:
                     trigger, {"source": "message", "chat": chat_key,
                               "platform": platform, "sender": sender,
                               **evidence})
-                return trigger.id if result["fired"] else None
+                return (trigger.id, result)  # interpreted post-batch
             self.store.record(
                 trigger.id, OUTCOME_NO_MATCH,
                 {"source": "message", "chat": chat_key, **evidence})
             return None
 
-        return [tid for tid in self._parallel(triggers, _one) if tid]
+        return [pair[0] for pair in self._parallel(triggers, _one)
+                if pair and pair[1].get("fired")]
 
     # ── evaluation: entity_state source ────────────────────────────────
 
@@ -927,7 +1406,7 @@ class TriggerEngine:
         triggers = self.store.list(enabled_only=True,
                                    source=SOURCE_ENTITY_STATE)
 
-        def _one(trigger: Trigger) -> str | None:
+        def _one(trigger: Trigger) -> tuple[str, dict[str, Any]] | None:
             try:
                 hit, evidence = match_entity_state(
                     trigger, entity_id, old_state, new_state, attributes)
@@ -947,14 +1426,15 @@ class TriggerEngine:
                     trigger, {"source": "entity_state",
                               "entity_id": entity_id,
                               "attributes": attributes, **evidence})
-                return trigger.id if result["fired"] else None
+                return (trigger.id, result)  # interpreted post-batch
             self.store.record(
                 trigger.id, OUTCOME_NO_MATCH,
                 {"source": "entity_state", "entity_id": entity_id,
                  **evidence})
             return None
 
-        return [tid for tid in self._parallel(triggers, _one) if tid]
+        return [pair[0] for pair in self._parallel(triggers, _one)
+                if pair and pair[1].get("fired")]
 
     # ── evaluation: webhook source ─────────────────────────────────────────
 
@@ -1027,12 +1507,44 @@ class TriggerEngine:
             raise TriggerError(f"trigger {trigger_id!r} is disabled")
         return self._fire(trigger, {"source": "manual"})
 
+    def _canonical_peek(self) -> Any | None:
+        """Already-resolved canonical scheduler, without building
+        one just to answer a status read."""
+        if self._scheduler is not None:
+            return self._scheduler
+        facade = getattr(getattr(self, "context", None),
+                         "scheduler_facade", None)
+        if facade is not None:
+            try:
+                return facade.agent_scheduler
+            except Exception:  # noqa: BLE001 - un-injected facade
+                return None
+        return None
+
+    def _canonical_job_row(self, trigger_id: str) -> dict[str, Any] | None:
+        sch = self._canonical_peek()
+        if sch is None:
+            return None
+        try:
+            for row in sch.list_jobs() or []:
+                if isinstance(row, dict) and \
+                        row.get("name") == self._job_id(trigger_id):
+                    return row
+        except Exception:  # noqa: BLE001 - status never breaks
+            _log.debug("canonical job peek failed", exc_info=True)
+        return None
+
     def next_run(self, trigger_id: str) -> float | None:
         """Next scheduled fire (epoch) for a schedule trigger; None when
-        not a schedule trigger or nothing upcoming."""
+        not a schedule trigger or nothing upcoming. Derived from the
+        canonical job row when one is resolvable (firing truth);
+        computed from the condition only as a fallback."""
         trigger = self.store.get(trigger_id)
         if trigger is None or trigger.source != SOURCE_SCHEDULE:
             return None
+        row = self._canonical_job_row(trigger_id)
+        if row is not None:
+            return row.get("next_run")
         cond = trigger.condition
         if "once" in cond:
             ts = float(cond["once"])
@@ -1061,6 +1573,17 @@ class TriggerEngine:
         lock = self._run_locks.get(trigger_id)
         out["running"] = bool(lock is not None and lock.locked())
         out["stats"] = self.store.stats(trigger_id)
+        row = self._canonical_job_row(trigger_id)
+        out["canonical_job"] = (
+            {k: row.get(k) for k in (
+                "id", "name", "kind", "spec", "enabled", "next_run",
+                "last_run", "missed_fire_policy", "overlap_policy")}
+            if row is not None else None)
+        try:
+            out["pending_wakeups"] = len(
+                self.pending_wakeups(trigger_id))
+        except Exception:  # noqa: BLE001 - status never breaks
+            out["pending_wakeups"] = 0
         return out
 
     def failures(self, limit: int = 20) -> list[dict[str, Any]]:
@@ -1127,6 +1650,21 @@ class TriggerEngine:
 
     def _fire_by_id(self, trigger_id: str,
                     evidence: dict[str, Any]) -> dict[str, Any]:
+        # Canonical wake-up jobs encode the dedupe key in the
+        # trigger_id arg ("<id>#wakeup:<key>") so the existing
+        # __trigger_fire__ tool surface carries it unchanged.
+        if str(trigger_id).startswith("__batch__#wakeup:"):
+            return self._execute_wakeup_batch(
+                str(trigger_id).partition("#wakeup:")[2])
+        if "#wakeup:" in str(trigger_id):
+            real_id, _, dedupe_key = str(trigger_id).partition(
+                "#wakeup:")
+            trigger = self.store.get(real_id)
+            if trigger is None:
+                _log.warning("wakeup fired unknown trigger %s", real_id)
+                return {"fired": False, "outcome": "unknown_trigger"}
+            return self._fire(trigger, {**evidence,
+                                        "_wakeup_key": dedupe_key})
         trigger = self.store.get(trigger_id)
         if trigger is None:
             _log.warning("scheduler fired unknown trigger %s", trigger_id)
@@ -1186,11 +1724,228 @@ class TriggerEngine:
             return False, f"condition error: {exc}"
         return True, ""
 
+    def _would_skip(self, trigger: Trigger,
+                    evidence: dict[str, Any]) -> bool:
+        """True when execution would record a skip (disabled /
+        cooldown / gate / single-mode busy / unknown action).
+        Emission is skipped for those — the direct execute path
+        records the skip exactly as before, no canonical job is
+        minted for an event that will not fire."""
+        now = self._clock()
+        if not trigger.enabled:
+            return True
+        if (trigger.cooldown_s > 0 and trigger.last_fired
+                and now - trigger.last_fired < trigger.cooldown_s):
+            return True
+        if _actions.ACTION_HANDLERS.get(trigger.action) is None:
+            return True
+        gate_ok, _ = self.check_conditions(trigger, evidence, now)
+        if not gate_ok:
+            return True
+        if trigger.mode == MODE_SINGLE:
+            lock = self._run_locks.get(trigger.id)
+            if lock is not None and lock.locked():
+                return True
+        return False
+
     def _fire(self, trigger: Trigger,
               evidence: dict[str, Any]) -> dict[str, Any]:
-        """Fire one trigger: checks, gates, action, history.  Never raises
-        for action failures — they are logged (with the trigger id) and
-        recorded; other triggers are unaffected."""
+        """Fire one matched trigger.
+
+        Specialist decision here; firing truth canonical: a matched
+        event emits a one-shot canonical wake-up job and is driven
+        through canonical ``run_now(consume=True)`` (see module
+        docstring). Schedule firings already arrive via a canonical
+        job, owner override / disabled emission / would-skip events
+        execute directly, and a claimed wake-up executes exactly
+        once. Never raises for action failures.
+        """
+        evidence = dict(evidence or {})
+        wakeup_key = evidence.pop("_wakeup_key", None)
+        if wakeup_key:
+            return self._execute_wakeup(trigger, evidence,
+                                        str(wakeup_key))
+        already_canonical = (
+            evidence.get("via") == "scheduler"
+            and trigger.source == SOURCE_SCHEDULE)
+        if already_canonical or not self._emit_enabled(trigger,
+                                                       evidence) \
+                or self._would_skip(trigger, evidence):
+            return self._fire_execute(trigger, evidence)
+        # Bus-chain depth must survive the canonical lane thread:
+        # contextvars do not cross run_now's dispatch, and without
+        # this a trigger.fired cascade resets its depth guard at
+        # every emission and loops past the cap.
+        evidence.setdefault("_bus_depth", self._bus_depth_var.get())
+        collector = self._batch_var.get()
+        if collector is not None:
+            dedupe_key, _det = self.dedupe_key_for(trigger.id, evidence)
+            job_name = f"trigger-wakeup-batch:{collector['batch_key']}"
+            if not self._register_wakeup(trigger, evidence,
+                                         dedupe_key, job_name):
+                self.store.record(
+                    trigger.id, OUTCOME_SKIPPED,
+                    {"reason": SKIP_DUPLICATE_WAKEUP, **evidence})
+                return {"fired": False, "outcome": OUTCOME_SKIPPED,
+                        "reason": SKIP_DUPLICATE_WAKEUP,
+                        "dedupe_key": dedupe_key,
+                        "emission": "canonical_wakeup"}
+            placeholder: dict[str, Any] = {
+                "fired": False, "outcome": "emitted",
+                "dedupe_key": dedupe_key,
+                "emission": "canonical_wakeup_batch"}
+            with collector["lock"]:
+                collector["items"].append({
+                    "trigger": trigger, "evidence": dict(evidence),
+                    "dedupe_key": dedupe_key,
+                    "placeholder": placeholder})
+            return placeholder
+        try:
+            emitted = self.emit_wakeup(trigger, evidence)
+        except Exception as exc:  # noqa: BLE001 - recorded, not raised
+            _record_failure(f"engine.emit_wakeup.{trigger.id}", exc)
+            _log.exception("trigger %s wake-up emission failed",
+                           trigger.id)
+            self.store.record(
+                trigger.id, OUTCOME_ERROR, dict(evidence),
+                error=f"wakeup emission: {type(exc).__name__}: {exc}")
+            self._learn(f"fire_{trigger.action}", False,
+                        detail=f"errored: wakeup emission {exc}",
+                        status="errored")
+            return {"fired": False, "outcome": OUTCOME_ERROR,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "emission": "canonical_wakeup_failed"}
+        if emitted.get("legacy_scheduler"):
+            result = self._fire_execute(trigger, evidence)
+            result["emission"] = "legacy_direct"
+            return result
+        if emitted.get("duplicate"):
+            self.store.record(
+                trigger.id, OUTCOME_SKIPPED,
+                {"reason": SKIP_DUPLICATE_WAKEUP, **evidence})
+            self._learn(f"fire_{trigger.action}", False,
+                        detail="denied: duplicate wakeup dedupe key",
+                        status="denied")
+            return {"fired": False, "outcome": OUTCOME_SKIPPED,
+                    "reason": SKIP_DUPLICATE_WAKEUP,
+                    "dedupe_key": emitted["dedupe_key"],
+                    "emission": "canonical_wakeup"}
+        if not self._drive_wakeups:
+            return {"fired": False, "outcome": "emitted",
+                    "pending_wakeup": True,
+                    "dedupe_key": emitted["dedupe_key"],
+                    "canonical_job_id": emitted.get("job_id"),
+                    "canonical_job_name": emitted["job_name"],
+                    "emission": "canonical_wakeup"}
+        sch = self._ensure_scheduler()
+        try:
+            sch.run_now(emitted.get("job_id") or emitted["job_name"],
+                        consume=True)
+        except Exception as exc:  # noqa: BLE001 - job stays due
+            _record_failure(f"engine.drive_wakeup.{trigger.id}", exc)
+            _log.exception("trigger %s wake-up drive failed; "
+                           "canonical job remains due for tick",
+                           trigger.id)
+            return {"fired": False, "outcome": OUTCOME_ERROR,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "pending_wakeup": True,
+                    "dedupe_key": emitted["dedupe_key"],
+                    "canonical_job_id": emitted.get("job_id"),
+                    "canonical_job_name": emitted["job_name"],
+                    "emission": "canonical_wakeup"}
+        result = self._wakeup_result(emitted["dedupe_key"])
+        # Bound schedule_jobs growth: terminal wake-up rows are
+        # removed; trigger_wakeups + trigger_history + schedule_runs
+        # keep the record.
+        if result is not None:
+            with __import__("contextlib").suppress(Exception):
+                sch.remove(emitted.get("job_id")
+                           or emitted["job_name"])
+            result.update(
+                dedupe_key=emitted["dedupe_key"],
+                canonical_job_id=emitted.get("job_id"),
+                canonical_job_name=emitted["job_name"],
+                emission="canonical_wakeup")
+            return result
+        return {"fired": False, "outcome": OUTCOME_ERROR,
+                "error": "canonical wake-up did not execute",
+                "pending_wakeup": True,
+                "dedupe_key": emitted["dedupe_key"],
+                "canonical_job_id": emitted.get("job_id"),
+                "canonical_job_name": emitted["job_name"],
+                "emission": "canonical_wakeup"}
+
+    def _wakeup_result(self, dedupe_key: str) -> dict[str, Any] | None:
+        """Terminal result from the ledger (brief wait for a
+        concurrent canonical driver that claimed first)."""
+        with self._wakeup_lock:
+            cached = self._wakeup_results.pop(dedupe_key, None)
+        if cached is not None:
+            return cached
+        for _ in range(50):
+            row = self._wakeup_row(dedupe_key)
+            if row is None:
+                return None
+            if row.get("state") in ("fired", "skipped", "error",
+                                    "cancelled"):
+                try:
+                    return json.loads(row.get("result_json") or "{}")
+                except (ValueError, TypeError):
+                    return {"fired": row["state"] == "fired",
+                            "outcome": row["state"]}
+            if row.get("state") == "emitted":
+                return None
+            time.sleep(0.04)
+        return None
+
+    def _execute_wakeup(self, trigger: Trigger,
+                        evidence: dict[str, Any],
+                        dedupe_key: str) -> dict[str, Any]:
+        """Claim a canonical wake-up exactly once, then execute."""
+        row = self._claim_wakeup(dedupe_key)
+        if row is None:
+            self.store.record(
+                trigger.id, OUTCOME_SKIPPED,
+                {"reason": SKIP_DUPLICATE_WAKEUP, **evidence})
+            self._learn(f"fire_{trigger.action}", False,
+                        detail="denied: duplicate wakeup delivery",
+                        status="denied")
+            return {"fired": False, "outcome": OUTCOME_SKIPPED,
+                    "reason": SKIP_DUPLICATE_WAKEUP,
+                    "dedupe_key": dedupe_key,
+                    "emission": "canonical_wakeup"}
+        with self._wakeup_lock:
+            exact = self._wakeup_evidence.pop(dedupe_key, None)
+        if exact is not None:
+            merged = {**exact, **{k: v for k, v in evidence.items()
+                                  if k not in exact}}
+        else:
+            try:
+                stored = json.loads(row.get("evidence_json") or "{}")
+            except (ValueError, TypeError):
+                stored = {}
+            merged = {**stored, **evidence,
+                      "via": "canonical_wakeup"}
+        depth = merged.pop("_bus_depth", None)
+        token = None
+        if isinstance(depth, int) and depth > self._bus_depth_var.get():
+            token = self._bus_depth_var.set(depth)
+            self._bus_depth = depth
+        try:
+            result = self._fire_execute(trigger, merged)
+        finally:
+            if token is not None:
+                self._bus_depth_var.reset(token)
+                self._bus_depth = self._bus_depth_var.get()
+        self._finish_wakeup(dedupe_key, result)
+        return {**result, "dedupe_key": dedupe_key,
+                "emission": "canonical_wakeup"}
+
+    def _fire_execute(self, trigger: Trigger,
+                      evidence: dict[str, Any]) -> dict[str, Any]:
+        """Execute one firing: checks, gates, action, history.
+        Never raises for action failures — they are logged (with
+        the trigger id) and recorded; other triggers unaffected."""
         now = self._clock()
         if not trigger.enabled:
             self.store.record(trigger.id, OUTCOME_SKIPPED,

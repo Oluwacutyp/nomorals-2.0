@@ -13,7 +13,19 @@ Wave 14 completes the corporation: correct prerelease ordering
 level strings alphabetically and is kept only for
 ``sys.version_info`` shape compatibility), ``compare_versions``
 and ``satisfies`` for upgrade gates, and metrics/health/QA with
-a standalone entry (``python -m nomorals.version``).  QA records
+a standalone entry (``python -m nomorals.version``).
+
+Wave 15 completes it honestly: ``__version__`` here is the single
+source every surface reads (package, CLI parser, API, hub,
+``python -m nomorals --version`` fast path via
+:func:`format_version`; ``pyproject.toml`` packaging metadata is
+pinned to it by ``tests/test_wave15_entry_version.py`` so the one
+unavoidable copy cannot drift silently).  The standalone CLI
+rejects unknown arguments with exit 2 instead of printing the
+version and exiting 0, ``--help`` prints usage, ``--json``
+answers machine-readably, an empty ``satisfies`` spec raises
+instead of silently passing an upgrade gate, and
+:class:`VersionInfo` validates its components.  QA records
 its true verdict into department learning under ``version``
 (lazily, fail-open; ``NM_VERSION_LEARNING=0`` disables) — parsing
 itself never records, never imports, never does I/O.
@@ -27,7 +39,8 @@ import re
 import sys
 import threading
 import time
-from typing import Any, NamedTuple, Sequence
+from collections import namedtuple
+from typing import Any, Sequence
 
 __version__ = "0.1.0"
 
@@ -42,18 +55,55 @@ _METRICS: dict[str, Any] = {
 
 __all__ = ["__version__", "version_info", "version_tuple",
            "parse_version", "VersionInfo", "DEPARTMENT", "SCHEMA",
-           "compare_versions", "satisfies", "metrics", "health",
-           "qa_self_check", "main"]
+           "compare_versions", "satisfies", "format_version",
+           "metrics", "health", "qa_self_check", "main"]
 
 
-class VersionInfo(NamedTuple):
-    """sys.version_info-shaped tuple: comparable, sliceable."""
+def format_version() -> str:
+    """The one spelled form: ``nomorals <__version__>``.
+
+    Every ``--version`` surface prints this (or the bare
+    ``__version__``); no surface spells its own copy.
+    """
+    return f"nomorals {__version__}"
+
+
+class VersionInfo(namedtuple(
+        "VersionInfo",
+        ["major", "minor", "patch", "releaselevel", "serial"],
+        defaults=["final", 0])):
+    """sys.version_info-shaped tuple: comparable, sliceable.
+
+    Components are validated at construction: a negative or
+    boolean component, or an unknown release level, raises
+    ``ValueError`` naming it — an invalid version must never
+    sort as if it were final.  (``typing.NamedTuple`` forbids
+    overriding ``__new__``, hence the ``namedtuple`` base; the
+    tuple/``_replace``/``_asdict`` surface is identical.)
+    """
+
+    __slots__ = ()
 
     major: int
     minor: int
     patch: int
-    releaselevel: str = "final"
-    serial: int = 0
+    releaselevel: str
+    serial: int
+
+    def __new__(cls, major: int, minor: int, patch: int,
+                releaselevel: str = "final",
+                serial: int = 0) -> "VersionInfo":
+        for name, value in (("major", major), ("minor", minor),
+                            ("patch", patch), ("serial", serial)):
+            if isinstance(value, bool) or not isinstance(value, int) \
+                    or value < 0:
+                raise ValueError(
+                    f"invalid version {name}: {value!r}")
+        if releaselevel not in _LEVEL_ORDER:
+            raise ValueError(
+                f"invalid version releaselevel: {releaselevel!r}")
+        return super().__new__(cls, major, minor, patch,
+                               releaselevel, serial)
 
     def __str__(self) -> str:
         """Canonical string; bare pre-1.0 alpha stays unspelled."""
@@ -112,6 +162,14 @@ def parse_version(text: str) -> VersionInfo:
     if match is None:
         raise ValueError(f"unparseable version: {text!r}")
     parts = match.groupdict()
+    for name in ("major", "minor", "patch", "serial"):
+        digits = parts[name] or ""
+        if len(digits) > 18:
+            with _LOCK:
+                _METRICS["parse_failures"] += 1
+            raise ValueError(
+                f"unparseable version: {text!r} "
+                f"({name} component too large)")
     return VersionInfo(
         major=int(parts["major"]),
         minor=int(parts["minor"] or 0),
@@ -151,6 +209,9 @@ def satisfies(version: str | VersionInfo, spec: str) -> bool:
     """
     info = version if isinstance(version, VersionInfo) \
         else parse_version(str(version))
+    if not str(spec or "").strip(" ,"):
+        raise ValueError("empty version spec: a gate with no "
+                         "clauses must not silently pass")
     for clause in str(spec or "").split(","):
         clause = clause.strip()
         if not clause:
@@ -200,7 +261,9 @@ def _record_outcome(action: str, success: bool, *,
 def health() -> dict[str, Any]:
     """Department health: version, metrics, learning consumption."""
     report: dict[str, Any] = {
-        "department": DEPARTMENT, "schema": SCHEMA, "ok": True,
+        "department": DEPARTMENT, "schema": SCHEMA,
+        # Honest: a failed QA verdict is not "ok".
+        "ok": _METRICS["qa_failures"] == 0,
         "version": __version__, "version_info": str(version_info),
         "is_prerelease": version_info.is_prerelease,
         "metrics": metrics(),
@@ -249,6 +312,23 @@ def qa_self_check() -> dict[str, Any]:
         checks["bad_spec_raises_named"] = False
     except ValueError as exc:
         checks["bad_spec_raises_named"] = "banana" in str(exc)
+    checks["single_source_format"] = \
+        format_version() == f"nomorals {__version__}"
+    checks["unknown_arg_rejected"] = \
+        _classify_args(["--bogus-qa"])[0] == "error" \
+        and _classify_args(["qa", "extra"])[0] == "error" \
+        and _classify_args([])[0] == "version" \
+        and _classify_args(["--help"])[0] == "help"
+    try:
+        satisfies("1.0", "")
+        checks["empty_spec_rejected"] = False
+    except ValueError:
+        checks["empty_spec_rejected"] = True
+    try:
+        VersionInfo(1, 0, 0, "banana")
+        checks["invalid_info_rejected"] = False
+    except ValueError:
+        checks["invalid_info_rejected"] = True
     ok = all(checks.values())
     with _LOCK:
         _METRICS["qa_runs"] += 1
@@ -262,13 +342,82 @@ def qa_self_check() -> dict[str, Any]:
             "standalone": "python -m nomorals.version"}
 
 
+
+_USAGE = """usage: python -m nomorals.version [--version | -V] [--qa] [--json]
+
+Print the nomorals version (the single source: nomorals.version).
+  (no args), --version, -V   print the bare version
+  --qa, qa                   run the standalone QA proof
+  --json                     machine-readable answer (with --qa: the QA report)
+  --help, -h                 this usage
+Unknown arguments are a usage error (exit 2), never version-and-0."""
+
+
+def _classify_args(args: list[str]) -> tuple[str, bool, str]:
+    """(action, want_json, error) for the standalone CLI.
+
+    Actions: ``version`` / ``qa`` / ``help`` / ``error``.  Pure,
+    so QA proves the contract without printing anything.
+    """
+    want_json = False
+    action = "version"
+    seen_action = False
+    for arg in args:
+        if arg == "--json":
+            want_json = True
+        elif arg in ("--help", "-h"):
+            if seen_action or want_json:
+                return "error", want_json, arg
+            action, seen_action = "help", True
+        elif arg in ("--qa", "qa"):
+            if seen_action:
+                return "error", want_json, arg
+            action, seen_action = "qa", True
+        elif arg in ("--version", "-V"):
+            if seen_action:
+                return "error", want_json, arg
+            action, seen_action = "version", True
+        else:
+            return "error", want_json, arg
+    return action, want_json, ""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Standalone: print version, or QA verdict with ``--qa``."""
+    """Standalone: version, QA verdict, JSON, or honest usage error."""
     args = list(sys.argv[1:] if argv is None else argv)
-    if "--qa" in args or "qa" in args:
+    if any(not isinstance(arg, str) for arg in args):
+        print("nomorals.version: argv entries must be str",
+              file=sys.stderr)
+        return 2
+    action, want_json, bad = _classify_args(args)
+    if action == "error":
+        print(f"nomorals.version: unknown argument: {bad}",
+              file=sys.stderr)
+        print(_USAGE, file=sys.stderr)
+        return 2
+    if action == "help":
+        print(_USAGE)
+        return 0
+    if action == "qa":
         report = qa_self_check()
-        print(report)
+        if want_json:
+            import json
+
+            print(json.dumps(report, sort_keys=True))
+        else:
+            print(report)
         return 0 if report["ok"] else 1
+    if want_json:
+        import json
+
+        print(json.dumps({
+            "department": DEPARTMENT, "schema": SCHEMA,
+            "version": __version__,
+            "version_info": str(version_info),
+            "is_prerelease": version_info.is_prerelease,
+            "formatted": format_version(),
+        }, sort_keys=True))
+        return 0
     print(__version__)
     return 0
 

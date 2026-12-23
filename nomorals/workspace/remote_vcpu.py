@@ -37,6 +37,8 @@ __all__ = [
     "RemoteWorker",
     "RemoteResult",
     "RemoteFarm",
+    "PeerCapacity", "PeerDown", "BorrowOutcome", "BorrowFarm",
+    "IdempotencyLedger", "process_pool_peer", "remote_farm_peer",
     "CAPABILITY_CPU",
     "CAPABILITY_GPU",
     "CAPABILITY_IO",
@@ -565,3 +567,438 @@ class RemoteFarm:
             self._pools.clear()
         for pool in pools:
             pool.shutdown(wait=wait, cancel_futures=True)
+
+
+# ── Borrowed capacity: small hosts borrow farm space ─────────────────
+# A 1-2 thread host keeps full capability (same virtual cores, lanes,
+# context, model) and borrows *execution space* when its local farm
+# saturates: mesh peers/shards (via RemoteFarm / envelope runners),
+# a local process pool (real CPU beyond the GIL), or any injected
+# runner.  Borrowing is transparent to the caller (plain Future) and
+# honest in accounting (route/peer/attempts on BorrowOutcome, stats).
+# No peers -> honest local execution, borrowing_available=False.
+# Peer death -> local fallback, exactly-once-ish: a peer that dies
+# before starting (PeerDown) is always safe to re-run locally; a
+# peer that may have executed is only re-run when the job is marked
+# idempotent or carries an idempotency key recorded in the ledger
+# (a completed key returns the recorded result, never re-executes).
+# Non-idempotent ambiguous failures surface as errors instead of
+# silently duplicating side effects.  Owner work is never borrowed:
+# it stays on the local reserved lane.  Per-key FIFO holds across
+# routes: same-key jobs dispatch strictly in submission order.
+
+
+class PeerDown(RuntimeError):
+    """Peer died/unreachable *before* starting the job.
+
+    Raising this from a runner is a promise the job did not execute,
+    so local fallback cannot duplicate side effects."""
+
+
+class IdempotencyLedger:
+    """Completed-result ledger keyed by idempotency token.
+
+    ``claim`` returns the recorded result for a completed token
+    (dedupe hit) or None; ``complete`` records it.  Bounded FIFO
+    eviction; thread-safe.  This is the exactly-once-ish anchor for
+    borrow fallback — durable exactly-once across machines remains
+    the mesh shard inbox's job (dedupe by msg_id), and a runner that
+    forwards the token to a shard gets that guarantee there."""
+
+    def __init__(self, max_entries: int = 10000) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self._done: dict[str, Any] = {}
+        self._lock = threading.Lock()
+        self.hits = 0
+
+    def claim(self, token: str) -> tuple[bool, Any]:
+        with self._lock:
+            if token in self._done:
+                self.hits += 1
+                return True, self._done[token]
+            return False, None
+
+    def complete(self, token: str, result: Any) -> None:
+        with self._lock:
+            self._done[token] = result
+            while len(self._done) > self.max_entries:
+                self._done.pop(next(iter(self._done)))
+
+
+@dataclass
+class PeerCapacity:
+    """Borrowable execution space.
+
+    ``runner(fn, args, kwargs, token) -> result`` executes elsewhere
+    (mesh peer, shard envelope, process pool).  Raise
+    :class:`PeerDown` when the job provably did not start."""
+
+    name: str
+    runner: Callable[..., Any]
+    max_concurrent: int = 2
+    latency_ms: float = 0.0
+    kind: str = "peer"          # peer | process-pool | mesh-shard
+    inflight: int = 0
+    failures: int = 0
+    successes: int = 0
+    circuit_open_until: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "kind": self.kind,
+                "max_concurrent": self.max_concurrent,
+                "inflight": self.inflight, "failures": self.failures,
+                "successes": self.successes,
+                "latency_ms": self.latency_ms,
+                "circuit_open": time.monotonic() < self.circuit_open_until}
+
+
+@dataclass
+class BorrowOutcome:
+    result: Any = None
+    route: str = "local"        # local | borrowed | local-fallback
+    peer: str = ""
+    attempts: int = 1
+    deduped: bool = False
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"route": self.route, "peer": self.peer,
+                "attempts": self.attempts, "deduped": self.deduped,
+                "error": self.error}
+
+
+class BorrowFarm:
+    """Local VirtualCPUFarm + borrowed peer/process capacity.
+
+    Borrow decision: non-owner work borrows when local pending real
+    work reaches ``borrow_threshold`` (or ``always_borrow``) and a
+    peer has a free slot with its circuit closed.  Otherwise local.
+    Peer failure opens its circuit for ``circuit_cooldown_s`` after
+    ``circuit_failures`` consecutive failures; work falls back local
+    meanwhile — capacity degrades, capability never does."""
+
+    def __init__(self, local_farm: Any, peers: list[PeerCapacity] | None = None,
+                 *, borrow_threshold: int = 4, always_borrow: bool = False,
+                 circuit_failures: int = 2,
+                 circuit_cooldown_s: float = 5.0,
+                 ledger: IdempotencyLedger | None = None) -> None:
+        self.local = local_farm
+        self.borrow_threshold = max(0, int(borrow_threshold))
+        self.always_borrow = bool(always_borrow)
+        self.circuit_failures = max(1, int(circuit_failures))
+        self.circuit_cooldown_s = max(0.0, float(circuit_cooldown_s))
+        self.ledger = ledger or IdempotencyLedger()
+        self._peers: dict[str, PeerCapacity] = {}
+        self._lock = threading.Lock()
+        self._key_queues: dict[str, list[dict]] = {}
+        self._key_active: set[str] = set()
+        self._seq = 0
+        self.stats = {"submitted": 0, "local": 0, "borrowed": 0,
+                      "local_fallback": 0, "peer_failures": 0,
+                      "deduped": 0, "owner_local": 0,
+                      "ambiguous_no_rerun": 0}
+        for peer in peers or []:
+            self.add_peer(peer)
+
+    # -- peers ---------------------------------------------------------
+    def add_peer(self, peer: PeerCapacity) -> None:
+        with self._lock:
+            self._peers[peer.name] = peer
+
+    def remove_peer(self, name: str) -> bool:
+        with self._lock:
+            return self._peers.pop(name, None) is not None
+
+    @property
+    def borrowing_available(self) -> bool:
+        with self._lock:
+            return bool(self._peers)
+
+    def _pick_peer_locked(self) -> PeerCapacity | None:
+        now = time.monotonic()
+        candidates = [p for p in self._peers.values()
+                      if p.inflight < max(1, p.max_concurrent)
+                      and now >= p.circuit_open_until]
+        if not candidates:
+            return None
+        return min(candidates,
+                   key=lambda p: (p.inflight / max(1, p.max_concurrent)
+                                  + p.latency_ms / 1000.0, p.name))
+
+    # -- submission ------------------------------------------------------
+    def submit(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
+        """Transparent submit: Future of the plain result."""
+        routed = self.submit_routed(fn, *args, **kwargs)
+        plain: Future = Future()
+
+        def _done(f: Future) -> None:
+            try:
+                outcome = f.result()
+            except BaseException as exc:  # noqa: BLE001
+                if not plain.done():
+                    plain.set_exception(exc)
+                return
+            if outcome.error:
+                if not plain.done():
+                    plain.set_exception(RuntimeError(outcome.error))
+            elif not plain.done():
+                plain.set_result(outcome.result)
+
+        routed.add_done_callback(_done)
+        return plain
+
+    def submit_routed(self, fn: Callable[..., Any], *args: Any,
+                      vcore: str = "", group: str = "",
+                      department: str = "", command: str = "",
+                      priority: int = 10, key: str | None = None,
+                      label: str = "", idempotent: bool = False,
+                      idempotency_key: str = "",
+                      borrow: bool | None = None,
+                      **kwargs: Any) -> "Future[BorrowOutcome]":
+        """Submit with route accounting.  ``priority<=0`` is owner
+        (never borrowed).  ``borrow`` forces/forbids borrowing."""
+        with self._lock:
+            self.stats["submitted"] += 1
+            self._seq += 1
+            seq = self._seq
+        # Only caller-supplied tokens enter the ledger: an invented
+        # token would fake idempotency the job never promised.
+        token = idempotency_key
+        job = {"fn": fn, "args": args, "kwargs": kwargs, "vcore": vcore,
+               "group": group, "department": department,
+               "command": command, "priority": int(priority),
+               "key": str(key) if key is not None else None,
+               "label": label, "idempotent": bool(idempotent),
+               "token": token, "borrow": borrow,
+               "future": Future()}
+        if job["key"] is None:
+            self._dispatch(job)
+        else:
+            with self._lock:
+                queue = self._key_queues.setdefault(job["key"], [])
+                queue.append(job)
+                start = job["key"] not in self._key_active
+                if start:
+                    self._key_active.add(job["key"])
+                    queue.pop(0)
+            if start:
+                self._dispatch(job)
+        return job["future"]
+
+    def _dispatch(self, job: dict) -> None:
+        hit, recorded = self.ledger.claim(job["token"]) \
+            if job["token"] else (False, None)
+        if hit:
+            with self._lock:
+                self.stats["deduped"] += 1
+            self._resolve(job, BorrowOutcome(
+                result=recorded, route="local", attempts=0,
+                deduped=True))
+            return
+        owner = job["priority"] <= 0
+        peer = None
+        if not owner and job["borrow"] is not False:
+            local_pending = 0
+            try:
+                local_pending = self.local.pending_count(
+                    include_idle=False)
+            except Exception:  # noqa: BLE001 - duck-typed local farm
+                local_pending = 0
+            want = (job["borrow"] is True or self.always_borrow
+                    or local_pending >= self.borrow_threshold)
+            if want:
+                with self._lock:
+                    peer = self._pick_peer_locked()
+                    if peer is not None:
+                        peer.inflight += 1
+        if peer is None:
+            self._run_local(job, route="local", attempts=1,
+                            owner=owner)
+            return
+        threading.Thread(target=self._run_peer, args=(job, peer),
+                         daemon=True,
+                         name=f"nm-borrow-{peer.name}").start()
+
+    def _run_peer(self, job: dict, peer: PeerCapacity) -> None:
+        try:
+            result = peer.runner(job["fn"], job["args"], job["kwargs"],
+                                 job["token"])
+        except PeerDown as exc:
+            # Provably did not start: safe local re-run, exactly once.
+            self._peer_failed(peer)
+            with self._lock:
+                self.stats["local_fallback"] += 1
+            self._run_local(job, route="local-fallback", attempts=2,
+                            fallback_error=f"peer {peer.name} down: {exc}")
+            return
+        except BaseException as exc:  # noqa: BLE001 - ambiguous
+            self._peer_failed(peer)
+            if job["idempotent"] or job["token"]:
+                # Idempotent / token-carrying: re-run is safe; the
+                # ledger dedupes a completion the peer recorded.
+                hit, recorded = self.ledger.claim(job["token"])
+                if hit:
+                    with self._lock:
+                        self.stats["deduped"] += 1
+                    self._resolve(job, BorrowOutcome(
+                        result=recorded, route="borrowed",
+                        peer=peer.name, attempts=1, deduped=True))
+                    return
+                with self._lock:
+                    self.stats["local_fallback"] += 1
+                self._run_local(
+                    job, route="local-fallback", attempts=2,
+                    fallback_error=f"peer {peer.name} failed: {exc}")
+                return
+            with self._lock:
+                self.stats["ambiguous_no_rerun"] += 1
+            self._resolve(job, BorrowOutcome(
+                route="borrowed", peer=peer.name, attempts=1,
+                error=f"peer {peer.name} failed ambiguously and job "
+                      f"is not idempotent; not re-run: {exc}"))
+            return
+        with self._lock:
+            peer.inflight = max(0, peer.inflight - 1)
+            peer.successes += 1
+            peer.failures = 0
+            self.stats["borrowed"] += 1
+        if job["token"]:
+            self.ledger.complete(job["token"], result)
+        self._resolve(job, BorrowOutcome(result=result, route="borrowed",
+                                         peer=peer.name, attempts=1))
+
+    def _peer_failed(self, peer: PeerCapacity) -> None:
+        with self._lock:
+            peer.inflight = max(0, peer.inflight - 1)
+            peer.failures += 1
+            self.stats["peer_failures"] += 1
+            if peer.failures >= self.circuit_failures:
+                peer.circuit_open_until = (
+                    time.monotonic() + self.circuit_cooldown_s)
+
+    def _run_local(self, job: dict, *, route: str, attempts: int,
+                   owner: bool = False, fallback_error: str = "") -> None:
+        try:
+            if owner:
+                fut = self.local.submit_owner(
+                    job["fn"], *job["args"], label=job["label"],
+                    **job["kwargs"])
+                with self._lock:
+                    self.stats["owner_local"] += 1
+            else:
+                fut = self.local.submit(
+                    job["fn"], *job["args"], vcore=job["vcore"],
+                    group=job["group"], department=job["department"],
+                    command=job["command"], priority=job["priority"],
+                    label=job["label"], **job["kwargs"])
+        except BaseException as exc:  # noqa: BLE001 - e.g. LaneFull
+            self._resolve(job, BorrowOutcome(
+                route=route, attempts=attempts,
+                error=f"{type(exc).__name__}: {exc}"))
+            return
+
+        def _done(f: Future) -> None:
+            try:
+                result = f.result()
+            except BaseException as exc:  # noqa: BLE001
+                self._resolve(job, BorrowOutcome(
+                    route=route, attempts=attempts,
+                    error=(fallback_error + " | " if fallback_error
+                           else "") + f"{type(exc).__name__}: {exc}"))
+                return
+            with self._lock:
+                self.stats["local"] += 1
+            if job["token"]:
+                self.ledger.complete(job["token"], result)
+            self._resolve(job, BorrowOutcome(
+                result=result, route=route, attempts=attempts,
+                error="" if route == "local" else fallback_error))
+
+        fut.add_done_callback(_done)
+
+    def _resolve(self, job: dict, outcome: BorrowOutcome) -> None:
+        future = job["future"]
+        if not future.done():
+            future.set_result(outcome)
+        key = job["key"]
+        if key is not None:
+            nxt = None
+            with self._lock:
+                queue = self._key_queues.get(key) or []
+                if queue:
+                    nxt = queue.pop(0)
+                else:
+                    self._key_active.discard(key)
+                    self._key_queues.pop(key, None)
+            if nxt is not None:
+                self._dispatch(nxt)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            peers = [p.to_dict() for p in self._peers.values()]
+            stats = dict(self.stats)
+        local_stats: dict[str, Any] = {}
+        try:
+            local_stats = self.local.stats()
+        except Exception:  # noqa: BLE001
+            local_stats = {}
+        return {"borrowing_available": bool(peers), "peers": peers,
+                "borrow_threshold": self.borrow_threshold,
+                "always_borrow": self.always_borrow,
+                "stats": stats, "ledger_hits": self.ledger.hits,
+                "local": local_stats}
+
+
+def process_pool_peer(name: str = "process-pool", *,
+                      max_workers: int = 2) -> PeerCapacity:
+    """Borrow a local process pool: real CPU beyond the GIL.
+
+    ``fn`` must be picklable (module-level).  The pool is created
+    lazily on first borrow so an idle farm spawns no processes."""
+    pool: dict[str, Any] = {}
+
+    def runner(fn, args, kwargs, token):
+        if "pool" not in pool:
+            from concurrent.futures import ProcessPoolExecutor
+            pool["pool"] = ProcessPoolExecutor(
+                max_workers=max(1, int(max_workers)))
+        try:
+            return pool["pool"].submit(fn, *args, **kwargs).result()
+        except Exception as exc:
+            # A broken pool means the job may not have started; only
+            # claim PeerDown for pool-level breakage.
+            if type(exc).__name__ in ("BrokenProcessPool",):
+                pool.pop("pool", None)
+                raise PeerDown(str(exc)) from exc
+            raise
+
+    return PeerCapacity(name=name, runner=runner,
+                        max_concurrent=max(1, int(max_workers)),
+                        kind="process-pool")
+
+
+def remote_farm_peer(farm: RemoteFarm, name: str = "mesh-peers", *,
+                     require: frozenset[str] | set[str] | None = None,
+                     max_concurrent: int = 4) -> PeerCapacity:
+    """Borrow mesh-peer capacity through an existing RemoteFarm.
+
+    The RemoteFarm's workers are the mesh peers/shards (hub-envelope
+    runners included); this adapter only translates its
+    RemoteResult routing into BorrowFarm's runner contract.  A
+    remote failure with no local fallback inside RemoteFarm raises
+    PeerDown only when RemoteFarm reports the worker never ran it;
+    otherwise the error is ambiguous and BorrowFarm's idempotency
+    rules decide."""
+    def runner(fn, args, kwargs, token):
+        outcome = farm.submit(fn, *args, require=require,
+                              **kwargs).result()
+        if outcome.error:
+            if "unregistered" in outcome.error:
+                raise PeerDown(outcome.error)
+            raise RuntimeError(
+                f"remote worker {outcome.worker}: {outcome.error}")
+        return outcome.result
+
+    return PeerCapacity(name=name, runner=runner,
+                        max_concurrent=max(1, int(max_concurrent)),
+                        kind="mesh-shard")

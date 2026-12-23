@@ -4,8 +4,9 @@ and the fenced kill the immune police arrest through (doc 20 P7).
 SCOPE LAW (the whole point of this module): the police may
 terminate ONLY a process Devon herself spawned and registered
 here, identified by her own records. A pid that merely exists on
-the host — GoldenSwing, a bridge she adopted but did not spawn,
-the owner's own work, anything — is outside the fence and is
+the host — an externally-run GoldenSwing, a bridge she adopted but
+did not spawn, the owner's own work, anything — is outside the
+fence and is
 refused IN WORDS, untouched. Host-population signals never select
 a target (the baseline monitor's standing refusal); a target is
 named by registry identity only.
@@ -29,6 +30,17 @@ escalation, and a liveness re-check. A kill that cannot be
 confirmed raises instead of claiming success — the police receipt
 machinery turns the raise into a failed effect, in words.
 
+ADOPTED SUPERVISION (wave 15): a system Devon launches herself
+(e.g. GoldenSwing in supervised mode) IS an own process — spawned
+through the registry, fenced by the same identity, and supervised
+by :class:`SupervisedProcess` (restart with exponential backoff, a
+circuit-breaker after repeated failures in a window, health/status,
+and an unlimited owner force/reset override).  The same system run
+externally stays outside the fence: observed, never killed, never
+restarted by Devon.  Supervision is reliability/owner-sovereignty
+machinery only — no content or moral filtering of what the child
+does, and the owner override is never capped.
+
 Persistence mirrors the grant registry: one path-backed JSON
 store (atomic tmp + fsync + ``os.replace``), one row per spawned
 process plus an event journal. Rows for ended processes are
@@ -48,6 +60,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -62,6 +75,8 @@ _log = get_logger(__name__)
 __all__ = [
     "OwnProcessRefusal",
     "OwnProcessRegistry",
+    "SupervisedProcess",
+    "SupervisionPolicy",
     "default_own_process_registry",
     "default_processes_path",
     "mark_spawned_exited",
@@ -534,3 +549,332 @@ def police_kill_fn(registry: OwnProcessRegistry | None = None
         return reg.kill(str(process_id), actor="immune.police")
 
     return _kill
+
+
+# ── adopted supervision: launch / restart / circuit-break ────────
+
+
+@dataclass
+class SupervisionPolicy:
+    """Restart discipline for one adopted own process.
+
+    ``max_failures`` failures inside ``window_s`` opens the circuit
+    (0 = never opens: unlimited restarts).  Backoff doubles from
+    ``backoff_base_s`` to ``backoff_max_s``.  A run lasting at
+    least ``stable_after_s`` resets the failure count — a long
+    healthy run that finally crashes is a first failure, not the
+    Nth.  None of this caps the owner: force/reset always work.
+    """
+
+    max_failures: int = 5
+    window_s: float = 600.0
+    backoff_base_s: float = 2.0
+    backoff_max_s: float = 300.0
+    stable_after_s: float = 120.0
+
+    def backoff_for(self, failure_count: int) -> float:
+        n = max(1, int(failure_count))
+        return min(float(self.backoff_max_s),
+                   float(self.backoff_base_s) * (2.0 ** (n - 1)))
+
+
+class SupervisedProcess:
+    """Supervise one process Devon spawns and owns.
+
+    The deterministic core is :meth:`tick` (call it on any cadence;
+    tests drive it with a fake clock + fake process).  An optional
+    daemon monitor thread ticks for real deployments.  Spawning
+    goes through the own-process registry by default, so the child
+    is registered at birth and the fenced kill can arrest it; an
+    injected ``spawn_fn(argv) -> proc`` (or ``(proc, row)``) is the
+    test seam — no real process, network, or credentials needed.
+
+    ``on_event(event_dict)`` receives started / exited /
+    restart_scheduled / circuit_open / circuit_reset / stopped /
+    owner_override events; a raising callback never breaks
+    supervision.  Exit of a wanted process (any code — a daemon
+    that exits cleanly unasked is still down) schedules a restart
+    with backoff until the circuit opens; the owner can force a
+    start or reset the circuit at any time, without limit.
+    """
+
+    def __init__(self, argv: list, *, label: str = "",
+                 spawned_by: str = "supervisor",
+                 policy: SupervisionPolicy | None = None,
+                 registry: OwnProcessRegistry | None = None,
+                 spawn_fn: Callable | None = None,
+                 clock: Callable[[], float] | None = None,
+                 on_event: Callable | None = None,
+                 popen_kwargs: dict | None = None) -> None:
+        self.argv = [str(a) for a in (argv or [])]
+        self.label = str(label or (self.argv[0] if self.argv else ""))
+        self.spawned_by = str(spawned_by or "supervisor")
+        self.policy = policy or SupervisionPolicy()
+        self._registry = registry
+        self._spawn_fn = spawn_fn
+        self._clock = clock or time.time
+        self._on_event = on_event
+        self._popen_kwargs = dict(popen_kwargs or {})
+        self._lock = threading.RLock()
+        self._proc: Any = None
+        self._row: dict[str, Any] | None = None
+        self._desired = False
+        self._state = "stopped"  # stopped|running|backoff|circuit_open
+        self._started_at: float | None = None
+        self._failures: list[float] = []
+        self._restarts = 0
+        self._starts = 0
+        self._last_exit: dict[str, Any] | None = None
+        self._next_restart_at: float | None = None
+        self._circuit_opened_at: float | None = None
+        self._overrides: list[dict[str, Any]] = []
+        self._monitor: threading.Thread | None = None
+        self._monitor_stop = threading.Event()
+
+    # -- internals ------------------------------------------------
+
+    def _now(self) -> float:
+        return float(self._clock())
+
+    def _emit(self, kind: str, **extra: Any) -> None:
+        if self._on_event is None:
+            return
+        try:
+            self._on_event({"kind": kind, "label": self.label,
+                            "ts": self._now(), **extra})
+        except Exception as exc:  # noqa: BLE001 - never break supervision
+            record_failure("own_processes.supervisor_on_event", exc)
+
+    def _spawn(self) -> None:
+        if not self.argv:
+            raise OwnProcessRefusal(
+                f"{self.label or 'supervised process'}: no command "
+                "configured — nothing to launch")
+        if self._spawn_fn is not None:
+            out = self._spawn_fn(list(self.argv))
+            if isinstance(out, tuple):
+                self._proc, self._row = out[0], (out[1] if len(out) > 1
+                                                 else None)
+            else:
+                self._proc, self._row = out, None
+        else:
+            registry = self._registry or default_own_process_registry()
+            self._proc, self._row = registry.spawn(
+                list(self.argv), label=self.label,
+                spawned_by=self.spawned_by, **self._popen_kwargs)
+        self._started_at = self._now()
+        self._starts += 1
+        if self._starts > 1:
+            self._restarts += 1
+        self._state = "running"
+        self._next_restart_at = None
+        self._emit("started", pid=getattr(self._proc, "pid", None),
+                   proc_id=(self._row or {}).get("proc_id"),
+                   starts=self._starts, restarts=self._restarts)
+
+    def _prune_failures(self, now: float) -> None:
+        if self.policy.window_s > 0:
+            cutoff = now - float(self.policy.window_s)
+            self._failures = [t for t in self._failures if t >= cutoff]
+
+    # -- control ----------------------------------------------------
+
+    def start(self, *, force: bool = False, by: str = "") -> dict[str, Any]:
+        """Launch (or, with ``force``, owner-override launch past an
+        open circuit / backoff — unlimited, recorded)."""
+        with self._lock:
+            if self._state == "running" and self._proc is not None \
+                    and self._proc.poll() is None:
+                return {**self.status(), "already_running": True}
+            if self._state == "backoff" and not force:
+                return {**self.status(), "started": False,
+                        "reason": ("restart already scheduled with "
+                                   "backoff; owner force starts now")}
+            if self._state == "circuit_open" and not force:
+                return {**self.status(), "started": False,
+                        "reason": ("circuit is open after repeated "
+                                   "failures; owner force/reset "
+                                   "reopens it at any time")}
+            if force:
+                self._overrides.append(
+                    {"ts": self._now(), "by": str(by or "owner"),
+                     "action": "force_start",
+                     "from_state": self._state})
+                self._failures = []
+                self._circuit_opened_at = None
+                self._emit("owner_override", action="force_start",
+                           by=str(by or "owner"))
+            self._desired = True
+            self._spawn()
+            return {**self.status(), "started": True}
+
+    def stop(self, *, by: str = "") -> dict[str, Any]:
+        """Stop wanting it running and terminate the owned child
+        through the fenced registry kill when registered (identity
+        re-verified), else the process handle Devon spawned."""
+        with self._lock:
+            self._desired = False
+            self._next_restart_at = None
+            proc, row = self._proc, self._row
+            self._proc = None
+            self._state = "stopped"
+            killed: dict[str, Any] | None = None
+            if proc is not None and proc.poll() is None:
+                proc_id = (row or {}).get("proc_id")
+                registry = self._registry
+                if proc_id and registry is not None:
+                    killed = registry.kill(
+                        str(proc_id), actor=str(by or "supervisor"))
+                elif proc_id and self._spawn_fn is None:
+                    killed = default_own_process_registry().kill(
+                        str(proc_id), actor=str(by or "supervisor"))
+                else:
+                    terminate = getattr(proc, "terminate", None)
+                    if callable(terminate):
+                        terminate()
+                    killed = {"killed": True,
+                              "pid": getattr(proc, "pid", None),
+                              "via": "process handle"}
+            elif row and (row or {}).get("proc_id"):
+                registry = self._registry or (
+                    default_own_process_registry()
+                    if self._spawn_fn is None else None)
+                if registry is not None:
+                    registry.mark_exited(str(row["proc_id"]),
+                                         note="supervisor stop")
+            self._emit("stopped", by=str(by or ""))
+            return {**self.status(), "stopped": True, "kill": killed}
+
+    def reset_circuit(self, *, by: str = "") -> dict[str, Any]:
+        """Owner reset: clear failures + circuit, unlimited."""
+        with self._lock:
+            self._overrides.append(
+                {"ts": self._now(), "by": str(by or "owner"),
+                 "action": "reset_circuit", "from_state": self._state})
+            self._failures = []
+            self._circuit_opened_at = None
+            if self._state == "circuit_open":
+                self._state = "stopped"
+                self._next_restart_at = None
+            self._emit("circuit_reset", by=str(by or "owner"))
+            return self.status()
+
+    # -- supervision tick --------------------------------------------
+
+    def tick(self) -> dict[str, Any]:
+        """One supervision step: notice exits, fire due restarts."""
+        with self._lock:
+            now = self._now()
+            if self._state == "running" and self._proc is not None:
+                code = self._proc.poll()
+                if code is not None:
+                    ran_for = (now - self._started_at
+                               if self._started_at is not None else 0.0)
+                    if ran_for >= float(self.policy.stable_after_s):
+                        self._failures = []
+                    self._last_exit = {
+                        "ts": now, "exit_code": code,
+                        "pid": getattr(self._proc, "pid", None),
+                        "ran_for_s": round(ran_for, 3)}
+                    if self._row and self._row.get("proc_id"):
+                        registry = self._registry or (
+                            default_own_process_registry()
+                            if self._spawn_fn is None else None)
+                        if registry is not None:
+                            registry.mark_exited(
+                                str(self._row["proc_id"]),
+                                note=f"exit {code}")
+                    self._proc = None
+                    self._emit("exited", **self._last_exit)
+                    if not self._desired:
+                        self._state = "stopped"
+                        return self.status()
+                    self._failures.append(now)
+                    self._prune_failures(now)
+                    if self.policy.max_failures > 0 and len(
+                            self._failures) >= int(
+                            self.policy.max_failures):
+                        self._state = "circuit_open"
+                        self._circuit_opened_at = now
+                        self._next_restart_at = None
+                        self._emit("circuit_open",
+                                   failures=len(self._failures),
+                                   **self._last_exit)
+                    else:
+                        delay = self.policy.backoff_for(
+                            len(self._failures))
+                        self._state = "backoff"
+                        self._next_restart_at = now + delay
+                        self._emit("restart_scheduled",
+                                   failures=len(self._failures),
+                                   delay_s=delay,
+                                   next_restart_at=self._next_restart_at,
+                                   **self._last_exit)
+                    return self.status()
+            if self._state == "backoff" and self._desired \
+                    and self._next_restart_at is not None \
+                    and now >= self._next_restart_at:
+                self._spawn()
+            return self.status()
+
+    def start_monitor(self, interval_s: float = 2.0) -> threading.Thread:
+        """Daemon thread ticking supervision (real deployments)."""
+        with self._lock:
+            if self._monitor is not None and self._monitor.is_alive():
+                return self._monitor
+            self._monitor_stop.clear()
+
+            def _loop() -> None:
+                while not self._monitor_stop.wait(
+                        max(0.05, float(interval_s))):
+                    try:
+                        self.tick()
+                    except Exception as exc:  # noqa: BLE001
+                        record_failure(
+                            "own_processes.supervisor_tick", exc)
+
+            self._monitor = threading.Thread(
+                target=_loop, name=f"supervise-{self.label}",
+                daemon=True)
+            self._monitor.start()
+            return self._monitor
+
+    def stop_monitor(self) -> None:
+        self._monitor_stop.set()
+
+    # -- health -------------------------------------------------------
+
+    def status(self) -> dict[str, Any]:
+        now = self._now()
+        self._prune_failures(now)
+        running = bool(self._state == "running" and self._proc
+                       is not None and self._proc.poll() is None)
+        return {
+            "label": self.label,
+            "argv": list(self.argv),
+            "state": self._state,
+            "desired_running": self._desired,
+            "running": running,
+            "healthy": running,
+            "pid": getattr(self._proc, "pid", None) if running else None,
+            "proc_id": (self._row or {}).get("proc_id"),
+            "owned": True,
+            "starts": self._starts,
+            "restarts": self._restarts,
+            "failures_in_window": len(self._failures),
+            "circuit_open": self._state == "circuit_open",
+            "circuit_opened_at": self._circuit_opened_at,
+            "next_restart_at": self._next_restart_at,
+            "started_at": self._started_at,
+            "uptime_s": (round(now - self._started_at, 3)
+                         if running and self._started_at else None),
+            "last_exit": dict(self._last_exit) if self._last_exit else None,
+            "owner_overrides": list(self._overrides),
+            "policy": {
+                "max_failures": self.policy.max_failures,
+                "window_s": self.policy.window_s,
+                "backoff_base_s": self.policy.backoff_base_s,
+                "backoff_max_s": self.policy.backoff_max_s,
+                "stable_after_s": self.policy.stable_after_s,
+            },
+        }

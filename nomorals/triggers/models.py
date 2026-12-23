@@ -59,6 +59,8 @@ SKIP_DISABLED = "disabled"
 SKIP_COOLDOWN = "cooldown"
 SKIP_CONDITION = "condition"
 SKIP_ALREADY_RUNNING = "already_running"
+#: a canonical wake-up job / dedupe key already claimed exactly once
+SKIP_DUPLICATE_WAKEUP = "duplicate_wakeup"
 
 #: condition types evaluated AFTER a source match, BEFORE the action
 #: (Home Assistant trigger/condition/action split)

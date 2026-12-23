@@ -11,6 +11,10 @@ brain tools over the same :class:`~nomorals.workspace.Workspace`:
 * ``nm workspace remote [status]`` — the cross-machine farm
 * ``nm workspace remote register <name> <host> [caps,comma] [gpu]``
 * ``nm workspace remote unregister <name>``
+* ``nm workspace vcpu|util|idle`` — utilization dashboard: fleet
+  busy/idle %, per-core tasks, virtual-farm cores, labelled idle
+  work, borrowing.  Also folded into ``status`` and reachable today
+  as ``nm workspace metrics vcpu`` (parser choices predate it).
 """
 from __future__ import annotations
 
@@ -38,6 +42,84 @@ def _ws(context: Any) -> Any:
     return ws
 
 
+def _utilization(context: Any, ws: Any) -> dict[str, Any]:
+    """Utilization dashboard data: existing fleet + virtual farm.
+
+    Answers Stephanie's "vCPU always idle, what's the use" with
+    numbers: fleet busy/idle %, per-core tasks/queue, and — when a
+    virtual farm is attached to the context — virtual cores on
+    physical threads, labelled idle-work share, borrowing routes."""
+    st = ws.status()
+    details = st.get("details") or []
+    fleet_busy = st.get("fleet_busy", 0.0)
+    out: dict[str, Any] = {
+        "fleet": {
+            "vcpus": st.get("vcpus"), "busy_pct": round(100 * fleet_busy, 2),
+            "idle_pct": round(100 * (1 - fleet_busy), 2),
+            "queued": st.get("queued_total"),
+            "dispatched": (st.get("stats") or {}).get("dispatched"),
+            "cores": [{"id": d["id"], "status": d["status"],
+                       "busy_pct": round(100 * d["busy_fraction"], 2),
+                       "idle_pct": round(100 * (1 - d["busy_fraction"]), 2),
+                       "queue": d["queue"],
+                       "tasks": d["stats"]["tasks_run"]}
+                      for d in details],
+        },
+        "virtual_farm": None, "idle_work": None, "borrow": None,
+        "why_idle": ("only chat turns submitted to the farm "
+                     "(ConversationRouter); departments run private "
+                     "lane pools. Idle slices now fill with labelled "
+                     "prefetch/indexing/evals/learning/cache-warming/"
+                     "speculative work via IdleWorkRegistry."),
+    }
+    farm = getattr(context, "virtual_farm", None)
+    adapter = getattr(context, "runtime_vcpu_adapter", None)
+    if farm is None and adapter is not None:
+        farm = getattr(adapter, "virtual_farm", None)
+    if farm is not None:
+        try:
+            out["virtual_farm"] = farm.stats()
+        except Exception:  # noqa: BLE001 - dashboard never breaks
+            out["virtual_farm"] = {"error": "virtual farm stats unavailable"}
+    registry = getattr(context, "idle_registry", None)
+    if registry is None and adapter is not None:
+        registry = getattr(adapter, "idle_registry", None)
+    if registry is not None:
+        try:
+            out["idle_work"] = registry.status()
+        except Exception:  # noqa: BLE001
+            out["idle_work"] = {"error": "idle registry unavailable"}
+    borrow = getattr(context, "borrow_farm", None)
+    if borrow is None and adapter is not None:
+        borrow = getattr(adapter, "borrow_farm", None)
+    if borrow is not None:
+        try:
+            out["borrow"] = {k: v for k, v in borrow.status().items()
+                             if k != "local"}
+        except Exception:  # noqa: BLE001
+            out["borrow"] = {"error": "borrow status unavailable"}
+    return out
+
+
+def _utilization_line(util: dict[str, Any]) -> str:
+    fleet = util["fleet"]
+    line = (f"vcpu fleet: {fleet['vcpus']} core(s) busy "
+            f"{fleet['busy_pct']:.1f}% idle {fleet['idle_pct']:.1f}% "
+            f"queued {fleet['queued']} dispatched {fleet['dispatched']}")
+    vf = util.get("virtual_farm")
+    if vf and "utilization" in vf:
+        u = vf["utilization"]
+        line += (f" | virtual farm: {u['virtual_cores']} vcores on "
+                 f"{u['physical_threads']} thread(s) (+owner lane) "
+                 f"busy {u['busy_pct']:.1f}% idle {u['idle_pct']:.1f}% "
+                 f"idle-work {u['idle_work_busy_s']:.2f}s "
+                 f"({u['idle_work_share_of_busy_pct']:.0f}% of busy) "
+                 f"steals {u['steals']} preemptions {u['preemptions']}")
+    else:
+        line += " | virtual farm: not attached to this context"
+    return line
+
+
 def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
     """``nm workspace`` — farm status, scaling, remote workers."""
     action = (getattr(args, "action", "") or getattr(args, "workspace_action", "") or "status").lower()
@@ -47,7 +129,13 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
 
     if action == "status":
         st = ws.status()
-        _emit(args, st, ws.summary_line())
+        st["utilization"] = _utilization(context, ws)
+        _emit(args, st, ws.summary_line() + "\n"
+              + _utilization_line(st["utilization"]))
+        return 0
+    if action in ("vcpu", "util", "utilization", "idle"):
+        util = _utilization(context, ws)
+        _emit(args, util, _utilization_line(util))
         return 0
     if action == "scale":
         try:
@@ -124,6 +212,10 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
                      "metrics": spawn_metrics_summary()},
               ws.summary_line())
         return 0
+    if action == "metrics" and value in ("vcpu", "util", "idle"):
+        util = _utilization(context, ws)
+        _emit(args, util, _utilization_line(util))
+        return 0
     if action == "metrics":
         from ...workspace.spawn import (
             spawn_metrics_summary, spawn_prometheus)
@@ -165,5 +257,5 @@ def _cmd_workspace(args: argparse.Namespace, context: Any) -> int:
     _emit(args, {"error": f"unknown action {action!r}"},
           "usage: nm workspace [status|scale <n>|up|down|pause|resume|"
           "add|remove|remote …|boxes|spawn <box> <n>|shed <box>|workers|"
-          "metrics]")
+          "metrics|vcpu|util|idle]")
     return 2
