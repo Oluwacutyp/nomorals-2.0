@@ -79,6 +79,27 @@ def _miku_installed():
     return any(m.name == "Miku" for m in rvc_bridge.list_models())
 
 
+def _diffsinger_bank_ready():
+    """Is a real DiffSinger voicebank + onnxruntime provisioned?
+
+    Mirrors DiffSingerBackend's own gate (voice/singing.py): a bank
+    dir under SVS_DIR carrying dsconfig.yaml/dsdict.yaml, and the
+    onnxruntime import. The real-render tests skip by name where
+    either is absent instead of failing on the backend's refusal.
+    """
+    try:
+        import onnxruntime  # noqa: F401
+        from nomorals.voice.singing import SVS_DIR
+        root = SVS_DIR()
+        return any(
+            os.path.isdir(os.path.join(root, n)) and (
+                os.path.exists(os.path.join(root, n, "dsconfig.yaml"))
+                or os.path.exists(os.path.join(root, n, "dsdict.yaml")))
+            for n in os.listdir(root))
+    except Exception:  # noqa: BLE001 - unprovisioned is "not ready"
+        return False
+
+
 # ── catalogue ────────────────────────────────────────────────────────
 
 def test_miku_catalogue_pinned_and_verified():
@@ -302,6 +323,9 @@ def test_sing_reports_rvc_applied_real():
         pytest.skip("RVC runtime not provisioned on this box")
     if not _miku_installed():
         pytest.skip("Miku voice model not installed on this box")
+    if not _diffsinger_bank_ready():
+        pytest.skip("no DiffSinger voicebank (or onnxruntime) "
+                    "provisioned on this box — real render cannot run")
     from nomorals.voice.singing import Note, sing
 
     notes = [Note(midi=m, duration_s=0.5, lyric=s)
@@ -316,6 +340,9 @@ def test_sing_reports_rvc_applied_real():
 
 @pytest.mark.slow
 def test_sing_reports_rvc_not_applied_when_model_missing():
+    if not _diffsinger_bank_ready():
+        pytest.skip("no DiffSinger voicebank (or onnxruntime) "
+                    "provisioned on this box — real render cannot run")
     from nomorals.voice.singing import Note, sing
 
     notes = [Note(midi=m, duration_s=0.5, lyric=s)

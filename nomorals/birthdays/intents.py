@@ -1,0 +1,183 @@
+"""Declared command intents: ``birthday`` / ``birthdays`` + cake hooks.
+
+Commands are *declared* (name, aliases, intent id, argument schema,
+description) so any surface -- Telegram, WhatsApp, CLI, voice -- can render
+help, route, and permission-check them identically. Parsing produces a
+plain :class:`Intent` payload; executing it is the service's job.
+"""
+from __future__ import annotations
+
+import re
+import shlex
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class CommandSpec:
+    name: str
+    intent: str
+    description: str
+    aliases: tuple[str, ...] = ()
+    args: tuple[str, ...] = ()          # human-readable argument schema
+    subcommands: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name, "intent": self.intent,
+            "description": self.description, "aliases": list(self.aliases),
+            "args": list(self.args), "subcommands": list(self.subcommands),
+        }
+
+
+COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec(
+        name="birthday",
+        intent="birthday.manage",
+        description="Show, add, or manage one person's birthday and consent.",
+        aliases=("bday",),
+        args=("[add|show|opt-in|opt-out|wish|forget] ...",),
+        subcommands=("add", "show", "opt-in", "opt-out", "wish", "forget"),
+    ),
+    CommandSpec(
+        name="birthdays",
+        intent="birthday.list",
+        description="List upcoming opted-in birthdays in this tenant/group.",
+        aliases=("bdays",),
+        args=("[upcoming [days]|today|banner]",),
+        subcommands=("upcoming", "today", "banner"),
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Intent:
+    intent: str
+    args: dict[str, Any] = field(default_factory=dict)
+    raw: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"intent": self.intent, "args": dict(self.args), "raw": self.raw}
+
+
+def declared_commands() -> list[dict[str, Any]]:
+    return [c.as_dict() for c in COMMANDS]
+
+
+def cake_reaction_intent(*, tenant_id: str, contact_id: str,
+                         group_id: str | None = None,
+                         message_id: str | None = None) -> dict[str, Any]:
+    """Intent payload asking a surface to add a 🎂 reaction.
+
+    The birthday department emits intent only; the platform route decides
+    how (or whether) reactions exist there, with a clean text fallback.
+    """
+    return {
+        "intent": "birthday.cake_reaction",
+        "reaction": "🎂",
+        "tenant_id": tenant_id,
+        "contact_id": contact_id,
+        "group_id": group_id,
+        "target_message_id": message_id,
+        "fallback_text": "🎂",
+    }
+
+
+def cake_sticker_intent(*, tenant_id: str, contact_id: str,
+                        style: str = "cake", group_id: str | None = None) -> dict[str, Any]:
+    """Intent payload for the sticker department to render/send a cake sticker."""
+    return {
+        "intent": "birthday.cake_sticker",
+        "sticker_hook": {"pack": "birthdays", "style": style},
+        "tenant_id": tenant_id,
+        "contact_id": contact_id,
+        "group_id": group_id,
+        "fallback_text": "🎂🎉",
+    }
+
+
+_DATE_RE = re.compile(r"^(--)?\d{2,4}-\d{2}(-\d{2})?$")
+
+
+def parse_command(text: str) -> Intent | None:
+    """Parse ``/birthday ...`` / ``birthdays ...`` into an Intent, else None.
+
+    Supported shapes:
+      birthday add <contact_id> <YYYY-MM-DD|--MM-DD> [display name...]
+      birthday show <contact_id>
+      birthday opt-in|opt-out <contact_id> [--age] [--groups] [--wishes]
+      birthday wish <contact_id> <message...>
+      birthday forget <contact_id>
+      birthdays [upcoming [days]] | today | banner
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    if not tokens:
+        return None
+    head = tokens[0].lstrip("/").split("@")[0].lower()  # strip /cmd@BotName
+    spec = next(
+        (c for c in COMMANDS if head == c.name or head in c.aliases), None
+    )
+    if spec is None:
+        return None
+    rest = tokens[1:]
+
+    if spec.name == "birthdays":
+        sub = rest[0].lower() if rest else "upcoming"
+        if sub == "today":
+            return Intent("birthday.today", {}, raw)
+        if sub == "banner":
+            return Intent("birthday.banner", {}, raw)
+        days = 30
+        if sub == "upcoming" and len(rest) > 1:
+            try:
+                days = max(0, min(366, int(rest[1])))
+            except ValueError:
+                return Intent("birthday.list", {"error": f"bad day count: {rest[1]}"}, raw)
+        elif sub != "upcoming":
+            return Intent("birthday.list", {"error": f"unknown subcommand: {sub}"}, raw)
+        return Intent("birthday.list", {"within_days": days}, raw)
+
+    # birthday ...
+    if not rest:
+        return Intent("birthday.manage", {"action": "help"}, raw)
+    action = rest[0].lower()
+    args: dict[str, Any] = {"action": action}
+    if action == "add":
+        if len(rest) < 3 or not _DATE_RE.match(rest[2]):
+            args["error"] = "usage: birthday add <contact_id> <YYYY-MM-DD|--MM-DD> [name]"
+            return Intent("birthday.add", args, raw)
+        args.update(contact_id=rest[1], date=rest[2],
+                    display_name=" ".join(rest[3:]) or rest[1])
+        return Intent("birthday.add", args, raw)
+    if action in {"show", "forget"}:
+        if len(rest) < 2:
+            args["error"] = f"usage: birthday {action} <contact_id>"
+        else:
+            args["contact_id"] = rest[1]
+        return Intent(f"birthday.{action}", args, raw)
+    if action in {"opt-in", "opt-out"}:
+        if len(rest) < 2:
+            args["error"] = f"usage: birthday {action} <contact_id>"
+        else:
+            flags = {t.lower() for t in rest[2:]}
+            args.update(
+                contact_id=rest[1],
+                show_age="--age" in flags,
+                share_in_groups="--groups" in flags,
+                receive_wishes="--wishes" in flags,
+            )
+        return Intent("birthday.consent", args, raw)
+    if action == "wish":
+        if len(rest) < 3:
+            args["error"] = "usage: birthday wish <contact_id> <message...>"
+        else:
+            args.update(contact_id=rest[1], message=" ".join(rest[2:]))
+        return Intent("birthday.wish", args, raw)
+    args["error"] = f"unknown subcommand: {action}"
+    return Intent("birthday.manage", args, raw)

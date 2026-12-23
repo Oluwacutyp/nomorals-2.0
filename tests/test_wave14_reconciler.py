@@ -91,7 +91,7 @@ def test_cli_census_and_dispatch_specs():
     from nomorals.cmdline.dispatch import _COMMANDS, _LAZY_HANDLERS
     from nomorals.cmdline.parser import CLI_ALIASES, command_index
 
-    assert len(command_index()) == 253
+    assert len(command_index()) == 254
     for command in ("tier0-rollback", "museum-failures", "archives",
                     "verification", "console", "careers", "assets",
                     "retrieval", "hijack-guard"):

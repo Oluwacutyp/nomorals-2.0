@@ -873,6 +873,54 @@ def default_watchlist() -> WatchlistConfig:
                      "topics (e.g. build 6410, 2026-12-11); the "
                      "mql5 blogs RSS is community trading blogs, "
                      "not platform updates -- do not use it"),
+            # ---- wave-25 birthdays sources: descriptors from
+            # nomorals/birthdays/radar_sources.py, wired DISABLED
+            # and unverified -- nobody has fetched these for the
+            # birthday feature yet (evidence is a WABetaInfo beta
+            # teardown screenshot reportedly showing WhatsApp
+            # birthday reminders, group banner <=32 members, Dec
+            # 2026). Verify fetch/parse shape on the deployment
+            # host before enabling any of them.
+            FeedWatch(
+                name="wabetainfo-whatsapp-beta",
+                url="https://wabetainfo.com/",
+                kind="platform", departments=("community", "social"),
+                capabilities=("whatsapp beta", "whatsapp birthdays"),
+                trust=0.7, enabled=False,
+                note="UNOFFICIAL WhatsApp beta tracker (well-known "
+                     "canonical domain); wave-25 birthday evidence "
+                     "is its beta-teardown screenshot report, not "
+                     "a fetched/verified feature -- fetch shape "
+                     "unverified, trust below official sources; "
+                     "descriptor: nomorals/birthdays/"
+                     "radar_sources.py"),
+            FeedWatch(
+                name="whatsapp-help-center",
+                url="https://faq.whatsapp.com/",
+                kind="platform", departments=("community", "social"),
+                capabilities=("whatsapp help", "whatsapp birthdays"),
+                trust=0.95, enabled=False,
+                note="official WhatsApp Help Center (well-known "
+                     "canonical domain); a birthday-reminders "
+                     "article, if/when published, is the official "
+                     "confirmation of rollout + the <=32-member "
+                     "banner rule -- fetch/parse shape unverified "
+                     "(prose pages, expect heading-diff parsing, "
+                     "not RSS); descriptor: nomorals/birthdays/"
+                     "radar_sources.py"),
+            FeedWatch(
+                name="whatsapp-beta-changelogs",
+                url="", kind="platform",
+                departments=("community", "social"),
+                capabilities=("whatsapp beta", "whatsapp birthdays"),
+                trust=0.85, enabled=False,
+                note="WhatsApp Android/iOS beta changelogs (store "
+                     "beta notes / in-app what's-new) are where a "
+                     "birthday-reminders rollout would first be "
+                     "documented officially; no canonical public "
+                     "URL is asserted -- find and verify the real "
+                     "route before wiring; descriptor: "
+                     "nomorals/birthdays/radar_sources.py"),
             FeedWatch(
                 name="telethon-upstream",
                 url="", kind="library", departments=("community",),

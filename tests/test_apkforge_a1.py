@@ -389,6 +389,17 @@ def build_apk(path: str, manifest: dict, strings: list[str],
 class ApkForgeA1(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The fixture signer needs `cryptography` (the `chat` extra in
+        # pyproject.toml). Where that optional dependency is absent the
+        # whole class skips by name — an honest env skip, never 15
+        # setup errors; where it is present every test runs for real.
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest(
+                "optional dependency 'cryptography' not installed "
+                "(pyproject 'chat' extra) — ApkForge fixture signer "
+                "cannot build the signed APK fixtures")
         cls.tmp = tempfile.mkdtemp(prefix="apkforge-a1-")
         cls.signer1 = _make_signer()
         cls.signer2 = _make_signer()

@@ -49,14 +49,15 @@ class HfTokenTests(unittest.TestCase):
                 seen["cache_dir"] = cache_dir
 
             def download_repo(self, source, patterns=()):
-                # fake a GGUF result
+                # fake a GGUF result in the real return shape:
+                # list[DownloadResult] (llm/download.py), not an
+                # object with .files — lifecycle iterates the list.
                 p = Path(self_cache := seen["cache_dir"]) / source / "model.gguf"
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"GGUF" + b"\x00" * 100)
-
-                class R:
-                    files = [str(p)]
-                return R()
+                return [dl_mod.DownloadResult(
+                    path=str(p), size=p.stat().st_size,
+                    sha256="", verified=True)]
 
         with patch.object(dl_mod, "HuggingFaceDownloader", FakeDownloader):
             # patch the lazy import inside lifecycle.download

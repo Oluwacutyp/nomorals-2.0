@@ -26,12 +26,16 @@ class OllamaLoopbackTests(unittest.TestCase):
 
     def test_unreachable_ollama_is_connection_error_not_ssrf(self) -> None:
         # Closed loopback port: nothing listens, so the failure must be a
-        # connection error — never an SSRF block on our own box.
+        # connection error — never an SSRF block on our own box. The
+        # provider contract returns a typed error response (ok=False,
+        # failover-eligible) instead of raising.
         provider = OllamaProvider(base_url="http://127.0.0.1:9",
                                   max_retries=1)
-        with self.assertRaises(Exception) as ctx:  # noqa: BLE001
-            provider.chat([Message.user("ping")], SamplingParams(max_tokens=4))
-        self.assertNotIn("SSRF", str(ctx.exception))
+        resp = provider.chat([Message.user("ping")],
+                             SamplingParams(max_tokens=4))
+        self.assertFalse(resp.ok)
+        self.assertIn("Connection refused", resp.error)
+        self.assertNotIn("SSRF", resp.error)
 
     def test_router_fails_over_from_dead_ollama_to_mock(self) -> None:
         from nomorals.llm.providers import build_provider
@@ -41,7 +45,8 @@ class OllamaLoopbackTests(unittest.TestCase):
         router.add(OllamaProvider(base_url="http://127.0.0.1:9",
                                   max_retries=1),
                    primary=True, name="ollama")
-        router.add(build_provider("mock", model="mock-7b"), name="mock")
+        router.add(build_provider("mock", model="mock-7b",
+                                  allow_mock=True), name="mock")
         resp = router.chat([Message.user("ping")],
                            SamplingParams(max_tokens=4))
         self.assertTrue(resp.ok, resp.error)

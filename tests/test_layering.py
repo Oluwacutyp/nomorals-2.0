@@ -458,6 +458,19 @@ LAYERS: dict[str, int] = {
     "shows": 2,
     # web/ is the web surface organ, imported by agents (L5). L4.
     "web": 4,
+    # Wave-25 chat-surface departments (stickers/themes/audiosticker/
+    # birthdays/richmsg): each imports nothing from nomorals (relative
+    # imports only, measured 2026-12-23) and nothing imports them yet
+    # outside tests. L4 beside social/media/community — the chat
+    # surface (social, L4) must be able to consume them same-layer;
+    # at L5 every surface import would be upward. Birthdays is the
+    # consent-first reminder/banner organ (scheduler-adjacent, L4
+    # peer of community); the rest are media/chat-form departments.
+    "stickers": 4,
+    "themes": 4,
+    "audiosticker": 4,
+    "birthdays": 4,
+    "richmsg": 4,
 }
 
 #: Modules that sit outside the layer stack and may be imported by anything.

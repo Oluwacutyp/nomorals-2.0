@@ -80,7 +80,9 @@ class BuildProviderTests(unittest.TestCase):
             build_provider("definitely-not-a-provider")
 
     def test_whitespace_tolerant(self):
-        provider = build_provider("  mock ")
+        # allow_mock: the mock provider is explicit-opt-in only; the
+        # whitespace tolerance under test is the name parsing.
+        provider = build_provider("  mock ", allow_mock=True)
         self.assertIsInstance(provider, MockProvider)
 
 

@@ -30,8 +30,8 @@ single model vendor.
 
 Strictly layered. Lower layers never import higher layers. Dependencies point downward only.
 
-Diagram regenerated 2026-12-12 at HEAD `95452d6` from
-`tests/test_layering.py` (`LAYERS`: 125 packages, 175 `MODULE_PINS`,
+Diagram regenerated 2026-12-23 (wave-25 integrator) from
+`tests/test_layering.py` (`LAYERS`: 130 packages, 175 `MODULE_PINS`,
 71 grandfathered pairs — see that file for the authoritative map;
 this diagram is a rendering of it, not a second source of truth).
 Command census (2026-12-22, wave-14M): 254 `nm` CLI commands with
@@ -40,44 +40,47 @@ commands (338 public, all 786 listed) in
 `nomorals/social/chat/control.py`.
 
 ```
-┌───────────────────────────────────────────────────────────────────────────┐
-│ L7  SURFACE        api · builders · cmdline                                │
-│                    (entry points: HTTP API, app lifecycle, nm CLI)        │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L6  CONTROL        os · tui                                                │
-│                    (control plane; terminal UI)                           │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L5  AGENTS         agency · agents · autonomy · capability_ladder · backup · books · codews    │
-│                    connectors · console · context · craft · files ·      │
-│                    games · health · hub · immune · impossible ·           │
-│                    integrations · mesh · missions · partner · power ·     │
-│                    relay · search · stream · sync · travel · triage ·     │
-│                    triggers · visuals · wisdom · workspace                │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L4  CAPABILITIES   anime · audio · browser · careers · characters ·       │
-│                    commerce · community · computer · craftlibs ·         │
-│                    datasci · documents · finance · goals · hardware ·    │
-│                    learn · legal · maps · marketing · media ·             │
-│                    media_edit · music_sources · offline · plugins ·      │
-│                    property · recruitment · research · scheduler ·       │
-│                    skills · social · sources · studio · tools ·          │
-│                    music · vision · voice · web · webgames · wiki         │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L3  COGNITION      cognition · i18n · llm · matching · memory · planning  │
-│                    retrieval · security · ta · training                   │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L2  STATE          accounts · assets · commitments · decisions · family   │
-│                    focus · household · legacy · life · location · meta   │
-│                    native · people · preferences · publicface · pulses   │
-│                    reviews · scam · shows · storage                      │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L1  KERNEL         compat · core · identity · museum_failures             │
-├───────────────────────────────────────────────────────────────────────────┤
-│ L0  SHARED         organs_bus · tier0_rollback                             │
-└───────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ L7  SURFACE      api · builders · cmdline                                   │
+│                  (entry points: HTTP API, app lifecycle, nm CLI)            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L6  CONTROL      os · system_profile · tui                                  │
+│                  (control plane; terminal UI)                               │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L5  AGENTS       agency · agents · anticipation · autonomy · backup · books ·│
+│                  capability_ladder · codews · connectors · console ·        │
+│                  context · craft · files · games · health · hub · immune ·  │
+│                  impossible · integrations · learning · mesh · missions ·   │
+│                  museum · partner · polyglot · power · profiles · relay ·   │
+│                  search · self_improvement · stream · sync · tech_radar ·   │
+│                  travel · triage · triggers · visuals · wisdom · workspace  │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L4  CAPABILITIES anime · archives · audio · audiosticker · birthdays ·      │
+│                  browser · builders_proxy · careers · characters · commerce ·│
+│                  community · computer · craftlibs · datasci · documents ·   │
+│                  execbox · exporter · finance · goals · hardware · learn ·  │
+│                  legal · maps · marketing · media · media_edit · music ·    │
+│                  music_sources · offline · plugins · property · recruitment ·│
+│                  research · richmsg · scheduler · skills · social · sources ·│
+│                  stickers · studio · themes · tools · vision · voice · web ·│
+│                  webgames · wiki                                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L3  COGNITION    cognition · godtier · i18n · llm · matching · memory ·     │
+│                  planning · retrieval · security · ta · training ·          │
+│                  verification                                               │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L2  STATE        accounts · assets · commitments · decisions · family ·     │
+│                  focus · household · legacy · life · location · meta ·      │
+│                  native · people · preferences · publicface · pulses ·      │
+│                  reviews · scam · shows · storage                           │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L1  KERNEL       compat · core · identity · museum_failures                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ L0  SHARED       organs_bus · tier0_rollback                                │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Per-module pins (`MODULE_PINS`, 174 entries) place individual modules
+Per-module pins (`MODULE_PINS`, 175 entries) place individual modules
 at their true layer when the package is too coarse a unit (e.g.
 `nomorals.agency.sourcehealth` at L3, `nomorals.agency.wiring` at L5).
 Grandfathered upward imports (`KNOWN_VIOLATIONS`, 71 pairs) each carry
@@ -309,7 +312,7 @@ No-morals-ai/
 └── docs/                      deployment, termux, models, security
 ```
 
-`nomorals/` holds 125 packages (measured 2026-12-22, wave-14 layering sync;
+`nomorals/` holds 130 packages (measured 2026-12-23, wave-25 layering sync;
 `tests/test_layering.py::TestLayering::test_no_unmapped_packages`
 re-asserts the count and that every package has a layer on every run;
 `music/` shipped unmapped and was layered L4 in the 2026-12-12

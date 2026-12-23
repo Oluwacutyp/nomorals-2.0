@@ -56,19 +56,25 @@ def _isolated_download_failure_home(tmp_path, monkeypatch):
 # The delivered caption for the Lifestyle track since the one-card fix
 # (2026-12-01): the designed card + the typed-fallback hint + the
 # lyrics hint + the house footer. Pinned literally — this is what
-# the owner sees on the file message.
+# the owner sees on the file message. Repinned wave-25: the card now
+# renders through the chat design system (double-struck header,
+# script title/artist — media/music_card.py) and the hint gained the
+# Save/Similar/Preview line; the pin tracks the shipped caption
+# exactly, styling included.
 _LIFESTYLE_LINE = (
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "💥 Devon music engine 💥\n"
+    "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥\n"
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
-    "♪ Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ） ♫\n"
-    "🎤 Ayo Maff\n"
+    "♪ ℒ𝒾𝒻ℯ𝓈𝓉𝓎𝓁ℯ (𝒴𝒜 ℳ𝒜𝒩) ♫\n"
+    "🎤 𝒜𝓎ℴ ℳ𝒶𝒻𝒻\n"
     "(^～^;ゞ ♪\n"
     "✦•┈๑⋅⋯ ⋯⋅๑┈•✦\n"
     "\n"
     "🎛 Versions: Reverb · Nightcore · Slowed · Sped up — tap below, "
     "or type /play Lifestyle (YA MAN) reverb\n"
     "📜 Lyrics: tap below, or type /play lyrics Lifestyle (YA MAN)\n"
+    "💾 Save · ▶️ Similar · ▶️ Preview: tap below, "
+    "or reply /save to this song\n"
     "Powered by peacethefirst")
 
 
@@ -227,8 +233,9 @@ def test_fallthrough_tries_all_candidates_in_order():
     assert engine.download.call_count == 3
     assert sent is True
     assert out.startswith("✦")
-    assert "Devon music engine 💥" in out
-    assert "Ｌｉｆｅｓｔｙｌｅ （ＹＡ ＭＡＮ）" in out
+    # design-system header: double-struck, not plain (wave-25 repin)
+    assert "💥 𝔻𝔼𝕍𝕆ℕ 𝕄𝕌𝕊𝕀ℂ 𝔼ℕ𝔾𝕀ℕ𝔼 💥" in out
+    assert "♪ ℒ𝒾𝒻ℯ𝓈𝓉𝓎𝓁ℯ (𝒴𝒜 ℳ𝒜𝒩) ♫" in out  # script title
     assert len(rt.gateway.files) == 1
 
 

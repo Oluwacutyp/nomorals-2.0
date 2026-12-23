@@ -8,7 +8,8 @@ format-probe fall-through, expected-absent default, parse probe,
 tour probes, try-the-other-verb, fail-closed gate).
 
 Pins: durability of the REUSED partner ledger (reload round-trip,
-200-cap on reload, clear-gone-on-reload, namespace isolation,
+opt-in 200-cap on reload (slice 88: unlimited by default),
+clear-gone-on-reload, namespace isolation,
 both save-failure shapes incl. the #141 broken-home lesson,
 concurrent records, disk hits, subprocess-restart set) +
 converted-site behavior pins proving fallback value unchanged AND
@@ -95,7 +96,10 @@ def test_ledger_round_trip_via_reload(_tmp_home):
                      "runtime_meta.test"]  # newest-first
 
 
-def test_ledger_cap_200_on_reload(_tmp_home):
+def test_ledger_cap_200_on_reload(_tmp_home, monkeypatch):
+    # Slice 88: the 200 cap is opt-in via NM_CORE_FAILURES_MAX_ENTRIES
+    # (unlimited by default — no silent drop); pin the capped shape.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     for _ in range(250):
         record_failure("runtime_meta.test", ValueError("x"))
     _reset_for_reload()
@@ -188,7 +192,10 @@ def test_subprocess_round_trip(_tmp_home):
     assert out["sites"] == ["runtime_system.test", "runtime_meta.test"]
 
 
-def test_subprocess_cap_200(_tmp_home):
+def test_subprocess_cap_200(_tmp_home, monkeypatch):
+    # Slice 88 opt-in cap (see test_ledger_cap_200_on_reload); the
+    # env rides into the subprocess via _run_sub's os.environ copy.
+    monkeypatch.setenv("NM_CORE_FAILURES_MAX_ENTRIES", "200")
     _run_sub("from nomorals.agents.partner.failures import record_failure\n"
              "for _ in range(250):\n"
              "    record_failure('runtime_meta.test', ValueError('x'))\n",

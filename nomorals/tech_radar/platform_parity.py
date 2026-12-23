@@ -1,0 +1,1396 @@
+"""Platform feature-parity audit organ (wave 25, builder C).
+
+Devon vs the platforms themselves: WhatsApp native / Baileys /
+whatsmeow / best-in-class WhatsApp bots, Telegram Bot API / MTProto /
+userbot, and Discord (native + bot platform).  This is the *external*
+catalog — what the platform offers and whether Devon can do it — and
+complements ``social/chat/parity.py`` (the *internal* command x
+surface matrix) and ``producers.PlatformMatrixProducer`` (heuristic
+capability x surface token scan).  Neither of those names the native
+feature set; this organ does, feature by feature.
+
+Honesty rules, enforced by construction:
+
+* Every row carries an ``evidence`` pointer: ``module:symbol`` when
+  grep found an implementation, or the literal ``none found``.
+  Evidence is grep-based (adapter method / token presence), NOT live
+  proof — ``implemented`` means "code path exists", and the remedy
+  column says live proof is still owed where that matters.
+* ``unverified`` rows are features whose platform existence, route
+  availability, or Devon coverage could not be settled by grep
+  (newer/rolling platform features, ambiguous tokens).  They are
+  named, never silently dropped or upgraded.
+* ``platform-limited`` means the routes Devon actually runs cannot
+  express the feature (e.g. Discord slash commands need a bot
+  account; Devon runs a user client).  The remedy names the route
+  change that would lift it — absence of precedent is not a limit,
+  but a route shape is a fact until changed.
+* Each row carries a ``probe`` regex + files so the catalog can
+  re-verify itself against the tree (:func:`verify_evidence`):
+  an implemented/partial row whose probe vanished, or a gap row
+  whose probe appeared, is reported as drift for a human/agent to
+  re-judge.  The catalog never auto-upgrades its own verdicts.
+
+Outputs: machine-readable catalog (:func:`catalog_dict`), counts
+(:func:`counts`), a gap report (:func:`gap_report` /
+:func:`render_markdown`), radar ``Signal`` emission for gaps in the
+existing producer shape (:func:`signals_for_gaps`,
+:class:`PlatformParityProducer`), and a CLI
+(``python -m nomorals.tech_radar.platform_parity``).
+
+Layering: imports ``.models`` only; no adapter/runtime/network
+imports, so the organ stands alone and can run in an idle slice.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import time
+from collections import Counter
+from dataclasses import asdict, dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any, Iterable, Optional, Sequence
+
+from .models import Maturity, Signal, SignalKind
+
+__all__ = [
+    "ParityStatus", "Feature", "CATALOG", "catalog", "catalog_dict",
+    "counts", "gap_report", "render_markdown", "signals_for_gaps",
+    "verify_evidence", "audit", "ParityAudit", "PlatformParityProducer",
+    "main",
+]
+
+W = "nomorals/social/chat/whatsapp.py"
+T = "nomorals/social/chat/telegram.py"
+D = "nomorals/social/chat/discord.py"
+C = "nomorals/social/chat/control.py"
+G = "nomorals/social/chat/gateway.py"
+SP = "nomorals/social/chat/sticker_packs.py"
+GB = "nomorals/social/chat/group_broadcast.py"
+WC = "nomorals/social/chat/whatsapp_communities.py"
+LE = "nomorals/social/chat/live_edit.py"
+PL = "nomorals/social/chat/platform_limits.py"
+
+_DEFAULT_FILES = {"whatsapp": (W,), "telegram": (T,), "discord": (D,)}
+
+
+class ParityStatus(str, Enum):
+    IMPLEMENTED = "implemented"        # adapter code path found by grep
+    PARTIAL = "partial"                # receive-only / one route / degraded
+    GAP = "gap"                        # platform has it, Devon does not
+    PLATFORM_LIMITED = "platform-limited"  # current routes cannot express it
+    UNVERIFIED = "unverified"          # grep could not settle it; named
+
+
+_PRIORITY = {ParityStatus.GAP: 3, ParityStatus.PARTIAL: 2,
+             ParityStatus.UNVERIFIED: 2, ParityStatus.PLATFORM_LIMITED: 1,
+             ParityStatus.IMPLEMENTED: 0}
+
+
+@dataclass(frozen=True)
+class Feature:
+    """One native platform feature vs Devon's coverage of it."""
+
+    id: str
+    platform: str            # whatsapp | telegram | discord
+    feature: str
+    routes: str              # routes that can express it / Devon runs
+    benchmark: str           # native / library / best-bot reference
+    status: ParityStatus
+    evidence: str            # "module:symbol" or "none found ..."
+    remedy: str              # next step; for implemented, live proof owed
+    probe: str               # regex re-checked by verify_evidence
+    probe_files: tuple[str, ...] = ()
+
+    @property
+    def priority(self) -> int:
+        return _PRIORITY[self.status]
+
+    def files(self) -> tuple[str, ...]:
+        return self.probe_files or _DEFAULT_FILES[self.platform]
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["status"] = self.status.value
+        d["priority"] = self.priority
+        d["probe_files"] = list(self.files())
+        return d
+
+
+def _f(fid, platform, feature, routes, benchmark, status, evidence,
+       remedy, probe, files=()):
+    return Feature(fid, platform, feature, routes, benchmark,
+                   ParityStatus(status), evidence, remedy, probe,
+                   tuple(files))
+
+
+_LIVE = "live-proof on deployment (grep evidence only); keep probe green"
+_WA_BRIDGE = "native app; Baileys + whatsmeow bridges"
+_WA_BIZ = "WhatsApp Business native; Baileys/whatsmeow app-state"
+_TG_BOTH = "Telegram native; Bot API + MTProto userbot"
+_TG_BOT = "Telegram native; Bot API"
+_TG_USER = "Telegram native; MTProto userbot"
+_DC_BOT = "Discord native; bot platform (gateway/API)"
+_DC_USER = "Discord native; user client"
+
+_ROWS: list[Feature] = [
+    # ---------------------------------------------------- WhatsApp
+    _f("wa.status_post", "whatsapp", "Status post (text/media)",
+       "Baileys/whatsmeow status@broadcast", _WA_BRIDGE, "implemented",
+       f"{W}:send_status", _LIVE, r"def send_status"),
+    _f("wa.status_group", "whatsapp", "Group status",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_group_status", _LIVE, r"def send_group_status"),
+    _f("wa.status_audience", "whatsapp", "Status audience/privacy picker",
+       "Baileys/whatsmeow app-state", _WA_BRIDGE, "implemented",
+       f"{W}:status_audience/set_status_audience", _LIVE,
+       r"def (status_audience|set_status_audience)"),
+    _f("wa.status_viewers", "whatsapp", "Status viewers list",
+       "Baileys/whatsmeow receipts", _WA_BRIDGE, "implemented",
+       f"{W}:status_viewers", _LIVE, r"def status_viewers"),
+    _f("wa.status_reactions", "whatsapp", "Status emoji reactions",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:react_status", _LIVE, r"def react_status"),
+    _f("wa.status_2x", "whatsapp", "Status video 2x playback speed",
+       "native viewer only", "WhatsApp native viewer",
+       "platform-limited",
+       "none found (playback_speed/speed_up absent in adapter)",
+       "viewer-side control; bridges cannot set recipient playback. "
+       "Devon equivalent: re-encode a sped copy on request",
+       r"playback_speed|speed_up"),
+    _f("wa.status_music_collage", "whatsapp",
+       "Status music / photo collage / layout templates",
+       "native composer; bridge media send", "WhatsApp native composer",
+       "gap", "none found (music-status/collage absent in adapter)",
+       "compose collage/music status media Devon-side, send via "
+       "send_status; probe bridge acceptance live",
+       r"collage|music.{0,20}status|status.{0,20}music"),
+    _f("wa.status_voice", "whatsapp", "Voice status",
+       "Baileys/whatsmeow audio status", _WA_BRIDGE, "partial",
+       f"{W}:send_status (audio path not separately named); {C} mentions",
+       "name/verify the audio-status send path live; add explicit "
+       "voice-status entry if bridge needs a distinct shape",
+       r"def send_status"),
+    _f("wa.sticker_send", "whatsapp", "Sticker send (incl. sound stickers)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_media sticker kind + sound-sticker audio; {SP}",
+       _LIVE, r"sound sticker|sound-sticker"),
+    _f("wa.sticker_maker", "whatsapp", "Sticker maker / pack creation",
+       "Devon-side conversion; bridge send", "native sticker maker; "
+       "best bots (/sticker converters)", "partial",
+       f"{SP}:sticker packs; /sticker reply-media command",
+       "parity-check pack metadata (publisher, tray icon, animated) "
+       "against native maker output",
+       r"sticker_pack|send_sticker", (SP,)),
+    _f("wa.sticker_reactions", "whatsapp",
+       "Sticker reactions (react with a sticker)",
+       "unknown bridge shape", "WhatsApp native (rolling); best bots",
+       "unverified",
+       "none found (sticker-reaction token absent in adapter)",
+       "verify native availability + Baileys/whatsmeow reaction "
+       "payload shape live before claiming a route",
+       r"sticker.{0,30}react|react.{0,30}sticker"),
+    _f("wa.sticker_annotations", "whatsapp",
+       "Sticker/text annotations on status & media",
+       "native composer; bridge media send", "WhatsApp native composer",
+       "gap", "none found (annotate token absent in adapter)",
+       "render annotations into media Devon-side (emoji/text overlay) "
+       "and send; native annotation metadata route unverified",
+       r"sticker_annotation|annotate_sticker|annotation_overlay"),
+    _f("wa.channels", "whatsapp", "Channels/newsletters (create, follow, "
+       "post, react, invite resolve)",
+       "Baileys/whatsmeow newsletter", _WA_BRIDGE, "implemented",
+       f"{W}:channel_create/channel_post/channel_react/channel_follow",
+       _LIVE, r"def channel_(create|post|react|follow)"),
+    _f("wa.channel_stats", "whatsapp", "Channel analytics/insights",
+       "native admin insights; bridge metadata", "WhatsApp native",
+       "partial", f"{W}:channel_info (no analytics surface)",
+       "expose follower/view counts the bridges return; label what "
+       "native insights show that bridges cannot",
+       r"def channel_info"),
+    _f("wa.channel_monetization", "whatsapp",
+       "Channel subscriptions / status ads monetization",
+       "native business surfaces", "WhatsApp native (rolling)",
+       "gap", "none found (subscription/status-ads absent)",
+       "watch rollout; be-first route = Devon-side paid channel "
+       "gating until native route opens",
+       r"channel_subscription|status_ads|paid.{0,20}channel"),
+    _f("wa.communities", "whatsapp",
+       "Communities (create, link groups, members, settings)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:community_create/community_link_group; {WC}", _LIVE,
+       r"def community_(create|link_group|broadcast)"),
+    _f("wa.community_broadcast", "whatsapp",
+       "Community announcement broadcast",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:community_broadcast", _LIVE, r"def community_broadcast"),
+    _f("wa.polls", "whatsapp", "Polls (create + results)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_poll/poll_results", _LIVE, r"def send_poll"),
+    _f("wa.poll_multiselect", "whatsapp", "Poll multi-select / option media",
+       "Baileys/whatsmeow poll shape", _WA_BRIDGE, "unverified",
+       "none found (selectable_count absent in adapter); send_poll exists",
+       "check bridge poll payload for selectable-count + media "
+       "options live, then wire through send_poll",
+       r"selectable_count"),
+    _f("wa.view_once_send", "whatsapp", "View-once media send",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_view_once", _LIVE, r"def send_view_once"),
+    _f("wa.view_once_receive", "whatsapp",
+       "View-once receive handling (open-once semantics)",
+       "Baileys/whatsmeow inbound", _WA_BRIDGE, "partial",
+       f"{W} view-once tokens; {G} view-once handling",
+       "audit that received view-once media is never persisted/"
+       "re-forwarded beyond the one open; live-proof both bridges",
+       r"view.?once|viewOnce", (W, G)),
+    _f("wa.edits", "whatsapp", "Message edits (own, time-windowed)",
+       "Baileys/whatsmeow edit commands", _WA_BRIDGE, "implemented",
+       f"{W}:edit_message/edit_progress; {PL} text-edit scope", _LIVE,
+       r"def edit_message"),
+    _f("wa.reactions", "whatsapp", "Message reactions",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:react/react_message", _LIVE, r"def react(_message)?\b"),
+    _f("wa.list_messages", "whatsapp", "List messages (interactive lists)",
+       "Baileys/whatsmeow interactive", _WA_BRIDGE, "partial",
+       f"{W}:buttons form 'list' with learned fallback (rendering "
+       "unverified per account)",
+       "live-proof list rendering + tap return per bridge/account; "
+       "keep text fallback honest",
+       r"quick_reply|interactive"),
+    _f("wa.buttons", "whatsapp",
+       "Buttons (NativeFlow quick-reply / CTA)",
+       "Baileys/whatsmeow interactive", _WA_BRIDGE, "partial",
+       f"{W}:NativeFlow quick_reply form, unacked-interactive learning",
+       "same live-proof as lists; CTA url/call/copy-code variants "
+       "named separately once probed",
+       r"quick_reply"),
+    _f("wa.business_catalog", "whatsapp",
+       "Business catalog (read/create/update/delete products)",
+       "Baileys/whatsmeow catalog", _WA_BIZ, "implemented",
+       f"{W}:get_catalog/create_product/update_product/delete_product",
+       _LIVE, r"def (get_catalog|create_product)"),
+    _f("wa.business_labels", "whatsapp",
+       "Business labels (definitions, chat + message labels)",
+       "whatsmeow app-state / Baileys addLabel", _WA_BIZ, "implemented",
+       f"{W}:get_labels/edit_label/label_chat/label_message", _LIVE,
+       r"def (get_labels|edit_label|label_chat)"),
+    _f("wa.business_quick_replies", "whatsapp",
+       "Business quick replies (saved replies)",
+       "app-state quickReplies", _WA_BIZ, "gap",
+       "none found (quickReplies absent; quick_reply hits are buttons)",
+       "probe whatsmeow/Baileys app-state quick-reply sync; wire "
+       "list/create/send",
+       r"quickReplies|saved_repl"),
+    _f("wa.business_away_greeting", "whatsapp",
+       "Away / greeting messages (business automation)",
+       "app-state business automation", _WA_BIZ, "gap",
+       "none found (away_message/greeting_message absent)",
+       "probe app-state automation sync on both bridges; Devon-side "
+       "auto-reply is the fallback, labelled as such",
+       r"away_message|greeting_message"),
+    _f("wa.catalog_cart_orders", "whatsapp", "Catalog cart / orders",
+       "native commerce; bridge order messages", _WA_BIZ, "gap",
+       "none found (order_message/cart absent in adapter)",
+       "probe bridge order-message receive/send; wire order intake "
+       "into commerce department",
+       r"order_message|send_cart|cart_message"),
+    _f("wa.flows", "whatsapp", "WhatsApp Flows (in-chat forms)",
+       "Cloud API / native flow messages", "WhatsApp Business platform",
+       "gap", "none found (whatsapp_flow/flow_message absent)",
+       "probe whether bridges can send/receive flow messages; else "
+       "Devon form-in-chat equivalent via lists/buttons",
+       r"whatsapp_flow|flow_message|flows_message"),
+    _f("wa.template_messages", "whatsapp",
+       "Template messages (24h-window re-engagement)",
+       "Cloud API only", "WhatsApp Business platform (Cloud API)",
+       "platform-limited",
+       "none found; Devon runs Baileys/whatsmeow, not Cloud API",
+       "add a Cloud API route for business numbers if template "
+       "reach is wanted; companion bridges cannot express it",
+       r"template_message|message_template"),
+    _f("wa.click_to_whatsapp_ads", "whatsapp", "Click-to-WhatsApp ads",
+       "Meta ads + Cloud API", "Meta business platform", "gap",
+       "none found (ctwa/click_to_whatsapp absent)",
+       "ads-side surface; Devon route = referral/context intake on "
+       "first message, named once probed",
+       r"click_to_whatsapp|\bctwa\b"),
+    _f("wa.broadcast_lists", "whatsapp", "Broadcast lists",
+       "Baileys/whatsmeow broadcast JIDs", _WA_BRIDGE, "partial",
+       f"{W}:community_broadcast; {GB}:run_owner_broadcast "
+       "(group fan-out, not native broadcast lists)",
+       "probe native broadcast-list create/send on both bridges; "
+       "keep fan-out labelled until then",
+       r"def community_broadcast"),
+    _f("wa.disappearing", "whatsapp", "Disappearing messages timer",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:set_disappearing", _LIVE, r"def set_disappearing"),
+    _f("wa.pinned", "whatsapp", "Pinned messages",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:admin_pin/admin_unpin", _LIVE, r"def admin_pin"),
+    _f("wa.starred", "whatsapp", "Starred messages",
+       "Baileys/whatsmeow app-state", _WA_BRIDGE, "implemented",
+       f"{W}:star_message", _LIVE, r"def star_message"),
+    _f("wa.voice_speed", "whatsapp", "Voice-note playback speed (1.5x/2x)",
+       "native viewer; Devon re-encode", "WhatsApp native viewer",
+       "gap", "none found (voice-speed/playback-speed absent)",
+       "Devon equivalent: sped re-encode of a voice note on request "
+       "(ffmpeg atempo), delivered as a new note",
+       r"voice.{0,20}speed|playback.?speed|atempo"),
+    _f("wa.voice_transcription", "whatsapp", "Voice-note transcription",
+       "native (rolling) / Devon STT", "WhatsApp native; best bots",
+       "partial", f"{C}:/stt + /vnote transcripts (Devon-side)",
+       "surface transcript inline on voice-note receipt like native; "
+       "label Devon STT vs native",
+       r"transcri", (C,)),
+    _f("wa.voice_notes", "whatsapp", "Voice notes (PTT)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_voice", _LIVE, r"def send_voice"),
+    _f("wa.video_notes", "whatsapp", "Video notes (round video)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_video_note", _LIVE, r"def send_video_note"),
+    _f("wa.hd_media", "whatsapp", "HD photo/video send",
+       "Baileys/whatsmeow media quality", _WA_BRIDGE, "unverified",
+       "none found (hd/original-quality token absent); send_media exists",
+       "check bridge media-send quality/original flag live; wire "
+       "through send_media if present",
+       r"hd_photo|original_quality|send.{0,10}\bhd\b"),
+    _f("wa.location", "whatsapp", "Location / venue send",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_location/send_venue", _LIVE, r"def send_location"),
+    _f("wa.live_location", "whatsapp", "Live location sharing",
+       "Baileys/whatsmeow live-location messages", _WA_BRIDGE, "gap",
+       "none found (live_location absent in adapter)",
+       "probe bridge live-location send/update/stop; wire with "
+       "expiry + honest stop",
+       r"live_location"),
+    _f("wa.contact_card", "whatsapp", "Contact card (vCard) send",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:send_contact", _LIVE, r"def send_contact"),
+    _f("wa.forward", "whatsapp", "Forward messages",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:forward_message", _LIVE, r"def forward_message"),
+    _f("wa.quote_reply", "whatsapp", "Quote replies",
+       "Baileys/whatsmeow quoted", _WA_BRIDGE, "implemented",
+       f"{W} quoted-message handling throughout send path", _LIVE,
+       r"quoted"),
+    _f("wa.mention_all", "whatsapp", "Mention/tag all group members",
+       "bridge mentions array", "best WhatsApp bots (tagall)",
+       "implemented",
+       f"{W} mentions payload (/tagall + hidetag: bridges attach "
+       "JIDs as the message mention set)", _LIVE,
+       r"tagall|hidetag"),
+    _f("wa.admin", "whatsapp",
+       "Group admin (promote/demote/ban/restrict/delete)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:admin_promote/admin_ban/admin_restrict/admin_delete",
+       _LIVE, r"def admin_(promote|ban|restrict)"),
+    _f("wa.invite_links", "whatsapp", "Group invite links (create/revoke)",
+       "Baileys/whatsmeow invite code", _WA_BRIDGE, "partial",
+       f"{W}:group_join_link/group_revoke_invite (no invite-link "
+       "fetch/create named)",
+       "probe bridge invite-code fetch/reset; name create vs revoke "
+       "honestly per bridge",
+       r"def group_(join_link|revoke_invite)"),
+    _f("wa.join_requests", "whatsapp",
+       "Join requests / membership approval",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:admin_join_requests/admin_join_request/"
+       "group_join_approval", _LIVE, r"def admin_join_request"),
+    _f("wa.group_settings", "whatsapp",
+       "Group settings (announce-only, edit-info, add-member mode)",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:group_set_settings/group_member_add_mode", _LIVE,
+       r"def group_set_settings"),
+    _f("wa.group_events", "whatsapp", "Group events (create/RSVP)",
+       "native event messages; bridge shape unknown",
+       "WhatsApp native", "gap",
+       "none found (group_event/event_message absent in adapter)",
+       "probe bridge event-message send/receive; Devon RSVP "
+       "equivalent exists via /miniapp until native route lands",
+       r"group_event|event_message|create_event"),
+    _f("wa.profile", "whatsapp", "Profile name/about/photo",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:set_profile_name/set_about/set_profile_photo", _LIVE,
+       r"def set_profile_(name|photo)"),
+    _f("wa.privacy", "whatsapp", "Privacy settings (last seen, photo, about)",
+       "Baileys/whatsmeow app-state", _WA_BRIDGE, "implemented",
+       f"{W}:get_privacy/set_privacy", _LIVE, r"def (get|set)_privacy"),
+    _f("wa.presence_typing", "whatsapp", "Presence / typing / recording",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:typing/set_presence", _LIVE, r"def (typing|set_presence)"),
+    _f("wa.read_receipts", "whatsapp", "Read receipts / mark read",
+       "Baileys/whatsmeow", _WA_BRIDGE, "implemented",
+       f"{W}:mark_read/chat_mark_read", _LIVE, r"def mark_read"),
+    _f("wa.archive_mute", "whatsapp", "Archive / mute chats",
+       "Baileys/whatsmeow chat modify", _WA_BRIDGE, "implemented",
+       f"{W}:chat_archive/chat_mute/chat_modify", _LIVE,
+       r"def chat_(archive|mute|modify)"),
+    _f("wa.block_report", "whatsapp", "Block / report contact",
+       "Baileys/whatsmeow", _WA_BRIDGE, "partial",
+       f"{W}:block_user (report path not separately named)",
+       "probe bridge report-spam shape; name block vs report "
+       "separately",
+       r"def block_user"),
+    _f("wa.calls", "whatsapp", "Voice/video calls (place/answer)",
+       "native only; bridges see call signalling",
+       "WhatsApp native", "platform-limited",
+       f"{W}:reject_call only (no place/answer path)",
+       "companion bridges cannot carry call media; Devon route = "
+       "call awareness + reject + callback message, labelled",
+       r"def reject_call"),
+    _f("wa.chat_lock", "whatsapp", "Chat lock",
+       "native app lock; app-state unknown", "WhatsApp native",
+       "gap",
+       "none found in adapter (gateway chat_lock hits are threading "
+       "locks, not this feature)",
+       "probe app-state locked-chat sync; Devon-side lock equivalent "
+       "must not claim native lock",
+       r"locked_chat|chat_lock"),
+    _f("wa.usernames", "whatsapp", "Usernames (phone-number hiding)",
+       "native rollout; bridge JID shape", "WhatsApp native (rolling)",
+       "unverified",
+       f"ambiguous tokens in {C}; no adapter username route named",
+       "track rollout; audit JID assumptions (LID vs phone) before "
+       "it lands — stale-assumption candidate",
+       r"whatsapp.{0,20}username|username.{0,20}whatsapp", (W,)),
+    _f("wa.passkeys", "whatsapp", "Passkey account protection",
+       "native account surface", "WhatsApp native", "gap",
+       "none found (passkey absent in adapter)",
+       "account-surface feature; Devon role = setup guidance + "
+       "recovery hygiene, not bridge code",
+       r"passkey"),
+    _f("wa.avatar", "whatsapp", "Meta avatar / AI characters",
+       "native Meta surfaces", "WhatsApp native", "gap",
+       "none found (avatar/meta_ai/ai_hub absent in adapter)",
+       "watch bridge exposure; Devon persona surface is the "
+       "equivalent until a route exists",
+       r"meta_ai|ai_hub|avatar_sticker"),
+    _f("wa.reminders", "whatsapp", "Message reminders",
+       "native remind; Devon scheduler", "WhatsApp native (rolling)",
+       "partial", f"{C} reminder commands (Devon-side)",
+       "label Devon reminders vs native; probe native remind "
+       "app-state sync",
+       r"remind", (C,)),
+    _f("wa.ai_summary_translate", "whatsapp",
+       "AI message summaries / in-chat translation",
+       "native Meta AI; Devon LLM", "WhatsApp native (rolling)",
+       "partial", f"{C} translate/summary commands (Devon-side)",
+       "surface inline like native where route allows; label "
+       "Devon AI vs Meta AI",
+       r"translat", (C,)),
+    _f("wa.search", "whatsapp", "Message search (chat + global)",
+       "bridge history search", _WA_BRIDGE, "implemented",
+       f"{W}:search_messages/search_global", _LIVE,
+       r"def search_(messages|global)"),
+    _f("wa.linked_devices", "whatsapp",
+       "Linked devices / companion pairing",
+       "Baileys/whatsmeow companion", _WA_BRIDGE, "implemented",
+       f"{W} bridge pairing/linked-device handling", _LIVE,
+       r"linked_device|pairing"),
+    _f("wa.encrypted_backup", "whatsapp",
+       "End-to-end encrypted backup management",
+       "native account surface", "WhatsApp native", "unverified",
+       f"ambiguous tokens in {C}; no adapter backup route named",
+       "account-surface feature; verify whether any bridge exposes "
+       "backup state before claiming coverage",
+       r"encrypted_backup|backup.{0,20}encrypt", (W,)),
+]
+
+_ROWS += [
+    # ---------------------------------------------------- Telegram
+    _f("tg.channels", "telegram", "Channels (post/edit/views/discussion)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:forward_post/edit_post/channel_post_views/"
+       "channel_discussion_link", _LIVE,
+       r"def (edit_post|channel_post_views|channel_discussion_link)"),
+    _f("tg.channel_stats", "telegram", "Channel broadcast statistics",
+       "MTProto stats", _TG_USER, "implemented",
+       f"{T}:channel_broadcast_stats", _LIVE,
+       r"def channel_broadcast_stats"),
+    _f("tg.forum_topics", "telegram", "Forum topics (create/edit, threads)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_forum_topic_create/admin_forum_topic_edit/"
+       "message_thread_id routing", _LIVE,
+       r"def admin_forum_topic_(create|edit)"),
+    _f("tg.stories", "telegram", "Stories (post/view/react, user)",
+       "MTProto; Bot API post_story", _TG_BOTH, "implemented",
+       f"{T}:send_story/view_stories/react_to_story/post_story",
+       _LIVE, r"def (send_story|react_to_story|post_story)"),
+    _f("tg.channel_stories", "telegram", "Channel stories",
+       "MTProto + Bot API", _TG_BOTH, "implemented",
+       f"{T}:send_channel_story", _LIVE, r"def send_channel_story"),
+    _f("tg.live_stories", "telegram", "Live stories / story livestreams",
+       "MTProto live story shape", "Telegram native (newer)", "gap",
+       "none found (live_stor absent in adapter)",
+       "probe MTProto layer for live-story constructors; be-first "
+       "route via userbot when layer lands",
+       r"live_stor"),
+    _f("tg.mini_apps", "telegram", "Mini Apps (WebApp hosting/buttons)",
+       "Bot API web_app buttons + hosted page", _TG_BOT, "partial",
+       f"{C}:/miniapp is Devon group mini-apps in chat, not Telegram "
+       "WebApp hosting; no web_app token in adapter",
+       "host a Devon WebApp page + web_app keyboard buttons; keep "
+       "in-chat /miniapp as the cross-platform equivalent",
+       r"miniapp", (C,)),
+    _f("tg.inline_keyboards", "telegram", "Inline keyboards + callbacks",
+       "Bot API", _TG_BOT, "implemented",
+       f"{T}:_inline_markup/_handle_callback (signed callback data)",
+       _LIVE, r"def (_inline_markup|_handle_callback)"),
+    _f("tg.reply_keyboards", "telegram", "Reply keyboards",
+       "Bot API", _TG_BOT, "implemented",
+       f"{T} reply_markup/reply_keyboard handling; {G} keyboard routing",
+       _LIVE, r"reply_markup|reply_keyboard"),
+    _f("tg.inline_mode", "telegram", "Inline mode queries",
+       "Bot API", _TG_BOT, "implemented",
+       f"{T}:_handle_inline_query", _LIVE, r"def _handle_inline_query"),
+    _f("tg.polls_quiz", "telegram", "Polls & quizzes",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:send_poll/poll_options/channel_poll_results", _LIVE,
+       r"def send_poll"),
+    _f("tg.checklists", "telegram", "Checklists (to-do lists in chat)",
+       "Bot API/MTProto checklist shape", "Telegram native (newer)",
+       "gap",
+       f"none found in adapter (checklist tokens only in {C})",
+       "probe Bot API/MTProto checklist constructors; wire send + "
+       "toggle updates",
+       r"checklist"),
+    _f("tg.suggested_posts", "telegram", "Suggested posts (channel DMs)",
+       "Bot API/MTProto suggested-post shape", "Telegram native (newer)",
+       "gap", "none found (suggested_post absent in adapter)",
+       "probe constructors on both routes; wire accept/decline flow",
+       r"suggested_post"),
+    _f("tg.direct_messages_channel", "telegram",
+       "Direct-messages channel (monoforum)",
+       "MTProto monoforum", "Telegram native (newer)", "gap",
+       "none found (monoforum/direct_messages absent in adapter)",
+       "probe MTProto layer; treat as channel-DM surface in parity "
+       "matrix once routed",
+       r"monoforum|direct_messages"),
+    _f("tg.edits", "telegram", "Message/media/caption edits",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:edit_message/edit_media/edit_caption/edit_progress",
+       _LIVE, r"def edit_(message|media|caption)"),
+    _f("tg.reactions", "telegram", "Reactions (incl. big reactions)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:react (with_big path on bot route)", _LIVE,
+       r"def react\b"),
+    _f("tg.paid_reactions_stars", "telegram",
+       "Paid (Stars) reactions & paid media",
+       "Bot API paid media / Stars", "Telegram native; best bots",
+       "gap", "none found (paid_media/paid_reaction absent)",
+       "wire Stars paid-media send + paid-reaction intake; gate on "
+       "owner monetization policy",
+       r"paid_media|paid_reaction|star_reaction"),
+    _f("tg.stars_payments", "telegram",
+       "Stars payments/subscriptions (vs fiat invoices)",
+       "Bot API Stars (XTR)", _TG_BOT, "partial",
+       f"{T}:send_invoice/create_invoice_link in XTR Stars "
+       "(subscription period handling not named)",
+       "Stars subscription period + refund/transaction-history "
+       "handling beside one-off invoices",
+       r"\bXTR\b"),
+    _f("tg.payments_fiat", "telegram",
+       "Payments (invoices, pre-checkout, shipping)",
+       "Bot API", _TG_BOT, "partial",
+       f"{T}:send_invoice/_handle_pre_checkout_query in XTR Stars; "
+       "fiat provider-token path not named",
+       "fiat provider-token invoices + shipping-query flow named/"
+       "live-proofed beside Stars",
+       r"def (send_invoice|create_invoice_link)"),
+    _f("tg.gifts", "telegram", "Gifts (send/receive)",
+       "MTProto/Bot API gift shape", "Telegram native", "partial",
+       f"{T} gift token; {C} gift commands (Devon-side)",
+       "name the native gift send/receive path or label Devon "
+       "gifting as the equivalent",
+       r"\bgift\b"),
+    _f("tg.collectible_gifts", "telegram",
+       "Collectible gifts (upgrade/auction/transfer)",
+       "MTProto collectible shape", "Telegram native (newer)", "gap",
+       "none found (collectible-gift/auction-gift absent)",
+       "probe MTProto constructors; owner-asset guard before any "
+       "transfer/auction action",
+       r"collectible.{0,20}gift|gift.{0,20}(upgrade|auction)"),
+    _f("tg.boosts", "telegram", "Channel boosts (read/convert updates)",
+       "Bot API + MTProto", _TG_BOTH, "partial",
+       f"{T}:admin_user_boosts/_convert_boost (read side)",
+       "giving a boost as userbot + boost-gated perks named/live-"
+       "proofed",
+       r"def admin_user_boosts|def _convert_boost"),
+    _f("tg.custom_emoji", "telegram", "Custom/premium emoji packs",
+       "Bot API sticker/emoji sets", _TG_BOT, "implemented",
+       f"{T}:create_or_extend_custom_emoji_pack/send_custom_emoji",
+       _LIVE, r"def (create_or_extend_custom_emoji_pack|"
+       r"send_custom_emoji)"),
+    _f("tg.business_connection", "telegram",
+       "Business connection / business chatbot",
+       "Bot API business_connection", _TG_BOT, "partial",
+       f"{T}:business_connections/_note_business_connection (intake)",
+       "reply-as-business send path + rights scoping live-proofed",
+       r"def business_connections|business_connection"),
+    _f("tg.scheduled", "telegram", "Scheduled messages",
+       "MTProto (userbot); Bot API cannot schedule", _TG_USER,
+       "implemented",
+       f"{T}:send_scheduled/send_scheduled_media (userbot route)",
+       _LIVE + "; bot route stays platform-limited, labelled",
+       r"def send_scheduled"),
+    _f("tg.silent", "telegram", "Silent messages",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T} silent/disable_notification handling", _LIVE,
+       r"silent|disable_notification"),
+    _f("tg.spoiler", "telegram", "Spoiler media/text",
+       "Bot API + MTProto entities", _TG_BOTH, "partial",
+       f"{T} spoiler tokens (2 hits; send path not named)",
+       "name spoiler send (media + text entity) on both routes, "
+       "live-proof rendering",
+       r"spoiler"),
+    _f("tg.disappearing", "telegram", "Disappearing / auto-delete timer",
+       "MTProto + Bot API", _TG_BOTH, "implemented",
+       f"{T}:set_disappearing", _LIVE, r"def set_disappearing"),
+    _f("tg.view_once_ttl", "telegram", "Self-destructing (TTL) media",
+       "MTProto TTL media", _TG_USER, "partial",
+       f"{T} view-once/TTL tokens in media handling",
+       "name TTL send + receive semantics per route; never persist "
+       "beyond the timer",
+       r"view.?once|viewOnce"),
+    _f("tg.pinned", "telegram", "Pinned messages (incl. unpin all)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_pin/admin_unpin/admin_unpin_all", _LIVE,
+       r"def admin_pin"),
+    _f("tg.voice_video_notes", "telegram", "Voice & video notes",
+       "Bot API + MTProto media kinds", _TG_BOTH, "implemented",
+       f"{T} voice_note/video_note media handling", _LIVE,
+       r"voice_note|video_note"),
+    _f("tg.voice_transcription", "telegram",
+       "Voice transcription (Premium native vs Devon STT)",
+       "native Premium; Devon STT", "Telegram Premium; best bots",
+       "partial", f"{C}:/stt + /vnote (Devon-side)",
+       "inline transcript on receipt; label Devon STT vs Premium",
+       r"transcri", (C,)),
+    _f("tg.translation", "telegram", "In-chat translation",
+       "native Premium; Devon LLM", "Telegram Premium", "partial",
+       f"{C} translate commands (Devon-side)",
+       "one-tap translate affordance per surface; label Devon vs "
+       "native",
+       r"translat", (C,)),
+    _f("tg.discussion_comments", "telegram",
+       "Channel discussion group / comments",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:channel_discussion_link", _LIVE,
+       r"def channel_discussion_link"),
+    _f("tg.invite_links", "telegram",
+       "Invite links (create/edit/revoke/referral)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_create_invite_link/admin_edit_invite_link/"
+       "admin_revoke_invite_link/admin_referral_invite_link", _LIVE,
+       r"def admin_(create|edit|revoke)_invite_link"),
+    _f("tg.join_requests", "telegram", "Join requests / approval",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_join_request/admin_answer_join_query/"
+       "admin_dm_applicant", _LIVE, r"def admin_join_request"),
+    _f("tg.slow_mode", "telegram", "Slow mode",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_set_slow_mode/chat_slow_mode_delay", _LIVE,
+       r"def admin_set_slow_mode"),
+    _f("tg.admin_rights", "telegram",
+       "Admin rights (promote/demote/restrict/ban sender chat)",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_promote/admin_restrict/admin_ban_sender_chat/"
+       "admin_my_rights", _LIVE,
+       r"def admin_(promote|restrict|ban_sender_chat)"),
+    _f("tg.member_tags", "telegram", "Member tags / custom titles",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:admin_set_member_tag", _LIVE, r"def admin_set_member_tag"),
+    _f("tg.ephemeral_messages", "telegram",
+       "Ephemeral messages (visible to one member)",
+       "Bot API ephemeral send", _TG_BOT, "implemented",
+       f"{T}:send_ephemeral (both adapter classes)", _LIVE,
+       r"def send_ephemeral"),
+    _f("tg.message_drafts", "telegram",
+       "Message drafts / streaming replies",
+       "Bot API sendMessageDraft", _TG_BOT, "implemented",
+       f"{T}:send_message_draft", _LIVE, r"def send_message_draft"),
+    _f("tg.rich_formatting", "telegram",
+       "Rich formatting / entities / expandable quotes",
+       "Bot API + MTProto entities", _TG_BOTH, "implemented",
+       f"{T} entity/parse-mode handling throughout send path", _LIVE,
+       r"parse_mode|entities"),
+    _f("tg.link_preview_control", "telegram", "Link-preview control",
+       "Bot API link_preview_options", _TG_BOT, "gap",
+       "none found (link_preview/disable_web_page_preview absent)",
+       "wire link_preview_options (disable/prefer-small/show-above) "
+       "into bot send path",
+       r"link_preview|disable_web_page_preview"),
+    _f("tg.deep_links", "telegram", "Deep links / start parameters",
+       "Bot API start/startapp params", _TG_BOT, "gap",
+       "none found (deep_link/start_param absent in adapter)",
+       "parse + route /start payloads (referral, onboarding, "
+       "mini-app launch) with attribution",
+       r"deep_link|start_param|startapp"),
+    _f("tg.login_widget", "telegram", "Telegram Login widget",
+       "web login widget + bot auth", "Telegram platform", "gap",
+       "none found (login_widget/telegram_login absent)",
+       "add login-widget verification for Devon web surfaces",
+       r"login_widget|telegram_login"),
+    _f("tg.passport", "telegram", "Telegram Passport",
+       "Bot API passport data", _TG_BOT, "gap",
+       f"none found in adapter (passport tokens only in {C})",
+       "only if identity-document intake is wanted; owner-gated, "
+       "encrypted-data handling named first",
+       r"passport"),
+    _f("tg.games", "telegram", "Games platform (sendGame/scores)",
+       "Bot API games", _TG_BOT, "gap",
+       "none found (send_game/game_short_name absent)",
+       "Devon games run in-chat; native game surface = HTML5 game "
+       "hosting + score tables if wanted",
+       r"send_game|game_short_name"),
+    _f("tg.dice", "telegram", "Dice / animated emoji outcomes",
+       "Bot API sendDice", _TG_BOT, "partial",
+       f"{T} dice tokens (send path not separately named)",
+       "name sendDice + value read-back for games/fairness proofs",
+       r"dice"),
+    _f("tg.location_contact", "telegram", "Location/venue/contact send",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:send_location/send_venue/send_contact", _LIVE,
+       r"def send_(location|venue|contact)"),
+    _f("tg.forward_copy", "telegram", "Forward / copy messages",
+       "Bot API + MTProto", _TG_BOTH, "implemented",
+       f"{T}:forward_post/copy_message", _LIVE,
+       r"def (forward_post|copy_message)"),
+    _f("tg.archive_mute_block", "telegram", "Archive/mute/block/report",
+       "MTProto + Bot API", _TG_BOTH, "implemented",
+       f"{T}:archive_chat/mute_chat/block_user/admin_report_peer",
+       _LIVE, r"def (archive_chat|mute_chat|block_user)"),
+    _f("tg.search_global", "telegram", "Global message search",
+       "MTProto search", _TG_USER, "implemented",
+       f"{T}:search_global/search_messages", _LIVE,
+       r"def search_global"),
+    _f("tg.profile", "telegram", "Profile/bio/photo (bot + user)",
+       "Bot API bot fields; MTProto user profile", _TG_BOTH, "partial",
+       f"{T}:set_bot_name/set_bot_description/user_photo_path "
+       "(userbot own-profile set not named)",
+       "name userbot own-profile set (name/bio/photo) or label "
+       "bot-only",
+       r"def set_bot_(name|description)"),
+    _f("tg.privacy", "telegram", "Privacy settings",
+       "MTProto privacy rules", _TG_USER, "partial",
+       f"{T} privacy tokens throughout (read/write split unnamed)",
+       "name privacy read vs write per category; live-proof",
+       r"privacy"),
+    _f("tg.two_step", "telegram", "Two-step verification management",
+       "MTProto account password", _TG_USER, "unverified",
+       f"{T} two-step tokens (2 hits; management path unnamed)",
+       "verify what the tokens do; account-security surface is "
+       "owner-guided, never automated silently",
+       r"two_step|two_factor"),
+    _f("tg.secret_chats", "telegram", "Secret chats",
+       "MTProto secret-chat protocol (not Telethon route)",
+       "Telegram native", "platform-limited",
+       "none found (secret_chat absent in adapter)",
+       "Telethon route does not carry secret chats; be-first route "
+       "= dedicated secret-chat client leg if wanted",
+       r"secret_chat"),
+    _f("tg.mtproto_proxy", "telegram", "MTProto proxy links",
+       "MTProto proxy protocol", "Telegram native", "gap",
+       "none found (mtproto_proxy/proxy_link absent)",
+       "proxy link parse/serve for censorship-resistance surface",
+       r"mtproto_proxy|proxy_link"),
+    _f("tg.voice_chats", "telegram", "Voice chats / group calls",
+       "MTProto group-call (WebRTC leg)", "Telegram native; best "
+       "userbots", "gap",
+       "none found (only can_manage_video_chats permission flag; "
+       "no group-call join/speak path)",
+       "group-call join/speak leg (native WebRTC) — polyglot "
+       "candidate; Devon audio rooms are the interim equivalent",
+       r"join_voice_chat|group_call|start_group_call|voice_chat_join"),
+    _f("tg.live_streams", "telegram", "Channel/group livestreams (RTMP)",
+       "MTProto live stream", "Telegram native", "unverified",
+       f"{LE} live-stream tokens are live-edit streaming, not "
+       "broadcast livestream; adapter route unnamed",
+       "probe MTProto stream constructors + RTMP ingest path",
+       r"live_stream|livestream|rtmp", (T,)),
+    _f("tg.giveaways", "telegram", "Giveaways (channel prize draws)",
+       "Bot API/MTProto giveaway shape", "Telegram native", "partial",
+       f"{T} giveaway token; {C} giveaway commands",
+       "name native giveaway create/results intake vs Devon draws",
+       r"giveaway"),
+    _f("tg.affiliate", "telegram", "Affiliate programs (Stars referral)",
+       "Bot API affiliate shape", "Telegram native (newer)", "gap",
+       "none found (affiliate absent in adapter)",
+       "probe affiliate constructors; revenue attribution ledger "
+       "before enabling",
+       r"affiliate"),
+    _f("tg.fact_check", "telegram", "Fact-check labels on posts",
+       "MTProto fact-check shape", "Telegram native (newer)", "gap",
+       f"none found in adapter (fact_check token only in {C})",
+       "read fact-check annotations on channel posts; never "
+       "auto-apply labels",
+       r"fact_check|fact-check"),
+    _f("tg.ai_editor", "telegram", "AI editor / style rewrite in composer",
+       "native composer AI; Devon LLM", "Telegram native (newer)",
+       "gap", "none found (ai_editor/ai-compose absent in adapter)",
+       "Devon rewrite command is the equivalent; label vs native",
+       r"ai_editor|ai_compose"),
+    _f("tg.collectible_usernames", "telegram",
+       "Collectible usernames / Fragment auctions",
+       "MTProto + Fragment/TON", "Telegram native", "partial",
+       f"{T} collectible tokens; {C} collectible commands",
+       "read-only valuation/watch first; owner-asset guard before "
+       "any bid/transfer",
+       r"collectible"),
+    _f("tg.bot_commands_menu", "telegram",
+       "Bot command menu + per-scope commands",
+       "Bot API setMyCommands scopes", _TG_BOT, "implemented",
+       f"{T}:set_default_commands/admin_set_member_commands/"
+       "admin_set_admin_commands", _LIVE,
+       r"def (set_default_commands|admin_set_member_commands)"),
+    _f("tg.webhook_polling", "telegram", "Webhook vs long-polling intake",
+       "Bot API", _TG_BOT, "partial",
+       f"{T} polling intake implemented; webhook token only",
+       "webhook leg for hosted deployments (secret token, drop-"
+       "pending semantics) beside polling",
+       r"webhook"),
+    _f("tg.protected_content", "telegram",
+       "Protected content (no-forward chats/posts)",
+       "Bot API protect_content; MTProto noforwards", _TG_BOTH,
+       "gap", "none found (protect_content/protected_content absent)",
+       "wire protect flag on send + respect inbound no-forward "
+       "semantics in memory/forward paths",
+       r"protect_content|protected_content|no_forward"),
+    _f("tg.message_effects", "telegram", "Message effects (full-screen)",
+       "Bot API message_effect_id", _TG_BOT, "gap",
+       "none found (message_effect/effect_id absent)",
+       "wire effect ids into bot send for celebration surfaces",
+       r"message_effect|effect_id"),
+    _f("tg.premium_gift", "telegram", "Premium subscription gifting",
+       "MTProto/Bot API premium gift", "Telegram native", "partial",
+       f"{T} premium-gift token; {C} gift commands",
+       "name native premium-gift path; owner-spend guard",
+       r"premium.{0,20}gift|gift.{0,20}premium"),
+    _f("tg.newer_platform_bets", "telegram",
+       "Passkeys / age verification / Cocoon AI compute",
+       "native account/platform surfaces", "Telegram native (rolling)",
+       "unverified",
+       "none found (passkey/cocoon/age-verify absent in adapter)",
+       "radar-watch each; catalog splits into own rows when a "
+       "route shape is verifiable",
+       r"passkey|cocoon|age_verif"),
+]
+
+_ROWS += [
+    # ----------------------------------------------------- Discord
+    _f("dc.channels_dms", "discord", "Text channels & DMs (send/receive)",
+       "user client (discord.py)", _DC_USER, "implemented",
+       f"{D}:send/start_dm/history", _LIVE, r"def (send|start_dm)\b"),
+    _f("dc.threads", "discord", "Threads (participate; create/archive)",
+       "user client", _DC_USER, "partial",
+       f"{D} thread channels map to group chats (participate); "
+       "create/archive/lock not named",
+       "thread create/archive/lock + forum-thread parity",
+       r"thread"),
+    _f("dc.forum_channels", "discord", "Forum channels",
+       "gateway channel types", _DC_BOT, "gap",
+       "none found (forum_channel absent in adapter)",
+       "forum post create/list/reply; tags + applied-tag filters",
+       r"forum_channel|channel_type.{0,20}forum"),
+    _f("dc.media_channels", "discord", "Media channels",
+       "gateway channel types", _DC_BOT, "gap",
+       "none found (media_channel absent in adapter)",
+       "media-channel post/gallery handling beside forum leg",
+       r"media_channel"),
+    _f("dc.slash_commands", "discord", "Slash / application commands",
+       "bot account only", _DC_BOT, "platform-limited",
+       "none found (slash/app_command absent); Devon runs a user "
+       "client, which cannot register commands",
+       "add a Discord bot-account route (best-route routing) to "
+       "register slash/context-menu commands",
+       r"slash|app_command|application_command"),
+    _f("dc.components", "discord",
+       "Components (buttons/selects/modals)",
+       "bot account only; Devon text buttons", _DC_BOT, "partial",
+       f"{D} derived text buttons; no native component send "
+       "(select_menu/modal absent)",
+       "bot route for native components; text-button fallback stays "
+       "labelled on user route",
+       r"button"),
+    _f("dc.embeds", "discord", "Rich embeds",
+       "bot/webhook send; user receive", _DC_BOT, "partial",
+       f"{D} embed token (receive side); no embed send named",
+       "embed send via bot/webhook route; user route renders "
+       "Devon cards as text/media",
+       r"embed"),
+    _f("dc.reactions", "discord", "Reactions (add/read)",
+       "user client", _DC_USER, "implemented",
+       f"{D}:react/read_reactions", _LIVE, r"def (react|read_reactions)"),
+    _f("dc.super_reactions", "discord", "Super reactions",
+       "native/Nitro surface", "Discord native", "gap",
+       "none found (super_reaction absent in adapter)",
+       "probe gateway super-reaction payload; receive-side "
+       "recognition first",
+       r"super_reaction|super reaction"),
+    _f("dc.polls", "discord", "Native polls (create/vote/results)",
+       "gateway poll shape", _DC_BOT, "partial",
+       f"{D} poll envelope recognition (receive only)",
+       "poll create + vote + results read on user/bot routes",
+       r"poll"),
+    _f("dc.edits", "discord", "Message edits (own)",
+       "user client", _DC_USER, "implemented",
+       f"{D}:edit_message/edit_progress", _LIVE, r"def edit_message"),
+    _f("dc.pinned", "discord", "Pinned messages",
+       "user/bot pin endpoints", _DC_USER, "gap",
+       "none found (pin_message/pinned absent in adapter)",
+       "pin/unpin/list pins per channel with permission honesty",
+       r"pin_message|pinned"),
+    _f("dc.voice_stage", "discord", "Voice channels & stage channels",
+       "voice gateway (native leg)", _DC_BOT, "gap",
+       "none found (voice/stage join absent in adapter)",
+       "voice join/speak/listen leg (polyglot native candidate); "
+       "Devon audio rooms interim",
+       r"voice_channel|stage_channel|join_voice"),
+    _f("dc.soundboard", "discord", "Soundboard",
+       "voice gateway soundboard", _DC_BOT, "gap",
+       "none found (soundboard absent in adapter)",
+       "rides the voice leg; soundboard send/list once voice lands",
+       r"soundboard"),
+    _f("dc.activities", "discord", "Embedded activities / apps launcher",
+       "bot activities platform", _DC_BOT, "gap",
+       "none found (embedded_activity/app_launcher absent)",
+       "bot route + activity launch; Devon games in-chat interim",
+       r"embedded_activity|app_launcher|entry_point_command"),
+    _f("dc.events", "discord", "Scheduled events",
+       "guild scheduled-events API", _DC_BOT, "gap",
+       "none found (scheduled_event/guild_event absent in adapter)",
+       "event create/list/RSVP intake into calendar surface",
+       r"scheduled_event|guild_event"),
+    _f("dc.automod", "discord", "AutoMod rules",
+       "guild automod API (bot)", _DC_BOT, "gap",
+       "none found (automod absent in adapter)",
+       "bot route; Devon group-defense is the cross-platform "
+       "equivalent, labelled",
+       r"automod|auto_mod"),
+    _f("dc.audit_log", "discord", "Audit log reading",
+       "guild audit-log API (bot)", _DC_BOT, "gap",
+       "none found (audit_log absent in adapter)",
+       "bot route; feed moderation ledger",
+       r"audit_log"),
+    _f("dc.roles_permissions", "discord",
+       "Roles & permission overwrites (admin)",
+       "guild admin API", _DC_BOT, "gap",
+       "none found (role admin absent in adapter; members list only)",
+       "role CRUD/assign + overwrite editing with permission "
+       "honesty per route",
+       r"def (create_role|assign_role|set_permissions)|"
+       r"permission_overwrite"),
+    _f("dc.onboarding_welcome", "discord",
+       "Onboarding / welcome screen / server guide",
+       "guild onboarding API (bot)", _DC_BOT, "gap",
+       "none found (onboarding/welcome_screen absent in adapter)",
+       "bot route; Devon welcome flow is interim equivalent",
+       r"onboarding|welcome_screen"),
+    _f("dc.discovery", "discord", "Server discovery / directory",
+       "discovery surfaces", "Discord native", "gap",
+       "none found (server_directory/discovery absent in adapter)",
+       "discovery listing health checks for public servers",
+       r"server_directory|discoverable"),
+    _f("dc.boosts_nitro", "discord", "Server boosts / Nitro perks",
+       "native premium surfaces", "Discord native", "gap",
+       "none found (nitro/premium_tier absent in adapter)",
+       "read boost tier/perks for capability gating (emoji slots, "
+       "audio quality)",
+       r"nitro|premium_tier"),
+    _f("dc.stickers_emoji", "discord", "Stickers & custom emoji (send)",
+       "user/bot sticker send", _DC_USER, "partial",
+       f"{D} sticker envelope recognition (receive only)",
+       "sticker/emoji send + guild emoji/sticker inventory",
+       r"sticker"),
+    _f("dc.voice_messages", "discord", "Voice messages",
+       "user client attachments", _DC_USER, "partial",
+       f"{D} is_voice_message receive recognition; send shape unnamed",
+       "voice-message send with waveform/duration metadata",
+       r"voice_message"),
+    _f("dc.voice_transcription", "discord", "Voice transcription",
+       "Devon STT", "best Discord bots", "partial",
+       f"{C}:/stt + /vnote (Devon-side)",
+       "inline transcript on voice-message receipt",
+       r"transcri", (C,)),
+    _f("dc.forward", "discord", "Native message forwarding",
+       "gateway forward shape", _DC_USER, "partial",
+       f"{D} envelope carries a forward slot (always None today); "
+       "no native forward send",
+       "native forward send + forwarded-from recognition; "
+       "copy-forward labelled until then",
+       r'"forward"'),
+    _f("dc.message_effects", "discord", "Message effects / emoji effects",
+       "native effects surface", "Discord native (newer)", "gap",
+       "none found (message_effect absent in adapter)",
+       "receive recognition first; send shape probe",
+       r"message_effect"),
+    _f("dc.avatar_deco_shop", "discord",
+       "Avatar decorations / profile effects / shop",
+       "native collectibles shop", "Discord native", "gap",
+       "none found (avatar_decoration/profile_effect absent)",
+       "read-only profile decoration recognition; purchases are "
+       "owner-surface only",
+       r"avatar_decoration|profile_effect"),
+    _f("dc.quests_orbs", "discord", "Quests / Orbs rewards",
+       "native quests surface", "Discord native (newer)", "gap",
+       "none found (orbs absent; quest tokens are Devon quests)",
+       "radar-watch; no automation of reward claims without owner "
+       "direction",
+       r"\borbs\b|discord_quest"),
+    _f("dc.family_center", "discord", "Family Center",
+       "native safety surface", "Discord native", "gap",
+       "none found (family_center absent in adapter)",
+       "account-safety surface; guidance only",
+       r"family_center"),
+    _f("dc.clips_remix", "discord", "Clips / remix media",
+       "native media surfaces", "Discord native (newer)", "gap",
+       "none found (remix/clip-send absent in adapter)",
+       "receive recognition; Devon clip pipeline is equivalent",
+       r"\bremix\b|send_clip"),
+    _f("dc.webhooks", "discord", "Webhooks (create/send)",
+       "channel webhooks API", _DC_BOT, "gap",
+       "none found (webhook absent in adapter)",
+       "webhook send route (embeds/components-lite) beside user "
+       "client; secret handling named",
+       r"webhook"),
+    _f("dc.autocomplete_context_menu", "discord",
+       "Autocomplete & context-menu commands",
+       "bot account only", _DC_BOT, "platform-limited",
+       "none found (autocomplete/context_menu absent); user client "
+       "cannot register them",
+       "rides the Discord bot-account route (see dc.slash_commands)",
+       r"autocomplete|context_menu"),
+    _f("dc.presence_status", "discord", "Presence / custom status",
+       "user client presence", _DC_USER, "partial",
+       f"{D}:typing + presence tokens; custom-status set unnamed",
+       "custom status/activity set with owner control",
+       r"typing"),
+    _f("dc.history_search", "discord", "History & message search",
+       "user client history; search API", _DC_USER, "partial",
+       f"{D}:history (search not named)",
+       "guild/DM search leg beside history paging",
+       r"def history"),
+    _f("dc.servers_members", "discord", "Servers/members/contacts listing",
+       "user client", _DC_USER, "implemented",
+       f"{D}:servers/members/contacts", _LIVE,
+       r"def (servers|members|contacts)"),
+    _f("dc.new_member_welcome", "discord", "New-member greeting hook",
+       "user client member events", _DC_USER, "partial",
+       f"{D} on_new_member hook (deduplicated across restarts)",
+       "welcome flow parity with Telegram/WhatsApp group surfaces",
+       r"on_new_member"),
+    _f("dc.media_attachments", "discord", "Media/attachment send & fetch",
+       "user client", _DC_USER, "implemented",
+       f"{D}:send_media/fetch_media", _LIVE,
+       r"def (send_media|fetch_media)"),
+    _f("dc.quote_reply_mentions", "discord", "Replies & mentions",
+       "user client", _DC_USER, "implemented",
+       f"{D} quoted/mention handling in envelope + send path",
+       _LIVE, r"mention"),
+    _f("dc.markdown_spoiler_silent", "discord",
+       "Markdown / spoiler / silent (@silent) messages",
+       "user client message flags", _DC_USER, "partial",
+       f"{D} markdown token; spoiler/silent absent",
+       "spoiler wrapping + silent flag on send; formatting parity "
+       "audit vs Telegram entities",
+       r"markdown"),
+    _f("dc.invites_slowmode_admin", "discord",
+       "Invites / slowmode / channel admin",
+       "guild admin API", _DC_BOT, "gap",
+       "none found (invite/slowmode absent in adapter)",
+       "invite create/list/revoke + slowmode + channel edit with "
+       "permission honesty",
+       r"invite|slowmode|slow_mode"),
+    _f("dc.clyde_ai", "discord", "Clyde / native AI surfaces",
+       "native AI", "Discord native", "gap",
+       "none found (clyde absent in adapter)",
+       "Devon is the AI surface; label vs native, radar-watch",
+       r"clyde"),
+]
+
+CATALOG: tuple[Feature, ...] = tuple(_ROWS)
+
+
+# ------------------------------------------------------------ queries
+
+def catalog(platform: Optional[str] = None,
+            status: Optional[str | ParityStatus] = None
+            ) -> tuple[Feature, ...]:
+    """Catalog rows, optionally filtered by platform and/or status."""
+    rows = CATALOG
+    if platform:
+        rows = tuple(r for r in rows if r.platform == platform)
+    if status:
+        want = ParityStatus(status)
+        rows = tuple(r for r in rows if r.status is want)
+    return rows
+
+
+def catalog_dict(platform: Optional[str] = None,
+                 status: Optional[str | ParityStatus] = None
+                 ) -> dict[str, Any]:
+    """Machine-readable catalog: counts + feature rows."""
+    rows = catalog(platform, status)
+    return {"counts": counts(rows),
+            "features": [r.to_dict() for r in rows]}
+
+
+def counts(rows: Iterable[Feature] = CATALOG) -> dict[str, Any]:
+    """Feature counts by status, overall and per platform."""
+    rows = tuple(rows)
+    by_status = Counter(r.status.value for r in rows)
+    by_platform: dict[str, dict[str, int]] = {}
+    for r in rows:
+        by_platform.setdefault(r.platform, Counter())[r.status.value] += 1
+    return {
+        "total": len(rows),
+        "by_status": {s.value: by_status.get(s.value, 0)
+                      for s in ParityStatus},
+        "by_platform": {p: {s.value: c.get(s.value, 0)
+                            for s in ParityStatus}
+                        for p, c in sorted(by_platform.items())},
+    }
+
+
+def gap_report(rows: Iterable[Feature] = CATALOG) -> dict[str, Any]:
+    """Everything not implemented, priority-ordered, with remedies."""
+    rows = tuple(rows)
+    open_rows = sorted(
+        (r for r in rows if r.status is not ParityStatus.IMPLEMENTED),
+        key=lambda r: (-r.priority, r.platform, r.id))
+    return {"counts": counts(rows),
+            "open": [r.to_dict() for r in open_rows]}
+
+
+def render_markdown(report: Optional[dict[str, Any]] = None) -> str:
+    """Human-readable gap report (markdown)."""
+    report = report if report is not None else gap_report()
+    c = report["counts"]
+    lines = ["# Platform feature-parity gap report", "",
+             f"Catalog: {c['total']} features — "
+             + ", ".join(f"{k} {v}" for k, v in c["by_status"].items()
+                         if v),
+             "", "| Platform | " +
+             " | ".join(s.value for s in ParityStatus) + " |",
+             "|---|" + "---|" * len(ParityStatus)]
+    for platform, per in c["by_platform"].items():
+        lines.append(f"| {platform} | " + " | ".join(
+            str(per[s.value]) for s in ParityStatus) + " |")
+    lines += ["", "## Open items (priority order)", ""]
+    for row in report["open"]:
+        lines.append(
+            f"- **[{row['status']}] {row['platform']} — "
+            f"{row['feature']}** (`{row['id']}`)\n"
+            f"  - routes: {row['routes']}; benchmark: "
+            f"{row['benchmark']}\n"
+            f"  - evidence: {row['evidence']}\n"
+            f"  - remedy: {row['remedy']}")
+    lines.append("")
+    lines.append("Evidence is grep-based (adapter code presence), "
+                 "not live proof; `unverified` rows need a live/"
+                 "route probe before any verdict change.")
+    return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------- radar signals
+
+def signals_for_gaps(rows: Iterable[Feature] = CATALOG, *,
+                     now: Optional[float] = None,
+                     statuses: Sequence[ParityStatus] = (
+                         ParityStatus.GAP, ParityStatus.PARTIAL,
+                         ParityStatus.UNVERIFIED),
+                     limit: Optional[int] = None) -> list[Signal]:
+    """Radar signals for open parity items, in the producer shape
+    (``producers._signal``: raw producer/provenance pairs, source
+    ``producer:<name>``, kind PLATFORM, stable external_id so the
+    ledger dedupes across runs)."""
+    now = time.time() if now is None else now
+    wanted = set(statuses)
+    open_rows = sorted(
+        (r for r in rows if r.status in wanted),
+        key=lambda r: (-r.priority, r.platform, r.id))
+    if limit is not None:
+        open_rows = open_rows[:max(0, limit)]
+    signals = []
+    for r in open_rows:
+        signals.append(Signal(
+            name=f"platform parity {r.status.value}: {r.platform} "
+                 f"{r.feature}",
+            kind=SignalKind.PLATFORM,
+            source="producer:platform_parity_audit",
+            external_id=f"parity-audit:{r.id}",
+            summary=(f"{r.platform} feature '{r.feature}' is "
+                     f"{r.status.value} in Devon (routes: {r.routes}; "
+                     f"benchmark: {r.benchmark}). Evidence: "
+                     f"{r.evidence}. Remedy: {r.remedy}"),
+            capabilities=(r.id, r.feature),
+            departments=("community", "tech_radar"),
+            evidence=(r.evidence,),
+            maturity=Maturity.BETA,
+            trust=0.7,   # grep evidence, not live proof
+            cost={3: 0.6, 2: 0.4, 1: 0.8, 0: 0.0}[r.priority],
+            discovered_at=now,
+            raw=(("producer", "platform_parity_audit"),
+                 ("provenance", "local"),
+                 ("parity_status", r.status.value),
+                 ("platform", r.platform)),
+        ))
+    return signals
+
+
+class PlatformParityProducer:
+    """Producer-shaped adapter (duck-typed ``ProducerContext``):
+    ``produce(ctx)`` emits gap signals, capped by ``ctx.cap`` when
+    present, clocked by ``ctx.clock`` when present.  Registration in
+    ``producers.default_producers`` is a separate, deliberate step —
+    this organ never auto-registers."""
+
+    name = "platform_parity_audit"
+    provenance = "local"
+
+    def __init__(self, rows: Iterable[Feature] = CATALOG) -> None:
+        self._rows = tuple(rows)
+        self.last_scan: dict[str, Any] = {}
+
+    def produce(self, ctx: Any = None) -> list[Signal]:
+        clock = getattr(ctx, "clock", None)
+        now = clock() if callable(clock) else time.time()
+        signals = signals_for_gaps(self._rows, now=now)
+        cap = getattr(ctx, "cap", None)
+        if callable(cap):
+            signals = cap(signals)
+        self.last_scan = {"counts": counts(self._rows),
+                          "signals": len(signals), "at": now}
+        return signals
+
+
+# --------------------------------------------------- evidence re-check
+
+@dataclass(frozen=True)
+class Drift:
+    feature_id: str
+    kind: str        # evidence_missing | gap_probe_present
+    detail: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def verify_evidence(root: str | Path,
+                    rows: Iterable[Feature] = CATALOG) -> list[Drift]:
+    """Re-grep every row's probe under ``root``.
+
+    Drift = an implemented/partial row whose probe no longer matches
+    (evidence rotted or code moved), or a gap row whose probe now
+    matches (someone may have built it — re-judge, don't auto-
+    upgrade).  Platform-limited/unverified rows are manual-check by
+    definition and never drift-flagged either way."""
+    root = Path(root)
+    cache: dict[str, str] = {}
+
+    def text(rel: str) -> str:
+        if rel not in cache:
+            try:
+                cache[rel] = (root / rel).read_text(
+                    encoding="utf-8", errors="ignore")
+            except OSError:
+                cache[rel] = ""
+        return cache[rel]
+
+    drift: list[Drift] = []
+    for r in rows:
+        found = any(re.search(r.probe, text(f), re.IGNORECASE)
+                    for f in r.files())
+        if r.status in (ParityStatus.IMPLEMENTED, ParityStatus.PARTIAL) \
+                and not found:
+            drift.append(Drift(
+                r.id, "evidence_missing",
+                f"probe /{r.probe}/ not found in {list(r.files())}; "
+                f"claimed evidence: {r.evidence}"))
+        elif r.status is ParityStatus.GAP and found:
+            drift.append(Drift(
+                r.id, "gap_probe_present",
+                f"probe /{r.probe}/ now matches in "
+                f"{list(r.files())}; re-judge gap verdict"))
+    return drift
+
+
+@dataclass(frozen=True)
+class ParityAudit:
+    counts: dict[str, Any]
+    open_items: tuple[dict[str, Any], ...]
+    drift: tuple[Drift, ...]
+    signals: tuple[Signal, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"counts": self.counts,
+                "open": list(self.open_items),
+                "drift": [d.to_dict() for d in self.drift],
+                "signals": [s.id for s in self.signals]}
+
+
+def audit(root: Optional[str | Path] = None, *,
+          now: Optional[float] = None,
+          rows: Iterable[Feature] = CATALOG) -> ParityAudit:
+    """Full audit: counts + open items + (optional) evidence drift
+    against ``root`` + gap signals."""
+    rows = tuple(rows)
+    report = gap_report(rows)
+    drift = tuple(verify_evidence(root, rows)) if root else ()
+    return ParityAudit(counts=report["counts"],
+                       open_items=tuple(report["open"]),
+                       drift=drift,
+                       signals=tuple(signals_for_gaps(rows, now=now)))
+
+
+# ----------------------------------------------------------------- CLI
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="platform_parity",
+        description="Devon vs WhatsApp/Telegram/Discord native "
+                    "feature-parity audit")
+    parser.add_argument("--platform",
+                        choices=["whatsapp", "telegram", "discord"])
+    parser.add_argument("--status",
+                        choices=[s.value for s in ParityStatus])
+    parser.add_argument("--json", action="store_true",
+                        help="machine-readable catalog/gap JSON")
+    parser.add_argument("--gaps", action="store_true",
+                        help="only open (non-implemented) items")
+    parser.add_argument("--verify-root", metavar="PATH",
+                        help="re-grep evidence probes under PATH and "
+                             "report drift")
+    parser.add_argument("--signals", action="store_true",
+                        help="emit radar signal ids for open items")
+    args = parser.parse_args(argv)
+
+    rows = catalog(args.platform, args.status)
+    if args.verify_root:
+        drift = verify_evidence(args.verify_root, rows)
+        if args.json:
+            print(json.dumps({"drift": [d.to_dict() for d in drift]},
+                             indent=2))
+        elif drift:
+            for d in drift:
+                print(f"DRIFT {d.kind} {d.feature_id}: {d.detail}")
+        else:
+            print(f"no evidence drift across {len(rows)} features")
+        return 1 if drift else 0
+    if args.signals:
+        for sig in signals_for_gaps(rows):
+            print(f"{sig.id}  {sig.name}")
+        return 0
+    if args.json:
+        payload = gap_report(rows) if args.gaps else catalog_dict(
+            args.platform, args.status)
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(render_markdown(gap_report(rows)), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -41,6 +41,18 @@ adapter payloads are pinned through recording fakes, the
 chatops are driven end-to-end (owner command → runtime →
 adapter → recording fake bridge), and the rebuilt Go
 binaries must carry the new refusal strings.
+
+Reply contract (wave-25 integrator): /sendonce + /sendnote are
+personal-scope commands, so on WhatsApp the parity dispatcher
+diverts the reply text to the owner's private lane (self-chat)
+and the room the command was typed in sees only the pointer
+("/sendonce answered in your private lane — check your DM /
+self-chat."). That diversion is the privacy contract, not a
+lost reply: the chatop tests below assert BOTH halves at full
+strength — the exact pointer in the room, the content absent
+from the room reply, and the content delivered to the owner's
+private lane on the wire (bridge ``send`` to the owner). The
+media send itself still lands in the target chat in form.
 """
 from __future__ import annotations
 
@@ -564,6 +576,16 @@ def rig(tmp_path_factory):
     from nomorals.social.pairing import AccountRecord
 
     tmp = tmp_path_factory.mktemp("parity10")
+    # The rig drives many sends in seconds against a fake
+    # bridge; the Baileys burst guard (5 sends/60s, production
+    # pacing for a real number) would refuse the private-lane
+    # replies mid-suite. It is pinned by its own tests
+    # (test_gapfix_baileys_guard / test_caps_slice25); here it
+    # is lifted for the rig's lifetime only (parity9 precedent)
+    # and restored on teardown.
+    from nomorals.social.chat import baileys_guard
+    _burst_max = baileys_guard.BURST_MAX
+    baileys_guard.BURST_MAX = 0
     bridge = FakeBridge()
     settings = load_settings(overrides={
         "home": str(tmp),
@@ -618,6 +640,7 @@ def rig(tmp_path_factory):
         "tg": tg, "tmp": tmp, "pic": pic, "clip": clip,
     }
     yield env
+    baileys_guard.BURST_MAX = _burst_max
     runtime.stop()
     runtime.gateway.stop()
     bridge.close()
@@ -644,11 +667,33 @@ def _journal_kinds(rig, account_id):
             for r in rig["vault"].journal(account_id)]
 
 
+def _private_sends(rig):
+    """Bridge ``send`` commands addressed to the owner's own
+    lane (self-chat) — where personal-scope replies land."""
+    return [c for c in rig["bridge"].cmds("send")
+            if OWNER in str(c.get("chat", ""))]
+
+
+def _assert_private_lane(rig, before, reply, kind, needle):
+    """The personal-reply contract, both halves: the room gets
+    exactly the pointer (never the content), and exactly one
+    new private-lane delivery to the owner carries the content
+    the room reply used to carry."""
+    assert reply == (f"/{kind} answered in your private lane "
+                     "— check your DM / self-chat."), reply
+    assert needle not in reply, reply
+    new = _private_sends(rig)[len(before):]
+    assert len(new) == 1, new
+    assert needle in new[0].get("text", ""), new[0]
+
+
 def test_sendonce_end_to_end(rig):
     media = [MediaRef(path=str(rig["pic"]), kind="image",
                       mime="image/jpeg")]
+    before = _private_sends(rig)
     reply = _op(rig, "/sendonce for your eyes only", media=media)
-    assert "view-once" in reply
+    _assert_private_lane(rig, before, reply, "sendonce",
+                         "sent view-once")
     cmds = rig["bridge"].cmds("send_media")
     assert cmds, "no send_media reached the bridge"
     assert cmds[-1]["view_once"] is True
@@ -660,8 +705,10 @@ def test_sendonce_end_to_end(rig):
 def test_sendnote_end_to_end(rig):
     media = [MediaRef(path=str(rig["clip"]), kind="video",
                       mime="video/mp4")]
+    before = _private_sends(rig)
     reply = _op(rig, "/sendnote", media=media)
-    assert "video note" in reply
+    _assert_private_lane(rig, before, reply, "sendnote",
+                         "sent as a round video note")
     cmds = rig["bridge"].cmds("send_media")
     assert cmds[-1]["ptv"] is True
     assert cmds[-1]["media_kind"] == "video_note"
@@ -673,16 +720,19 @@ def test_sendonce_reply_form(rig):
     # The media rides the message the command REPLIES to.
     meta = {"replied_media_local": {
         "path": str(rig["pic"]), "kind": "image"}}
+    before = _private_sends(rig)
     reply = _op(rig, "/sendonce", meta_extra=meta)
-    assert "view-once" in reply
+    _assert_private_lane(rig, before, reply, "sendonce",
+                         "sent view-once")
     assert rig["bridge"].cmds("send_media")[-1]["view_once"] \
         is True
 
 
 def test_sendonce_needs_media(rig):
     before = len(rig["bridge"].cmds("send_media"))
+    priv = _private_sends(rig)
     reply = _op(rig, "/sendonce")
-    assert "usage" in reply
+    _assert_private_lane(rig, priv, reply, "sendonce", "usage:")
     assert len(rig["bridge"].cmds("send_media")) == before
 
 
@@ -690,8 +740,10 @@ def test_sendonce_wrong_media_kind(rig):
     before = len(rig["bridge"].cmds("send_media"))
     media = [MediaRef(path=str(rig["clip"]), kind="audio",
                       mime="audio/mpeg")]
+    priv = _private_sends(rig)
     reply = _op(rig, "/sendonce", media=media)
-    assert "photo or a video" in reply
+    _assert_private_lane(rig, priv, reply, "sendonce",
+                         "needs a photo or a video")
     assert len(rig["bridge"].cmds("send_media")) == before
 
 
@@ -699,8 +751,10 @@ def test_sendnote_wrong_media_kind(rig):
     before = len(rig["bridge"].cmds("send_media"))
     media = [MediaRef(path=str(rig["pic"]), kind="image",
                       mime="image/jpeg")]
+    priv = _private_sends(rig)
     reply = _op(rig, "/sendnote", media=media)
-    assert "needs a video" in reply
+    _assert_private_lane(rig, priv, reply, "sendnote",
+                         "needs a video")
     assert len(rig["bridge"].cmds("send_media")) == before
 
 
@@ -710,8 +764,10 @@ def test_sendonce_owner_stop_halts(rig):
         before = len(rig["bridge"].cmds("send_media"))
         media = [MediaRef(path=str(rig["pic"]), kind="image",
                           mime="image/jpeg")]
+        priv = _private_sends(rig)
         reply = _op(rig, "/sendonce", media=media)
-        assert "standing stop" in reply
+        _assert_private_lane(rig, priv, reply, "sendonce",
+                             "standing stop")
         assert len(rig["bridge"].cmds("send_media")) == before
     finally:
         rig["sup"].registry.set_owner_stopped("whatsapp", False)
@@ -735,3 +791,4 @@ def test_sendnote_on_telegram_personal(rig):
     assert rig["tg"].media_calls, "the telegram seat never sent"
     _chat, media = rig["tg"].media_calls[-1]
     assert media.kind == "video_note"
+

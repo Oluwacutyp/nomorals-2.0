@@ -205,6 +205,10 @@ def test_expose_registry_entries_all_exist_on_disk():
 def test_expose_registry_covers_named_organs():
     for keyword in ("coach", "contracts", "Socratic", "FSRS", "Ekiti", "WAEC",
                     "email", "calendar", "payments", "fingerprint", "goals",
-                    "stable", "mesh", "hub", "biometric", "MCP", "context"):
+                    "stable", "biometric", "MCP", "context"):
         assert find(keyword), f"no registry entry for {keyword}"
+    # mesh/hub graduated: wired via CLI/tools/chat in the hardware/mesh
+    # round, so their dormant-registry entries were removed on purpose
+    # (expose_dormant NOTE) — pin the removal, never a stale listing.
+    assert find("mesh") == [] and find("hub") == []
     assert find("REVIEW_STYLES") or find("contracts")

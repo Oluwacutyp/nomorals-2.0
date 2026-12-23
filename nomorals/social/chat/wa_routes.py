@@ -1,0 +1,1277 @@
+"""WhatsApp route capability layer: which route can do which WA verb.
+
+Wave 25. Devon is not bound to one WhatsApp connection route
+(Stephanie, wave 18): the Node/Baileys bridge, the Go/whatsmeow
+bridge, the official Cloud API, and the official client surface each
+have different powers. :mod:`.route_router` already picks a best
+route for coarse capabilities (``text``/``buttons``/``edit``…); this
+module is the fine-grained WhatsApp feature layer underneath it —
+sticker save/download, sticker-as-reaction annotation
+(``associationType`` 11), channel annotation, reactions, edits,
+polls, view-once, lists/buttons, status, communities, Business
+catalog/labels, broadcast, disappearing messages, pinned/starred,
+voice-note speed/transcription.
+
+Laws:
+
+* **Honest cells.** Every (feature x route) cell is one of
+  ``supported`` / ``partial`` / ``unsupported`` / ``unverified`` and
+  carries an evidence note. ``unverified`` means the protocol shape
+  is believed to exist but no live proof has been run in this repo —
+  it is never silently promoted to ``supported``, and the picker
+  will not choose an unverified cell unless the caller explicitly
+  opts in (``allow_unverified=True``). No guessed URLs: evidence is
+  prose naming the mechanism (Baileys function, whatsmeow proto,
+  Cloud API message type, adapter code in this repo).
+* **Capability-best, then preference.** The picker ranks by support
+  grade first (a ``supported`` route beats a ``partial`` one even if
+  the partial route is preferred), then owner preference, health,
+  cost, latency. The official client is a capability reference, not
+  a programmable route: it is excluded from picks unless explicitly
+  requested, so "the app can do it" never masquerades as "Devon
+  can do it".
+* **Failover only on actual failure.** :func:`execute` mirrors
+  :class:`.route_router.RouteRouter.send` semantics over the ranked
+  WA routes: success is final, a definitive refusal is final, an
+  ambiguous (delivery-unknown) failure parks the dedupe key
+  uncertain and stops the chain, and only a retryable failure moves
+  to the next route. Exactly-once rides the same dedupe-ledger seam
+  (:class:`.route_router.InMemoryDedupeLedger` by default).
+* **Pure payload specs.** The Baileys builders emit plain dicts —
+  ``generateWAMessageContent``-equivalent content specs and
+  ``relayMessage`` envelope specs — for a bridge/fake transport to
+  execute. Nothing here opens a socket or sends real traffic.
+* **Parity-shaped export.** :func:`parity_cells` /
+  :func:`parity_matrix` export the matrix in the exact
+  :class:`.parity.Cell` / :class:`.parity.ParityMatrix` shapes
+  (command=feature, surface=route id), so the wave-18 parity gate
+  machinery (completeness, gaps, remedies) works over WA routes
+  unchanged. Support maps: supported→works, partial→degraded,
+  unsupported→platform-limited, unverified→missing (proof owed,
+  remedy named).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlparse
+
+from .route_router import (
+    Attempt,
+    DuplicateDeliveryError,
+    InMemoryDedupeLedger,
+    NoRouteError,
+    Route,
+    RouteHealth,
+    RouteResult,
+    SendOutcome,
+)
+
+__all__ = [
+    "Support",
+    "WARoute",
+    "WA_ROUTES",
+    "route_by_id",
+    "Feature",
+    "FEATURES",
+    "feature_by_id",
+    "CapabilityCell",
+    "MATRIX",
+    "cell_for",
+    "matrix_errors",
+    "RankedRoute",
+    "rank_routes",
+    "pick_route",
+    "explain_pick",
+    "make_dedupe_key",
+    "execute",
+    "FakeTransport",
+    "NormalizedJid",
+    "normalize_jid",
+    "jid_kind",
+    "ChannelRef",
+    "channel_ref_from_url",
+    "message_key",
+    "content_spec",
+    "sticker_reaction_spec",
+    "channel_annotate_spec",
+    "relay_spec",
+    "bridge_envelope",
+    "parity_cells",
+    "as_parity_cells",
+    "parity_matrix",
+    "route_router_routes",
+    "ASSOCIATION_TYPE_STICKER_REACTION",
+]
+
+#: WhatsApp ``MessageAssociation.associationType`` value that marks
+#: an associated child message as a sticker reaction/annotation on
+#: its parent message (the sticker-annotation verb this wave adds).
+ASSOCIATION_TYPE_STICKER_REACTION = 11
+
+
+class Support(str, Enum):
+    SUPPORTED = "supported"
+    PARTIAL = "partial"
+    UNSUPPORTED = "unsupported"
+    UNVERIFIED = "unverified"
+
+
+_SUPPORT_RANK = {
+    Support.SUPPORTED: 0,
+    Support.PARTIAL: 1,
+    Support.UNVERIFIED: 2,
+    Support.UNSUPPORTED: 3,
+}
+
+_HEALTH_RANK = {
+    RouteHealth.HEALTHY: 0,
+    RouteHealth.UNKNOWN: 1,
+    RouteHealth.DEGRADED: 2,
+    RouteHealth.DOWN: 3,
+}
+
+
+# ── routes ────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class WARoute:
+    """One WhatsApp connection route, as a capability descriptor.
+
+    ``programmable=False`` marks the official client surface: real
+    capability truth, but Devon cannot drive it, so the picker
+    excludes it by default. ``available=False`` mirrors
+    route_router's not-provisioned convention (Cloud API today).
+    """
+
+    id: str                      # route_router route id
+    label: str
+    transport: str               # baileys | whatsmeow | wa-cloud | official-app
+    programmable: bool = True
+    available: bool = True
+    chat_kinds: frozenset[str] = frozenset(
+        {"dm", "group", "channel", "status", "broadcast"})
+    cost_per_message: float = 0.0
+    base_latency_ms: float = 350.0
+    notes: str = ""
+
+
+WA_ROUTES: tuple[WARoute, ...] = (
+    WARoute(
+        id="wa-baileys", label="Baileys bridge (Node, own account)",
+        transport="baileys", base_latency_ms=450.0,
+        notes="full companion-device protocol surface; raw proto "
+              "construction via generateWAMessageFromContent + "
+              "relayMessage; pacing guard applies (baileys_guard)"),
+    WARoute(
+        id="wa-whatsmeow", label="whatsmeow bridge (Go, own account)",
+        transport="whatsmeow", base_latency_ms=350.0,
+        notes="default engine; typed waE2E protos + app-state sync; "
+              "raw proto sends possible where no helper exists"),
+    WARoute(
+        id="wa-cloud", label="WhatsApp Cloud API (official business)",
+        transport="wa-cloud", available=False,
+        chat_kinds=frozenset({"dm"}),
+        cost_per_message=1.0, base_latency_ms=500.0,
+        notes="official business messaging: templates + 24h window, "
+              "DM only — no groups/status/channels/self-chat. Not "
+              "provisioned (route_router wa-cloud row); flip "
+              "available when a Cloud number is registered"),
+    WARoute(
+        id="wa-official", label="Official WhatsApp client (human app)",
+        transport="official-app", programmable=False,
+        base_latency_ms=0.0,
+        notes="capability reference only — what a human in the app "
+              "can do. Never picked for an automated send unless "
+              "explicitly requested"),
+)
+
+_ROUTE_BY_ID = {r.id: r for r in WA_ROUTES}
+
+
+def route_by_id(route_id: str) -> WARoute:
+    try:
+        return _ROUTE_BY_ID[route_id]
+    except KeyError:
+        raise KeyError(
+            f"unknown WhatsApp route {route_id!r} "
+            f"(known: {', '.join(_ROUTE_BY_ID)})") from None
+
+
+# ── features ──────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Feature:
+    id: str
+    label: str
+    description: str
+    #: Honest fallback when no route can do the verb — named in
+    #: every non-supported parity cell as the remedy.
+    fallback: str
+
+
+def _feature(fid: str, label: str, description: str,
+             fallback: str) -> Feature:
+    return Feature(id=fid, label=label, description=description,
+                   fallback=fallback)
+
+
+FEATURES: tuple[Feature, ...] = (
+    _feature("sticker_save_download", "Sticker save / download",
+             "Download an incoming sticker's media and save/re-send "
+             "it (steal/save-to-pack shape)",
+             "ask the sender for the sticker as a document/image, "
+             "or save it in the official app"),
+    _feature("sticker_react", "Sticker reaction (associationType 11)",
+             "Annotate a message with a sticker via an associated "
+             "child message (associationType 11, parentMessageKey)",
+             "emoji reaction (reactions feature) or quote-reply "
+             "with the sticker as a normal message"),
+    _feature("channel_annotate", "Channel post annotation",
+             "React to / annotate a WhatsApp channel (newsletter) "
+             "post, incl. sticker annotation on the post",
+             "emoji channel reaction via newsletterReactMessage, "
+             "or discuss the post in a linked group/DM"),
+    _feature("reactions", "Emoji reactions",
+             "Send/remove an emoji reaction on a message",
+             "quote-reply with the emoji as text"),
+    _feature("edits", "Message edits",
+             "Edit own sent message in place inside the edit window",
+             "send a correction follow-up quoting the original"),
+    _feature("polls", "Polls",
+             "Create a poll and receive votes",
+             "numbered options as text/list with reply-to-vote"),
+    _feature("view_once", "View-once media",
+             "Send view-once photo/video/voice; receive handling",
+             "send normal media with an expiry note, or use "
+             "disappearing messages for the chat"),
+    _feature("lists_buttons", "Lists / buttons (interactive)",
+             "Interactive list messages and reply/CTA buttons",
+             "numbered text options (parity chunking/pick lines)"),
+    _feature("status", "Status post",
+             "Post text/media to the status tray (status@broadcast)",
+             "post to a channel or group announcement instead"),
+    _feature("communities", "Communities",
+             "Create/link community announcement + subgroups, "
+             "community metadata",
+             "plain groups with a pinned index message"),
+    _feature("business_catalog", "Business catalog",
+             "Read/write the Business catalog and product messages",
+             "send product cards as media + text with price lines"),
+    _feature("business_labels", "Business labels",
+             "Apply/remove chat labels (app-state label association)",
+             "Devon-side tags in the contact/group record"),
+    _feature("broadcast", "Broadcast lists",
+             "Send to a broadcast list (recipients see 1:1 chats)",
+             "individual sends paced per recipient, or a channel"),
+    _feature("disappearing", "Disappearing messages",
+             "Toggle/read ephemeral timer for a chat or group",
+             "manual delete-for-everyone inside its window"),
+    _feature("pinned", "Pinned messages",
+             "Pin/unpin a message in chat (pinInChatMessage)",
+             "re-post the content as a group description/index line"),
+    _feature("starred", "Starred messages",
+             "Star/unstar a message (app-state star action)",
+             "Devon-side bookmark in the message store"),
+    _feature("voice_speed", "Voice-note playback speed",
+             "1.5x/2x playback-speed control for voice notes",
+             "re-encode the audio at the target speed and re-send "
+             "as a new voice note"),
+    _feature("voice_transcription", "Voice-note transcription",
+             "Transcript attached to / derived from a voice note",
+             "Devon's own transcription pipeline, delivered as a "
+             "text follow-up (voice_transport seam)"),
+)
+
+_FEATURE_BY_ID = {f.id: f for f in FEATURES}
+
+
+def feature_by_id(feature_id: str) -> Feature:
+    try:
+        return _FEATURE_BY_ID[feature_id]
+    except KeyError:
+        raise KeyError(
+            f"unknown WhatsApp feature {feature_id!r} "
+            f"(known: {', '.join(_FEATURE_BY_ID)})") from None
+
+
+# ── capability matrix ─────────────────────────────────────────────────
+#
+# Evidence is mechanism-level prose (library function / proto /
+# Cloud message type / this repo's adapter), never a guessed URL.
+# "unverified" = shape believed present, no live proof in this repo.
+
+S = Support.SUPPORTED
+P = Support.PARTIAL
+U = Support.UNSUPPORTED
+V = Support.UNVERIFIED
+
+# feature -> route_id -> (support, evidence)
+_TABLE: dict[str, dict[str, tuple[Support, str]]] = {
+    "sticker_save_download": {
+        "wa-baileys": (S, "downloadMediaMessage on stickerMessage; "
+                          "re-send via {sticker: {url}} content; "
+                          "sticker_packs.py rides this"),
+        "wa-whatsmeow": (S, "Client.Download on the sticker media "
+                             "fields; SendMessage with StickerMessage"),
+        "wa-cloud": (P, "incoming sticker arrives as media id "
+                        "(downloadable); send sticker by media id/"
+                        "link; no save-to-pack/favorites concept"),
+        "wa-official": (S, "tap sticker to save/add to favorites "
+                           "and packs in-app"),
+    },
+    "sticker_react": {
+        "wa-baileys": (P, "no high-level helper; raw proto via "
+                          "generateWAMessageFromContent + "
+                          "relayMessage: associatedChildMessage "
+                          "with associationType 11 + "
+                          "parentMessageKey (spec in this module); "
+                          "live render proof still owed"),
+        "wa-whatsmeow": (V, "waE2E proto carries associated-child/"
+                            "association fields in recent builds; "
+                            "no helper and no live proof in repo"),
+        "wa-cloud": (U, "Cloud reaction messages are emoji-only; "
+                        "no associated-message/sticker reaction type"),
+        "wa-official": (V, "sticker reactions have rolled out in "
+                           "official clients in stages; account/"
+                           "version dependent, not live-verified here"),
+    },
+    "channel_annotate": {
+        "wa-baileys": (P, "newsletterReactMessage emoji react is "
+                          "wired in whatsapp.py channel_react; "
+                          "sticker annotation on a channel post "
+                          "rides the associationType-11 spec, "
+                          "live proof owed"),
+        "wa-whatsmeow": (P, "newsletter reaction send exists in "
+                             "whatsmeow's newsletter API surface; "
+                             "sticker annotation unverified"),
+        "wa-cloud": (U, "Cloud API has no channels/newsletters at all"),
+        "wa-official": (P, "emoji reactions on channel posts in-app; "
+                           "sticker annotation rollout-dependent "
+                           "(see sticker_react)"),
+    },
+    "reactions": {
+        "wa-baileys": (S, "{react: {text, key}} content; empty text "
+                          "removes"),
+        "wa-whatsmeow": (S, "BuildReaction / ReactionMessage send"),
+        "wa-cloud": (S, "type=reaction message with message_id + "
+                        "emoji (empty emoji removes)"),
+        "wa-official": (S, "long-press react in-app"),
+    },
+    "edits": {
+        "wa-baileys": (S, "{edit: key, text} protocolMessage "
+                          "MESSAGE_EDIT; own messages, edit window "
+                          "(live_edit.py)"),
+        "wa-whatsmeow": (S, "BuildEdit / protocol edit message; "
+                             "own messages, edit window"),
+        "wa-cloud": (U, "no edit verb in the Cloud messages API"),
+        "wa-official": (S, "edit own message inside the window"),
+    },
+    "polls": {
+        "wa-baileys": (S, "{poll: {name, values, selectableCount}} "
+                          "pollCreationMessage; votes decrypt via "
+                          "poll update aggregation"),
+        "wa-whatsmeow": (S, "BuildPollCreation + poll vote decrypt "
+                             "helpers"),
+        "wa-cloud": (U, "no poll message type; list messages are "
+                        "the nearest interactive shape"),
+        "wa-official": (S, "create/vote polls in-app"),
+    },
+    "view_once": {
+        "wa-baileys": (P, "send via viewOnce content flag / "
+                          "viewOnceMessage wrapper; receiving side "
+                          "can still downloadMediaMessage the media "
+                          "(companion-device truth, handle with care)"),
+        "wa-whatsmeow": (P, "ViewOnceMessage proto send; download "
+                             "of received view-once media likewise "
+                             "possible at protocol level"),
+        "wa-cloud": (U, "no view-once media type in Cloud API"),
+        "wa-official": (S, "send/open view-once in-app; no save by "
+                           "design"),
+    },
+    "lists_buttons": {
+        "wa-baileys": (P, "listMessage/buttonsMessage + interactive "
+                          "specs constructible, but rendering on "
+                          "personal accounts is restricted/flaky; "
+                          "bridges render first-3 + text overflow "
+                          "(parity whatsapp-group evidence)"),
+        "wa-whatsmeow": (P, "interactive/list protos sendable; same "
+                             "personal-account rendering limits"),
+        "wa-cloud": (S, "official interactive list + reply-button "
+                        "messages (the supported authoring route)"),
+        "wa-official": (P, "renders and taps interactive messages; "
+                           "cannot author business lists/buttons "
+                           "from a personal account"),
+    },
+    "status": {
+        "wa-baileys": (S, "send to status@broadcast with "
+                          "statusJidList audience"),
+        "wa-whatsmeow": (S, "send to status@broadcast; group status "
+                             "text posts ride this route "
+                             "(route_router notes)"),
+        "wa-cloud": (U, "no status surface in Cloud API"),
+        "wa-official": (S, "post/view status in-app"),
+    },
+    "communities": {
+        "wa-baileys": (P, "community create/link/unlink + metadata "
+                          "functions exist (whatsapp_communities.py "
+                          "rides the bridge); some admin verbs "
+                          "thinner than groups"),
+        "wa-whatsmeow": (P, "community group creation/linking via "
+                             "group APIs with community flags; "
+                             "coverage partial vs app"),
+        "wa-cloud": (U, "no groups or communities in Cloud API"),
+        "wa-official": (S, "full community admin in-app"),
+    },
+    "business_catalog": {
+        "wa-baileys": (P, "getCatalog/product queries; catalog "
+                          "writes ride this engine "
+                          "(route_router wa-baileys notes)"),
+        "wa-whatsmeow": (V, "catalog query protos exist in the "
+                            "protocol; no helper/live proof in repo"),
+        "wa-cloud": (P, "commerce catalog lives in Meta catalog "
+                        "APIs + product messages, not the WA "
+                        "Business catalog surface itself"),
+        "wa-official": (S, "Business app catalog management"),
+    },
+    "business_labels": {
+        "wa-baileys": (S, "addLabel / chat-label association "
+                          "app-state patches"),
+        "wa-whatsmeow": (P, "app-state label patches constructible; "
+                             "helper coverage thinner than Baileys"),
+        "wa-cloud": (U, "no labels concept in Cloud API"),
+        "wa-official": (S, "Business app labels"),
+    },
+    "broadcast": {
+        "wa-baileys": (P, "send to <list>@broadcast with participant "
+                          "list; list management via app-state; "
+                          "pacing/ban guard applies"),
+        "wa-whatsmeow": (P, "broadcast-list JID send constructible; "
+                             "list CRUD coverage partial"),
+        "wa-cloud": (U, "no broadcast lists; template sends are "
+                        "per-recipient business messages"),
+        "wa-official": (S, "broadcast lists in-app (recipients must "
+                           "have the number saved)"),
+    },
+    "disappearing": {
+        "wa-baileys": (S, "ephemeralExpiration on send + group "
+                          "disappearing toggle; contextInfo "
+                          "expiration reads"),
+        "wa-whatsmeow": (S, "SetDisappearingTimer / ephemeral "
+                             "message context"),
+        "wa-cloud": (U, "no disappearing-message control in Cloud API"),
+        "wa-official": (S, "per-chat/group timer in-app"),
+    },
+    "pinned": {
+        "wa-baileys": (S, "pinInChatMessage (type PIN/UNPIN) via "
+                          "raw content/relay"),
+        "wa-whatsmeow": (P, "PinInChatMessage proto sendable; "
+                             "helper coverage partial"),
+        "wa-cloud": (U, "no pin verb in Cloud API"),
+        "wa-official": (S, "pin/unpin in-app (duration picker)"),
+    },
+    "starred": {
+        "wa-baileys": (P, "app-state star action patch "
+                          "(starMessage); read-back via app-state "
+                          "sync"),
+        "wa-whatsmeow": (P, "app-state star patch constructible; "
+                             "helper coverage partial"),
+        "wa-cloud": (U, "no starred-messages concept in Cloud API"),
+        "wa-official": (S, "star/unstar + starred list in-app"),
+    },
+    "voice_speed": {
+        "wa-baileys": (U, "playback speed is a client-side player "
+                          "control; no protocol field to set it — "
+                          "only re-encode-and-resend"),
+        "wa-whatsmeow": (U, "same protocol truth: no speed field "
+                             "on voice-note messages"),
+        "wa-cloud": (U, "no playback-speed control in Cloud API"),
+        "wa-official": (S, "1.5x/2x playback toggle in-app"),
+    },
+    "voice_transcription": {
+        "wa-baileys": (U, "no native transcript verb on the bridge; "
+                          "transcription is Devon's own pipeline"),
+        "wa-whatsmeow": (U, "no native transcript verb; same "
+                             "own-pipeline truth"),
+        "wa-cloud": (U, "no transcription in Cloud API"),
+        "wa-official": (P, "in-app voice-note transcripts where "
+                           "rolled out (language/account "
+                           "dependent)"),
+    },
+}
+
+
+@dataclass(frozen=True)
+class CapabilityCell:
+    feature: str
+    route_id: str
+    support: Support
+    evidence: str
+    remedy: str = ""     # fallback; required unless supported
+
+
+def _build_matrix() -> tuple[CapabilityCell, ...]:
+    cells: list[CapabilityCell] = []
+    for feature in FEATURES:
+        row = _TABLE.get(feature.id, {})
+        for route in WA_ROUTES:
+            support, evidence = row.get(
+                route.id,
+                (Support.UNVERIFIED, "no evidence recorded"))
+            cells.append(CapabilityCell(
+                feature=feature.id, route_id=route.id,
+                support=support, evidence=evidence,
+                remedy=("" if support is Support.SUPPORTED
+                        else feature.fallback)))
+    return tuple(cells)
+
+
+MATRIX: tuple[CapabilityCell, ...] = _build_matrix()
+_CELL_INDEX = {(c.feature, c.route_id): c for c in MATRIX}
+
+
+def cell_for(feature: str, route_id: str) -> CapabilityCell:
+    feature_by_id(feature)
+    route_by_id(route_id)
+    return _CELL_INDEX[(feature, route_id)]
+
+
+def matrix_errors() -> tuple[str, ...]:
+    """Structural holes: missing/duplicate/unexplained cells."""
+    errors: list[str] = []
+    seen: dict[tuple[str, str], int] = {}
+    for cell in MATRIX:
+        key = (cell.feature, cell.route_id)
+        seen[key] = seen.get(key, 0) + 1
+        if not cell.evidence.strip():
+            errors.append(f"unexplained cell {key}")
+        if cell.support is not Support.SUPPORTED \
+                and not cell.remedy.strip():
+            errors.append(f"unremedied {cell.support.value} cell {key}")
+    for feature in FEATURES:
+        for route in WA_ROUTES:
+            n = seen.get((feature.id, route.id), 0)
+            if n != 1:
+                errors.append(
+                    f"cell {feature.id} x {route.id} appears {n} times")
+    return tuple(errors)
+
+
+# ── best-route picker ─────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class RankedRoute:
+    route: WARoute
+    support: Support
+    reason: str
+
+
+def _health_of(health: Mapping[str, Any] | None,
+               route_id: str) -> RouteHealth:
+    raw = (health or {}).get(route_id, RouteHealth.UNKNOWN)
+    if isinstance(raw, RouteHealth):
+        return raw
+    try:
+        return RouteHealth(str(raw))
+    except ValueError:
+        return RouteHealth.UNKNOWN
+
+
+def _rejection(route: WARoute, cell: CapabilityCell, *,
+               chat_kind: str | None, health: RouteHealth,
+               allow_unverified: bool,
+               include_official: bool) -> str | None:
+    if not route.programmable and not include_official:
+        return "official client surface (not programmable)"
+    if not route.available:
+        return f"not provisioned ({route.notes})"
+    if chat_kind and chat_kind not in route.chat_kinds:
+        return (f"cannot serve {chat_kind} chats "
+                f"(serves {sorted(route.chat_kinds)})")
+    if cell.support is Support.UNSUPPORTED:
+        return f"unsupported: {cell.evidence}"
+    if cell.support is Support.UNVERIFIED and not allow_unverified:
+        return f"unverified (proof owed): {cell.evidence}"
+    if health is RouteHealth.DOWN:
+        return "route down/cooldown"
+    return None
+
+
+def rank_routes(
+    feature: str,
+    *,
+    chat_kind: str | None = None,
+    prefer: Iterable[str] = (),
+    health: Mapping[str, Any] | None = None,
+    allow_unverified: bool = False,
+    include_official: bool = False,
+) -> tuple[RankedRoute, ...]:
+    """Capable routes for *feature*, best first.
+
+    Order: support grade, owner preference, health, cost, latency,
+    route id. A supported route always outranks a partial one —
+    preference chooses among equals, it does not downgrade the verb.
+    """
+    feature_by_id(feature)
+    preference = tuple(prefer)
+    pref_index = {rid: i for i, rid in enumerate(preference)}
+    ranked: list[RankedRoute] = []
+    for route in WA_ROUTES:
+        cell = cell_for(feature, route.id)
+        route_health = _health_of(health, route.id)
+        if _rejection(route, cell, chat_kind=chat_kind,
+                      health=route_health,
+                      allow_unverified=allow_unverified,
+                      include_official=include_official) is not None:
+            continue
+        ranked.append(RankedRoute(
+            route=route, support=cell.support,
+            reason=f"{cell.support.value}: {cell.evidence}"))
+    ranked.sort(key=lambda r: (
+        _SUPPORT_RANK[r.support],
+        pref_index.get(r.route.id, len(preference) + 1),
+        _HEALTH_RANK[_health_of(health, r.route.id)],
+        r.route.cost_per_message,
+        r.route.base_latency_ms,
+        r.route.id,
+    ))
+    return tuple(ranked)
+
+
+def explain_pick(feature: str, **kwargs: Any) -> dict[str, Any]:
+    """Ranked candidates + per-route rejection reasons (answerable
+    'why did this go out over Baileys')."""
+    ranked = rank_routes(feature, **kwargs)
+    ranked_ids = [r.route.id for r in ranked]
+    chat_kind = kwargs.get("chat_kind")
+    health = kwargs.get("health")
+    rejected: dict[str, str] = {}
+    for route in WA_ROUTES:
+        if route.id in ranked_ids:
+            continue
+        reason = _rejection(
+            route, cell_for(feature, route.id), chat_kind=chat_kind,
+            health=_health_of(health, route.id),
+            allow_unverified=bool(kwargs.get("allow_unverified")),
+            include_official=bool(kwargs.get("include_official")))
+        if reason:
+            rejected[route.id] = reason
+    return {"feature": feature, "chat_kind": chat_kind,
+            "ranked": ranked_ids, "rejected": rejected,
+            "fallback": feature_by_id(feature).fallback}
+
+
+def pick_route(feature: str, **kwargs: Any) -> RankedRoute:
+    """The single best route, or NoRouteError naming every loss
+    plus the honest fallback."""
+    ranked = rank_routes(feature, **kwargs)
+    if ranked:
+        return ranked[0]
+    info = explain_pick(feature, **kwargs)
+    reasons = "; ".join(f"{rid}: {why}"
+                        for rid, why in info["rejected"].items())
+    raise NoRouteError(
+        f"no WhatsApp route for {feature}"
+        + (f"/{info['chat_kind']}" if info["chat_kind"] else "")
+        + f" — {reasons}. Fallback: {info['fallback']}")
+
+
+# ── dedupe key + failover execution (fake-transport seam) ─────────────
+
+
+def make_dedupe_key(feature: str, chat_jid: str, *,
+                    client_id: str = "",
+                    content: Any = None) -> str:
+    """Deterministic exactly-once key for one WA verb on one chat.
+
+    Same feature + chat + client id (or content) → same key, so a
+    retried annotation dedupes instead of double-reacting. A caller
+    with a real client message id passes it; otherwise the content
+    hash distinguishes distinct sends.
+    """
+    feature_by_id(feature)
+    jid = normalize_jid(chat_jid).jid if chat_jid else ""
+    if client_id:
+        material = f"{feature}|{jid}|id:{client_id}"
+    else:
+        blob = json.dumps(content, sort_keys=True, default=str)
+        material = f"{feature}|{jid}|sha256:" + hashlib.sha256(
+            blob.encode()).hexdigest()
+    return "wa:" + hashlib.sha256(material.encode()).hexdigest()[:40]
+
+
+def execute(
+    feature: str,
+    transport: Callable[[WARoute, dict[str, Any]], SendOutcome],
+    payload: dict[str, Any] | None = None,
+    *,
+    dedupe_key: str,
+    ledger: Any = None,
+    clock: Callable[[], float] = time.monotonic,
+    **pick_kwargs: Any,
+) -> RouteResult:
+    """Run *feature* over the ranked routes via injected transport.
+
+    Failover only on actual (retryable) failure; definitive refusal
+    and delivery-unknown stop the chain; the dedupe ledger is
+    claimed before the first attempt (route_router laws, WA-ranked
+    candidate order). ``transport(route, payload)`` is the bridge /
+    fake seam — this module never sends real traffic itself.
+    """
+    if not dedupe_key:
+        raise ValueError("dedupe_key is required (exactly-once)")
+    ledger = ledger if ledger is not None else InMemoryDedupeLedger(
+        clock=clock)
+    claim = ledger.claim(dedupe_key)
+    if claim == "done":
+        stored = ledger.result(dedupe_key)
+        if stored is not None:
+            return RouteResult(
+                ok=stored.ok, route_id=stored.route_id,
+                message_id=stored.message_id,
+                attempts=stored.attempts, deduped=True,
+                error=stored.error)
+        ledger.park_uncertain(dedupe_key, RouteResult(
+            ok=False, uncertain=True,
+            error="done key with unreadable stored result"))
+        raise DuplicateDeliveryError(
+            f"dedupe key {dedupe_key!r} is done but its stored "
+            "result is unreadable: refusing a second send")
+    if claim in ("in_flight", "uncertain"):
+        raise DuplicateDeliveryError(
+            f"dedupe key {dedupe_key!r} is {claim}: refusing a "
+            "second send (reconcile or wait, never duplicate)")
+
+    try:
+        ranked = rank_routes(feature, **pick_kwargs)
+    except Exception:
+        ledger.release(dedupe_key)
+        raise
+    if not ranked:
+        ledger.release(dedupe_key)
+        raise NoRouteError(_no_route_message(feature, pick_kwargs))
+
+    attempts: list[Attempt] = []
+    for entry in ranked:
+        route = entry.route
+        started = clock()
+        try:
+            outcome = transport(route, payload or {})
+        except Exception as exc:  # noqa: BLE001 - classified below
+            outcome = SendOutcome(
+                ok=False, error=f"{type(exc).__name__}: {exc}",
+                retryable=bool(getattr(exc, "retryable", True)),
+                delivery_unknown=bool(
+                    getattr(exc, "delivery_unknown", False)))
+        latency_ms = max(0.0, (clock() - started) * 1000.0)
+        attempts.append(Attempt(route.id, outcome, latency_ms))
+        if outcome.ok:
+            result = RouteResult(
+                ok=True, route_id=route.id,
+                message_id=outcome.message_id,
+                attempts=tuple(attempts))
+            ledger.complete(dedupe_key, result)
+            return result
+        if outcome.delivery_unknown:
+            result = RouteResult(
+                ok=False, route_id=route.id,
+                attempts=tuple(attempts), uncertain=True,
+                error=(f"delivery unknown via {route.id}: "
+                       f"{outcome.error} — failover withheld "
+                       "until reconciliation"))
+            ledger.park_uncertain(dedupe_key, result)
+            return result
+        if not outcome.retryable:
+            result = RouteResult(
+                ok=False, route_id=route.id,
+                attempts=tuple(attempts),
+                error=(f"definitive refusal via {route.id}: "
+                       f"{outcome.error} — no failover"))
+            ledger.release(dedupe_key)
+            return result
+        # Retryable actual failure: the only failover trigger.
+    result = RouteResult(
+        ok=False, attempts=tuple(attempts),
+        error="all capable WhatsApp routes failed (retryable): "
+              + "; ".join(f"{a.route_id}: {a.outcome.error}"
+                          for a in attempts))
+    ledger.release(dedupe_key)
+    return result
+
+
+def _no_route_message(feature: str, pick_kwargs: dict) -> str:
+    info = explain_pick(feature, **pick_kwargs)
+    reasons = "; ".join(f"{rid}: {why}"
+                        for rid, why in info["rejected"].items())
+    return (f"no WhatsApp route for {feature} — {reasons}. "
+            f"Fallback: {info['fallback']}")
+
+
+class FakeTransport:
+    """Scripted in-memory transport for tests/dry-runs.
+
+    ``script`` maps route id -> SendOutcome (or list of outcomes,
+    consumed in order). Unscripted routes succeed with a minted
+    message id. Every call is recorded; no real traffic.
+    """
+
+    def __init__(self, script: Mapping[str, Any] | None = None):
+        self._script: dict[str, list[SendOutcome]] = {}
+        for route_id, outcome in (script or {}).items():
+            self._script[route_id] = (
+                list(outcome) if isinstance(outcome, (list, tuple))
+                else [outcome])
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, route: WARoute,
+                 payload: dict[str, Any]) -> SendOutcome:
+        self.calls.append((route.id, dict(payload)))
+        queue = self._script.get(route.id)
+        if queue:
+            return queue.pop(0)
+        return SendOutcome(ok=True,
+                           message_id=f"fake-{route.id}-{len(self.calls)}")
+
+
+# ── JID / LID normalization ───────────────────────────────────────────
+
+_SERVER_KIND = {
+    "s.whatsapp.net": "dm",
+    "c.us": "dm",
+    "lid": "dm",
+    "g.us": "group",
+    "newsletter": "channel",
+    "broadcast": "broadcast",
+}
+
+
+@dataclass(frozen=True)
+class NormalizedJid:
+    jid: str            # canonical form (device stripped unless kept)
+    user: str           # local part without device
+    server: str
+    device: str = ""    # companion device suffix, "" if none
+    kind: str = "dm"    # dm | group | channel | status | broadcast
+
+    @property
+    def is_lid(self) -> bool:
+        return self.server == "lid"
+
+
+def jid_kind(jid: str) -> str:
+    """Chat kind a JID *is* (protocol truth, cf. whatsapp.py
+    ``_kind_for_jid``): newsletter=channel, g.us=group,
+    status@broadcast=status."""
+    raw = (jid or "").strip()
+    if raw == "status@broadcast":
+        return "status"
+    server = raw.rsplit("@", 1)[-1].lower() if "@" in raw else ""
+    return _SERVER_KIND.get(server, "dm")
+
+
+def normalize_jid(raw: str, *, keep_device: bool = False) -> NormalizedJid:
+    """Normalize a phone number / JID / LID to canonical form.
+
+    * bare digits / ``+digits`` → ``<digits>@s.whatsapp.net``
+    * ``@c.us`` → ``@s.whatsapp.net`` (same identity, canonical
+      domain; whatsapp.py treats the pair as addressing forms)
+    * device suffix ``user:12@…`` stripped unless ``keep_device``
+    * ``@lid`` preserved as-is — a LID is a privacy identity, never
+      rewritten into a phone JID (that would address a different
+      person; whatsapp.py wave-18 lesson)
+    * group/channel/broadcast servers preserved verbatim
+    """
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("empty JID")
+    if "@" not in text:
+        digits = re.sub(r"\D", "", text)
+        if not digits:
+            raise ValueError(f"not a phone number or JID: {raw!r}")
+        return NormalizedJid(jid=f"{digits}@s.whatsapp.net",
+                             user=digits, server="s.whatsapp.net",
+                             kind="dm")
+    local, _, server = text.rpartition("@")
+    server = server.strip().lower()
+    user, _, device = local.partition(":")
+    user = user.strip()
+    if server == "c.us":
+        server = "s.whatsapp.net"
+    canonical_local = f"{user}:{device}" if (keep_device and device) \
+        else user
+    jid = f"{canonical_local}@{server}"
+    kind = "status" if jid == "status@broadcast" else _SERVER_KIND.get(
+        server, "dm")
+    return NormalizedJid(jid=jid, user=user, server=server,
+                         device=device, kind=kind)
+
+
+@dataclass(frozen=True)
+class ChannelRef:
+    """A channel reference parsed from a URL/JID.
+
+    Honest shape: a ``whatsapp.com/channel/<code>`` link carries an
+    *invite code*, not the channel JID — the JID only exists after
+    a bridge resolves the invite (Baileys newsletterMetadata
+    'invite', whatsapp.py ``channel_resolve_invite``). So ``jid``
+    is set only when the input already was a JID or a resolver
+    callback supplied one; otherwise ``needs_resolution`` is True
+    and no JID is fabricated from the code.
+    """
+
+    invite_code: str = ""
+    jid: str = ""
+    needs_resolution: bool = False
+
+
+_CHANNEL_PATH_RE = re.compile(r"/channel/([A-Za-z0-9_-]+)")
+
+
+def channel_ref_from_url(
+    url_or_jid: str,
+    *,
+    resolver: Callable[[str], str] | None = None,
+) -> ChannelRef:
+    """Parse a channel URL (or raw newsletter JID) to a ChannelRef.
+
+    ``resolver(invite_code) -> jid`` is the bridge seam; without it
+    an invite link stays honestly unresolved.
+    """
+    text = str(url_or_jid or "").strip()
+    if text.endswith("@newsletter"):
+        return ChannelRef(jid=normalize_jid(text).jid)
+    match = _CHANNEL_PATH_RE.search(urlparse(text).path or text)
+    if not match:
+        raise ValueError(
+            f"not a WhatsApp channel URL or newsletter JID: "
+            f"{url_or_jid!r}")
+    code = match.group(1)
+    if resolver is not None:
+        jid = str(resolver(code) or "").strip()
+        if jid:
+            if not jid.endswith("@newsletter"):
+                raise ValueError(
+                    f"resolver returned non-channel JID {jid!r}")
+            return ChannelRef(invite_code=code,
+                              jid=normalize_jid(jid).jid)
+    return ChannelRef(invite_code=code, needs_resolution=True)
+
+
+# ── Baileys payload / envelope builders (pure dicts) ──────────────────
+
+
+def message_key(remote_jid: str, message_id: str, *,
+                from_me: bool = False,
+                participant: str = "") -> dict[str, Any]:
+    """A WhatsApp MessageKey dict (parentMessageKey shape)."""
+    key: dict[str, Any] = {
+        "remoteJid": normalize_jid(remote_jid).jid,
+        "id": str(message_id),
+        "fromMe": bool(from_me),
+    }
+    if participant:
+        key["participant"] = normalize_jid(participant).jid
+    return key
+
+
+def content_spec(kind: str, **fields: Any) -> dict[str, Any]:
+    """``generateWAMessageContent``-equivalent content spec.
+
+    Pure dict describing the content a Baileys bridge would build;
+    the bridge (or FakeTransport) executes it. Supported kinds:
+    text, sticker, reaction, sticker_reaction, poll, edit, pin,
+    view_once, list, buttons, disappearing.
+    """
+    if kind == "text":
+        spec: dict[str, Any] = {"text": str(fields.get("text", ""))}
+        if fields.get("mentions"):
+            spec["mentions"] = [normalize_jid(m).jid
+                                for m in fields["mentions"]]
+        return spec
+    if kind == "sticker":
+        sticker: dict[str, Any] = {"mimetype": "image/webp"}
+        if fields.get("url"):
+            sticker["url"] = str(fields["url"])
+        elif fields.get("media_ref"):
+            # Opaque local reference the bridge resolves to a
+            # buffer/file; never inline bytes in a spec.
+            sticker["mediaRef"] = str(fields["media_ref"])
+        else:
+            raise ValueError("sticker spec needs url= or media_ref=")
+        if fields.get("animated"):
+            sticker["isAnimated"] = True
+        return {"sticker": sticker}
+    if kind == "reaction":
+        return {"react": {
+            "text": str(fields.get("emoji", "")),
+            "key": fields["key"],
+        }}
+    if kind == "sticker_reaction":
+        return sticker_reaction_spec(
+            parent_key=fields["key"],
+            sticker_url=fields.get("url", ""),
+            sticker_media_ref=fields.get("media_ref", ""),
+            animated=bool(fields.get("animated")))
+    if kind == "poll":
+        values = [str(v) for v in fields.get("values", ())]
+        if not (2 <= len(values) <= 12):
+            raise ValueError("poll needs 2-12 options")
+        return {"poll": {
+            "name": str(fields.get("name", "")),
+            "values": values,
+            "selectableCount": int(fields.get("selectable_count", 1)),
+        }}
+    if kind == "edit":
+        return {"edit": fields["key"],
+                "text": str(fields.get("text", ""))}
+    if kind == "pin":
+        return {"pin": fields["key"],
+                "type": 2 if fields.get("unpin") else 1}
+    if kind == "view_once":
+        inner = fields["content"]
+        return {"viewOnceMessage": {"message": inner}}
+    if kind == "list":
+        return {"listMessage": {
+            "title": str(fields.get("title", "")),
+            "description": str(fields.get("description", "")),
+            "buttonText": str(fields.get("button_text", "Options")),
+            "sections": list(fields.get("sections", ())),
+        }}
+    if kind == "buttons":
+        buttons = list(fields.get("buttons", ()))
+        if not (1 <= len(buttons) <= 3):
+            raise ValueError("reply buttons cap at 3")
+        return {"buttonsMessage": {
+            "contentText": str(fields.get("text", "")),
+            "buttons": [
+                {"buttonId": str(b.get("id", i)),
+                 "buttonText": {"displayText": str(b.get("text", ""))},
+                 "type": 1}
+                for i, b in enumerate(buttons)],
+            "headerType": 1,
+        }}
+    if kind == "disappearing":
+        return {"disappearingMessagesInChat": int(
+            fields.get("expiration_seconds", 0))}
+    raise ValueError(f"unknown content kind {kind!r}")
+
+
+def sticker_reaction_spec(*, parent_key: dict[str, Any],
+                          sticker_url: str = "",
+                          sticker_media_ref: str = "",
+                          animated: bool = False) -> dict[str, Any]:
+    """Sticker-annotation content spec (associationType 11).
+
+    Shape: an ``associatedChildMessage`` wrapping a stickerMessage,
+    associated to ``parent_key`` with associationType 11. This is
+    the raw-proto spec a Baileys bridge feeds to
+    ``generateWAMessageFromContent`` + ``relayMessage`` (no
+    high-level Baileys helper exists — see matrix evidence; live
+    render proof owed before this cell can read ``supported``).
+    """
+    sticker = content_spec(
+        "sticker", url=sticker_url, media_ref=sticker_media_ref,
+        animated=animated)["sticker"]
+    return {
+        "associatedChildMessage": {
+            "message": {"stickerMessage": sticker},
+            "messageAssociation": {
+                "associationType": ASSOCIATION_TYPE_STICKER_REACTION,
+                "parentMessageKey": parent_key,
+            },
+        }
+    }
+
+
+def channel_annotate_spec(*, channel_jid: str, server_id: str,
+                          emoji: str = "",
+                          sticker_url: str = "",
+                          sticker_media_ref: str = "") -> dict[str, Any]:
+    """Channel-post annotation spec.
+
+    Emoji form = the bridge's ``newsletterReactMessage(jid,
+    serverId, emoji)`` verb (whatsapp.py ``channel_react``).
+    Sticker form = associationType-11 associated child addressed
+    to the newsletter JID with the post's server id as parent —
+    spec only, live proof owed (matrix: partial).
+    """
+    jid = normalize_jid(channel_jid).jid
+    if not jid.endswith("@newsletter"):
+        raise ValueError(f"not a channel JID: {channel_jid!r}")
+    if sticker_url or sticker_media_ref:
+        parent = {"remoteJid": jid, "id": str(server_id),
+                  "fromMe": False}
+        return {
+            "method": "relayMessage",
+            "jid": jid,
+            "content": sticker_reaction_spec(
+                parent_key=parent, sticker_url=sticker_url,
+                sticker_media_ref=sticker_media_ref),
+            "serverId": str(server_id),
+            "annotation": "sticker",
+        }
+    return {
+        "method": "newsletterReactMessage",
+        "jid": jid,
+        "serverId": str(server_id),
+        "emoji": str(emoji),
+        "annotation": "emoji",
+    }
+
+
+def relay_spec(jid: str, content: dict[str, Any], *,
+               message_id: str,
+               participant: str = "",
+               quoted_key: dict[str, Any] | None = None,
+               ephemeral_expiration: int = 0,
+               timestamp: int | None = None) -> dict[str, Any]:
+    """``relayMessage`` envelope spec for a Baileys bridge.
+
+    Names both steps honestly: ``generateWAMessageFromContent``
+    builds the proto from ``content`` under ``key``; ``relayMessage``
+    ships it to ``jid``. ``message_id`` is the client id (also the
+    dedupe anchor — see :func:`make_dedupe_key`).
+    """
+    target = normalize_jid(jid)
+    options: dict[str, Any] = {"messageId": str(message_id)}
+    if participant:
+        options["participant"] = normalize_jid(participant).jid
+    context: dict[str, Any] = {}
+    if quoted_key:
+        context["stanzaId"] = quoted_key.get("id", "")
+        context["participant"] = quoted_key.get("participant", "")
+        context["quotedMessageKey"] = quoted_key
+    if ephemeral_expiration:
+        context["expiration"] = int(ephemeral_expiration)
+    message: dict[str, Any] = {
+        "key": message_key(target.jid, message_id, from_me=True,
+                           participant=participant),
+        "message": content,
+        "messageTimestamp": int(timestamp if timestamp is not None
+                                else time.time()),
+    }
+    if context:
+        message["contextInfo"] = context
+    return {
+        "generate": "generateWAMessageFromContent",
+        "method": "relayMessage",
+        "jid": target.jid,
+        "chatKind": target.kind,
+        "message": message,
+        "options": options,
+    }
+
+
+def bridge_envelope(feature: str, route_id: str, chat_jid: str,
+                    content: dict[str, Any], *,
+                    dedupe_key: str) -> dict[str, Any]:
+    """One bridge command envelope (fake-transport payload shape).
+
+    Carries the matrix verdict for the chosen route so a bridge log
+    line shows *why* this route was allowed to attempt the verb.
+    """
+    cell = cell_for(feature, route_id)
+    return {
+        "cmd": "wa_feature",
+        "feature": feature,
+        "route": route_id,
+        "support": cell.support.value,
+        "chat": normalize_jid(chat_jid).jid if chat_jid else "",
+        "content": content,
+        "dedupeKey": dedupe_key,
+    }
+
+
+# ── parity-shaped export ──────────────────────────────────────────────
+
+_VERDICT_BY_SUPPORT = {
+    Support.SUPPORTED: "works",
+    Support.PARTIAL: "degraded",
+    Support.UNSUPPORTED: "platform-limited",
+    Support.UNVERIFIED: "missing",
+}
+
+
+def parity_cells() -> tuple[dict[str, Any], ...]:
+    """Matrix as parity-cell dicts (command=feature, surface=route).
+
+    Field-for-field the :class:`.parity.Cell` shape; non-works
+    cells carry the feature fallback as remedy, per parity law.
+    """
+    return tuple({
+        "command": cell.feature,
+        "surface": cell.route_id,
+        "verdict": _VERDICT_BY_SUPPORT[cell.support],
+        "reason": f"{cell.support.value}: {cell.evidence}",
+        "remedy": cell.remedy,
+        "probed": False,
+    } for cell in MATRIX)
+
+
+def as_parity_cells() -> tuple[Any, ...]:
+    """Real :class:`.parity.Cell` objects (lazy import: parity
+    pulls the control registry; this module stays light)."""
+    from .parity import Cell, Verdict
+
+    return tuple(Cell(
+        command=d["command"], surface=d["surface"],
+        verdict=Verdict(d["verdict"]), reason=d["reason"],
+        remedy=d["remedy"], probed=d["probed"])
+        for d in parity_cells())
+
+
+def parity_matrix() -> Any:
+    """A :class:`.parity.ParityMatrix` over features x WA routes.
+
+    ``completeness_errors()`` is empty by construction; ``gaps()``
+    names every partial/unsupported/unverified cell with its
+    remedy — the route-level parity gate.
+    """
+    from .parity import ParityMatrix
+
+    return ParityMatrix(
+        commands=tuple(f.id for f in FEATURES),
+        surfaces=tuple(r.id for r in WA_ROUTES),
+        cells=as_parity_cells())
+
+
+def route_router_routes(*, cloud_provisioned: bool = False,
+                        ) -> tuple[Route, ...]:
+    """WA routes as :class:`.route_router.Route` descriptors.
+
+    Capabilities = feature ids the route can attempt (supported or
+    partial); unverified/unsupported features are absent, so the
+    coarse router can never pick a route for a verb this matrix
+    says it cannot (or has not proven it can) do. The official
+    client is excluded (not programmable).
+    """
+    routes: list[Route] = []
+    for route in WA_ROUTES:
+        if not route.programmable:
+            continue
+        caps = frozenset(
+            cell.feature for cell in MATRIX
+            if cell.route_id == route.id and cell.support in (
+                Support.SUPPORTED, Support.PARTIAL))
+        routes.append(Route(
+            id=route.id, platform="whatsapp",
+            transport=route.transport, capabilities=caps,
+            available=(route.available or
+                       (cloud_provisioned
+                        and route.id == "wa-cloud")),
+            cost_per_message=route.cost_per_message,
+            base_latency_ms=route.base_latency_ms,
+            chat_kinds=frozenset(
+                k for k in route.chat_kinds
+                if k in ("dm", "group", "channel")),
+            notes=route.notes))
+    return tuple(routes)
