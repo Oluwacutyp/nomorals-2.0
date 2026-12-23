@@ -13,14 +13,32 @@ all run.
 
 from __future__ import annotations
 
-from .chat import control_files, file_action
+from .chat import ACTIONS, control_files, file_action
+from .department import (
+    SPECIALISTS,
+    files_health,
+    learning_stats,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    resolve_workers,
+    self_proof,
+)
 from .exhibit import files_exhibitor, museum_with_files
 from .file import File, FileError, resolve
-from .kinds import KINDS, kind_for, register_kind, shelf_for_kind
+from .kinds import (
+    KINDS,
+    kind_for,
+    register_kind,
+    shelf_for_kind,
+    unregister_kind,
+)
 from .packs import pack_files, pack_info, unpack_pack
 from .store import FileStore
 
 __all__ = [
+    "ACTIONS",
+    "SPECIALISTS",
     "File",
     "FileError",
     "FileStore",
@@ -36,4 +54,12 @@ __all__ = [
     "resolve",
     "shelf_for_kind",
     "unpack_pack",
+    "files_health",
+    "learning_stats",
+    "metrics",
+    "parallel_map",
+    "qa_self_check",
+    "resolve_workers",
+    "self_proof",
+    "unregister_kind",
 ]

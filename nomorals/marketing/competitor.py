@@ -23,6 +23,7 @@ Never raises: every public function is wrapped.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import time
@@ -583,8 +584,14 @@ class CompetitorStore:
                 self._import_into(port)
                 self._port = port
                 return
-            self._db = sqlite3.connect(self._path)
+            self._db = sqlite3.connect(self._path,
+                                       check_same_thread=False,
+                                       timeout=30.0)
             self._db.row_factory = sqlite3.Row
+            for _pragma in ("PRAGMA journal_mode=WAL",
+                            "PRAGMA busy_timeout=30000"):
+                with contextlib.suppress(Exception):
+                    self._db.execute(_pragma)
             self._db.execute(
                 """CREATE TABLE IF NOT EXISTS tracked (
                        account TEXT, platform TEXT,
@@ -833,12 +840,19 @@ def aeo_compare(brand: str, competitor: str,
         own = tracker.track_visibility(brand, prompts)
         theirs = tracker.track_visibility(competitor, prompts)
         os_, ts_ = own.share, theirs.share
+
+        def _pair_count(report) -> int:
+            # VisibilityReport.confirmed_pairs is a set of pairs;
+            # count it, never repr it (wave 7 bug: the face-off
+            # printed the raw set). Int-shaped doubles pass through.
+            pairs = report.confirmed_pairs
+            return len(pairs) if hasattr(pairs, "__len__") else int(pairs)
         verdict = ("you're ahead" if os_ > ts_ else
                    "they're ahead" if ts_ > os_ else "neck and neck")
         return (f"⚔️ AEO face-off — {brand} vs {competitor}\n"
                 f"share of answer: you {os_:.0%} · them {ts_:.0%} "
-                f"({own.confirmed_pairs}/{own.total_pairs} vs "
-                f"{theirs.confirmed_pairs}/{theirs.total_pairs} pairs)\n"
+                f"({_pair_count(own)}/{own.total_pairs} vs "
+                f"{_pair_count(theirs)}/{theirs.total_pairs} pairs)\n"
                 f"verdict: {verdict}.")
     except Exception as e:
         record_failure("competitor.aeo_compare", e)

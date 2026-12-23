@@ -54,10 +54,11 @@ def choose_next_area(db: Any) -> dict[str, Any] | None:
     # interest attempted within the last hour is skipped so one
     # tick never re-learns the same area back to back.
     now = time.time()
+    attempts = registry.attempt_map()  # one query, not N+1
     candidates: list[tuple[float, str, str]] = []
     for reg in registry.modules():
         for interest in reg.interests:
-            last = registry.last_attempted(reg.name, interest)
+            last = attempts.get((reg.name, interest), 0.0)
             if now - last < 3600:
                 continue
             candidates.append((last, interest, reg.name))
@@ -99,6 +100,10 @@ def run_learning_tick(db: Any = None, *, researcher: Any = None,
     module = picked["module"]
     if module:
         learner.registry.note_attempt(module, area)
+    elif picked["source"] == "frontier":
+        # Rotation: a frontier area that taught nothing goes to the
+        # back of the queue instead of being re-picked forever.
+        learner.registry.note_frontier_attempt(area)
     report = learner.learn(area, module=module)
     return {
         "ok": True, "area": area, "module": module,

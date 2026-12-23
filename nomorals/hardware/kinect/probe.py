@@ -100,8 +100,8 @@ def probe(frames: int = 0, timeout_ms: int = 1000,
           config: DeviceConfig | None = None) -> ProbeReport:
     """Run the end-to-end probe.
 
-    ``frames`` is how many real frames to capture from the first
-    device (0 = don't start the cameras, just enumerate + identify).
+    ``frames`` is how many real frames to capture from each device
+    (0 = don't start the cameras, just enumerate + identify).
     A missing SDK or device is reported, never raised.
     """
     report = ProbeReport()

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -59,10 +60,22 @@ def pack_files(context: Any, refs: list[str], dest: str = "",
     to ``<store>/packs/<title>.zip``. Returns the pack manifest (with
     the file cards under ``files``) plus the pack path."""
     from ..archives import create_bundle
+    from .department import parallel_map, record_outcome
 
+    started = time.perf_counter()
     if not refs:
+        record_outcome("pack_files", False,
+                       detail="pack needs at least one file ref")
         raise FileError("pack needs at least one file ref")
-    files = [resolve(context, r) for r in refs]
+    try:
+        # Resolve refs on parallel lanes; input order preserved and
+        # the first bad ref in input order is the named refusal.
+        files = parallel_map(lambda r: resolve(context, r), refs)
+    except Exception as exc:
+        record_outcome("pack_files", False,
+                       detail=f"errored: {type(exc).__name__}: {exc}",
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        raise
     title = (title or "").strip() or f"pack-{len(files)}-files"
     own = store or FileStore(context)
     if dest:
@@ -80,15 +93,15 @@ def pack_files(context: Any, refs: list[str], dest: str = "",
         dest_p = own.packs_dir / f"{safe_title}.{ext}"
     dest_p.parent.mkdir(parents=True, exist_ok=True)
     seen: set[str] = set()
+    names = [_member_name(f, seen) for f in files]
+    # Cards (hashing) on parallel lanes; member naming stays
+    # sequential-deterministic so layout never races.
+    cards = parallel_map(lambda f: f.to_card(), files)
     members: list[tuple[str, Any]] = []
-    cards: list[dict[str, Any]] = []
-    for f in files:
-        name = _member_name(f, seen)
+    for f, name, card in zip(files, names, cards):
         source: Any = f.read_bytes() if f.is_archive_member else f.path
         members.append((name, source))
-        card = f.to_card()
         card["member"] = name
-        cards.append(card)
     # The file cards ride as a member, not a create_bundle kwarg —
     # the bundle seam's manifest is the per-file name/size/hash
     # truth; the cards (kind/shelf/provenance/tags) are the
@@ -98,12 +111,21 @@ def pack_files(context: Any, refs: list[str], dest: str = "",
          "files": cards},
         indent=2, ensure_ascii=False).encode("utf-8")
     members.append((".files.json", files_json))
-    manifest = create_bundle(
-        dest_p, members, created_by="files", kind=_PACK_KIND,
-        container=container)
+    try:
+        manifest = create_bundle(
+            dest_p, members, created_by="files", kind=_PACK_KIND,
+            container=container)
+    except Exception as exc:
+        record_outcome("pack_files", False,
+                       detail=f"errored: {type(exc).__name__}: {exc}",
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        raise
     manifest["path"] = str(dest_p)
     manifest["pack"] = {"title": title, "kind": _PACK_KIND}
     manifest["files"] = cards
+    record_outcome("pack_files", True,
+                   detail=f"packed {len(files)} file(s)",
+                   latency_ms=(time.perf_counter() - started) * 1000)
     return manifest
 
 
@@ -142,6 +164,9 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
     silent."""
     from ..archives import extract_bundle, sha256_file, verify_bundle
 
+    from .department import parallel_map, record_outcome
+
+    started = time.perf_counter()
     own = store or FileStore(context)
     apath = resolve(context, archive).path
     if not apath.is_file():
@@ -149,6 +174,9 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
     verdict = verify_bundle(apath)
     if not verdict.get("ok"):
         problems = verdict.get("problems") or ["unverifiable bundle"]
+        record_outcome("unpack_pack", False,
+                       detail="pack refused: " + "; ".join(problems[:5]),
+                       latency_ms=(time.perf_counter() - started) * 1000)
         raise FileError(
             f"pack {apath.name} refused: " + "; ".join(problems[:5]))
     if dest:
@@ -165,13 +193,10 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
     manifest = out.get("manifest") or {}
     recorded = {str(m["name"]): m
                 for m in manifest.get("members", [])}
-    verified: list[dict[str, Any]] = []
-    problems: list[str] = []
-    for name in out.get("files") or []:
+    def _verify_one(name: str) -> dict[str, Any]:
         landed = Path(out["dest"]) / name
         entry = recorded.get(name, {})
-        ok = True
-        reason = ""
+        ok, reason = True, ""
         if not landed.is_file():
             ok, reason = False, "missing after extraction"
         elif entry.get("sha256"):
@@ -180,11 +205,13 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
                     ok, reason = False, "sha256 mismatch on disk"
             except OSError as exc:
                 ok, reason = False, f"unreadable: {exc}"
-        verified.append({"member": name, "ok": ok,
-                         "reason": reason})
-        if not ok:
-            problems.append(f"{name}: {reason}")
-    return {"path": str(apath), "dest": out["dest"],
+        return {"member": name, "ok": ok, "reason": reason}
+
+    # Landed-file hash verification on parallel lanes, order kept.
+    verified = parallel_map(_verify_one, out.get("files") or [])
+    problems = [f"{v['member']}: {v['reason']}"
+                for v in verified if not v["ok"]]
+    result = {"path": str(apath), "dest": out["dest"],
             "format": out.get("format"),
             "extracted": out.get("extracted", 0),
             "bytes": out.get("bytes", 0),
@@ -193,3 +220,7 @@ def unpack_pack(context: Any, archive: str, dest: str = "",
             "legacy": out.get("legacy", True),
             "verified": verified,
             "problems": problems}
+    record_outcome("unpack_pack", not problems,
+                   detail="; ".join(problems[:5]),
+                   latency_ms=(time.perf_counter() - started) * 1000)
+    return result

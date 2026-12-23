@@ -60,15 +60,13 @@ def _control_system(tail: str, *, context: Any = None) -> str:
 
     if verb == "status":
         registry = LearnedRegistry(db)
-        learned = registry.skills(status="learned", limit=0)
-        rejected = registry.skills(status="rejected", limit=0)
-        stale = registry.skills(status="stale", limit=0)
+        counts = registry.counts()  # aggregate, not load-all-to-count
         modules = registry.modules()
         runs = registry.runs(limit=1)
         lines = ["🧠 system learning — status",
-                 f"  learned skills: {len(learned)}",
-                 f"  rejected (refused to claim): {len(rejected)}",
-                 f"  stale (verification later failed): {len(stale)}",
+                 f"  learned skills: {counts['learned']}",
+                 f"  rejected (refused to claim): {counts['rejected']}",
+                 f"  stale (verification later failed): {counts['stale']}",
                  f"  modules plugged in: {len(modules)}"]
         if modules:
             for m in modules:

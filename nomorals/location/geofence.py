@@ -8,7 +8,8 @@ polygon uses the ray-casting (even-odd) rule.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 
 from .primitives import LatLon, haversine_m
 
@@ -26,6 +27,8 @@ class Geofence:
     radius_m: float = 0.0
     vertices: tuple[LatLon, ...] = ()
     locale: str = "ng"
+    _bbox: tuple[float, float, float, float] | None = field(
+        default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.kind == "circle":
@@ -38,9 +41,47 @@ class Geofence:
                 raise ValueError("polygon fence needs >= 3 vertices")
         else:
             raise ValueError(f"unknown fence kind {self.kind!r}")
+        object.__setattr__(self, "_bbox", self._compute_bbox())
+
+    def _compute_bbox(self) -> tuple[float, float, float, float] | None:
+        """(lat0, lat1, lon0, lon1) prefilter box; None = unbounded.
+
+        The serial posture paid a haversine / ray-cast for every
+        fence on every pin.  The bbox rejects almost all fences with
+        four comparisons; exact geometry runs only for candidates.
+        Antimeridian/pole-spanning circles return None (never a
+        wrong reject — correctness over speed, always).
+        """
+        if self.kind == "circle":
+            assert self.center is not None
+            dlat = self.radius_m / 111_320.0
+            cos_lat = math.cos(math.radians(self.center.lat))
+            if cos_lat < 0.01:
+                return None
+            dlon = self.radius_m / (111_320.0 * cos_lat)
+            if dlon >= 180.0 or not (-180.0 <= self.center.lon - dlon
+                                     and self.center.lon + dlon <= 180.0):
+                return None  # antimeridian: never a wrong reject
+            return (max(-90.0, self.center.lat - dlat),
+                    min(90.0, self.center.lat + dlat),
+                    self.center.lon - dlon, self.center.lon + dlon)
+        lats = [v.lat for v in self.vertices]
+        lons = [v.lon for v in self.vertices]
+        return (min(lats), max(lats), min(lons), max(lons))
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float] | None:
+        """The prefilter bounding box (see ``_compute_bbox``)."""
+        return self._bbox
 
     def contains(self, point: LatLon) -> bool:
         """True iff ``point`` is inside the fence (boundary counts as in)."""
+        bbox = self._bbox
+        if bbox is not None:
+            lat0, lat1, lon0, lon1 = bbox
+            if not (lat0 <= point.lat <= lat1
+                    and lon0 <= point.lon <= lon1):
+                return False  # bbox proof: cannot be inside
         if self.kind == "circle":
             assert self.center is not None
             return haversine_m(self.center, point) <= self.radius_m

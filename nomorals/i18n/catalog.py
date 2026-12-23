@@ -26,8 +26,11 @@ of them; lookups work with whatever rows parsed cleanly.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +48,9 @@ __all__ = [
     "default_catalog_dir",
     "catalog_dirs_from_env",
     "load_catalogs",
+    "load_catalogs_cached",
+    "catalog_cache_info",
+    "invalidate_catalog_cache",
     "parse_upstream_catalog",
     "load_upstream_tree",
     "dir_from_env",
@@ -56,6 +62,8 @@ _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 #: loaded after the in-repo directory so deployments can extend —
 #: never silently override — the shipped catalogs.
 ENV_CATALOG_DIRS = "NM_I18N_CATALOG_DIRS"
+
+_log = logging.getLogger(__name__)
 
 
 def placeholders(text: str) -> tuple[str, ...]:
@@ -441,37 +449,50 @@ def parse_upstream_catalog(text: str, locale: str,
     return catalog
 
 
-def load_upstream_tree(root: str | Path) -> dict[str, Catalog]:
+def load_upstream_tree(root: str | Path, *,
+                       workers: int | None = None) -> dict[str, Catalog]:
     """Load an upstream catalog tree — a directory with
     ``locales/<locale>/{common,<app>}.tsv`` — into one
     :class:`Catalog` per locale.  Each locale's ``common.tsv``
     is the shared layer; each app file is that app's layer, its
     rows overriding the shared ones.  A locale with no
     ``common.tsv`` still loads from its app files; a directory
-    with no ``locales/`` loads nothing."""
+    with no ``locales/`` loads nothing.
+
+    Locales load on parallel lanes (merge order deterministic);
+    one unreadable file degrades to a recorded issue for that
+    locale, never a failed tree.
+    """
+    from .department import parallel_map
+
     root = Path(root)
     locales = root / "locales"
-    out: dict[str, Catalog] = {}
     if not locales.is_dir():
-        return out
-    for locale_dir in sorted(locales.iterdir()):
-        if not locale_dir.is_dir():
-            continue
+        return {}
+    locale_dirs = [d for d in sorted(locales.iterdir()) if d.is_dir()]
+
+    def _load_locale(locale_dir: Path) -> tuple[str, Catalog]:
         locale = locale_dir.name
         catalog = Catalog(locale=locale, source=str(locale_dir))
+        files = []
         common = locale_dir / "common.tsv"
         if common.is_file():
-            _parse_upstream_into(
-                common.read_text(encoding="utf-8"), catalog,
-                locale, None, common)
-        for app_file in sorted(locale_dir.glob("*.tsv")):
-            if app_file.name == "common.tsv":
+            files.append((common, None))
+        files.extend((f, f.stem) for f in sorted(locale_dir.glob("*.tsv"))
+                     if f.name != "common.tsv")
+        for app_file, app in files:
+            try:
+                text = app_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                catalog.issues.append(CatalogIssue(
+                    locale, 0, "", f"unreadable catalog file "
+                    f"{app_file.name}: {exc}"))
                 continue
-            _parse_upstream_into(
-                app_file.read_text(encoding="utf-8"), catalog,
-                locale, app_file.stem, app_file)
-        out[locale] = catalog
-    return out
+            _parse_upstream_into(text, catalog, locale, app, app_file)
+        return locale, catalog
+
+    return dict(parallel_map(_load_locale, locale_dirs,
+                             workers=workers))
 
 
 def dir_from_env() -> Path | None:
@@ -548,37 +569,129 @@ class CatalogSet:
         return report
 
 
-def load_catalogs(dirs: list[Path] | None = None) -> CatalogSet:
+def load_catalogs(dirs: list[Path] | None = None, *,
+                  workers: int | None = None) -> CatalogSet:
     """Load every ``<locale>.tsv`` in ``dirs`` (default: in-repo +
     ``NM_I18N_CATALOG_DIRS``).  Later directories add locales and
     keys but never override a key an earlier directory defined —
     extension is additive, so a deployment catalog cannot silently
     rewrite a shipped string; a collision is recorded as an issue.
+
+    Files parse on parallel lanes; merging happens afterwards in
+    deterministic directory/file order, so first-definition-wins
+    semantics are identical to the serial loader. One unreadable
+    file degrades to a recorded issue for its locale — every
+    other locale keeps serving (recovery, never a dead organ).
     """
+    from .department import parallel_map, record_outcome
+
+    started = time.perf_counter()
     if dirs is None:
         dirs = [default_catalog_dir(), *catalog_dirs_from_env()]
-    result = CatalogSet(dirs=list(dirs))
-    for directory in dirs:
+    jobs: list[tuple[int, Path, str]] = []
+    for dir_index, directory in enumerate(dirs):
         if not directory.is_dir():
             continue
         for path in sorted(directory.glob("*.tsv")):
             locale = normalize_locale(path.stem)
-            if not locale:
-                continue
-            parsed = parse_catalog(
-                locale, path.read_text(encoding="utf-8"),
-                source=str(path))
-            existing = result.catalogs.get(locale)
-            if existing is None:
-                result.catalogs[locale] = parsed
-                continue
-            for key, entry in parsed.entries.items():
-                if key in existing.entries:
-                    existing.issues.append(CatalogIssue(
-                        locale, 0, key,
-                        f"key also defined in {existing.source}; "
-                        "first definition kept"))
-                else:
-                    existing.entries[key] = entry
-            existing.issues.extend(parsed.issues)
+            if locale:
+                jobs.append((dir_index, path, locale))
+
+    def _parse(job: tuple[int, Path, str]) -> Catalog:
+        _dir_index, path, locale = job
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            catalog = Catalog(locale=locale, source=str(path))
+            catalog.issues.append(CatalogIssue(
+                locale, 0, "",
+                f"unreadable catalog file {path.name}: {exc}"))
+            return catalog
+        return parse_catalog(locale, text, source=str(path))
+
+    parsed = parallel_map(_parse, jobs, workers=workers)
+    result = CatalogSet(dirs=list(dirs))
+    for (_dir_index, _path, locale), catalog in zip(jobs, parsed):
+        existing = result.catalogs.get(locale)
+        if existing is None:
+            result.catalogs[locale] = catalog
+            continue
+        for key, entry in catalog.entries.items():
+            if key in existing.entries:
+                existing.issues.append(CatalogIssue(
+                    locale, 0, key,
+                    f"key also defined in {existing.source}; "
+                    "first definition kept"))
+            else:
+                existing.entries[key] = entry
+        existing.issues.extend(catalog.issues)
+    issues = result.all_issues()
+    record_outcome(
+        "load_catalogs", True,
+        detail=(f"{len(result.locales())} locales, "
+                f"{len(issues)} issue(s)"),
+        latency_ms=(time.perf_counter() - started) * 1000)
     return result
+
+
+# ── cached catalog set: mtime-fingerprint invalidation ──────────────
+_cache_lock = threading.Lock()
+_cache: dict[str, Any] = {"fingerprint": None, "set": None, "at": 0.0,
+                          "loads": 0, "hits": 0}
+
+
+def _dirs_fingerprint(dirs: list[Path]) -> tuple[Any, ...]:
+    """(path, mtime_ns, size) per catalog file — cheap stat pass."""
+    rows: list[Any] = []
+    for directory in dirs:
+        if not directory.is_dir():
+            rows.append((str(directory), None))
+            continue
+        for path in sorted(directory.glob("*.tsv")):
+            try:
+                st = path.stat()
+                rows.append((str(path), st.st_mtime_ns, st.st_size))
+            except OSError:
+                rows.append((str(path), None))
+    return tuple(rows)
+
+
+def load_catalogs_cached(dirs: list[Path] | None = None, *,
+                         workers: int | None = None) -> CatalogSet:
+    """The catalog set, cached until a catalog file changes.
+
+    Repeat status/translate/health calls never re-parse the tree;
+    a changed/added/removed catalog file (mtime fingerprint)
+    invalidates and reloads on parallel lanes without a restart.
+    """
+    if dirs is None:
+        dirs = [default_catalog_dir(), *catalog_dirs_from_env()]
+    fingerprint = _dirs_fingerprint(dirs)
+    with _cache_lock:
+        if _cache["set"] is not None \
+                and _cache["fingerprint"] == fingerprint:
+            _cache["hits"] += 1
+            return _cache["set"]
+    loaded = load_catalogs(dirs, workers=workers)
+    with _cache_lock:
+        _cache.update(fingerprint=fingerprint, set=loaded,
+                      at=time.time())
+        _cache["loads"] += 1
+    return loaded
+
+
+def catalog_cache_info() -> dict[str, Any]:
+    """Catalog-cache observability."""
+    with _cache_lock:
+        return {"cached": _cache["set"] is not None,
+                "locales": (_cache["set"].locales()
+                            if _cache["set"] else []),
+                "loads": _cache["loads"], "hits": _cache["hits"],
+                "age_s": round(time.time() - _cache["at"], 1)
+                if _cache["set"] else None}
+
+
+def invalidate_catalog_cache() -> None:
+    """Drop the cached set (owner override / tests)."""
+    with _cache_lock:
+        _cache.update(fingerprint=None, set=None, at=0.0)

@@ -75,3 +75,26 @@ __all__ = [
     "run_learning_tick",
     "sync_modules",
 ]
+
+
+# -- department corporation surface (lazy: importing the package
+# must stay cheap; lanes/learning organ loads on first use) --
+_DEPARTMENT_NAMES = (
+    "CAPABILITIES", "SPECIALISTS", "TOOL_SPEC", "LearningPipeline",
+    "capability_matrix", "department_status", "doctor", "health",
+    "learning_sizing", "learning_stats", "metrics", "qa_self_check",
+    "record_learning_outcome", "run_learning_department",
+    "self_test", "specialist_registry", "speed_proof", "teach",
+    "teach_many",
+)
+__all__ += list(_DEPARTMENT_NAMES)
+
+
+def __getattr__(name: str):
+    """Lazy department surface (PEP 562)."""
+    if name in _DEPARTMENT_NAMES:
+        from . import department as _department
+
+        return getattr(_department, name)
+    raise AttributeError(
+        f"module {__name__!r} has no attribute {name!r}")

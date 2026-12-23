@@ -57,7 +57,7 @@ def verify_hello_skill(skill: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False,
                 "evidence": "recipe has no technique and no steps"}
     performed = []
-    for step in steps[:5]:
+    for step in steps:  # no arbitrary cap on runnable steps
         performed.append(f"said: {step[:120]}")
     greeting = technique or (steps[0] if steps else "hello")
     performed.append(f"greeting produced: hello — {greeting[:80]}")

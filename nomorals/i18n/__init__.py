@@ -50,7 +50,18 @@ from .bidi import (
     strip_isolates,
 )
 from .control import USAGE as I18N_USAGE
+from .control import VERBS as I18N_VERBS
 from .control import control_i18n
+from .department import (
+    SPECIALISTS,
+    i18n_health,
+    learning_stats,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    resolve_workers,
+    self_proof,
+)
 from .format import (
     FORMAT_LOCALES,
     format_currency,
@@ -68,8 +79,11 @@ from .catalog import (
     CatalogIssue,
     CatalogSet,
     Entry,
+    catalog_cache_info,
     dir_from_env,
+    invalidate_catalog_cache,
     load_catalogs,
+    load_catalogs_cached,
     load_upstream_tree,
     parse_catalog,
     parse_upstream_catalog,
@@ -115,6 +129,9 @@ __all__ = [
     "Entry",
     "dir_from_env",
     "load_catalogs",
+    "load_catalogs_cached",
+    "catalog_cache_info",
+    "invalidate_catalog_cache",
     "load_upstream_tree",
     "parse_catalog",
     "parse_upstream_catalog",
@@ -169,4 +186,13 @@ __all__ = [
     "supported_format_locales",
     "control_i18n",
     "I18N_USAGE",
+    "I18N_VERBS",
+    "SPECIALISTS",
+    "i18n_health",
+    "learning_stats",
+    "metrics",
+    "parallel_map",
+    "qa_self_check",
+    "resolve_workers",
+    "self_proof",
 ]

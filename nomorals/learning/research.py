@@ -20,7 +20,9 @@ it.  ``default_research`` is the production one.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -67,16 +69,31 @@ class Researcher(Protocol):
                  ) -> list[Source]: ...
 
 
+def _research_width() -> int:
+    """Parallel width for discovery+fetch (owner override, uncapped)."""
+    raw = (os.environ.get("NM_LEARN_RESEARCH_WORKERS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return 8
+
+
 def default_research(area: str, *, max_sources: int = 0,
                      fetch_text: bool = True) -> list[Source]:
     """Research ``area`` via the federated spine + web fetch.
 
-    Discovery first (spine, all three queries, deduped by URL),
-    then fetch each hit's page for its article text.  A fetch that
-    fails is skipped with a debug log — one dead page never kills
-    the pass.  ``max_sources`` 0 = unlimited: no truncation is
-    applied by this layer (the spine's own result window is the
-    only bound, and it is the search layer's, not a learning cap).
+    Discovery queries and page fetches are independent I/O, so they
+    fan out in parallel (width ``NM_LEARN_RESEARCH_WORKERS``, owner
+    override uncapped) instead of queueing serially behind each
+    other; results keep deterministic query/discovery order and are
+    deduped by URL. A fetch that fails keeps the discovered source
+    with its snippet (labelled by the missing text) — one dead page
+    never kills the pass and never silently drops evidence.
+    ``max_sources`` 0 = unlimited: no truncation is applied by this
+    layer (the spine's own result window is the only bound, and it
+    is the search layer's, not a learning cap).
     """
     area = str(area or "").strip()
     if not area:
@@ -87,44 +104,60 @@ def default_research(area: str, *, max_sources: int = 0,
         _log.debug("learn research: no search spine: %s", exc)
         return []
     spine = SearchSpine()
-    seen: dict[str, Source] = {}
-    for query in research_queries(area):
+    queries = research_queries(area)
+
+    def _discover(query: str) -> list[Source]:
         try:
             response = spine.search(query)
         except Exception as exc:  # noqa: BLE001 - one bad query never fatal
             _log.debug("learn research query %r failed: %s", query, exc)
-            continue
+            return []
+        out: list[Source] = []
         for hit in getattr(response, "hits", []) or []:
             url = str((hit.provenance or {}).get("url") or "").strip()
-            if not url or url in seen:
-                continue
-            seen[url] = Source(url=url, title=str(hit.title or ""),
-                               snippet=str(hit.snippet or ""))
+            if url:
+                out.append(Source(url=url, title=str(hit.title or ""),
+                                  snippet=str(hit.snippet or "")))
+        return out
+
+    width = max(1, min(_research_width(), len(queries) or 1))
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="nm-learn-research") as pool:
+        per_query = list(pool.map(_discover, queries))
+    seen: dict[str, Source] = {}
+    for hits in per_query:  # deterministic order, deduped by URL
+        for src in hits:
+            if src.url not in seen:
+                seen[src.url] = src
             if max_sources and len(seen) >= int(max_sources):
                 break
         if max_sources and len(seen) >= int(max_sources):
             break
     sources = list(seen.values())
-    if not fetch_text:
+    if not fetch_text or not sources:
         return sources
     try:
         from ..tools.web import web_extract
     except Exception as exc:  # noqa: BLE001 - fetch is a bonus, not a need
         _log.debug("learn research: no web_extract: %s", exc)
         return sources
-    fetched: list[Source] = []
-    for src in sources:
+
+    def _fetch(src: Source) -> Source:
         try:
             page = web_extract(src.url, max_chars=40000)
             text = str(page.get("text") or "")
-            fetched.append(Source(
-                url=src.url,
-                title=str(page.get("title") or src.title),
-                text=text, snippet=src.snippet or text[:500]))
-        except Exception as exc:  # noqa: BLE001 - one dead page skipped
+            return Source(url=src.url,
+                          title=str(page.get("title") or src.title),
+                          text=text,
+                          snippet=src.snippet or text[:500])
+        except Exception as exc:  # noqa: BLE001 - keep the snippet source
             _log.debug("learn research fetch %s failed: %s", src.url, exc)
-            continue
-    return fetched
+            return src
+
+    width = max(1, min(_research_width(), len(sources)))
+    with ThreadPoolExecutor(max_workers=width,
+                            thread_name_prefix="nm-learn-fetch") as pool:
+        return list(pool.map(_fetch, sources))
 
 
 #: Backwards-friendly alias for the protocol type.

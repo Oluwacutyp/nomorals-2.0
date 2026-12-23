@@ -1,4 +1,11 @@
-"""Legal information surface — never legal advice."""
+"""Legal information surface — never legal advice.
+
+The corporation around the specialists — lanes, batch pipelines,
+parallel ticks, metrics, health, learning, QA, standalone proof —
+lives in ``department.py``; ``python -m nomorals.legal`` proves it
+alone. See README.md. Information, never advice; Devon is not a
+lawyer — a truthful label, never a refusal.
+"""
 
 from .contracts import (
     DISCLAIMER,
@@ -95,9 +102,39 @@ from .regulatory import (
 from .limits import caps as legal_caps, format_caps
 from .status import format_status, legal_status
 from .jobs import ensure_legal_jobs
+from .department import (
+    SPECIALISTS as LEGAL_SPECIALISTS,
+)
+from .department import (
+    aid_batch,
+    department_action as legal_department_action,
+    learning_stats as legal_learning_stats,
+    legal_health,
+    metrics as legal_metrics,
+    parallel_map as legal_parallel_map,
+    qa_self_check as legal_qa_self_check,
+    research_batch,
+    resolve_workers as legal_resolve_workers,
+    review_batch,
+    run_ticks_parallel,
+    self_proof as legal_self_proof,
+)
 
 __all__ = [
+    "LEGAL_SPECIALISTS",
+    "aid_batch",
     "legal_caps",
+    "legal_department_action",
+    "legal_health",
+    "legal_learning_stats",
+    "legal_metrics",
+    "legal_parallel_map",
+    "legal_qa_self_check",
+    "legal_resolve_workers",
+    "legal_self_proof",
+    "research_batch",
+    "review_batch",
+    "run_ticks_parallel",
     "format_caps",
     "format_status",
     "legal_status",

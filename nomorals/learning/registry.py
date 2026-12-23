@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -84,7 +85,9 @@ CREATE TABLE IF NOT EXISTS learn_attempts (
 CREATE TABLE IF NOT EXISTS learn_frontier (
     area          TEXT PRIMARY KEY,
     source_url    TEXT NOT NULL DEFAULT '',
-    discovered_at REAL NOT NULL
+    discovered_at REAL NOT NULL,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    last_attempted_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS learn_runs (
     id            TEXT PRIMARY KEY,
@@ -200,6 +203,9 @@ class ModuleRegistration:
 #: DB exists).  :func:`sync_modules` persists them; the tick reads
 #: the table, not this dict, so a module survives a restart.
 _MODULES: dict[str, ModuleRegistration] = {}
+_MODULES_LOCK = threading.Lock()
+_DDL_DONE: set[str] = set()
+_DDL_LOCK = threading.Lock()
 
 
 def register_module(name: str, *, interests: Any = (),
@@ -229,7 +235,8 @@ def register_module(name: str, *, interests: Any = (),
         raise ValueError("register_module needs a module name")
     reg = ModuleRegistration(name, interests=interests,
                              verify=verify, implement=implement)
-    _MODULES[reg.name] = reg
+    with _MODULES_LOCK:
+        _MODULES[reg.name] = reg
     if db is not None:
         try:
             LearnedRegistry(db).upsert_module(reg)
@@ -247,23 +254,51 @@ def list_modules(db: Any = None) -> list[ModuleRegistration]:
                 out[reg.name] = reg
         except Exception as exc:  # noqa: BLE001 - read is best-effort
             _log.debug("learn list_modules failed: %s", exc)
-    for name, reg in _MODULES.items():
+    with _MODULES_LOCK:
+        in_memory = dict(_MODULES)
+    for name, reg in in_memory.items():
         out.setdefault(name, reg)
     return sorted(out.values(), key=lambda r: r.name)
 
 
+_SYNCED: set[tuple[str, tuple]] = set()
+_SYNC_LOCK = threading.Lock()
+
+
 def sync_modules(db: Any) -> int:
-    """Persist every in-memory registration; returns how many synced."""
+    """Persist every in-memory registration; returns how many synced.
+
+    Cached per (database path, registration signature): get_learner
+    syncs on every teach pass, and re-upserting unchanged modules
+    put write transactions on the hot path and serialised parallel
+    lanes. A changed registration changes the signature; a wiped
+    table is detected by a one-row existence probe and re-synced.
+    """
     if db is None:
         return 0
     registry = LearnedRegistry(db)
+    with _MODULES_LOCK:
+        pending = list(_MODULES.values())
+    path = getattr(registry.db, "path", None)
+    signature = tuple(sorted(
+        (r.name, r.verify_path, r.implement_path, tuple(r.interests))
+        for r in pending))
+    cache_key = (str(path), signature) if path else None
+    if cache_key is not None:
+        with _SYNC_LOCK:
+            seen = cache_key in _SYNCED
+        if seen and (not pending or registry.modules()):
+            return len(pending)
     synced = 0
-    for reg in list(_MODULES.values()):
+    for reg in pending:
         try:
             registry.upsert_module(reg)
             synced += 1
         except Exception as exc:  # noqa: BLE001 - one bad row never fatal
             _log.debug("learn sync_modules %r failed: %s", reg.name, exc)
+    if cache_key is not None and synced == len(pending):
+        with _SYNC_LOCK:
+            _SYNCED.add(cache_key)
     return synced
 
 
@@ -275,7 +310,35 @@ class LearnedRegistry:
         self._ensure()
 
     def _ensure(self) -> None:
+        # DDL once per database path per process: LearnedRegistry
+        # is constructed on every teach/tick/status call, and
+        # re-running the script put write transactions on the hot
+        # path (and serialised parallel teach lanes behind them).
+        path = getattr(self.db, "path", None)
+        if path:
+            key = str(path)
+            with _DDL_LOCK:
+                if key in _DDL_DONE:
+                    return
+                self._ensure_locked()
+                _DDL_DONE.add(key)
+            return
+        self._ensure_locked()
+
+    def _ensure_locked(self) -> None:
         self.db.executescript(_REGISTRY_DDL)
+        # Additive migration for registries created before frontier
+        # attempt tracking (rotation/anti-starvation): ignore the
+        # duplicate-column error on already-migrated stores.
+        for ddl in (
+                "ALTER TABLE learn_frontier ADD COLUMN attempts"
+                " INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE learn_frontier ADD COLUMN"
+                " last_attempted_at REAL NOT NULL DEFAULT 0"):
+            try:
+                self.db.execute(ddl)
+            except Exception:  # noqa: BLE001 - already migrated
+                pass
 
     # ── skills ───────────────────────────────────────────────────────
 
@@ -308,33 +371,29 @@ class LearnedRegistry:
             "created_at": float(skill.get("created_at") or now),
             "updated_at": now,
         }
-        existing = self.get_skill(module, name)
-        if existing is None:
-            self.db.execute(
-                "INSERT INTO learned_skills (id, name, module,"
-                " capability_area, technique, implementation, sources,"
-                " status, verification, verify_path, created_at,"
-                " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (row["id"], row["name"], row["module"],
-                 row["capability_area"], row["technique"],
-                 json.dumps(row["implementation"]),
-                 json.dumps(row["sources"]), row["status"],
-                 json.dumps(row["verification"]), row["verify_path"],
-                 row["created_at"], row["updated_at"]))
-        else:
-            row["id"] = existing["id"]
-            row["created_at"] = existing["created_at"]
-            self.db.execute(
-                "UPDATE learned_skills SET technique = ?,"
-                " implementation = ?, sources = ?, status = ?,"
-                " verification = ?, verify_path = ?,"
-                " capability_area = ?, updated_at = ?"
-                " WHERE module = ? AND name = ?",
-                (row["technique"], json.dumps(row["implementation"]),
-                 json.dumps(row["sources"]), row["status"],
-                 json.dumps(row["verification"]), row["verify_path"],
-                 row["capability_area"], row["updated_at"],
-                 module, name))
+        # One atomic upsert: parallel verify lanes recording the
+        # same (module, name) must not race check-then-insert into
+        # a UNIQUE violation or clobber created_at/id.
+        self.db.execute(
+            "INSERT INTO learned_skills (id, name, module,"
+            " capability_area, technique, implementation, sources,"
+            " status, verification, verify_path, created_at,"
+            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(module, name) DO UPDATE SET"
+            " capability_area = excluded.capability_area,"
+            " technique = excluded.technique,"
+            " implementation = excluded.implementation,"
+            " sources = excluded.sources,"
+            " status = excluded.status,"
+            " verification = excluded.verification,"
+            " verify_path = excluded.verify_path,"
+            " updated_at = excluded.updated_at",
+            (row["id"], row["name"], row["module"],
+             row["capability_area"], row["technique"],
+             json.dumps(row["implementation"]),
+             json.dumps(row["sources"]), row["status"],
+             json.dumps(row["verification"]), row["verify_path"],
+             row["created_at"], row["updated_at"]))
         return self.get_skill(module, name) or row
 
     def get_skill(self, module: str, name: str) -> dict[str, Any] | None:
@@ -385,6 +444,22 @@ class LearnedRegistry:
                     "evidence": f"no skill {module}:{name} in registry"}
         verify = resolve_callable(skill.get("verify_path") or "")
         if verify is None:
+            # A learned skill whose proof path vanished is no longer
+            # proven: demote to stale honestly instead of claiming
+            # it forever. Rejected skills stay rejected.
+            if skill["status"] == "learned":
+                self.record_skill({**skill, "status": "stale",
+                                   "verification": {
+                                       "ok": False,
+                                       "verified_at": time.time(),
+                                       "evidence": "verify path no "
+                                       "longer resolvable",
+                                       "verifier": skill.get(
+                                           "verify_path") or "",
+                                       "reverify": True}})
+                return {"ok": False, "status": "stale",
+                        "evidence": "no resolvable verify function — "
+                                    "demoted to stale"}
             return {"ok": False, "status": skill["status"],
                     "evidence": "no resolvable verify function — "
                                 "re-verification impossible"}
@@ -483,6 +558,56 @@ class LearnedRegistry:
         value = row["last_attempted_at"] if isinstance(row, dict) else row[0]
         return float(value or 0.0)
 
+    def counts(self) -> dict[str, int]:
+        """Skill counts by status + module/run/frontier totals (SQL).
+
+        One aggregate pass instead of loading every skill row to
+        count it (the status surface used to do exactly that).
+        """
+        out = {"learned": 0, "rejected": 0, "stale": 0,
+               "modules": 0, "runs": 0, "frontier": 0}
+        try:
+            for row in self.db.query(
+                    "SELECT status, COUNT(*) AS n FROM learned_skills"
+                    " GROUP BY status"):
+                status = row["status"] if isinstance(row, dict) else row[0]
+                n = row["n"] if isinstance(row, dict) else row[1]
+                if status in out:
+                    out[status] = int(n or 0)
+            for key, table in (("modules", "learn_modules"),
+                               ("runs", "learn_runs"),
+                               ("frontier", "learn_frontier")):
+                rows = self.db.query(
+                    f"SELECT COUNT(*) AS n FROM {table}")
+                if rows:
+                    row = rows[0]
+                    out[key] = int((row["n"] if isinstance(row, dict)
+                                    else row[0]) or 0)
+        except Exception as exc:  # noqa: BLE001 - read is best-effort
+            _log.debug("learn counts failed: %s", exc)
+        return out
+
+    def attempt_map(self) -> dict[tuple[str, str], float]:
+        """All (module, interest) -> last_attempted_at, one query.
+
+        The tick picker used to issue one query per interest
+        (N+1 serial DB round-trips on every pass).
+        """
+        try:
+            rows = self.db.query(
+                "SELECT module, interest, last_attempted_at"
+                " FROM learn_attempts")
+        except Exception:  # noqa: BLE001 - read is best-effort
+            return {}
+        out: dict[tuple[str, str], float] = {}
+        for row in rows:
+            if isinstance(row, dict):
+                out[(str(row["module"]), str(row["interest"]))] = float(
+                    row["last_attempted_at"] or 0.0)
+            else:
+                out[(str(row[0]), str(row[1]))] = float(row[2] or 0.0)
+        return out
+
     # ── frontier + runs ──────────────────────────────────────────────
 
     def add_frontier(self, area: str, source_url: str = "") -> bool:
@@ -501,18 +626,49 @@ class LearnedRegistry:
             return False
 
     def frontier(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Frontier areas, least-recently-attempted first.
+
+        Rotation is anti-starvation: an area whose pass learned
+        nothing must not be re-picked forever while its neighbours
+        never get a turn (the old most-recent-first order did
+        exactly that). ``limit`` 0 = unlimited.
+        """
+        sql = ("SELECT area, source_url, discovered_at, attempts,"
+               " last_attempted_at FROM learn_frontier"
+               " ORDER BY last_attempted_at ASC, discovered_at DESC")
+        params: tuple[Any, ...] = ()
+        if limit and int(limit) > 0:
+            sql += " LIMIT ?"
+            params = (int(limit),)
         try:
-            rows = self.db.query(
-                "SELECT area, source_url, discovered_at FROM"
-                " learn_frontier ORDER BY discovered_at DESC LIMIT ?",
-                (int(limit),))
+            rows = self.db.query(sql, params)
         except Exception:  # noqa: BLE001 - read is best-effort
             return []
-        return [{"area": r[0], "source_url": r[1],
-                 "discovered_at": r[2]}
-                if not isinstance(r, dict) else
-                {"area": r["area"], "source_url": r["source_url"],
-                 "discovered_at": r["discovered_at"]} for r in rows]
+        out = []
+        for r in rows:
+            if isinstance(r, dict):
+                out.append({"area": r["area"],
+                            "source_url": r["source_url"],
+                            "discovered_at": r["discovered_at"],
+                            "attempts": int(r.get("attempts") or 0),
+                            "last_attempted_at": float(
+                                r.get("last_attempted_at") or 0.0)})
+            else:
+                out.append({"area": r[0], "source_url": r[1],
+                            "discovered_at": r[2],
+                            "attempts": int(r[3] or 0),
+                            "last_attempted_at": float(r[4] or 0.0)})
+        return out
+
+    def note_frontier_attempt(self, area: str) -> None:
+        """Mark a frontier area attempted (drives rotation)."""
+        try:
+            self.db.execute(
+                "UPDATE learn_frontier SET attempts = attempts + 1,"
+                " last_attempted_at = ? WHERE area = ?",
+                (time.time(), str(area or "")))
+        except Exception as exc:  # noqa: BLE001 - telemetry never fatal
+            _log.debug("learn note_frontier_attempt failed: %s", exc)
 
     def record_run(self, report: dict[str, Any]) -> str:
         run_id = str(report.get("id") or new_short_id())

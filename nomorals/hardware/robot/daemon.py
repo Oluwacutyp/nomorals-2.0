@@ -65,7 +65,7 @@ class RobotDaemon:
         self._plan_elapsed = 0.0
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._server: socketserver.ThreadingTCPServer | None = None
         self._server_thread: threading.Thread | None = None
         self._server_port: int | None = None
@@ -75,13 +75,23 @@ class RobotDaemon:
     def attach(self, backend: RobotBackend) -> dict:
         """Attach a hardware backend. Queries firmware + battery once
         so the status can name them; refuses when the backend does
-        not answer."""
+        not answer.
+
+        Wave 7 fix: the backend is interrogated BEFORE it becomes
+        the daemon's backend. Before, a backend whose fw()/battery()
+        raised was already assigned (and the previous backend
+        already closed), leaving status claiming an attached device
+        that never answered — a half-attached lie. Now a failed
+        attach changes nothing: the previous backend (if any) keeps
+        driving and the refusal propagates."""
+        firmware = backend.fw()
+        battery = backend.battery()
         with self._lock:
             if self.backend is not None:
                 self.backend.close()
             self.backend = backend
-            self.firmware = backend.fw()
-            self.state.battery = backend.battery()
+            self.firmware = firmware
+            self.state.battery = battery
             return self.status()
 
     def detach(self) -> dict:
@@ -227,15 +237,18 @@ class RobotDaemon:
                 raise RobotError("bad_plan",
                                  f"plan step seconds must be positive: {raw!r}")
             parsed.append(DrivePlanStep(m1, m2, seconds))
-        with self._lock:
-            self._plan = parsed
-            self._plan_index = 0
-            self._plan_elapsed = 0.0
+        # Wave 7 fix: refuse BEFORE queueing. Before, the plan was
+        # stored and only then refused for a stopped loop — the
+        # "refused" plan silently executed on the next start().
         if not self.state.running:
             raise RobotError(
                 "drive_refused",
                 "start the robot first (`robot start`) — a plan needs "
                 "the tick loop running to execute it")
+        with self._lock:
+            self._plan = parsed
+            self._plan_index = 0
+            self._plan_elapsed = 0.0
         return self.status()
 
     # ── tick loop ──────────────────────────────────────────────────
@@ -275,21 +288,32 @@ class RobotDaemon:
                 self._stop_event.set()
 
     # ── perception ─────────────────────────────────────────────────
-    def scan(self, scan: Scan) -> dict:
-        """Fold a scan into the map from the robot's current pose."""
-        scan.origin = Pose(self.state.pose.x, self.state.pose.y,
-                           self.state.pose.theta)
-        counts = self.grid.update(self.state.pose, scan)
-        return {"ok": True, "robot": self.name, "pose": self.state.pose.as_dict(),
-                "beams": scan.beams, "hits": scan.hits, **counts}
+    def scan(self, scan: Scan, *, workers: int | None = None) -> dict:
+        """Fold a scan into the map from the robot's current pose.
 
-    def localize(self, scan: Scan) -> dict:
+        Wave 7: pose read + grid update hold the daemon lock, so a
+        scan can never fold into the map from a half-integrated
+        pose while the tick loop is mid-step (or vice versa)."""
+        with self._lock:
+            pose = Pose(self.state.pose.x, self.state.pose.y,
+                        self.state.pose.theta)
+            scan.origin = Pose(pose.x, pose.y, pose.theta)
+            counts = self.grid.update(pose, scan, workers=workers)
+            return {"ok": True, "robot": self.name,
+                    "pose": pose.as_dict(),
+                    "beams": scan.beams, "hits": scan.hits, **counts}
+
+    def localize(self, scan: Scan, *,
+                 workers: int | None = None) -> dict:
         """Re-find the robot in its own map from a fresh scan. The
-        pose is updated to the match (the robot moves there)."""
-        result = self.grid.localize(self.state.pose, scan)
-        pose = result["pose"]
-        self.state.pose = Pose(pose["x"], pose["y"], pose["theta"])
-        return {"ok": True, "robot": self.name, **result}
+        pose is updated to the match (the robot moves there).
+        Locked against the tick loop, like scan()."""
+        with self._lock:
+            result = self.grid.localize(self.state.pose, scan,
+                                         workers=workers)
+            pose = result["pose"]
+            self.state.pose = Pose(pose["x"], pose["y"], pose["theta"])
+            return {"ok": True, "robot": self.name, **result}
 
     # ── TCP control (the remote PC) ────────────────────────────────
     def serve(self, host: str = "127.0.0.1", port: int = 0) -> dict:

@@ -11,10 +11,12 @@ instead of editing this table, and a file that matches nothing is a
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
-__all__ = ["kind_for", "register_kind", "KINDS", "shelf_for_kind"]
+__all__ = ["kind_for", "register_kind", "unregister_kind", "KINDS",
+           "shelf_for_kind"]
 
 #: kind -> (shelf, extensions). The shelf is where the file lives in
 #: the FileStore; the kind is what the Museum card and the pack
@@ -63,6 +65,21 @@ _ARCHIVE_FORMATS = frozenset({
 _FALLBACK_KIND = "download"
 _FALLBACK_SHELF = "files-other"
 
+#: Reverse extension index for O(1) kind lookup on hot scan lanes;
+#: rebuilt under the lock whenever the open taxonomy grows.
+_lock = threading.Lock()
+_EXT_INDEX: dict[str, tuple[str, str]] = {}
+
+
+def _rebuild_index() -> None:
+    _EXT_INDEX.clear()
+    for kind, (shelf, exts) in _KIND_TABLE.items():
+        for ext in exts:
+            _EXT_INDEX.setdefault(ext, (kind, shelf))
+
+
+_rebuild_index()
+
 
 def register_kind(kind: str, shelf: str, extensions: Any) -> None:
     """Register a new kind (or extend one) — open taxonomy, never a
@@ -75,11 +92,28 @@ def register_kind(kind: str, shelf: str, extensions: Any) -> None:
     exts = frozenset(
         (e if e.startswith(".") else "." + e).lower()
         for e in (extensions or []))
-    if kind in _KIND_TABLE:
-        old_shelf, old_exts = _KIND_TABLE[kind]
-        _KIND_TABLE[kind] = (old_shelf, old_exts | exts)
-    else:
-        _KIND_TABLE[kind] = (shelf, exts)
+    with _lock:  # parallel scan lanes read while owners register
+        if kind in _KIND_TABLE:
+            old_shelf, old_exts = _KIND_TABLE[kind]
+            _KIND_TABLE[kind] = (old_shelf, old_exts | exts)
+        else:
+            _KIND_TABLE[kind] = (shelf, exts)
+        _rebuild_index()
+
+
+def unregister_kind(kind: str) -> bool:
+    """Remove a registered kind (owner taxonomy management).
+
+    Returns True when a kind was removed. Files of that kind fall
+    back to the intake kind — never an error.
+    """
+    kind = (kind or "").strip().lower()
+    with _lock:
+        if kind not in _KIND_TABLE:
+            return False
+        del _KIND_TABLE[kind]
+        _rebuild_index()
+        return True
 
 
 def KINDS() -> dict[str, dict[str, Any]]:
@@ -100,9 +134,9 @@ def kind_for(path: str | Path) -> tuple[str, str]:
     intake kind, never an error."""
     p = Path(path)
     suffix = p.suffix.lower()
-    for kind, (shelf, exts) in _KIND_TABLE.items():
-        if suffix in exts:
-            return kind, shelf
+    hit = _EXT_INDEX.get(suffix)
+    if hit is not None:
+        return hit
     # Extension lied or is absent: let the bytes speak for archives.
     try:
         if p.is_file():

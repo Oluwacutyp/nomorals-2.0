@@ -10,6 +10,7 @@ verbs, the tool and the CLI delegate to the same control).
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from .exhibit import museum_with_files
@@ -17,9 +18,15 @@ from .file import File, FileError, resolve
 from .packs import pack_files, pack_info, unpack_pack
 from .store import FileStore
 
-__all__ = ["control_files", "file_action", "format_file"]
+__all__ = ["ACTIONS", "control_files", "file_action",
+           "format_file"]
 
 _log = logging.getLogger(__name__)
+
+#: Every verb the one dispatcher serves (tool/chat/CLI share it).
+ACTIONS = ("info", "list", "shelve", "unshelve", "pack", "unpack",
+           "packinfo", "send", "ingest", "exhibit", "index",
+           "search", "dedupe", "verify", "health", "stats", "kinds")
 
 
 def format_file(f: File) -> str:
@@ -41,11 +48,52 @@ def file_action(context: Any, action: str, *, ref: str = "",
                 shelf: str = "", title: str = "",
                 container: str = "zip", platform: str = "",
                 chat_id: str = "", caption: str = "",
+                query: str = "", kind: str = "",
+                workers: int | None = None, limit: int = 0,
                 store: FileStore | None = None) -> dict[str, Any]:
     """One verb, one result dict (``ok`` + the payload, or ``ok:
     False`` + ``error`` naming the reason). Never raises for a bad
-    ref — a bad ref is an answer, not a crash."""
-    act = (action or "").strip().lower()
+    ref — a bad ref is an answer, not a crash.
+
+    Every verb records its outcome — success AND failure — into
+    department learning under its true label (a blocked send is
+    ``denied``, never incompetence), with latency. Inner pack /
+    index work is suppressed so one verb teaches once.
+    """
+    from .department import record_outcome, suppress_learning
+
+    act = (action or "").strip().lower() or "list"
+    started = time.perf_counter()
+    try:
+        with suppress_learning():
+            out = _file_action_impl(
+                context, act, ref=ref, refs=refs, dest=dest,
+                shelf=shelf, title=title, container=container,
+                platform=platform, chat_id=chat_id, caption=caption,
+                query=query, kind=kind, workers=workers, limit=limit,
+                store=store)
+    except Exception as exc:  # noqa: BLE001 — named failure, recorded
+        _log.warning("files.file_action %s failed", act, exc_info=True)
+        out = {"ok": False, "error": f"{act} failed: {exc}"}
+    latency = (time.perf_counter() - started) * 1000
+    out.setdefault("action", act)
+    out["latency_ms"] = round(latency, 3)
+    record_outcome(
+        act, bool(out.get("ok")),
+        detail="" if out.get("ok") else str(out.get("error") or ""),
+        latency_ms=latency,
+        status=out.get("learning_status"))
+    return out
+
+
+def _file_action_impl(context: Any, act: str, *, ref: str = "",
+                      refs: tuple[str, ...] = (), dest: str = "",
+                      shelf: str = "", title: str = "",
+                      container: str = "zip", platform: str = "",
+                      chat_id: str = "", caption: str = "",
+                      query: str = "", kind: str = "",
+                      workers: int | None = None, limit: int = 0,
+                      store: FileStore | None = None) -> dict[str, Any]:
     own = _store(context, store)
     try:
         if act == "info":
@@ -101,7 +149,7 @@ def file_action(context: Any, action: str, *, ref: str = "",
                         "error": f"{f.title} is not sendable"}
             tools = getattr(context, "tools", None)
             if tools is None:
-                return {"ok": False,
+                return {"ok": False, "learning_status": "denied",
                         "error": "no tool caller attached — "
                                  "sending needs a live context"}
             outcome = tools.call(
@@ -151,10 +199,63 @@ def file_action(context: Any, action: str, *, ref: str = "",
                          "by_shelf": res.get("by_shelf") or {},
                          "count": len(files),
                          "errors": res.get("errors") or {}})}
+        if act == "index":
+            index = own.scan_index(workers=workers)
+            return {"ok": not index["errors"], "index": {
+                        k: index[k] for k in
+                        ("schema", "workers", "elapsed_s",
+                         "cache_hits", "errors", "persisted",
+                         "recovery")},
+                    "count": len(index["entries"]),
+                    "text": (f"indexed {len(index['entries'])} file(s) "
+                             f"on {index['workers']} lanes in "
+                             f"{index['elapsed_s']}s "
+                             f"({index['cache_hits']} cache hits)")}
+        if act == "search":
+            found = own.search(query or ref, kind=kind, shelf=shelf,
+                               limit=limit, workers=workers)
+            return {"ok": True, "search": found,
+                    "count": found["count"],
+                    "text": (f"{found['count']} file(s) match "
+                             f"{query or ref!r} "
+                             f"(source: {found['source']})")}
+        if act in ("dedupe", "duplicates"):
+            dupes = own.duplicates(workers=workers)
+            return {"ok": True, "duplicates": dupes,
+                    "text": (f"{dupes['group_count']} duplicate "
+                             f"group(s), "
+                             f"{dupes['reclaimable_bytes']:,} B "
+                             "reclaimable")}
+        if act == "verify":
+            verdict = own.verify(workers=workers)
+            return {"ok": verdict["ok"], "verify": verdict,
+                    "error": "" if verdict["ok"] else
+                    (f"verify: {len(verdict['missing'])} missing, "
+                     f"{len(verdict['changed'])} changed, "
+                     f"{len(verdict['extra'])} extra"),
+                    "text": (f"verify {'ok' if verdict['ok'] else 'FAILED'}"
+                             f" — {verdict['checked']} checked on "
+                             f"{verdict['workers']} lanes")}
+        if act in ("health", "status"):
+            from .department import files_health
+
+            health = files_health(own)
+            return {"ok": health["status"] != "degraded",
+                    "health": health,
+                    "text": f"files department: {health['status']}"}
+        if act == "stats":
+            from .department import learning_stats, metrics
+
+            return {"ok": True, "store": own.stats(),
+                    "metrics": metrics(),
+                    "learning": learning_stats()}
+        if act == "kinds":
+            from .kinds import KINDS
+
+            return {"ok": True, "kinds": KINDS()}
         return {"ok": False,
-                "error": (f"unknown file action {action!r} — info | "
-                          "list | shelve | unshelve | pack | unpack | "
-                          "packinfo | send | ingest | exhibit")}
+                "error": (f"unknown file action {act!r} — "
+                          + " | ".join(ACTIONS))}
     except FileError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 — a named failure, not a crash
@@ -167,7 +268,8 @@ _USAGE = ("usage: /files | info <ref> | shelve <ref> [shelf] | "
           "[--title T] [--fmt zip|tar.gz] | unpack <pack> "
           "[--shelf S] [--dest DIR] | packinfo <pack> | "
           "send <ref> <platform> <chat> [caption] | "
-          "ingest <ref> | exhibit [shelf]")
+          "ingest <ref> | exhibit [shelf] | index | search <query> "
+          "| dedupe | verify | health | stats | kinds")
 
 
 def _split_flags(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -271,4 +373,25 @@ def control_files(tail: str, context: Any = None, chat: Any = None,
         out = file_action(context, "exhibit",
                           shelf=args[0] if args else "")
         return out.get("text") or f"files failed: {out.get('error')}"
+    if verb in ("index", "dedupe", "verify", "health", "status",
+                "stats", "kinds"):
+        out = file_action(context, verb)
+        if verb == "stats" and out.get("ok"):
+            store_stats = out.get("store") or {}
+            return (f"🗄️ files: {store_stats.get('files', 0)} file(s), "
+                    f"{store_stats.get('bytes', 0):,} B, "
+                    f"index {'present' if store_stats.get('index_present') else 'absent'}")
+        if verb == "kinds" and out.get("ok"):
+            return "🗄️ kinds: " + ", ".join(sorted(out.get("kinds") or {}))
+        return out.get("text") or f"files failed: {out.get('error')}"
+    if verb == "search":
+        out = file_action(context, "search", query=" ".join(args))
+        if not out.get("ok"):
+            return f"files failed: {out.get('error')}"
+        lines = [out.get("text") or ""]
+        for entry in (out.get("search") or {}).get("files", [])[:50]:
+            lines.append(f"  {entry.get('path')} — "
+                         f"{entry.get('kind')} · "
+                         f"{entry.get('size', 0):,} B")
+        return "\n".join(lines)
     return _USAGE

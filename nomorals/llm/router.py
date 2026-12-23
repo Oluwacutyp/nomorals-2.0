@@ -11,6 +11,7 @@ rather than an exception from whichever provider happened to be last.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -37,6 +38,13 @@ from .swallow_failures import record_failure
 
 __all__ = [
     "LLMRouter",
+    "ProviderConcurrencyGate",
+    "provider_gate_priority",
+    "current_gate_priority",
+    "normalize_gate_priority",
+    "provider_width_from_tune",
+    "GATE_OWNER", "GATE_OWNER_COMMAND", "GATE_STANDARD",
+    "GATE_BACKGROUND",
     "ProviderHealth",
     "CostLog",
     "estimate_cost",
@@ -46,6 +54,55 @@ __all__ = [
 ]
 
 _log = get_logger(__name__)
+
+
+def record_outcome(action: str, success: bool, *, detail: str = "",
+                   latency_ms: float | None = None,
+                   status: str | None = None) -> None:
+    """Record one llm outcome into department learning.
+
+    Success AND failure both teach under their true label via the
+    shared contract (``core.department_learning``); lazy import,
+    fail-open, never blocks or breaks routing.  Detail carries
+    provider/model/failure-class only — never prompt or reply text.
+    """
+    try:
+        from ..core.department_learning import record_outcome as _shared
+
+        _shared("llm", action, success, detail=detail,
+                latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks work
+        pass
+
+
+def _record_llm_outcome(operation: str, response: Any,
+                        started: float) -> None:
+    """Learn from one chat/complete response under its true label.
+
+    Auth/rate-limit/budget/consent shapes are access-path slices
+    (``denied``), never model incompetence; the rest is failure.
+    Cassette replays never reach here — no work, no outcome.
+    """
+    latency_ms = (time.monotonic() - started) * 1000.0
+    provider = getattr(response, "provider", "") or ""
+    model = getattr(response, "model", "") or ""
+    if getattr(response, "ok", False):
+        record_outcome(operation, True,
+                       detail=f"provider={provider} model={model}"
+                              + (" degraded" if getattr(
+                                  response, "degraded", False)
+                                 else ""),
+                       latency_ms=latency_ms)
+        return
+    failure_class = str(getattr(response, "failure_class", "") or "")
+    denied = failure_class in ("rate_limited", "auth", "budget",
+                               "consent", "blocked")
+    record_outcome(operation, False,
+                   status="denied" if denied else "failure",
+                   detail=f"provider={provider} model={model} "
+                          f"class={failure_class or 'unknown'}: "
+                          f"{getattr(response, 'error', '')}",
+                   latency_ms=latency_ms)
 
 
 # ── per-call cost logging (build-map #18) ────────────────────────────────────
@@ -462,12 +519,25 @@ class ProviderHealth:
             return 0.0
 
     def available(self, now: float | None = None) -> bool:
-        return (now or time.monotonic()) >= self.cooldown_until
+        # `now=0.0` is a valid clock reading (an injected clock at its
+        # origin), not "no clock given" — `now or ...` would silently
+        # substitute the real monotonic clock and report a cooling
+        # provider as available.  Same guard record_failure() carries.
+        return (time.monotonic() if now is None else now) >= self.cooldown_until
 
     def record_success(self, latency_ms: float = 0.0) -> None:
         self.calls += 1
         self.consecutive_failures = 0
         self.last_success = time.time()
+        # A success is proof the provider works *now* (e.g. an in-flight
+        # call that landed after a parallel failure parked it, or a key
+        # rotation that healed an auth failure).  Clear the current-state
+        # failure surface so routing stops skipping a proven-working
+        # provider and status stops reporting it cooling / auth-failed.
+        # History is not erased: calls/failures/error_rate keep it.
+        self.cooldown_until = 0.0
+        self.failure_class = ""
+        self.last_error = ""
         if latency_ms > 0:
             self.total_latency_ms += latency_ms
             self.latencies.append(float(latency_ms))
@@ -484,7 +554,11 @@ class ProviderHealth:
             # default keeps the old time.monotonic() behaviour.
             self.cooldown_until = (time.monotonic() if now is None else now) + cooldown
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, now: float | None = None) -> dict[str, Any]:
+        # `now` is the owning router's clock reading when it has one:
+        # cooldown_until is stamped in that clock's units, so judging
+        # "cooling_down" against a different clock can report a routable
+        # provider as cooling (or the reverse).
         return {
             "name": self.name,
             "calls": self.calls,
@@ -495,7 +569,7 @@ class ProviderHealth:
             "p95_latency_ms": self.p95_latency_ms,
             "consecutive_failures": self.consecutive_failures,
             "last_error": self.last_error,
-            "cooling_down": not self.available(),
+            "cooling_down": not self.available(now),
             "breaker_state": self.breaker.state if self.breaker is not None else "closed",
             "failure_class": self.failure_class,
         }
@@ -536,6 +610,387 @@ def daily_budget_from_env() -> float | None:
     return value if value > 0 else None
 
 
+# ── provider concurrency gate (multi-group adoption) ────────────────────────
+#
+# Many public groups share one provider chain.  Without a gate, every
+# group turn dispatches at once and the PROVIDER's rate limiter becomes
+# the queue — 429s, cooldowns, and the owner's own call stuck behind a
+# public backlog.  The gate is the queue instead, inside dispatch:
+#
+# * per-provider ceiling (profile-sized, owner-overridable, 0 =
+#   unlimited): groups queue here, not at the provider;
+# * owner reserve: non-owner work may never occupy the last
+#   ``owner_reserve`` slots, so an owner-interactive call is admitted
+#   immediately however deep the public backlog is;
+# * priority + aging: owner < owner-command < standard < background;
+#   waiting work ages toward (never past) the owner lane, so
+#   background is delayed under load, never starved forever;
+# * wait/peak metrics per provider, so saturation is visible.
+#
+# Scheduling only: the gate never shrinks context, model depth, or
+# capability on any profile — it decides WHEN a call runs, not what
+# the call is.  Health/breaker/budget/consent semantics are untouched:
+# those checks run before the gate, and health is re-checked after
+# admission (a provider that started cooling while a call queued is
+# skipped, not hammered).
+
+#: Gate priorities; lower admitted first.
+GATE_OWNER = 0
+GATE_OWNER_COMMAND = 5
+GATE_STANDARD = 10
+GATE_BACKGROUND = 20
+
+_GATE_PRIORITY_NAMES = {
+    "owner": GATE_OWNER, "interactive": GATE_OWNER,
+    "owner-interactive": GATE_OWNER, "urgent": GATE_OWNER,
+    "critical": GATE_OWNER, "high": GATE_OWNER_COMMAND,
+    "owner-command": GATE_OWNER_COMMAND, "command": GATE_OWNER_COMMAND,
+    "standard": GATE_STANDARD, "normal": GATE_STANDARD,
+    "chat": GATE_STANDARD, "background": GATE_BACKGROUND,
+    "low": GATE_BACKGROUND, "deferred": GATE_BACKGROUND,
+    "batch": GATE_BACKGROUND,
+}
+
+
+def normalize_gate_priority(value: Any, *, urgency: str | None = None) -> int:
+    """Any priority spelling → a gate priority int.  Explicit value
+    wins; then the call's ``urgency``; default standard."""
+    for candidate in (value, urgency):
+        if candidate is None or candidate == "":
+            continue
+        if isinstance(candidate, bool):
+            return GATE_OWNER if candidate else GATE_STANDARD
+        if isinstance(candidate, (int, float)):
+            return int(candidate)
+        named = _GATE_PRIORITY_NAMES.get(str(candidate).strip().lower())
+        if named is not None:
+            return named
+    return GATE_STANDARD
+
+
+import contextvars as _contextvars
+
+_GATE_PRIORITY_CTX: _contextvars.ContextVar = _contextvars.ContextVar(
+    "nm_provider_gate_priority", default=None)
+
+
+@contextlib.contextmanager
+def provider_gate_priority(priority: Any) -> Any:
+    """Mark this turn's provider calls with a gate priority.
+
+    The brain/runtime wrap a turn (owner DM → ``"owner"``, owner
+    command in a group → ``"owner-command"``, public group → default)
+    and every router dispatch inside inherits it — including tool-loop
+    and responder calls that never see a priority argument.  A
+    contextvar, so concurrent turns on other threads/tasks keep their
+    own priority."""
+    token = _GATE_PRIORITY_CTX.set(normalize_gate_priority(priority))
+    try:
+        yield
+    finally:
+        _GATE_PRIORITY_CTX.reset(token)
+
+
+def current_gate_priority() -> int | None:
+    value = _GATE_PRIORITY_CTX.get()
+    return None if value is None else int(value)
+
+
+def _tune_field(tune: Any, *names: str) -> Any:
+    """Defensive read of a RuntimeTune / sizing-envelope field.
+
+    The envelope API is still landing, so accept every plausible
+    shape: attributes on the tune, a ``sizing_envelope`` /
+    ``envelope`` / ``live_signals`` attribute (object, dict, or
+    callable returning either), or a plain dict tune.  Missing =
+    None; the caller falls back.  Never raises."""
+    if tune is None:
+        return None
+    sources = [tune]
+    for attr in ("sizing", "sizing_envelope", "envelope",
+                 "live_signals", "signals"):
+        try:
+            value = tune.get(attr) if isinstance(tune, dict) \
+                else getattr(tune, attr, None)
+            if callable(value):
+                value = value()
+            if value is not None:
+                sources.append(value)
+        except Exception:  # noqa: BLE001 — sizing never breaks routing
+            continue
+    for source in sources:
+        for name in names:
+            try:
+                value = source.get(name) if isinstance(source, dict) \
+                    else getattr(source, name, None)
+            except Exception:  # noqa: BLE001
+                value = None
+            if value is not None and value != "":
+                return value
+    return None
+
+
+def provider_width_from_tune(tune: Any) -> int | None:
+    """Per-provider gate width sized from the environment envelope.
+
+    ``max_parallel_chats`` (1-4 base) is the social width; threads and
+    mission concurrency say how much parallel work the box sustains.
+    Width = the widest of those signals, floored at 2 (a small box
+    queues more, it never starves a group or the owner) and capped at
+    32 per provider.  A live-signal scale/headroom, when the envelope
+    provides one, grows or shrinks the SCHEDULING width only.
+    ``model_pref`` never reduces capability — a local model is
+    CPU-bound, so its width follows chats, not threads."""
+    if tune is None:
+        return None
+    exact = _tune_field(tune, "provider_gate_width")
+    try:
+        if exact is not None and int(exact) > 0:
+            return int(exact)  # sizing envelope is the authority
+    except (TypeError, ValueError):
+        pass
+    def _int(*names: str) -> int:
+        value = _tune_field(tune, *names)
+        try:
+            return int(value) if value is not None else 0
+        except (TypeError, ValueError):
+            return 0
+    chats = _int("max_parallel_chats", "parallel_chats")
+    threads = _int("threads", "thread_pool", "workers")
+    missions = _int("mission_max_concurrent", "missions",
+                    "mission_concurrency")
+    if not (chats or threads or missions):
+        return None
+    model_pref = str(_tune_field(tune, "model_pref") or "")
+    width = max(chats * 2, missions * 2, 2)
+    if model_pref not in ("none", "small_local"):
+        width = max(width, threads // 2)
+    scale = _tune_field(tune, "provider_scale", "scale",
+                        "headroom_scale", "headroom_factor",
+                        "concurrency_scale")
+    try:
+        if scale is not None:
+            width = int(round(width * float(scale)))
+    except (TypeError, ValueError):
+        pass
+    pressure = str(_tune_field(tune, "pressure", "memory_pressure",
+                                "load_pressure") or "").lower()
+    if pressure in ("critical", "severe") and scale is None:
+        width = max(2, width // 2)  # scheduling shrink, floor holds
+    return max(2, min(32, width))
+
+
+class _GateState:
+    __slots__ = ("cond", "limit", "reserve", "inflight", "waiters",
+                 "seq", "peak", "queued_peak", "calls", "wait_total_s",
+                 "wait_max_s", "admitted", "holders")
+
+    def __init__(self, limit: int, reserve: int) -> None:
+        self.cond = threading.Condition()
+        self.limit = limit
+        self.reserve = reserve
+        self.inflight = 0
+        self.waiters: list[dict[str, Any]] = []
+        self.seq = 0
+        self.peak = 0
+        self.queued_peak = 0
+        self.calls = 0
+        self.wait_total_s = 0.0
+        self.wait_max_s = 0.0
+        self.admitted: dict[str, int] = {}
+        self.holders: dict[int, int] = {}  # thread ident → depth
+
+
+class ProviderConcurrencyGate:
+    """Per-provider admission gate with owner reserve + aging.
+
+    ``default_limit`` 0 = unlimited (owner override).  Per-provider
+    ``configure`` wins over the default.  ``slot`` yields the seconds
+    spent queued.  Re-entrant on the same thread+provider (a provider
+    call that itself routes must not deadlock against its own slot)."""
+
+    def __init__(self, default_limit: int = 8, *,
+                 owner_reserve: int | None = None,
+                 aging_s: float = 2.0) -> None:
+        self._lock = threading.Lock()
+        self._states: dict[str, _GateState] = {}
+        self._configured: dict[str, tuple[int, int | None]] = {}
+        self.aging_s = max(0.0, float(aging_s))
+        self.default_limit = int(default_limit)
+        self.default_reserve = owner_reserve
+
+    @staticmethod
+    def _reserve_for(limit: int, reserve: int | None) -> int:
+        if limit <= 1:
+            return 0  # one slot: priority order, no reservation
+        if reserve is None:
+            reserve = 2 if limit >= 8 else 1
+        return max(0, min(int(reserve), limit - 1))
+
+    def set_default(self, limit: int,
+                    owner_reserve: int | None = None) -> None:
+        with self._lock:
+            self.default_limit = int(limit)
+            if owner_reserve is not None:
+                self.default_reserve = owner_reserve
+            for name, state in self._states.items():
+                if name not in self._configured:
+                    with state.cond:
+                        state.limit = self.default_limit
+                        state.reserve = self._reserve_for(
+                            state.limit, self.default_reserve)
+                        state.cond.notify_all()
+
+    def configure(self, provider: str, limit: int,
+                  owner_reserve: int | None = None) -> None:
+        """Pin one provider's width (0 = unlimited).  Owner override:
+        beats env, tune, and default."""
+        with self._lock:
+            self._configured[provider] = (int(limit), owner_reserve)
+            state = self._states.get(provider)
+        if state is not None:
+            with state.cond:
+                state.limit = int(limit)
+                state.reserve = self._reserve_for(state.limit,
+                                                  owner_reserve)
+                state.cond.notify_all()
+
+    def _state(self, provider: str) -> _GateState:
+        with self._lock:
+            state = self._states.get(provider)
+            if state is None:
+                limit, reserve = self._configured.get(
+                    provider, (self.default_limit, self.default_reserve))
+                state = _GateState(
+                    int(limit), self._reserve_for(int(limit), reserve))
+                self._states[provider] = state
+            return state
+
+    def _admissible(self, state: _GateState, token: dict[str, Any],
+                    now: float) -> bool:
+        """Would ``token`` be admitted now, fairly?  Simulate greedy
+        admission over the waiter queue in effective-priority order
+        (aged, then FIFO); token must be inside the simulated set.
+        Non-owner waiters may only take non-reserve slots."""
+        if state.limit <= 0:
+            return True
+        def effective(waiter: dict[str, Any]) -> float:
+            prio = waiter["priority"]
+            if prio <= GATE_OWNER or not self.aging_s:
+                return float(prio)
+            waited = max(0.0, now - waiter["since"])
+            # 5 priority points per aging horizon: background (20)
+            # reaches standard (10) after ~2 horizons queued, so
+            # saturation delays it, never starves it.  The owner
+            # lane itself is never aged past.
+            return max(float(GATE_OWNER) + 0.5,
+                       prio - 5.0 * waited / self.aging_s)
+        ordered = sorted(state.waiters,
+                         key=lambda w: (effective(w), w["seq"]))
+        inflight = state.inflight
+        for waiter in ordered:
+            cap = state.limit if waiter["priority"] <= GATE_OWNER \
+                else state.limit - state.reserve
+            if inflight < cap:
+                if waiter is token:
+                    return True
+                inflight += 1
+            elif waiter is token:
+                return False
+        return False
+
+    @contextlib.contextmanager
+    def slot(self, provider: str, priority: Any = None, *,
+             urgency: str | None = None) -> Any:
+        prio = normalize_gate_priority(
+            priority if priority is not None
+            else current_gate_priority(), urgency=urgency)
+        state = self._state(provider)
+        ident = threading.get_ident()
+        started = time.monotonic()
+        with state.cond:
+            if state.holders.get(ident):
+                state.holders[ident] += 1
+                state.calls += 1
+                reentrant = True
+            else:
+                reentrant = False
+                state.seq += 1
+                token = {"priority": prio, "seq": state.seq,
+                         "since": started}
+                state.waiters.append(token)
+                state.queued_peak = max(state.queued_peak,
+                                        len(state.waiters))
+                try:
+                    while not self._admissible(
+                            state, token, time.monotonic()):
+                        # Timed wait so aging re-ranks even when no
+                        # slot frees: a starved background waiter must
+                        # eventually outrank fresh standard work.
+                        state.cond.wait(timeout=0.25)
+                finally:
+                    if token in state.waiters:
+                        state.waiters.remove(token)
+                state.inflight += 1
+                state.peak = max(state.peak, state.inflight)
+                state.holders[ident] = 1
+                state.calls += 1
+                waited = time.monotonic() - started
+                state.wait_total_s += waited
+                state.wait_max_s = max(state.wait_max_s, waited)
+                label = ("owner" if prio <= GATE_OWNER else
+                         "owner_command" if prio <= GATE_OWNER_COMMAND
+                         else "standard" if prio <= GATE_STANDARD
+                         else "background")
+                state.admitted[label] = state.admitted.get(label, 0) + 1
+        try:
+            yield time.monotonic() - started
+        finally:
+            with state.cond:
+                depth = state.holders.get(ident, 1) - 1
+                if depth > 0:
+                    state.holders[ident] = depth
+                else:
+                    state.holders.pop(ident, None)
+                    if not reentrant:
+                        state.inflight = max(0, state.inflight - 1)
+                state.cond.notify_all()
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            states = dict(self._states)
+            configured = dict(self._configured)
+        out: dict[str, Any] = {}
+        for name in sorted(set(states) | set(configured)):
+            state = states.get(name)
+            if state is None:
+                limit, reserve = configured[name]
+                out[name] = {"limit": limit,
+                             "owner_reserve": self._reserve_for(
+                                 limit, reserve),
+                             "inflight": 0, "queued": 0, "peak": 0,
+                             "calls": 0}
+                continue
+            with state.cond:
+                out[name] = {
+                    "limit": state.limit,
+                    "owner_reserve": state.reserve,
+                    "inflight": state.inflight,
+                    "queued": len(state.waiters),
+                    "peak": state.peak,
+                    "queued_peak": state.queued_peak,
+                    "calls": state.calls,
+                    "wait_total_s": round(state.wait_total_s, 3),
+                    "wait_max_s": round(state.wait_max_s, 3),
+                    "wait_avg_s": round(
+                        state.wait_total_s / state.calls, 4)
+                    if state.calls else 0.0,
+                    "admitted": dict(state.admitted),
+                }
+        return {"default_limit": self.default_limit,
+                "providers": out}
+
+
 class LLMRouter:
     """Routes calls across a chain of providers.
 
@@ -567,6 +1022,9 @@ class LLMRouter:
         daily_budget_usd: float | None = None,
         budget_mode: str = "required",
         model_registry: Any | None = None,
+        provider_concurrency: int | None = None,
+        provider_owner_reserve: int | None = None,
+        tune: Any = None,
     ) -> None:
         """Create the router.
 
@@ -737,6 +1195,75 @@ class LLMRouter:
                     "NM_LLM_REPLAY=1)")
         except Exception:  # noqa: BLE001 — telemetry never breaks construction
             pass
+
+        # Provider concurrency gate (multi-group adoption): width
+        # resolution is owner override first — explicit argument, then
+        # NM_PROVIDER_CONCURRENCY (0 = unlimited), then the profile
+        # tune's envelope, then 8.  ``set_tune`` may resize later only
+        # when neither explicit nor env pinned it.
+        self._gate_width_pinned = provider_concurrency is not None
+        _env_width = (os.environ.get("NM_PROVIDER_GATE_WIDTH", "")
+                      or os.environ.get(
+                          "NM_PROVIDER_CONCURRENCY", "")).strip()
+        if provider_concurrency is None and _env_width:
+            try:
+                provider_concurrency = int(_env_width)
+                self._gate_width_pinned = True
+            except ValueError:
+                provider_concurrency = None
+        if provider_owner_reserve is None:
+            _env_reserve = os.environ.get(
+                "NM_PROVIDER_OWNER_RESERVE", "").strip()
+            if _env_reserve:
+                try:
+                    provider_owner_reserve = int(_env_reserve)
+                except ValueError:
+                    provider_owner_reserve = None
+        if provider_concurrency is None:
+            provider_concurrency = provider_width_from_tune(tune) or 8
+        if provider_owner_reserve is None and tune is not None:
+            _reserve = _tune_field(
+                tune, "lane_interactive_reserve", "owner_reserve")
+            try:
+                if _reserve is not None:
+                    provider_owner_reserve = int(_reserve)
+            except (TypeError, ValueError):
+                pass
+        self.provider_gate = ProviderConcurrencyGate(
+            int(provider_concurrency),
+            owner_reserve=provider_owner_reserve)
+        self._tune = tune
+
+    def set_tune(self, tune: Any) -> LLMRouter:
+        """Adopt the environment envelope for gate sizing.
+
+        Resizes the default provider width from the tune unless the
+        owner pinned it (constructor argument or env).  Scheduling
+        only — never model depth or context quality."""
+        self._tune = tune
+        if not getattr(self, "_gate_width_pinned", False):
+            width = provider_width_from_tune(tune)
+            if width:
+                reserve = _tune_field(
+                    tune, "lane_interactive_reserve", "owner_reserve")
+                try:
+                    reserve = int(reserve) if reserve is not None \
+                        else None
+                except (TypeError, ValueError):
+                    reserve = None
+                self.provider_gate.set_default(width, reserve)
+        return self
+
+    def configure_provider_concurrency(
+            self, provider: str, limit: int,
+            owner_reserve: int | None = None) -> LLMRouter:
+        """Pin one provider's gate width (0 = unlimited)."""
+        self.provider_gate.configure(provider, limit,
+                                     owner_reserve=owner_reserve)
+        return self
+
+    def provider_gate_stats(self) -> dict[str, Any]:
+        return self.provider_gate.stats()
 
     def _cost_log(self) -> CostLog:
         if self._cost_log_path is not None:
@@ -1033,6 +1560,29 @@ class LLMRouter:
                 if ok:
                     detail["ok"] = True
                     report["ok"].append(name)
+                    # A passing probe is proof the provider works now —
+                    # rehabilitate it.  Without this, a provider parked
+                    # by an earlier config-error verify (1h cooldown)
+                    # stayed skipped by every dispatch long after the
+                    # operator fixed the key/model and re-verified ok:
+                    # the report said "ok" while routing said "cooling
+                    # down".  The probe is not a routed call, so call
+                    # counters are untouched; only the parking state and
+                    # current-state failure surface are cleared.
+                    health = self._health.get(name)
+                    if health is not None and (
+                            health.cooldown_until > self._clock()
+                            or health.consecutive_failures
+                            or (health.breaker is not None
+                                and health.breaker.state
+                                != CircuitBreaker.CLOSED)):
+                        health.cooldown_until = 0.0
+                        health.consecutive_failures = 0
+                        health.failure_class = ""
+                        health.last_error = ""
+                        if health.breaker is not None:
+                            health.breaker.reset()
+                        detail["rehabilitated"] = True
                     _log.info("llm verify: %s ok (model=%s)", name, model or "?")
                 else:
                     raise RuntimeError(reason or "health probe failed")
@@ -1249,15 +1799,19 @@ class LLMRouter:
         tier: str | None = None, task_kind: str = "",
         constraints: Any = None,
         route: dict[str, Any] | None = None,
-        urgency: str | None = None, **kw: Any
+        urgency: str | None = None, gate_priority: Any = None,
+        **kw: Any
     ) -> LLMResponse:
+        started = time.monotonic()
         key, replayed = self._cassette_lookup(
             "chat", task_kind, message_key(messages), params)
         if replayed is not None:
             return replayed
         verdict = self._adaptive_decide("chat", urgency)
         if verdict is not None and (verdict.blocked or verdict.deferred):
-            return self._adaptive_block_response(verdict, "chat")
+            blocked = self._adaptive_block_response(verdict, "chat")
+            _record_llm_outcome("chat", blocked, started)
+            return blocked
         eff_messages: Sequence[Message] = messages
         eff_params = params
         eff_route = route
@@ -1281,17 +1835,20 @@ class LLMRouter:
                                   require="chat",
                                   tier=tier, task_kind=task_kind,
                                   constraints=constraints, route=eff_route,
-                                  urgency=urgency)
+                                  urgency=urgency,
+                                  gate_priority=gate_priority)
         if verdict is not None:
             response.degraded = True
             response.adaptation_note = (verdict.note + fit_note).strip()
+        _record_llm_outcome("chat", response, started)
         self._cassette_record(key, response)
         return response
 
     def chat_stream(self, messages: Sequence[Message],
                     params: SamplingParams | None = None,
                     tier: str | None = None, task_kind: str = "",
-                    route: dict[str, Any] | None = None, **kw: Any):
+                    route: dict[str, Any] | None = None,
+                    gate_priority: Any = None, **kw: Any):
         """Streaming chat with fallback-before-first-chunk.
 
         Providers are tried in chain order; a provider that errors
@@ -1326,6 +1883,18 @@ class LLMRouter:
                     self._consent_skips += 1
                     failed.append(f"{provider.name} (consent: {denial})")
                     continue
+            # Provider gate parity with _dispatch: the slot is held
+            # for the whole stream (a stream IS provider concurrency)
+            # and released on exhaustion, error, or generator close.
+            _gate_cm = self.provider_gate.slot(
+                provider.name,
+                gate_priority if gate_priority is not None
+                else (route or {}).get("gate_priority"))
+            _gate_cm.__enter__()
+            if health and not health.available(self._clock()):
+                failed.append(f"{provider.name} (cooling down)")
+                _gate_cm.__exit__(None, None, None)
+                continue
             emitted = False
             started = self._clock()
             try:
@@ -1376,6 +1945,8 @@ class LLMRouter:
                 failed.append(f"{provider.name} ({err})")
                 if not allow_fallbacks:
                     break
+            finally:
+                _gate_cm.__exit__(None, None, None)
         yield StreamChunk(
             error="all providers failed to stream: " + "; ".join(failed),
             provider="", model="")
@@ -1384,14 +1955,18 @@ class LLMRouter:
                  tier: str | None = None, task_kind: str = "",
                  constraints: Any = None,
                  route: dict[str, Any] | None = None,
-                 urgency: str | None = None, **kw: Any) -> LLMResponse:
+                 urgency: str | None = None, gate_priority: Any = None,
+                 **kw: Any) -> LLMResponse:
+        started = time.monotonic()
         key, replayed = self._cassette_lookup(
             "complete", task_kind, {"prompt": prompt}, params)
         if replayed is not None:
             return replayed
         verdict = self._adaptive_decide("complete", urgency)
         if verdict is not None and (verdict.blocked or verdict.deferred):
-            return self._adaptive_block_response(verdict, "complete")
+            blocked = self._adaptive_block_response(verdict, "complete")
+            _record_llm_outcome("complete", blocked, started)
+            return blocked
         eff_prompt = prompt
         eff_params = params
         eff_route = route
@@ -1412,15 +1987,18 @@ class LLMRouter:
                                   require="complete",
                                   tier=tier, task_kind=task_kind,
                                   constraints=constraints, route=eff_route,
-                                  urgency=urgency)
+                                  urgency=urgency,
+                                  gate_priority=gate_priority)
         if verdict is not None:
             response.degraded = True
             response.adaptation_note = verdict.note
+        _record_llm_outcome("complete", response, started)
         self._cassette_record(key, response)
         return response
 
     def embed_safe(
-        self, texts: Sequence[str], **kw: Any
+        self, texts: Sequence[str], gate_priority: Any = None,
+        **kw: Any
     ) -> tuple[list[list[float]], str]:
         """Embeddings that never raise (H-15).
 
@@ -1471,7 +2049,13 @@ class LLMRouter:
                     skipped.append(f"{provider.name} (circuit open)")
                     continue
             try:
-                vectors = provider.embed(texts, **kw)
+                with self.provider_gate.slot(provider.name,
+                                             gate_priority):
+                    if health and not health.available(self._clock()):
+                        skipped.append(
+                            f"{provider.name} (cooling down)")
+                        continue
+                    vectors = provider.embed(texts, **kw)
             except Exception as exc:  # noqa: BLE001
                 last_error = classify(exc).message
                 self._note_failure(provider.name, last_error)
@@ -1499,14 +2083,16 @@ class LLMRouter:
         self.last_embed_failure_class = FailureClass.UNKNOWN.value
         return [], error
 
-    def embed(self, texts: Sequence[str], **kw: Any) -> list[list[float]]:
+    def embed(self, texts: Sequence[str], gate_priority: Any = None,
+              **kw: Any) -> list[list[float]]:
         """Embed texts. Never raises (H-15): on failure returns ``[]``
         and records the typed error on :attr:`last_embed_error` /
         :attr:`last_embed_failure_class`. Prefer :meth:`embed_safe`
         when the caller needs the reason — that is the typed-error
         contract; this wrapper keeps the historical return shape for
         callers that only need vectors."""
-        vectors, _error = self.embed_safe(texts, **kw)
+        vectors, _error = self.embed_safe(
+            texts, gate_priority=gate_priority, **kw)
         return vectors
 
     def describe_image(
@@ -1514,7 +2100,8 @@ class LLMRouter:
         tier: str | None = None, task_kind: str = "vision",
         constraints: Any = None,
         route: dict[str, Any] | None = None,
-        urgency: str | None = None, **kw: Any
+        urgency: str | None = None, gate_priority: Any = None,
+        **kw: Any
     ) -> LLMResponse:
         payload = {"image_sha256": hashlib.sha256(image).hexdigest(),
                    "prompt": prompt}
@@ -1541,6 +2128,7 @@ class LLMRouter:
             constraints=constraints,
             route=eff_route,
             urgency=urgency,
+            gate_priority=gate_priority,
         )
         if verdict is not None:
             response.degraded = True
@@ -1823,6 +2411,7 @@ class LLMRouter:
         constraints: Any = None,
         route: dict[str, Any] | None = None,
         urgency: str | None = None,
+        gate_priority: Any = None,
     ) -> LLMResponse:
         # Cost-adaptive safety net: chat()/complete()/describe_image()
         # already gated, but a direct _dispatch must still block/defer.
@@ -1889,6 +2478,14 @@ class LLMRouter:
             return blocked
         allow_fallbacks = True if route is None \
             else bool(route.get("allow_fallbacks", True))
+        # Gate priority: explicit argument → route knob → this turn's
+        # contextvar (brain/runtime) → urgency spelling → standard.
+        if gate_priority is None and route:
+            gate_priority = route.get(
+                "gate_priority", route.get("priority"))
+        resolved_gate_priority = normalize_gate_priority(
+            gate_priority if gate_priority is not None
+            else current_gate_priority(), urgency=urgency)
 
         self.stats["calls"] += 1
         attempted = 0
@@ -1933,21 +2530,42 @@ class LLMRouter:
                             continue
                         self._half_open_probes[provider.name] = in_flight + 1
                     probing = True
-            attempted += 1
+            # Provider gate: queue HERE, not at the provider's rate
+            # limiter.  Health/consent/breaker already passed; health
+            # is re-checked after admission so a provider that began
+            # cooling while this call queued is skipped, not hit.
+            # Latency starts at admission — queue wait is gate
+            # metrics, never provider latency.
+            response = None
+            failure_class = ""
+            gate_wait_s = 0.0
             attempt_start = self._clock()
             try:
-                response, failure_class = self._attempt_with_rotation(
-                    provider, call)
+                with self.provider_gate.slot(
+                        provider.name,
+                        resolved_gate_priority) as gate_wait_s:
+                    if not health.available(self._clock()):
+                        skipped.append(
+                            f"{provider.name} (cooling down)")
+                    else:
+                        attempted += 1
+                        attempt_start = self._clock()
+                        response, failure_class = \
+                            self._attempt_with_rotation(provider, call)
             finally:
                 if probing:
                     with self._lock:
                         self._half_open_probes[provider.name] = max(
                             0, self._half_open_probes.get(provider.name, 1) - 1)
+            if response is None:
+                continue
             latency_ms = (self._clock() - attempt_start) * 1000.0
             if response.ok:
                 self._note_success(provider.name, latency_ms)
                 trace.append({"provider": provider.name, "ok": True,
-                              "latency_ms": round(latency_ms, 1), "error": ""})
+                              "latency_ms": round(latency_ms, 1),
+                              "gate_wait_s": round(gate_wait_s, 4),
+                              "error": ""})
                 response.route_trace = list(trace)
                 if learning is not None:
                     self._note_learning(
@@ -1988,6 +2606,7 @@ class LLMRouter:
             failed.append((provider.name, response.error or "unknown error"))
             trace.append({"provider": provider.name, "ok": False,
                           "latency_ms": round(latency_ms, 1),
+                          "gate_wait_s": round(gate_wait_s, 4),
                           "error": response.error or "unknown error"})
             last = response
             if learning is not None:
@@ -2149,7 +2768,9 @@ class LLMRouter:
                 **self.stats,
                 "active": self._active,
                 "chain": [p.name for p in self._providers],
-                "health": {n: h.to_dict() for n, h in self._health.items()},
+                "health": {n: h.to_dict(self._clock())
+                           for n, h in self._health.items()},
+                "provider_gate": self.provider_gate.stats(),
                 "budget_mode": self.budget_mode,
                 "budget_configured": self._budget_configured,
                 "daily_budget_usd": self.daily_budget_usd,

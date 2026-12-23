@@ -22,6 +22,7 @@ code candidate, never verified).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sqlite3
@@ -697,6 +698,22 @@ _DDL = (
     "created_at REAL)")
 
 
+def _aeo_workers(workers: int | None, pairs: int) -> int:
+    """Fan-out width: explicit arg > NM_MARKETING_AEO_WORKERS > 8.
+
+    Owner override unlimited (any positive width); 1 forces the old
+    serial path. Never wider than the work itself.
+    """
+    width = workers
+    if width is None:
+        raw = (os.environ.get("NM_MARKETING_AEO_WORKERS") or "").strip()
+        try:
+            width = int(raw) if raw else 8
+        except ValueError:
+            width = 8
+    return max(1, min(int(width), max(1, pairs)))
+
+
 class AEOTracker:
     """Runs visibility checks, cross-checks mentions, keeps report history.
 
@@ -729,8 +746,13 @@ class AEOTracker:
                 port.ensure_imported({"aeo_reports": write_reports})
                 self._port = port
                 return
-            self._db = sqlite3.connect(path)
+            self._db = sqlite3.connect(path, check_same_thread=False,
+                                       timeout=30.0)
             self._db.row_factory = sqlite3.Row
+            for _pragma in ("PRAGMA journal_mode=WAL",
+                            "PRAGMA busy_timeout=30000"):
+                with contextlib.suppress(Exception):
+                    self._db.execute(_pragma)
             self._db.execute(_DDL)
             # tolerate older tables missing gaps_json
             try:
@@ -750,12 +772,21 @@ class AEOTracker:
                          engines: list[str] | None = None,
                          engine_caller=None,
                          competitors: list[str] | None = None,
-                         expand_variants: bool = False) -> VisibilityReport:
+                         expand_variants: bool = False,
+                         workers: int | None = None) -> VisibilityReport:
         """Fan out → parse citations → cross-check → share of answer.
 
         ``competitors`` enables AI Share of Voice: rival brands counted
         across the same responses. ``expand_variants`` adds word-shift
-        prompt variants (query-sensitivity testing). Never raises."""
+        prompt variants (query-sensitivity testing). Never raises.
+
+        Wave 7: the prompt x engine fan-out and the mention
+        cross-checks are independent I/O calls, so they run in
+        parallel (``workers`` / ``NM_MARKETING_AEO_WORKERS``, owner
+        override unlimited, 1 = serial) instead of one engine call
+        queueing behind every other. Result order is exactly the
+        serial order (prompt-major, then engine), so reports are
+        identical either way."""
         try:
             brand = (brand or "").strip()
             prompts = [p.strip() for p in (prompts or default_prompts(brand)) if p and p.strip()]
@@ -772,25 +803,59 @@ class AEOTracker:
             )
             if not brand:
                 return report
-            for prompt in prompts:
-                for engine in engines:
-                    try:
-                        text = caller(engine, prompt) or ""
-                    except Exception as exc:  # noqa: BLE001
-                        record_failure("aeo.AEOTracker.track_visibility.caller", exc)
-                        text = ""
-                    resp = EngineResponse(engine=engine, prompt=prompt, text=text, ok=bool(text))
-                    report.responses.append(resp)
-                    if not text:
-                        continue
-                    for mention in find_mentions(text, brand, engine, prompt):
-                        # cross-check with a DIFFERENT engine
-                        verifier = next((e for e in engines if e != engine), engine)
-                        try:
-                            cross_check(mention, verifier, caller)
-                        except Exception as exc:  # noqa: BLE001
-                            record_failure("aeo.AEOTracker.track_visibility.cross_check", exc)
-                        report.mentions.append(mention)
+            width = _aeo_workers(workers, len(prompts) * len(engines))
+
+            def _ask(pair: tuple[str, str]) -> tuple[str, str, str]:
+                prompt, engine = pair
+                try:
+                    return prompt, engine, caller(engine, prompt) or ""
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "aeo.AEOTracker.track_visibility.caller", exc)
+                    return prompt, engine, ""
+
+            pairs = [(p, e) for p in prompts for e in engines]
+            if width > 1 and len(pairs) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="nm-aeo") as pool:
+                    answers = list(pool.map(_ask, pairs))
+            else:
+                answers = [_ask(pair) for pair in pairs]
+            pending: list[tuple[Mention, str]] = []
+            for prompt, engine, text in answers:
+                resp = EngineResponse(engine=engine, prompt=prompt,
+                                      text=text, ok=bool(text))
+                report.responses.append(resp)
+                if not text:
+                    continue
+                for mention in find_mentions(text, brand, engine, prompt):
+                    # cross-check with a DIFFERENT engine
+                    verifier = next((e for e in engines if e != engine),
+                                    engine)
+                    pending.append((mention, verifier))
+                    report.mentions.append(mention)
+
+            def _verify(item: tuple[Mention, str]) -> None:
+                mention, verifier = item
+                try:
+                    cross_check(mention, verifier, caller)
+                except Exception as exc:  # noqa: BLE001
+                    record_failure(
+                        "aeo.AEOTracker.track_visibility.cross_check", exc)
+
+            if width > 1 and len(pending) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="nm-aeo-verify") as pool:
+                    list(pool.map(_verify, pending))
+            else:
+                for item in pending:
+                    _verify(item)
             # Share of voice: count rival mentions across the same responses.
             if rivals:
                 hits: dict[str, int] = {}

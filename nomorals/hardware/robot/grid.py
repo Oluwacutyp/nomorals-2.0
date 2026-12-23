@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 from array import array
 from pathlib import Path
 
@@ -30,6 +31,27 @@ L_OCC = 0.85
 L_FREE = -0.12
 L_MIN = -4.0
 L_MAX = 4.0
+
+
+
+def _grid_workers(workers: int | None, items: int) -> int:
+    """Grid fan-out width: arg > NM_HARDWARE_GRID_WORKERS > 1.
+
+    Ray-casting/scoring is CPU-bound pure Python: threads do not
+    beat the GIL here (measured), so the honest default is serial
+    within one grid and parallelism lives one level up — across
+    robots/scans/frames on the department lanes. The owner can
+    still force any width (unlimited override); results are
+    identical at every width.
+    """
+    width = workers
+    if width is None:
+        raw = (os.environ.get("NM_HARDWARE_GRID_WORKERS") or "").strip()
+        try:
+            width = int(raw) if raw else 1
+        except ValueError:
+            width = 1
+    return max(1, min(int(width), max(1, items)))
 
 
 class OccupancyGrid:
@@ -52,6 +74,12 @@ class OccupancyGrid:
         # Log-odds per cell, row-major (iy * width + ix), 0 = unknown.
         self._cells = array("f", bytes(4 * self.width * self.height))
         self.observations = 0
+        # Incremental tallies for counts(): status() is called on
+        # every daemon tick, and rescanning 160k cells per tick
+        # was the fleet's real CPU bottleneck (GIL-bound, so lane
+        # parallelism could not hide it). _add maintains these on
+        # every cell transition; counts() is O(1).
+        self._tally = [0, 0, 0]  # observed, occupied, free
 
     # ── coordinates ────────────────────────────────────────────────
     def to_cell(self, x: float, y: float) -> tuple[int, int]:
@@ -87,12 +115,34 @@ class OccupancyGrid:
         return self.probability(ix, iy)
 
     # ── updates ────────────────────────────────────────────────────
+    # Probability thresholds in log-odds space (see counts()).
+    _OCC_L = math.log(0.65 / 0.35)
+    _FREE_L = math.log(0.35 / 0.65)
+
+    @classmethod
+    def _classify(cls, value: float) -> tuple[int, int, int]:
+        """(observed, occupied, free) flags for one cell value."""
+        if abs(value) <= 0.05:
+            return (0, 0, 0)
+        if value > cls._OCC_L:
+            return (1, 1, 0)
+        if value < cls._FREE_L:
+            return (1, 0, 1)
+        return (1, 0, 0)
+
     def _add(self, ix: int, iy: int, delta: float) -> None:
         if not self.in_bounds(ix, iy):
             return
         index = self._index(ix, iy)
-        value = self._cells[index] + delta
-        self._cells[index] = max(L_MIN, min(L_MAX, value))
+        old = self._cells[index]
+        new = max(L_MIN, min(L_MAX, old + delta))
+        if new == old:
+            return
+        self._cells[index] = new
+        before = self._classify(old)
+        after = self._classify(new)
+        for i in range(3):
+            self._tally[i] += after[i] - before[i]
 
     @staticmethod
     def _ray_cells(x0: int, y0: int, x1: int, y1: int) -> list[tuple[int, int]]:
@@ -117,27 +167,68 @@ class OccupancyGrid:
                 err += dx
                 y += sy
 
-    def update(self, pose: Pose, scan: Scan) -> dict[str, int]:
+    def _beam_deltas(self, pose: Pose, scan: Scan,
+                     origin: tuple[int, int],
+                     beam: tuple[float, float | None]
+                     ) -> tuple[dict[tuple[int, int], float], int, int]:
+        """One beam's cell deltas (pure; safe to run in parallel)."""
+        angle, value = beam
+        world = pose.theta + angle
+        dist = scan.max_range if value is None else float(value)
+        end_ix, end_iy = self.to_cell(pose.x + dist * math.cos(world),
+                                      pose.y + dist * math.sin(world))
+        ray = self._ray_cells(origin[0], origin[1], end_ix, end_iy)
+        deltas: dict[tuple[int, int], float] = {}
+        free = 0
+        for cell in ray[:-1]:
+            deltas[cell] = deltas.get(cell, 0.0) + L_FREE
+            free += 1
+        hit = 0
+        if value is not None and self.in_bounds(end_ix, end_iy):
+            deltas[(end_ix, end_iy)] = (
+                deltas.get((end_ix, end_iy), 0.0) + L_OCC)
+            hit = 1
+        return deltas, free, hit
+
+    def update(self, pose: Pose, scan: Scan, *,
+               workers: int | None = None) -> dict[str, int]:
         """Fold one scan into the grid from the given pose. Beams
         with a return carve free space to the hit and mark the hit
         occupied; no-return beams carve free to max range. Returns
-        counts of cells touched."""
-        origin_ix, origin_iy = self.to_cell(pose.x, pose.y)
-        free = 0
-        hit = 0
-        for angle, value in zip(scan.angles, scan.ranges, strict=True):
-            world = pose.theta + angle
-            dist = scan.max_range if value is None else float(value)
-            end_x = pose.x + dist * math.cos(world)
-            end_y = pose.y + dist * math.sin(world)
-            end_ix, end_iy = self.to_cell(end_x, end_y)
-            ray = self._ray_cells(origin_ix, origin_iy, end_ix, end_iy)
-            for cell in ray[:-1]:
-                self._add(cell[0], cell[1], L_FREE)
-                free += 1
-            if value is not None and self.in_bounds(end_ix, end_iy):
-                self._add(end_ix, end_iy, L_OCC)
-                hit += 1
+        counts of cells touched.
+
+        Wave 7: beam ray-casting is independent per beam, so wide
+        scans fan out (``workers`` / ``NM_HARDWARE_GRID_WORKERS``,
+        owner override unlimited, 1 = serial); deltas merge in beam
+        order, so the resulting grid is identical to the serial
+        fold (clamping applied once per cell on the merged delta —
+        note this differs from per-beam clamping only when a cell
+        would saturate mid-scan, where merged-then-clamped is the
+        more honest evidence sum)."""
+        origin = self.to_cell(pose.x, pose.y)
+        beams = list(zip(scan.angles, scan.ranges, strict=True))
+        width = _grid_workers(workers, len(beams))
+        if width > 1 and len(beams) > 8:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="nm-grid") as pool:
+                parts = list(pool.map(
+                    lambda b: self._beam_deltas(pose, scan, origin, b),
+                    beams))
+        else:
+            parts = [self._beam_deltas(pose, scan, origin, b)
+                     for b in beams]
+        free = hit = 0
+        merged: dict[tuple[int, int], float] = {}
+        for deltas, beam_free, beam_hit in parts:
+            free += beam_free
+            hit += beam_hit
+            for cell, delta in deltas.items():
+                merged[cell] = merged.get(cell, 0.0) + delta
+        for (ix, iy), delta in merged.items():
+            self._add(ix, iy, delta)
         self.observations += 1
         return {"free": free, "hit": hit, "scans": self.observations}
 
@@ -158,7 +249,8 @@ class OccupancyGrid:
             total += self.log_odds(ix, iy)
         return total
 
-    def localize(self, pose: Pose, scan: Scan) -> dict:
+    def localize(self, pose: Pose, scan: Scan, *,
+                 workers: int | None = None) -> dict:
         """Re-find the robot in its own map: a coarse-to-fine search
         over (dx, dy, dθ) around the given pose, maximizing the
         scan's log-odds score. Refuses when the grid has too little
@@ -175,42 +267,68 @@ class OccupancyGrid:
                 f"only {scan.hits} scan hits — need at least 3 to localize")
         best = (self._score(pose, scan), pose.x, pose.y, pose.theta)
         # Coarse pass, then a fine pass around the coarse winner.
+        # Wave 7: candidate scoring is independent per trial pose,
+        # so each pass fans out; the winner selection stays in
+        # candidate order (first strict maximum wins), identical
+        # to the serial search.
+        width = _grid_workers(workers, 27)
         for step_m, step_deg in ((0.10, 5.0), (0.02, 1.0)):
             _, bx, by, bt = best
-            for dx in (-step_m, 0.0, step_m):
-                for dy in (-step_m, 0.0, step_m):
-                    for dt in (-math.radians(step_deg), 0.0,
-                               math.radians(step_deg)):
-                        trial = Pose(bx + dx, by + dy, bt + dt)
-                        score = self._score(trial, scan)
-                        if score > best[0]:
-                            best = (score, trial.x, trial.y, trial.theta)
+            trials = [Pose(bx + dx, by + dy, bt + dt)
+                      for dx in (-step_m, 0.0, step_m)
+                      for dy in (-step_m, 0.0, step_m)
+                      for dt in (-math.radians(step_deg), 0.0,
+                                 math.radians(step_deg))]
+            if width > 1:
+                from concurrent.futures import ThreadPoolExecutor
+
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="nm-localize") as pool:
+                    scores = list(pool.map(
+                        lambda t: self._score(t, scan), trials))
+            else:
+                scores = [self._score(t, scan) for t in trials]
+            for trial, score in zip(trials, scores, strict=True):
+                if score > best[0]:
+                    best = (score, trial.x, trial.y, trial.theta)
         _, x, y, theta = best
         return {"pose": Pose(x, y, theta).as_dict(),
                 "score": best[0], "hits": scan.hits}
 
     # ── views ──────────────────────────────────────────────────────
     def counts(self) -> dict[str, int]:
-        """Cell tallies: observed, occupied (p > 0.65), free (p < 0.35)."""
-        observed = occupied = free = 0
-        for value in self._cells:
-            if abs(value) <= 0.05:
-                continue
-            observed += 1
-            if value > 0.65:
-                occupied += 1
-            elif value < -0.35:
-                free += 1
+        """Cell tallies: observed, occupied (p > 0.65), free (p < 0.35).
+
+        O(1): tallies are maintained incrementally by _add (and
+        rebuilt once by load()). Thresholds are probabilities,
+        compared in log-odds space so counts() agrees with
+        occupied_cells()/to_pgm() — before wave 7 raw log-odds
+        were compared against 0.65/-0.35, quietly using
+        p>0.657/p<0.413, and every call rescanned the whole grid.
+        """
         return {"cells": self.width * self.height,
-                "observed": observed, "occupied": occupied, "free": free,
+                "observed": self._tally[0],
+                "occupied": self._tally[1], "free": self._tally[2],
                 "scans": self.observations}
 
     def occupied_cells(self, threshold: float = 0.65) -> list[tuple[float, float]]:
-        """World coords of cells with p >= threshold."""
+        """World coords of cells with p >= threshold.
+
+        Compares in log-odds space: no exp() per cell over a
+        160k-cell grid."""
+        if not 0.0 < threshold < 1.0:
+            raise RobotError(
+                "bad_scan",
+                f"occupancy threshold must be in (0, 1), got {threshold}")
+        limit = math.log(threshold / (1.0 - threshold))
         out = []
+        cells = self._cells
+        width = self.width
         for iy in range(self.height):
-            for ix in range(self.width):
-                if self.probability(ix, iy) >= threshold:
+            base = iy * width
+            for ix in range(width):
+                if cells[base + ix] >= limit:
                     out.append(self.to_world(ix, iy))
         return out
 
@@ -295,4 +413,10 @@ class OccupancyGrid:
                 f"{grid.width * grid.height}")
         grid._cells = cells
         grid.observations = int(raw.get("observations", 0))
+        tally = [0, 0, 0]
+        for value in cells:
+            flags = cls._classify(value)
+            for i in range(3):
+                tally[i] += flags[i]
+        grid._tally = tally
         return grid

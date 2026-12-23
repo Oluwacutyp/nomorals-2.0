@@ -22,6 +22,7 @@ Backends:
 from __future__ import annotations
 
 import contextlib
+import threading
 
 from .errors import RobotError
 
@@ -70,6 +71,7 @@ class LoopbackBackend(RobotBackend):
         self._battery = float(battery)
         self.commands: list[tuple] = []
         self.closed = False
+        self._lock = threading.Lock()
 
     def fw(self) -> str:
         return self.firmware
@@ -78,15 +80,19 @@ class LoopbackBackend(RobotBackend):
         return self._battery
 
     def mogo(self, m1: int, m2: int) -> bool:
-        self.commands.append(("mogo", int(m1), int(m2)))
+        with self._lock:
+            self.commands.append(("mogo", int(m1), int(m2)))
         return True
 
     def blink(self, l1: int, l2: int) -> bool:
-        self.commands.append(("blink", 1 if l1 else 0, 1 if l2 else 0))
+        with self._lock:
+            self.commands.append(("blink", 1 if l1 else 0,
+                                  1 if l2 else 0))
         return True
 
     def stop(self) -> bool:
-        self.commands.append(("stop",))
+        with self._lock:
+            self.commands.append(("stop",))
         return True
 
     def close(self) -> None:
@@ -120,8 +126,17 @@ class SerialBackend(RobotBackend):
                 "no_serial",
                 f"cannot open serial device {port!r}: {exc}") from exc
         self.port = port
+        # One wire, one conversation: a command's write and its
+        # ACK read must be atomic or concurrent drive sources
+        # (tick loop + chat + TCP) interleave lines and read each
+        # other's replies.
+        self._lock = threading.Lock()
 
     def _command(self, line: str) -> str:
+        with self._lock:
+            return self._command_locked(line)
+
+    def _command_locked(self, line: str) -> str:
         self._ser.write((line + "\n").encode("ascii"))
         reply = self._ser.readline().decode("ascii", "replace").strip()
         if not reply.startswith("ACK"):

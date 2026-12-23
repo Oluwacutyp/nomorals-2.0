@@ -32,7 +32,7 @@ never stale).
 
 from __future__ import annotations
 
-from . import fences, geofence, live, primitives, privacy, reminders, triggers
+from . import department, fences, geofence, live, primitives, privacy, reminders, triggers
 from .control import USAGE as LOCATION_USAGE
 from .control import control_location, location_root
 from .fences import (
@@ -62,6 +62,7 @@ from .reminders import LocationReminder, check_reminders
 from .triggers import FenceState, evaluate_update
 
 __all__ = [
+    "department",
     "geofence", "live", "fences", "privacy", "primitives", "reminders",
     "triggers",
     "control_location", "location_root", "LOCATION_USAGE",

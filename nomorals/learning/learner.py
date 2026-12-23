@@ -28,7 +28,9 @@ Pipeline (a learned skill that cannot run is NOT learned):
 
 from __future__ import annotations
 
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ..cognition.living_learning import record_action
@@ -157,7 +159,14 @@ class UniversalLearner:
             url=str(s.get("url") or ""), title=str(s.get("title") or ""),
             text=str(s.get("text") or ""),
             snippet=str(s.get("snippet") or "")) for s in (sources or [])]
-        sources = [s for s in sources if s.url]
+        # Dedupe by URL (first wins): a researcher returning the
+        # same page twice must not double-count research or cite
+        # it twice.
+        deduped: dict[str, Source] = {}
+        for src in sources:
+            if src.url and src.url not in deduped:
+                deduped[src.url] = src
+        sources = list(deduped.values())
         report["researched"] = len(sources)
         self._note_frontier(area, sources)
         # 2. EXTRACT
@@ -165,8 +174,15 @@ class UniversalLearner:
             sources, max_techniques=max_techniques)
         report["extracted"] = len(techniques)
         # 3-5. IMPLEMENT -> VERIFY -> RECORD, per technique.
-        for technique in techniques:
-            outcome = self._learn_one(area, module, technique)
+        # Techniques are independent (verify is the slow, I/O-ish
+        # stage), so they fan out in parallel — width from
+        # NM_LEARN_WORKERS (owner override, uncapped), report order
+        # preserved. The module registration is resolved ONCE here,
+        # not re-queried from the DB per technique.
+        registration = self._module_registration(module)
+        outcomes = self._learn_many(area, module, techniques,
+                                    registration)
+        for outcome in outcomes:
             if outcome["status"] == "learned":
                 report["learned"] += 1
                 report["skills"].append(outcome["name"])
@@ -177,8 +193,45 @@ class UniversalLearner:
                      "reason": outcome["reason"]})
         return self._finish(report)
 
+    def _learn_many(self, area: str, module: str,
+                    techniques: list[dict[str, Any]],
+                    registration: ModuleRegistration | None
+                    ) -> list[dict[str, Any]]:
+        """Parallel IMPLEMENT->VERIFY->RECORD, input order kept.
+
+        One technique's failure (even an unexpected raise from the
+        record stage) is isolated to its own refused slot — it
+        never sinks the pass or its neighbours.
+        """
+        if not techniques:
+            return []
+        raw = (os.environ.get("NM_LEARN_WORKERS") or "").strip()
+        try:
+            width = max(1, int(raw)) if raw else 8
+        except ValueError:
+            width = 8
+        width = min(width, len(techniques))
+
+        def _one(technique: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return self._learn_one(area, module, technique,
+                                       registration)
+            except Exception as exc:  # noqa: BLE001 - isolated slot
+                return {"status": "rejected",
+                        "name": str(technique.get("name") or ""),
+                        "reason": f"learn stage failed: {exc}"}
+
+        if width == 1:
+            return [_one(t) for t in techniques]
+        with ThreadPoolExecutor(max_workers=width,
+                                thread_name_prefix="nm-learn-verify"
+                                ) as pool:
+            return list(pool.map(_one, techniques))
+
     def _learn_one(self, area: str, module: str,
-                   technique: dict[str, Any]) -> dict[str, Any]:
+                   technique: dict[str, Any],
+                   registration: ModuleRegistration | None = None
+                   ) -> dict[str, Any]:
         """One technique through IMPLEMENT -> VERIFY -> RECORD."""
         name = str(technique.get("name") or "").strip()
         if not name:
@@ -195,7 +248,8 @@ class UniversalLearner:
         }
         implement_path = ""
         verify_path = ""
-        registration = self._module_registration(module)
+        if registration is None and module:
+            registration = self._module_registration(module)
         if registration is not None:
             implement_path = registration.implement_path
             verify_path = registration.verify_path
@@ -206,8 +260,26 @@ class UniversalLearner:
                     if isinstance(made, dict) and made:
                         implementation = made
                 except Exception as exc:  # noqa: BLE001 - a bad hook refuses
+                    # Recorded like every other refusal: the registry
+                    # is the audit trail for refused claims too (this
+                    # path used to vanish without a trace).
+                    reason = f"implement hook failed: {exc}"
+                    self.registry.record_skill({
+                        "name": name,
+                        "module": module or "unassigned",
+                        "capability_area": area,
+                        "technique": str(
+                            technique.get("description") or name),
+                        "implementation": implementation,
+                        "sources": technique.get("sources") or [],
+                        "status": "rejected",
+                        "verification": {
+                            "ok": False, "verified_at": time.time(),
+                            "evidence": reason,
+                            "verifier": verify_path or ""},
+                        "verify_path": verify_path})
                     return {"status": "rejected", "name": name,
-                            "reason": f"implement hook failed: {exc}"}
+                            "reason": reason}
         skill: dict[str, Any] = {
             "name": name, "module": module or "unassigned",
             "capability_area": area,

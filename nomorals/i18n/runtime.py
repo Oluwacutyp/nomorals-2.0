@@ -29,6 +29,8 @@ from __future__ import annotations
 import math
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,7 +38,12 @@ from ..core.errors import NoMoralsError
 from .bidi import fmt as _bidi_fmt
 from .bidi import ltr as _bidi_ltr
 from .bidi import strip_isolates as _strip_isolates
-from .catalog import CatalogSet, Entry, load_catalogs, placeholders
+from .catalog import (
+    CatalogSet,
+    Entry,
+    load_catalogs_cached,
+    placeholders,
+)
 from .locale import DEFAULT_LOCALE, fallback_chain, normalize_locale
 from .plural import plural_categories, plural_category
 from .scripts import Direction as _Direction
@@ -192,6 +199,17 @@ class Translator:
         self._formatter = formatter if formatter is not None \
             else _PlainFormat()
         self._looked_up: set[str] = set()
+        self._stats_lock = threading.Lock()
+        self._stats: dict[str, int] = {
+            "lookups": 0, "catalog_hits": 0, "fallbacks": 0,
+            "source_string_misses": 0, "missing_parameter": 0,
+            "cache_hits": 0, "batches": 0, "batch_jobs": 0}
+        # (key, requested, count) -> (template, served, source):
+        # interpolation still runs per call (params vary), chain
+        # walking does not.
+        self._lookup_cache: dict[tuple[Any, ...],
+                                 tuple[str, str, str]] = {}
+        self._miss_recorded: set[tuple[str, str]] = set()
         # The language the source strings are written in: the
         # fallback a missing translation serves as.
         self.default = normalize_locale(default) or DEFAULT_LOCALE
@@ -212,16 +230,24 @@ class Translator:
         return cls(CatalogSet(), upstream=upstream,
                    formatter=formatter, default=default)
 
-    def translate_detailed(self, key: str, locale: str | None = None,
-                           *, count: float | None = None,
-                           **params: Any) -> Translation:
-        requested = normalize_locale(locale) or DEFAULT_LOCALE
-        values = dict(params)
-        if count is not None:
-            values.setdefault("count", count)
-            # Upstream plural rows spell the count "{n}"; a count
-            # fills both spellings.
-            values.setdefault("n", count)
+    def _bump(self, key: str, by: int = 1) -> None:
+        with self._stats_lock:
+            self._stats[key] = self._stats.get(key, 0) + by
+
+    def stats(self) -> dict[str, Any]:
+        """Translation metrics: hits, fallbacks, misses, failures."""
+        with self._stats_lock:
+            return dict(self._stats)
+
+    def _resolve_template(self, key: str, requested: str,
+                          count: float | None) -> tuple[str, str, str]:
+        cache_key = (key, requested, count)
+        with self._stats_lock:
+            hit = self._lookup_cache.get(cache_key)
+        if hit is not None:
+            self._bump("cache_hits")
+            return hit
+        resolved: tuple[str, str, str] | None = None
         if self.upstream is not None:
             found = self.upstream.find(
                 [("", key), ("@plural", key)], locale=requested)
@@ -229,25 +255,128 @@ class Translator:
                 entry, served = found
                 text = (_pick_form(entry, served, count)
                         if entry.is_plural else entry.text)
-                return Translation(
-                    key=key, text=_interpolate(text, values, key),
-                    requested_locale=requested, served_locale=served,
-                    source="catalog")
-        for served in fallback_chain(requested):
-            catalog = self.catalogs.catalog(served)
-            entry = catalog.get(key) if catalog else None
-            if entry is None:
-                continue
-            text = (_pick_form(entry, served, count)
-                    if entry.is_plural else entry.text)
-            return Translation(
-                key=key, text=_interpolate(text, values, key),
-                requested_locale=requested, served_locale=served,
-                source="catalog")
+                resolved = (text, served, "catalog")
+        if resolved is None:
+            for served in fallback_chain(requested):
+                catalog = self.catalogs.catalog(served)
+                entry = catalog.get(key) if catalog else None
+                if entry is None:
+                    continue
+                text = (_pick_form(entry, served, count)
+                        if entry.is_plural else entry.text)
+                resolved = (text, served, "catalog")
+                break
+        if resolved is None:
+            resolved = (key, self.default, "source-string")
+        with self._stats_lock:
+            self._lookup_cache[cache_key] = resolved
+        return resolved
+
+    def translate_detailed(self, key: str, locale: str | None = None,
+                           *, count: float | None = None,
+                           **params: Any) -> Translation:
+        requested = normalize_locale(locale) or DEFAULT_LOCALE
+        values = dict(params)
+        if count is not None:
+            values.setdefault("count", count)
+            values.setdefault("n", count)
+        text, served, source = self._resolve_template(
+            key, requested, count)
+        with self._stats_lock:
+            self._stats["lookups"] += 1
+            if source == "catalog":
+                self._stats["catalog_hits"] += 1
+                if served != requested:
+                    self._stats["fallbacks"] += 1
+            else:
+                self._stats["source_string_misses"] += 1
+        if source != "catalog":
+            self._record_miss(key, requested)
+        try:
+            rendered = _interpolate(text, values, key)
+        except I18nError as exc:
+            self._bump("missing_parameter")
+            from .department import record_outcome
+
+            record_outcome("translate", False,
+                           detail=f"missing parameter: {exc}")
+            raise
         return Translation(
-            key=key, text=_interpolate(key, values, key),
-            requested_locale=requested, served_locale=self.default,
-            source="source-string")
+            key=key, text=rendered, requested_locale=requested,
+            served_locale=served, source=source)
+
+    def _record_miss(self, key: str, requested: str) -> None:
+        """A source-string miss teaches once per (key, locale):
+        the evolution slice for catalog coverage, without flooding
+        the ledger on every repeated lookup."""
+        marker = (key, requested)
+        with self._stats_lock:
+            if marker in self._miss_recorded:
+                return
+            self._miss_recorded.add(marker)
+        from .department import record_outcome
+
+        record_outcome(
+            "translate_miss", False,
+            detail=f"no catalog carries key for {requested}: "
+                   f"{key[:80]!r}")
+
+    def translate_batch(self, jobs: Any, *,
+                        workers: int | None = None) -> dict[str, Any]:
+        """Translate many jobs on parallel lanes, order preserved.
+
+        Each job: ``{key, locale, count?, params?}``. One bad job
+        (missing parameter, bad locale) is an error row, never a
+        failed batch. Aggregate outcome records into learning.
+        """
+        from .department import parallel_map, record_outcome, \
+            resolve_workers, suppress_learning
+
+        started = time.perf_counter()
+        seq = list(jobs or [])
+        width = resolve_workers(workers, items=len(seq) or 1)
+
+        def _one(job: Any) -> dict[str, Any]:
+            if not isinstance(job, dict) or not job.get("key"):
+                return {"ok": False,
+                        "error": "job needs a key"}
+            params = dict(job.get("params") or {})
+            count = job.get("count", params.pop("count", None))
+            try:
+                with suppress_learning():
+                    tr = self.translate_detailed(
+                        str(job["key"]), job.get("locale"),
+                        count=count, **params)
+            except Exception as exc:  # noqa: BLE001 — error row
+                return {"ok": False, "key": job.get("key"),
+                        "locale": job.get("locale"),
+                        "error": f"{type(exc).__name__}: {exc}"}
+            return {"ok": True, **tr.to_dict()}
+
+        # Chunk per lane: per-job futures would cost more than the
+        # translation itself. Each lane renders its chunk serially;
+        # chunk order = job order.
+        if width > 1 and len(seq) > width:
+            chunk = (len(seq) + width - 1) // width
+            chunks = [seq[i:i + chunk]
+                      for i in range(0, len(seq), chunk)]
+            rows = [row for part in parallel_map(
+                        lambda part: [_one(job) for job in part],
+                        chunks, workers=width)
+                    for row in part]
+        else:
+            rows = [_one(job) for job in seq]
+        ok = sum(1 for r in rows if r.get("ok"))
+        self._bump("batches")
+        self._bump("batch_jobs", len(seq))
+        record_outcome(
+            "translate_batch", ok == len(seq),
+            detail=f"{ok}/{len(seq)} jobs rendered",
+            latency_ms=(time.perf_counter() - started) * 1000)
+        return {"count": len(seq), "ok": ok,
+                "failed": len(seq) - ok, "workers": width,
+                "elapsed_s": round(time.perf_counter() - started, 4),
+                "results": rows}
 
     def translate(self, key: str, locale: str | None = None,
                   *, count: float | None = None, **params: Any) -> str:
@@ -566,10 +695,16 @@ _default: Translator | None = None
 
 
 def default_translator() -> Translator:
-    """The process-wide translator over the shipped catalogs."""
+    """The process-wide translator over the shipped catalogs.
+
+    Backed by the mtime-cached catalog set: repeat calls never
+    re-parse, and a changed catalog file rebuilds the translator
+    (fresh lookup cache) without a restart.
+    """
     global _default
-    if _default is None:
-        _default = Translator(load_catalogs())
+    catalogs = load_catalogs_cached()
+    if _default is None or _default.catalogs is not catalogs:
+        _default = Translator(catalogs)
     return _default
 
 

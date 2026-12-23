@@ -51,7 +51,10 @@ gateway — the runtime wires the platform adapters in.
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -60,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from .primitives import LatLon
-from .privacy import ConsentStore, default_location_root
+from .privacy import ConsentStore, _root_lock, default_location_root
 
 __all__ = [
     "SCOPE_LIVE_SHARE", "PRECISIONS", "STALE_AFTER_S",
@@ -198,6 +201,50 @@ class ShareSession:
             scope=str(data.get("scope", SCOPE_LIVE_SHARE)))
 
 
+def _recipient_workers(recipients: int) -> int:
+    """Fan-out width: NM_LOCATION_WORKERS owner override, else work-sized.
+
+    ``0`` = unlimited (a lane per recipient).  Capability is
+    invariant: every profile forwards to every recipient; only
+    lane width adapts.
+    """
+    raw = (os.environ.get("NM_LOCATION_WORKERS") or "").strip()
+    if raw:
+        try:
+            chosen = int(raw)
+        except ValueError:
+            chosen = 0
+        if chosen > 0:
+            return max(1, min(chosen, recipients))
+    return max(1, recipients)
+
+
+def _learn_decision(decision: str, reason: str) -> None:
+    """Department learning per decision, true labels, fail-open.
+
+    Forwarded = success; consent-denied/no-session = ``denied``
+    access path; stale = ``stale`` failure slice; send-failed =
+    failure.  Detail carries the reason only, never coordinates.
+    """
+    try:
+        from ..core.department_learning import record_outcome
+
+        if decision == "forwarded":
+            record_outcome("location", "live_evaluate", True,
+                           detail=reason)
+        elif reason in ("consent-denied", "no-session", "no-sender"):
+            record_outcome("location", "live_evaluate", False,
+                           detail=reason, status="denied")
+        elif reason == "stale-update":
+            record_outcome("location", "live_evaluate", False,
+                           detail=reason, status="stale")
+        else:
+            record_outcome("location", "live_evaluate", False,
+                           detail=reason)
+    except Exception:  # noqa: BLE001 — learning is fail-open
+        pass
+
+
 class LiveLocationBroker:
     """Sessions + supplied-update evaluation over a ConsentStore."""
 
@@ -205,15 +252,23 @@ class LiveLocationBroker:
                  consent: ConsentStore | None = None,
                  clock: ClockFn | None = None,
                  sender: SenderFn | None = None,
+                 fanout: Any = None,
                  max_share_s: float | None = None,
                  stale_after_s: float | None = None) -> None:
         self.root = (Path(root) if root is not None
                      else default_location_root())
         self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = _root_lock(self.root)
+        self._degraded = ""
         self._consent = consent if consent is not None \
             else ConsentStore(self.root)
         self._clock = clock if clock is not None else time.time
         self._sender = sender
+        # Optional recipient fan-out seam: fanout(recipients,
+        # send_one) -> list[bool].  Default serial in this module
+        # (the never-track pin: no threading machinery here); the
+        # department injects parallel lanes via with_fanout().
+        self._fanout = fanout
         #: Ceiling on one share's TTL in seconds; 0 = unlimited.
         #: ``None`` reads ``NM_LOCATION_MAX_SHARE_S`` (default 0).
         self.max_share_s = (configured_max_share_s()
@@ -231,24 +286,64 @@ class LiveLocationBroker:
     def _decisions_path(self) -> Path:
         return self.root / "live_decisions.jsonl"
 
+    def with_fanout(self, fanout: Any) -> "LiveLocationBroker":
+        """A copy of this broker with a recipient fan-out seam.
+
+        Shares root/consent/sender/clock; only delivery parallelism
+        differs.  ``department.parallel_fanout`` is the lane-backed
+        implementation.
+        """
+        clone = copy.copy(self)
+        clone._fanout = fanout
+        return clone
+
+    def degraded_reason(self) -> str:
+        """Why the broker store is degraded ("" when healthy)."""
+        return self._degraded
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Hold the per-root store lock (batch transactions)."""
+        with self._lock:
+            yield self
+
     def _load_sessions(self) -> dict[str, ShareSession]:
         path = self._sessions_path()
         if not path.exists():
             return {}
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 — quarantine, named
+            self._degraded = f"live sessions unreadable: {exc}"
+            try:
+                path.replace(path.with_name(
+                    f"live_sessions.json.corrupt-{int(time.time())}"))
+            except Exception:  # noqa: BLE001 — best effort
+                pass
+            return {}
         out: dict[str, ShareSession] = {}
-        for sid, rec in raw.items():
-            out[sid] = ShareSession.from_dict(rec)
+        if isinstance(raw, dict):
+            for sid, rec in raw.items():
+                try:
+                    out[sid] = ShareSession.from_dict(rec)
+                except Exception:  # noqa: BLE001 — bad row skips
+                    continue
         return out
 
     def _save_sessions(self, sessions: dict[str, ShareSession]) -> None:
         data = {sid: s.to_dict() for sid, s in sessions.items()}
-        self._sessions_path().write_text(
-            json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+        tmp = self._sessions_path().with_name(
+            f".live_sessions.json.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True),
+                       encoding="utf-8")
+        tmp.replace(self._sessions_path())
 
     def _append_decision(self, record: dict[str, Any]) -> None:
-        with self._decisions_path().open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
+        # Serialised append: parallel lanes never interleave a
+        # torn JSONL line into the audit trail.
+        with self._lock:
+            with self._decisions_path().open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, sort_keys=True) + "\n")
 
     def _settle(self, sessions: dict[str, ShareSession],
                 now: float) -> bool:
@@ -305,11 +400,11 @@ class LiveLocationBroker:
             id="ls-" + uuid.uuid4().hex[:12], subject=str(subject),
             recipients=recips, precision=precision, purpose=purpose,
             started_at=now, expires_at=now + ttl)
-        sessions = self._load_sessions()
-        if self._settle(sessions, now):
-            pass  # persisted together with the new session below
-        sessions[session.id] = session
-        self._save_sessions(sessions)
+        with self._lock:
+            sessions = self._load_sessions()
+            self._settle(sessions, now)
+            sessions[session.id] = session
+            self._save_sessions(sessions)
         return session
 
     def stop_session(self, session_id: str) -> ShareSession | None:
@@ -317,16 +412,17 @@ class LiveLocationBroker:
         stopping an ended/revoked/expired session returns it as-is;
         an unknown id returns None.  The stop persists immediately,
         so no later broker instance can resurrect the share."""
-        sessions = self._load_sessions()
-        session = sessions.get(session_id)
-        if session is None:
-            return None
-        now = self._clock()
-        self._settle(sessions, now)
-        if session.state == STATE_ACTIVE:
-            session.state = STATE_ENDED
-        self._save_sessions(sessions)
-        return session
+        with self._lock:
+            sessions = self._load_sessions()
+            session = sessions.get(session_id)
+            if session is None:
+                return None
+            now = self._clock()
+            self._settle(sessions, now)
+            if session.state == STATE_ACTIVE:
+                session.state = STATE_ENDED
+            self._save_sessions(sessions)
+            return session
 
     def revoke_subject(self, subject: str) -> list[ShareSession]:
         """Revoke every live session for ``subject`` (the hard stop).
@@ -335,24 +431,26 @@ class LiveLocationBroker:
         ``ConsentStore.revoke`` for the full stop — either one alone
         already halts forwarding (revoked state here, consent check
         there)."""
-        sessions = self._load_sessions()
-        now = self._clock()
-        self._settle(sessions, now)
-        flipped: list[ShareSession] = []
-        for session in sessions.values():
-            if session.subject == subject \
-                    and session.state == STATE_ACTIVE:
-                session.state = STATE_REVOKED
-                flipped.append(session)
-        self._save_sessions(sessions)
-        return flipped
+        with self._lock:
+            sessions = self._load_sessions()
+            now = self._clock()
+            self._settle(sessions, now)
+            flipped: list[ShareSession] = []
+            for session in sessions.values():
+                if session.subject == subject \
+                        and session.state == STATE_ACTIVE:
+                    session.state = STATE_REVOKED
+                    flipped.append(session)
+            self._save_sessions(sessions)
+            return flipped
 
     def sessions(self, subject: str | None = None, *,
                  include_terminal: bool = False) -> list[ShareSession]:
         """Current sessions (expiry settled), oldest first."""
-        stored = self._load_sessions()
-        if self._settle(stored, self._clock()):
-            self._save_sessions(stored)
+        with self._lock:
+            stored = self._load_sessions()
+            if self._settle(stored, self._clock()):
+                self._save_sessions(stored)
         out = [s for s in stored.values()
                if (subject is None or s.subject == subject)
                and (include_terminal or s.state == STATE_ACTIVE)]
@@ -375,9 +473,10 @@ class LiveLocationBroker:
         now = self._clock()
         upd_ts = float(ts) if ts is not None else now
         age_s = round(now - upd_ts, 3)
-        stored = self._load_sessions()
-        if self._settle(stored, now):
-            self._save_sessions(stored)
+        with self._lock:
+            stored = self._load_sessions()
+            if self._settle(stored, now):
+                self._save_sessions(stored)
         mine = [s for s in stored.values() if s.subject == subject]
         mine.sort(key=lambda s: s.started_at)
         decisions: list[dict[str, Any]] = []
@@ -419,14 +518,20 @@ class LiveLocationBroker:
             return self._record(now, session.subject, session,
                                 "withheld", "no-sender", payload,
                                 age_s, source, session.recipients)
-        failed: list[str] = []
-        for chat_key in session.recipients:
+        def _send_one(chat_key: str) -> bool:
             try:
-                ok = bool(self._sender(chat_key, payload))
+                return bool(self._sender(chat_key, payload))
             except Exception:  # noqa: BLE001 - one bad recipient
-                ok = False  # never stops the others being tried
-            if not ok:
-                failed.append(chat_key)
+                return False  # never stops the others being tried
+
+        recipients = list(session.recipients)
+        if self._fanout is not None and len(recipients) > 1:
+            # Injected parallel lanes (department): one slow
+            # gateway never starves the other recipients.
+            outcomes = list(self._fanout(recipients, _send_one))
+        else:
+            outcomes = [_send_one(k) for k in recipients]
+        failed = [k for k, ok in zip(recipients, outcomes) if not ok]
         if len(failed) == len(session.recipients):
             return self._record(now, session.subject, session,
                                 "withheld", "send-failed", payload,
@@ -453,6 +558,7 @@ class LiveLocationBroker:
             "failed_recipients": list(failed),
         }
         self._append_decision(record)
+        _learn_decision(decision, reason)
         return record
 
     def recent_decisions(self, limit: int = 20,

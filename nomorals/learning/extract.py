@@ -33,7 +33,10 @@ _BULLET_RE = re.compile(r"^\s*[-*]\s+(.{8,160}?)\s*$")
 #: Words that mark a section as navigation/chrome rather than a
 #: technique (menus, cookie banners, footers).
 _CHROME_WORDS = (
-    "cookie", "privacy policy", "terms of", "subscribe",
+    # Banner phrases, not the bare word "cookie" — a technique
+    # about HTTP cookies is content, not chrome.
+    "cookie policy", "cookie banner", "accept cookies",
+    "we use cookies", "privacy policy", "terms of", "subscribe",
     "newsletter", "all rights reserved", "skip to content",
     "table of contents",
 )
@@ -69,7 +72,12 @@ def extract_techniques(sources: list[Source] | list[dict[str, Any]],
 
     def _add(name: str, description: str, src: Source) -> None:
         name = _clean_name(name)
-        if len(name) < 4 or _is_chrome(name) or _is_chrome(description):
+        # Chrome is a property of the candidate's own name/short
+        # blurb, not of any long section that merely mentions e.g.
+        # cookies — a technique *about* cookies is not a banner.
+        if len(name) < 4 or _is_chrome(name):
+            return
+        if len(description or "") < 120 and _is_chrome(description):
             return
         key = _norm_key(name)
         if not key:
@@ -132,13 +140,13 @@ def _extract_from_text(text: str, src: Source, add: Any) -> None:
             continue
         if current_heading:
             body.append(line)
-        else:
-            # Before the first heading: numbered steps and bullets
-            # are still techniques worth catching.
-            sm = _STEP_RE.match(stripped) or _BULLET_RE.match(stripped)
-            if sm:
-                _add(sm.group(1), sm.group(1))
+        # Numbered steps and bullets are techniques wherever they
+        # appear — before the first heading AND inside a section
+        # (they used to be swallowed into the section body and
+        # never extracted as their own candidates).
+        sm = _STEP_RE.match(stripped) or _BULLET_RE.match(stripped)
+        if sm:
+            _add(sm.group(1), sm.group(1))
     _flush()
     # A page with no headings at all still yields its steps and
-    # bullets: they were caught by the pre-heading branch above,
-    # which runs while ``current_heading`` is empty.
+    # bullets via the step/bullet branch above.

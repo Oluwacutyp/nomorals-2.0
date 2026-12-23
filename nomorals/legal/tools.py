@@ -24,7 +24,8 @@ __all__ = ["register", "ACTIONS"]
 #: appended verbatim, exactly as chat takes it.
 ACTIONS = (
     "contract", "portfolio", "regulatory", "aid", "research",
-    "citations", "status", "caps", "help",
+    "citations", "status", "caps", "health", "doctor", "metrics",
+    "learning", "specialists", "help",
 )
 
 
@@ -46,13 +47,17 @@ def register(registry: Any) -> None:
             "(grounded corpus research with citations), citations "
             "(why information-only), status (live counts, job "
             "registration, failures), caps (every NM_LEGAL_* limit, "
-            "0 = unlimited), help. Every reply carries the "
+            "0 = unlimited), health/doctor/metrics/learning/"
+            "specialists (department corporation: specialists, "
+            "lanes, QA, department-learning stats), help. "
+            "Every reply carries the "
             "not-legal-advice disclaimer."
         ),
         capability=Capability.DB_WRITE,
         parameters={
             "action": "str — contract | portfolio | regulatory | aid | "
-                      "research | citations | status | caps | help",
+                      "research | citations | status | caps | health | "
+                      "doctor | metrics | learning | specialists | help",
             "args": "str (optional) — the action's arguments, exactly "
                     "as /legal takes them (e.g. 'review tenancy "
                     "<text>' for contract, 'list' for regulatory, "
@@ -67,7 +72,8 @@ def register(registry: Any) -> None:
         rest = (args or "").strip()
         if act == "help":
             tail = "help"
-        elif act in ("citations", "status", "caps"):
+        elif act in ("citations", "status", "caps", "health",
+                     "doctor", "metrics", "learning", "specialists"):
             tail = act
         else:
             tail = act + (f" {rest}" if rest else "")

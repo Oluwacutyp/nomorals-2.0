@@ -25,11 +25,12 @@ chains resolve, completeness reported.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .catalog import CatalogSet, load_catalogs, placeholders
+from .catalog import CatalogSet, load_catalogs_cached, placeholders
 from .locale import DEFAULT_LOCALE, fallback_chain
 
 __all__ = ["CheckReport", "check_catalogs", "render_parity",
@@ -43,18 +44,31 @@ class CheckReport:
     issues: list[dict[str, Any]] = field(default_factory=list)
     completeness: dict[str, dict[str, Any]] = field(default_factory=dict)
     locales: list[str] = field(default_factory=list)
+    elapsed_s: float = 0.0
+    workers: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "issues": self.issues,
                 "completeness": self.completeness,
-                "locales": self.locales}
+                "locales": self.locales,
+                "elapsed_s": self.elapsed_s, "workers": self.workers}
 
 
 def check_catalogs(catalogs: CatalogSet | None = None,
-                   dirs: list[Path] | None = None) -> CheckReport:
-    """Run every check over ``catalogs`` (default: shipped set)."""
+                   dirs: list[Path] | None = None, *,
+                   workers: int | None = None) -> CheckReport:
+    """Run every check over ``catalogs`` (default: shipped set).
+
+    Per-locale checks run on parallel lanes; issues merge in
+    deterministic locale order, identical to the serial checker.
+    The gate outcome — pass AND fail — records into department
+    learning.
+    """
+    from .department import parallel_map, record_outcome, resolve_workers
+
+    started = time.perf_counter()
     if catalogs is None:
-        catalogs = load_catalogs(dirs)
+        catalogs = load_catalogs_cached(dirs)
     issues: list[dict[str, Any]] = [i.to_dict()
                                     for i in catalogs.all_issues()]
     source = catalogs.source_catalog()
@@ -62,36 +76,45 @@ def check_catalogs(catalogs: CatalogSet | None = None,
         issues.append({"locale": DEFAULT_LOCALE, "line": 0, "key": "",
                        "problem": "no source catalog "
                                   f"({DEFAULT_LOCALE}.tsv) loaded"})
-        return CheckReport(ok=False, issues=issues,
-                           completeness=catalogs.completeness(),
-                           locales=catalogs.locales())
-    for locale in catalogs.locales():
+        report = CheckReport(ok=False, issues=issues,
+                             completeness=catalogs.completeness(),
+                             locales=catalogs.locales(),
+                             elapsed_s=round(
+                                 time.perf_counter() - started, 4))
+        record_outcome("check_catalogs", False,
+                       detail="no source catalog loaded",
+                       latency_ms=(time.perf_counter() - started) * 1000)
+        return report
+
+    locales = catalogs.locales()
+    width = resolve_workers(workers, items=len(locales) or 1)
+
+    def _check_locale(locale: str) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
         catalog = catalogs.catalog(locale)
         assert catalog is not None  # locales() comes from the set
-        # Chain resolution: the walk must reach a loaded catalog
-        # that can serve (at minimum the source catalog).
         chain = fallback_chain(locale)
         if not any(catalogs.catalog(link) is not None for link in chain):
-            issues.append({"locale": locale, "line": 0, "key": "",
-                           "problem": f"fallback chain {chain} reaches "
-                                      "no loaded catalog"})
+            found.append({"locale": locale, "line": 0, "key": "",
+                          "problem": f"fallback chain {chain} reaches "
+                                     "no loaded catalog"})
         if locale == DEFAULT_LOCALE:
-            continue
+            return found
         for key, entry in catalog.entries.items():
             src = source.entries.get(key)
             if src is None:
-                issues.append({"locale": locale, "line": 0, "key": key,
-                               "problem": "key not present in the "
-                                          "source catalog"})
+                found.append({"locale": locale, "line": 0, "key": key,
+                              "problem": "key not present in the "
+                                         "source catalog"})
                 continue
             if entry.is_plural != src.is_plural:
-                issues.append({"locale": locale, "line": 0, "key": key,
-                               "problem": "plural/plain shape differs "
-                                          "from the source entry"})
+                found.append({"locale": locale, "line": 0, "key": key,
+                              "problem": "plural/plain shape differs "
+                                         "from the source entry"})
                 continue
             if not entry.is_plural:
                 if set(placeholders(entry.text)) != set(placeholders(src.text)):
-                    issues.append({
+                    found.append({
                         "locale": locale, "line": 0, "key": key,
                         "problem": f"placeholders {placeholders(entry.text)} "
                                    f"differ from source "
@@ -108,18 +131,32 @@ def check_catalogs(catalogs: CatalogSet | None = None,
             invented = carried - src_fields
             lost = src_fields - carried
             if invented:
-                issues.append({
+                found.append({
                     "locale": locale, "line": 0, "key": key,
                     "problem": f"plural forms introduce placeholder(s) "
                                f"{sorted(invented)} absent from the source"})
             if lost:
-                issues.append({
+                found.append({
                     "locale": locale, "line": 0, "key": key,
                     "problem": f"placeholder(s) {sorted(lost)} of the "
                                f"source appear in no plural form"})
-    return CheckReport(ok=not issues, issues=issues,
-                       completeness=catalogs.completeness(),
-                       locales=catalogs.locales())
+        return found
+
+    for locale_issues in parallel_map(_check_locale, locales,
+                                      workers=width):
+        issues.extend(locale_issues)
+    report = CheckReport(ok=not issues, issues=issues,
+                         completeness=catalogs.completeness(),
+                         locales=locales,
+                         elapsed_s=round(
+                             time.perf_counter() - started, 4),
+                         workers=width)
+    record_outcome(
+        "check_catalogs", report.ok,
+        detail=(f"{len(locales)} locales clean" if report.ok else
+                f"{len(issues)} checker issue(s)"),
+        latency_ms=(time.perf_counter() - started) * 1000)
+    return report
 
 
 def render_parity(report: CheckReport) -> str:

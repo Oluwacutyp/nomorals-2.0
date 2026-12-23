@@ -165,6 +165,7 @@ class File:
         self.tags = list(tags or [])
         self._hash: str | None = None
         self._size: int | None = None
+        self._stamp: tuple[int, int] | None = None
 
     @property
     def name(self) -> str:
@@ -183,22 +184,35 @@ class File:
             return f"file:{self.kind}:{digest[:16]}"
         return f"file:{self.kind}:{self.shelf}:{self.name}"
 
+    def _fresh_stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return (st.st_size, st.st_mtime_ns)
+
     def size(self) -> int:
-        if self._size is None:
-            if self._data is not None:
-                self._size = len(self._data)
-            else:
-                try:
-                    self._size = self.path.stat().st_size
-                except OSError:
-                    self._size = 0
-        return self._size
+        if self._data is not None:
+            return len(self._data)
+        stamp = self._fresh_stamp()
+        if stamp is None:
+            self._size, self._hash, self._stamp = 0, None, None
+            return 0
+        if stamp != self._stamp:
+            # Bytes changed under us: cached size/hash are stale.
+            self._size, self._hash, self._stamp = stamp[0], None, stamp
+        return self._size if self._size is not None else stamp[0]
 
     def hash(self, *, quick: bool = False) -> str:
         """SHA-256 of the content (streamed, 1 MiB chunks). ``quick``
         hashes at most the first megabyte — the census-time identity,
         never a verification hash. Empty for directories and for
         missing files."""
+        if self._data is None and not quick:
+            stamp = self._fresh_stamp()
+            if stamp != self._stamp:
+                self._hash, self._stamp = None, stamp
+                self._size = stamp[0] if stamp else None
         if self._hash is not None and not quick:
             return self._hash
         digest = hashlib.sha256()

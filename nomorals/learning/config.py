@@ -53,5 +53,12 @@ def learn_config() -> dict:
 
 
 def default_registry_path() -> str:
-    """Standalone registry file, beside the distillation stores."""
-    return str(Path.home() / ".nomorals" / "data" / "learning.db")
+    """Standalone registry file, beside the distillation stores.
+
+    Honours ``NM_HOME`` (the one-system home seam every other store
+    uses): an isolated/test/standalone run must never write into the
+    owner's real ``~/.nomorals`` just because no DB was injected.
+    """
+    home = (os.environ.get("NM_HOME") or "").strip()
+    base = Path(home).expanduser() if home else Path.home() / ".nomorals"
+    return str(base / "data" / "learning.db")

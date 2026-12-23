@@ -26,7 +26,10 @@ fences and the last-known inside/outside per fence.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -34,7 +37,7 @@ from typing import Any
 
 from .geofence import Geofence
 from .primitives import LatLon
-from .privacy import ConsentStore, default_location_root
+from .privacy import ConsentStore, _root_lock, default_location_root
 from .reminders import LocationReminder, check_reminders
 from .triggers import FenceState, evaluate_update
 
@@ -75,6 +78,19 @@ class FenceStore:
                      else default_location_root())
         self.root.mkdir(parents=True, exist_ok=True)
         self._degraded = ""
+        self._lock = _root_lock(self.root)
+
+    @contextlib.contextmanager
+    def locked(self):
+        """Hold the per-root store lock (batch transactions).
+
+        Parallel lanes evaluating different people/stores never
+        wait on each other; lanes sharing one store serialise only
+        the short load-modify-save critical section, so no update
+        is lost and no tmp file is shared.
+        """
+        with self._lock:
+            yield self
 
     # -- posture ------------------------------------------------------
 
@@ -114,7 +130,8 @@ class FenceStore:
     def _save_raw(self, data: dict[str, Any]) -> bool:
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_name(
+                f".fences.json.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1),
                            encoding="utf-8")
             tmp.replace(self.path)
@@ -212,22 +229,24 @@ class FenceStore:
 
     def add_fence(self, fence: Geofence) -> Geofence:
         """Store a fence (overwrites the same id)."""
-        fences, states, reminders = self.load_all()
-        fences[fence.id] = fence
-        self.save_all(fences, states, reminders)
-        return fence
+        with self._lock:
+            fences, states, reminders = self.load_all()
+            fences[fence.id] = fence
+            self.save_all(fences, states, reminders)
+            return fence
 
     def remove_fence(self, fence_id: str) -> bool:
         """Drop a fence + its state + its reminders. True if any."""
-        fences, states, reminders = self.load_all()
-        if str(fence_id) not in fences:
-            return False
-        del fences[str(fence_id)]
-        states.pop(str(fence_id), None)
-        reminders = {rid: r for rid, r in reminders.items()
-                     if r.fence_id != str(fence_id)}
-        self.save_all(fences, states, reminders)
-        return True
+        with self._lock:
+            fences, states, reminders = self.load_all()
+            if str(fence_id) not in fences:
+                return False
+            del fences[str(fence_id)]
+            states.pop(str(fence_id), None)
+            reminders = {rid: r for rid, r in reminders.items()
+                         if r.fence_id != str(fence_id)}
+            self.save_all(fences, states, reminders)
+            return True
 
     # -- reminders ----------------------------------------------------
 
@@ -238,19 +257,21 @@ class FenceStore:
 
     def add_reminder(self, reminder: LocationReminder) -> LocationReminder:
         """Store a reminder (overwrites the same id)."""
-        fences, states, reminders = self.load_all()
-        reminders[reminder.id] = reminder
-        self.save_all(fences, states, reminders)
-        return reminder
+        with self._lock:
+            fences, states, reminders = self.load_all()
+            reminders[reminder.id] = reminder
+            self.save_all(fences, states, reminders)
+            return reminder
 
     def remove_reminder(self, reminder_id: str) -> bool:
         """Drop a reminder. True if it existed."""
-        fences, states, reminders = self.load_all()
-        if str(reminder_id) not in reminders:
-            return False
-        del reminders[str(reminder_id)]
-        self.save_all(fences, states, reminders)
-        return True
+        with self._lock:
+            fences, states, reminders = self.load_all()
+            if str(reminder_id) not in reminders:
+                return False
+            del reminders[str(reminder_id)]
+            self.save_all(fences, states, reminders)
+            return True
 
     def resolve_reminder(self, ref: str) -> LocationReminder | None:
         """A reminder by exact id or unique id prefix."""
@@ -266,13 +287,31 @@ class FenceStore:
 
     def rearm_reminder(self, reminder_id: str) -> bool:
         """Make a fired reminder fireable again. True if it existed."""
-        fences, states, reminders = self.load_all()
-        rem = reminders.get(str(reminder_id))
-        if rem is None:
-            return False
-        rem.rearm()
-        self.save_all(fences, states, reminders)
-        return True
+        with self._lock:
+            fences, states, reminders = self.load_all()
+            rem = reminders.get(str(reminder_id))
+            if rem is None:
+                return False
+            rem.rearm()
+            self.save_all(fences, states, reminders)
+            return True
+
+
+def _learn(action: str, success: bool, *, detail: str = "",
+           latency_ms: float | None = None,
+           status: str | None = None) -> None:
+    """Department learning, true labels, fail-open (never breaks a pin).
+
+    No-consent is ``denied`` (access path), never department
+    incompetence or success.  Detail never carries coordinates.
+    """
+    try:
+        from ..core.department_learning import record_outcome
+
+        record_outcome("location", action, success, detail=detail,
+                       latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning is fail-open
+        pass
 
 
 def evaluate_fence_update(store: FenceStore, consent: ConsentStore, *,
@@ -292,20 +331,30 @@ def evaluate_fence_update(store: FenceStore, consent: ConsentStore, *,
     evaluate (``evaluated`` True, reason ``"no-fences"``).
     """
     person = str(person_id or "")
+    started = time.perf_counter()
     if not consent.has_consent(person, SCOPE_GEOFENCE):
+        _learn("evaluate_fence_update", False, status="denied",
+               detail="no-consent",
+               latency_ms=(time.perf_counter() - started) * 1000)
         return {"events": [], "fired": [], "evaluated": False,
                 "reason": "no-consent"}
-    fences, states, reminders = store.load_all()
-    if not fences:
-        return {"events": [], "fired": [], "evaluated": True,
-                "reason": "no-fences"}
-    events = evaluate_update(
-        person_id=person, loc=loc, fences=list(fences.values()),
-        states=states, consent=True, ts=ts)
-    fired: list[LocationReminder] = []
-    if reminders and consent.has_consent(person, SCOPE_REMINDERS):
-        fired = check_reminders(list(reminders.values()), events,
-                                consent=True, ts=ts)
-    store.save_all(fences, states, reminders)
+    with store.locked():
+        fences, states, reminders = store.load_all()
+        if not fences:
+            _learn("evaluate_fence_update", True, detail="no-fences",
+                   latency_ms=(time.perf_counter() - started) * 1000)
+            return {"events": [], "fired": [], "evaluated": True,
+                    "reason": "no-fences"}
+        events = evaluate_update(
+            person_id=person, loc=loc, fences=list(fences.values()),
+            states=states, consent=True, ts=ts)
+        fired: list[LocationReminder] = []
+        if reminders and consent.has_consent(person, SCOPE_REMINDERS):
+            fired = check_reminders(list(reminders.values()), events,
+                                    consent=True, ts=ts)
+        saved = store.save_all(fences, states, reminders)
+    _learn("evaluate_fence_update", bool(saved),
+           detail="" if saved else "store unwritable",
+           latency_ms=(time.perf_counter() - started) * 1000)
     return {"events": events, "fired": fired, "evaluated": True,
             "reason": "ok"}
