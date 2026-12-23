@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from .corpus import Answer, CanonCorpus, ProvenanceHit
+from .learning import record_outcome as _record_outcome
 
 
 class WisdomKeeper:
@@ -113,8 +114,17 @@ class WisdomKeeper:
         ``top`` — an oral passage never displaces a corpus passage.
         ``include_oral=False`` opts out.
         """
-        ans = self.corpus.ask(query, top=top, tradition=tradition,
-                              mode=mode, **kwargs)
+        try:
+            ans = self.corpus.ask(query, top=top,
+                                  tradition=tradition, mode=mode,
+                                  **kwargs)
+        except Exception as exc:
+            _record_outcome(
+                "ask", False,
+                detail=f"mode={mode} "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
+            raise
         if include_oral:
             found = self._oral_hits(query, limit=top - len(ans.passages))
             if found:
@@ -132,6 +142,12 @@ class WisdomKeeper:
                 ans.synthesis += (
                     "\n\nOral-tradition passage(s) above — read the full "
                     "draft with /wisdom oral read " + " / ".join(ids) + ".")
+        # Passages found = success; an empty answer is the miss.
+        _record_outcome(
+            "ask", bool(ans.passages),
+            detail=(f"mode={mode} {len(ans.passages)} passages"
+                    if ans.passages else
+                    f"mode={mode} no passages"))
         return ans
 
     def _oral_hits(self, query: str, *, limit: int) -> list[dict[str, Any]]:
@@ -164,8 +180,20 @@ class WisdomKeeper:
                              rebuild: bool = False,
                              progress: Any = None) -> dict[str, Any]:
         """Embed every corpus passage and build the vector index."""
-        return self.corpus.build_semantic_index(
-            backend_name, rebuild=rebuild, progress=progress)
+        try:
+            result = self.corpus.build_semantic_index(
+                backend_name, rebuild=rebuild, progress=progress)
+        except Exception as exc:
+            _record_outcome(
+                "build_semantic_index", False,
+                detail=f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
+            raise
+        _record_outcome(
+            "build_semantic_index", True,
+            detail=f"backend={backend_name or 'auto'} "
+                   f"vectors={result.get('vectors', '?')}")
+        return result
 
     def semantic_index_status(self) -> dict[str, Any]:
         """Backend/engine/vector counts for the semantic index."""

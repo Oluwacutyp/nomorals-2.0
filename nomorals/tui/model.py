@@ -19,7 +19,10 @@ palette (Ctrl-P) and an interactive history search (Ctrl-R). Scrollback search
 from __future__ import annotations
 
 import os
+import tempfile
+import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
@@ -30,11 +33,14 @@ from ..core.logging_setup import get_logger
 _log = get_logger(__name__)
 
 __all__ = [
-    "Panel", "Line", "KeyAction", "TuiState", "render",
+    "Panel", "Line", "KeyAction", "TuiState", "render", "Rendered",
     "KEY_HELP", "SLASH_HELP", "SLASH_COMMANDS", "help_overlay",
     "PaletteState", "PaletteItem", "SearchState",
     "fuzzy_match", "SPINNER_FRAMES", "SPINNER_FRAMES_ASCII",
     "default_max_history", "default_max_lines",
+    "DEFAULT_BINDINGS", "action_for", "palette_overlay",
+    "display_width", "truncate_display",
+    "render_cache_stats", "clear_render_cache",
 ]
 
 #: Scrollback / history ceilings — configurable, 0 = unlimited.
@@ -130,6 +136,64 @@ SPINNER_FRAMES_ASCII = ("-", "\\", "|", "/")
 _UNDO_DEPTH = 100
 
 
+def display_width(text: str) -> int:
+    """Terminal cell width: wide (CJK/emoji) = 2, combining = 0.
+
+    ``len()`` layout breaks on exactly the text owners paste most;
+    every wrap/truncate/cursor computation goes through here.
+    """
+    width = 0
+    for char in text:
+        if unicodedata.combining(char):
+            continue
+        width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return width
+
+
+def truncate_display(text: str, width: int) -> str:
+    """Truncate to at most ``width`` terminal cells (never split a
+    wide char across the boundary)."""
+    if width <= 0:
+        return ""
+    if display_width(text) <= width:
+        return text
+    out, used = [], 0
+    for char in text:
+        cells = 0 if unicodedata.combining(char) else \
+            2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if used + cells > width:
+            break
+        out.append(char)
+        used += cells
+    return "".join(out)
+
+
+def _wrap_paragraph(paragraph: str, width: int) -> list[str]:
+    rows: list[str] = []
+    rest = paragraph
+    while display_width(rest) > width:
+        # Longest prefix fitting the width, preferring a word break.
+        cut, used = 0, 0
+        for index, char in enumerate(rest):
+            cells = 0 if unicodedata.combining(char) else \
+                2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+            if used + cells > width:
+                break
+            used += cells
+            cut = index + 1
+        if cut <= 0:
+            cut = 1
+        space = rest.rfind(" ", 0, cut)
+        if space > 0:
+            rows.append(rest[:space])
+            rest = rest[space:].lstrip()
+        else:
+            rows.append(rest[:cut])
+            rest = rest[cut:].lstrip()
+    rows.append(rest)
+    return rows
+
+
 @dataclass
 class Line:
     """One scrollback entry. ``kind`` drives colour in the driver."""
@@ -137,21 +201,49 @@ class Line:
     text: str
     kind: str = "info"
     at: float = field(default_factory=time.time)
+    _wrap_cache: dict = field(default_factory=dict, repr=False,
+                              compare=False)
 
     def render(self, width: int) -> list[str]:
-        """Wrap to width. Long lines become several rows, not a truncation."""
+        """Wrap to width (display cells). Long lines become several
+        rows, not a truncation. ``width < 1`` is clamped — the old
+        loop never terminated there."""
+        width = max(1, int(width))
         if not self.text:
             return [""]
         rows: list[str] = []
         for paragraph in self.text.split("\n"):
-            while len(paragraph) > width:
-                cut = paragraph.rfind(" ", 0, width)
-                if cut <= 0:
-                    cut = width
-                rows.append(paragraph[:cut])
-                paragraph = paragraph[cut:].lstrip()
-            rows.append(paragraph)
+            rows.extend(_wrap_paragraph(paragraph, width))
         return rows
+
+
+# ── wrapped-row cache ────────────────────────────────────────────────
+# render() runs ~8x/s while busy; re-wrapping the whole scrollback
+# (2000 lines, markdown included) every frame was the TUI's serial
+# bottleneck.  Wrapped rows are pure in (text, kind, width, flags),
+# so they cache exactly; the owner sizes it with
+# NM_TUI_RENDER_CACHE (default 8192 entries, 0 = unlimited).
+_render_cache_lock = threading.Lock()
+_render_cache_stats = {"hits": 0, "misses": 0, "frames": 0}
+
+
+def _render_cache_limit() -> int:
+    try:
+        return max(0, int(os.environ.get("NM_TUI_RENDER_CACHE", "8192")))
+    except ValueError:
+        return 8192
+
+
+def render_cache_stats() -> dict[str, Any]:
+    """Wrap-cache observability: hits/misses/frames/size/limit."""
+    return {**_render_cache_stats, "per_line_entries_max": 8,
+            "limit": _render_cache_limit()}
+
+
+def clear_render_cache() -> None:
+    """Reset wrap-cache counters (per-line rows drop with their
+    lines; a resize storm is bounded per line)."""
+    _render_cache_stats.update(hits=0, misses=0, frames=0)
 
 
 @dataclass
@@ -177,6 +269,8 @@ class PaletteState:
     query: str = ""
     selected: int = 0
     items: list[PaletteItem] = field(default_factory=list)
+    _match_cache: tuple[str, int, list] | None = field(
+        default=None, repr=False)
 
 
 @dataclass
@@ -237,6 +331,7 @@ class TuiState:
     spin_ascii: bool = False
     busy_since: float | None = None
     history_path: str | None = None
+    follow_output: bool = True  # False: new output never yanks scroll
     kill_ring: list[str] = field(default_factory=list)
     undo_stack: list[tuple[str, int]] = field(default_factory=list)
 
@@ -246,14 +341,30 @@ class TuiState:
     _last_yank_len: int = field(default=0, repr=False)
     _completion_index: int = field(default=-1, repr=False)
     _completion_stem: str = field(default="", repr=False)
+    _last_width: int = field(default=80, repr=False)
 
     # ── output ───────────────────────────────────────────────────────────────
 
     def say(self, text: str, kind: str = "info") -> None:
-        self.lines.append(Line(text=text, kind=kind))
+        line = Line(text=text, kind=kind)
+        self.lines.append(line)
+        dropped = 0
         if self.max_lines and len(self.lines) > self.max_lines:
-            del self.lines[: len(self.lines) - self.max_lines]
-        self.scroll = 0
+            dropped = len(self.lines) - self.max_lines
+            del self.lines[:dropped]
+            if self.search is not None:
+                # Match indices must track the surviving lines.
+                self.search.matches = [m - dropped
+                                       for m in self.search.matches
+                                       if m >= dropped]
+                if self.search.index >= len(self.search.matches):
+                    self.search.index = len(self.search.matches) - 1
+        if self.follow_output or self.scroll == 0:
+            self.scroll = 0
+        else:
+            # Owner is reading history: keep the same content under
+            # their eyes instead of yanking to the bottom.
+            self.scroll += len(_render_line(line, self._last_width, self))
 
     def error(self, text: str) -> None:
         self.say(text, kind="error")
@@ -266,6 +377,9 @@ class TuiState:
     def clear(self) -> None:
         self.lines.clear()
         self.scroll = 0
+        if self.search is not None:
+            self.search.matches = []
+            self.search.index = -1
 
     # ── busy / spinner ───────────────────────────────────────────────────────
 
@@ -312,6 +426,19 @@ class TuiState:
         self.buffer = self.buffer[: self.cursor] + text + self.buffer[self.cursor :]
         self.cursor += len(text)
         self._note_edit()
+
+    def insert_paste(self, text: str) -> None:
+        """Insert pasted text as ONE undo unit (not one per char).
+
+        Newlines become spaces: the buffer is one line, and a paste
+        must never submit itself line by line behind the owner.
+        """
+        cleaned = text.replace("\r\n", " ").replace("\r", " ") \
+                      .replace("\n", " ")
+        cleaned = "".join(c for c in cleaned
+                          if c == "\t" or c.isprintable())
+        if cleaned:
+            self.insert(cleaned)
 
     def backspace(self) -> None:
         if self.cursor > 0:
@@ -468,7 +595,7 @@ class TuiState:
         if text and (not self.history or self.history[-1] != text):
             self.history.append(text)
             if self.max_history and len(self.history) > self.max_history:
-                del self.history[0]
+                del self.history[: len(self.history) - self.max_history]
 
     def submit(self) -> str:
         """Take the buffer, record it in history, and reset. Returns the text."""
@@ -506,31 +633,56 @@ class TuiState:
         self.cursor = len(self.buffer)
         self._note_edit()
 
-    def save_history(self, path: str | None = None) -> None:
+    def save_history(self, path: str | None = None) -> bool:
+        """Persist history atomically (tmp + replace): a crash
+        mid-write can never truncate the owner's history file.
+        Returns True when written."""
         target = path or self.history_path
         if not target:
-            return
+            return False
+        entries = (self.history if not self.max_history
+                   else self.history[-self.max_history:])
         try:
-            with open(target, "w", encoding="utf-8") as handle:
-                entries = (self.history if not self.max_history
-                           else self.history[-self.max_history:])
-                for entry in entries:
-                    handle.write(entry.replace("\n", " ") + "\n")
-        except OSError as exc:
+            directory = os.path.dirname(os.path.abspath(target))
+            os.makedirs(directory, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=directory,
+                                       prefix=".tui-history-",
+                                       suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    for entry in entries:
+                        handle.write(entry.replace("\n", " ") + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, target)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return True
+        except OSError:
             _log.debug("model.save_history failed", exc_info=True)
+            return False
 
-    def load_history(self, path: str | None = None) -> None:
+    def load_history(self, path: str | None = None) -> int:
+        """Load history, tolerating corrupt bytes (replacement, not
+        refusal).  Returns entries loaded."""
         target = path or self.history_path
         if not target or not os.path.exists(target):
-            return
+            return 0
         try:
-            with open(target, encoding="utf-8") as handle:
-                entries = [line.rstrip("\n") for line in handle if line.strip()]
+            with open(target, encoding="utf-8",
+                      errors="replace") as handle:
+                entries = [line.rstrip("\r\n") for line in handle
+                           if line.strip()]
         except OSError:
-            return
+            return 0
         self.history = (entries if not self.max_history
                         else entries[-self.max_history:])
         self.history_index = -1
+        return len(self.history)
 
     # ── command palette ──────────────────────────────────────────────────────
 
@@ -576,13 +728,19 @@ class TuiState:
         pal = self.palette
         if pal is None:
             return []
+        cached = pal._match_cache
+        if cached is not None and cached[0] == pal.query \
+                and cached[1] == len(pal.items):
+            return list(cached[2])
         scored: list[tuple[int, str, PaletteItem]] = []
         for item in pal.items:
             matched, position = fuzzy_match(pal.query, item.name)
             if matched:
                 scored.append((position, item.name.lower(), item))
         scored.sort(key=lambda triple: (triple[0], triple[1]))
-        return [item for _, _, item in scored]
+        result = [item for _, _, item in scored]
+        pal._match_cache = (pal.query, len(pal.items), result)
+        return list(result)
 
     def palette_move(self, delta: int) -> None:
         pal = self.palette
@@ -663,7 +821,8 @@ class TuiState:
         if state is None or not state.matches:
             return
         target = state.matches[state.index % len(state.matches)]
-        rows_before = sum(len(line.render(width)) for line in self.lines[:target])
+        rows_before = sum(len(_render_line(line, width, self))
+                          for line in self.lines[:target])
         total = self._content_height(width)
         maximum = max(0, total - viewport)
         self.scroll = max(0, min(maximum, total - rows_before - viewport))
@@ -688,7 +847,8 @@ class TuiState:
         return round(100 * self.scroll / maximum)
 
     def _content_height(self, width: int) -> int:
-        return sum(len(line.render(width)) for line in self.lines)
+        return sum(len(_render_line(line, width, self))
+                   for line in self.lines)
 
     # ── focus ────────────────────────────────────────────────────────────────
 
@@ -922,19 +1082,37 @@ class Rendered:
     input_line: str = ""
 
 
-def _render_line(line: Line, width: int, state: TuiState) -> list[tuple[str, str]]:
-    """One Line -> wrapped (text, kind) rows, with markdown/timestamps applied."""
+def _render_line(line: Line, width: int,
+                 state: TuiState) -> tuple[tuple[str, str], ...]:
+    """One Line -> wrapped (text, kind) rows, markdown/timestamps
+    applied, cached on the line itself: identical inputs never
+    re-wrap, and a frame over a huge scrollback is dict lookups,
+    not layout.  The cache key carries the text identity via a
+    stored snapshot, so mutating ``line.text`` cannot serve stale
+    rows."""
+    stamp = ""
+    if state.show_timestamps:
+        stamp = time.strftime("[%H:%M] ", time.localtime(line.at))
+    key = (width, state.markdown, stamp)
+    cached = line._wrap_cache.get(key)
+    if cached is not None and cached[0] is line.text:
+        _render_cache_stats["hits"] += 1
+        return cached[1]
+    _render_cache_stats["misses"] += 1
     if state.markdown and line.kind == "assistant":
         rows = _markdown_rows(line.text, width)
     else:
         rows = [(row, line.kind) for row in line.render(width)]
-    if state.show_timestamps:
-        stamp = time.strftime("[%H:%M] ", time.localtime(line.at))
+    if stamp:
         rows = [
             (stamp + text if index == 0 else " " * len(stamp) + text, kind)
             for index, (text, kind) in enumerate(rows)
         ]
-    return rows
+    result = tuple(rows)
+    if len(line._wrap_cache) >= 8:
+        line._wrap_cache.clear()  # resize storm: keep it bounded
+    line._wrap_cache[key] = (line.text, result)
+    return result
 
 
 def render(state: TuiState, *, width: int, height: int) -> Rendered:
@@ -949,11 +1127,16 @@ def render(state: TuiState, *, width: int, height: int) -> Rendered:
     search_open = state.search is not None
     body_height = height - 2 - (1 if search_open else 0)
     prompt_line = state.prompt + state.buffer
+    state._last_width = width
+    with _render_cache_lock:
+        _render_cache_stats["frames"] += 1
 
-    wrapped: list[tuple[str, str, int]] = []
-    for index, line in enumerate(state.lines):
-        for text, kind in _render_line(line, width, state):
-            wrapped.append((text, kind, index))
+    # Windowed render: heights come from the wrap cache (cheap
+    # lookups), and only the visible window is materialised — a
+    # 2000-line scrollback costs the same frame as a 20-line one.
+    heights = [len(_render_line(line, width, state))
+               for line in state.lines]
+    total = sum(heights)
 
     current_match: int | None = None
     if state.search is not None and state.search.matches:
@@ -961,37 +1144,53 @@ def render(state: TuiState, *, width: int, height: int) -> Rendered:
         # Pin the current match into the viewport. The model cannot know the
         # real viewport when the search runs, so render enforces visibility
         # here — deterministic for a given state, like everything else.
-        rows_before = sum(len(line.render(width)) for line in state.lines[:current_match])
-        maximum = max(0, len(wrapped) - body_height)
-        state.scroll = max(0, min(maximum, len(wrapped) - rows_before - body_height))
+        rows_before = sum(heights[:current_match])
+        maximum = max(0, total - body_height)
+        state.scroll = max(0, min(maximum, total - rows_before - body_height))
 
     # Anchor to the bottom, then honour the scroll offset.
-    end = len(wrapped) - state.scroll
+    end = total - state.scroll
     start = max(0, end - body_height)
-    visible = wrapped[start:end]
+    visible: list[tuple[str, str, int]] = []
+    offset = 0
+    for index, line in enumerate(state.lines):
+        line_end = offset + heights[index]
+        if line_end > start and offset < end:
+            for sub, (text, kind) in enumerate(
+                    _render_line(line, width, state)):
+                if start <= offset + sub < end:
+                    visible.append((text, kind, index))
+        offset = line_end
+        if offset >= end:
+            break
     rows: list[tuple[str, str]] = []
     while len(visible) < body_height:
         visible.insert(0, ("", "blank", -1))
     for text, kind, line_index in visible:
         if current_match is not None and line_index == current_match:
             kind = "search_match"
-        rows.append((text[:width], kind))
+        rows.append((truncate_display(text, width), kind))
 
     overlay = state.palette is not None
+    palette_boxed: list[tuple[str, str]] = []
+    palette_top = 1
     if overlay:
-        boxed = palette_overlay(state, width, max_items=max(1, body_height - 5))
-        top = 1 + max(0, (body_height - len(boxed)) // 2)
+        palette_boxed = palette_overlay(
+            state, width, max_items=max(1, body_height - 5))
+        boxed = palette_boxed
+        palette_top = 1 + max(0, (body_height - len(boxed)) // 2)
+        top = palette_top
         for index, (text, kind) in enumerate(boxed):
             row = top + index
             if 1 <= row < len(rows) - 1:
-                rows[row] = (text[:width], kind)
+                rows[row] = (truncate_display(text, width), kind)
     elif state.help_visible:
         boxed = [(text, "help") for text in help_overlay(width)]
         top = 1 + max(0, (body_height - len(boxed)) // 2)
         for index, (text, kind) in enumerate(boxed):
             row = top + index
             if 1 <= row < len(rows) - 1:
-                rows[row] = (text[:width], kind)
+                rows[row] = (truncate_display(text, width), kind)
 
     if search_open:
         query = state.search.query if state.search else ""
@@ -1002,9 +1201,9 @@ def render(state: TuiState, *, width: int, height: int) -> Rendered:
             bar = f"/{query}  match {state.search.index + 1}/{len(matches)}"
         else:
             bar = f"/{query}  no matches"
-        rows.append((bar[:width], "search"))
+        rows.append((truncate_display(bar, width), "search"))
 
-    rows.append((prompt_line[:width], "input"))
+    rows.append((truncate_display(prompt_line, width), "input"))
 
     # Status bar: left segments (status, busy spinner + elapsed), right
     # segments (focus, scroll position, hints) — powerline-style.
@@ -1025,15 +1224,15 @@ def render(state: TuiState, *, width: int, height: int) -> Rendered:
         cursor_col = min(width - 1, 1 + len(state.search.query))
     else:
         cursor_row = len(rows) - 1
-        cursor_col = min(width - 1, len(state.prompt) + state.cursor)
+        cursor_col = min(width - 1, display_width(state.prompt)
+                         + display_width(state.buffer[:state.cursor]))
 
     if state.palette is not None:
         # Cursor sits at the end of the palette's query line: box top border
         # (row 0) + title + query row, offset by the overlay's top.
-        boxed_len = len(palette_overlay(state, width, max_items=max(1, body_height - 5)))
-        top = 1 + max(0, (body_height - boxed_len) // 2)
-        cursor_row = 1 + top + 2
-        cursor_col = min(width - 1, 4 + len(state.palette.query))
+        cursor_row = 1 + palette_top + 2
+        cursor_col = min(width - 1,
+                         4 + display_width(state.palette.query))
 
     return Rendered(
         rows=rows,

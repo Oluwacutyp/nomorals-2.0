@@ -3654,7 +3654,18 @@ class ToolRegistry:
             "sync_department", "backup_department",
             "system_profile_department", "skills_department",
             "ta_department", "builders_department",
+            # wave-11 department surfaces
+            "finance_department", "music_department", "audio_department",
+            "media_edit_department", "craft_department",
+            "cognition_department", "integrations_department",
+            "workspace_department", "browser_department",
+            # wave-12 department surfaces
+            "native_department", "retrieval_surface",
+            "careers_surface", "reviews_surface",
             "accounts",
+            # wave-13 department surfaces
+            "books_department", "assets_department",
+            "meta_department", "hub_department",
             "backup", "build_app", "captcha", "cloudcam",  # cipher: agents.cipher (superset+vault) registers it; tools.cipher was shadowing it
             "camwall", "facemcap", "facemesh", "code_executor", "compress",
             "connectors", "code_indexer", "code_graph", "codecard",
@@ -5147,24 +5158,24 @@ class ToolRegistry:
                 table = attached_rows(db, "failures")
             except Exception:  # noqa: BLE001 - missing table / unusable handle
                 table = None
+            # Dual-write: SQL consumers (FailureAnalyzer, skill
+            # evolution, usefulness recurrence) query the failures
+            # table directly, while seam consumers read the rowstore.
+            # Writing only one side made real failures invisible to
+            # the other (wave-11 spine fix; same id both sides).
+            _row = {"id": f"tool-{int(time.time_ns())}",
+                    "source": "tool", "summary": summary,
+                    "error": error,
+                    "family": self._failure_family(detail or message),
+                    "lesson": "", "ts": time.time(),
+                    "fingerprint": fingerprint, "skill": tool}
             if table is not None:
-                # put is an upsert; the id is fresh, so this is an
-                # insert — the row is the carry-v1 document for the
-                # same values (defaults filled as SQLite would).
-                table.put({"id": f"tool-{int(time.time_ns())}",
-                           "source": "tool", "summary": summary,
-                           "error": error,
-                           "family": self._failure_family(detail or message),
-                           "lesson": "", "ts": time.time(),
-                           "fingerprint": fingerprint, "skill": tool})
-            else:
-                db.execute(
-                    "INSERT INTO failures (id, source, summary, error, family, "
-                    "lesson, ts, fingerprint, skill) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (f"tool-{int(time.time_ns())}", "tool",
-                     summary, error,
-                     self._failure_family(detail or message), "", time.time(),
-                     fingerprint, tool))
+                table.put(dict(_row))
+            db.execute(
+                "INSERT INTO failures (id, source, summary, error, family, "
+                "lesson, ts, fingerprint, skill) VALUES (?,?,?,?,?,?,?,?,?)",
+                (_row["id"], "tool", summary, error, _row["family"],
+                 "", _row["ts"], fingerprint, tool))
         except Exception as e:  # noqa: BLE001 — the ledger never sinks the result
             record_failure("ToolRegistry._record_failure_ledger:insert", e)
         finally:

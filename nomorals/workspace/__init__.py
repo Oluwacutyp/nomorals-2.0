@@ -62,3 +62,19 @@ __all__ += [
     "poll_and_execute",
     "register_envelope_handler",
 ]
+
+# Wave 11D spine department organ.
+from .department import (  # noqa: E402
+    capability_matrix as workspace_capability_matrix,
+    department_status as workspace_department_status,
+    health as workspace_department_health,
+    qa_self_check as workspace_qa_self_check,
+    record_workspace_outcome,
+    speed_proof as workspace_speed_proof,
+)
+
+__all__ += [
+    "workspace_capability_matrix", "workspace_department_status",
+    "workspace_department_health", "workspace_qa_self_check",
+    "record_workspace_outcome", "workspace_speed_proof",
+]

@@ -180,6 +180,8 @@ TOOL_SPEC = {
 
 _lock = threading.Lock()
 _metrics: dict[str, dict[str, Any]] = {}
+_metrics_loaded_from: str = ""
+_proof_lock = threading.Lock()
 _suppressed: contextvars.ContextVar[int] = contextvars.ContextVar(
     "self_improvement_learning_suppressed", default=0)
 
@@ -194,21 +196,88 @@ def suppress_learning():
         _suppressed.reset(token)
 
 
+def _metrics_path() -> Path:
+    try:
+        from ..core.paths import nm_path
+
+        return nm_path("self_improvement", "department-metrics.json")
+    except Exception:  # noqa: BLE001 - standalone fallback
+        home = Path(os.environ.get("NM_HOME") or "~/.nomorals")
+        return (home.expanduser() / "self_improvement"
+                / "department-metrics.json")
+
+
+def _load_metrics_locked() -> None:
+    """Recover durable counters once per store location; torn
+    snapshot ignored, never fatal (recovery, not a gate)."""
+    global _metrics_loaded_from
+    path = _metrics_path()
+    if _metrics_loaded_from == str(path):
+        return
+    _metrics_loaded_from = str(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        actions = data.get("actions") if isinstance(data, dict) else None
+        if isinstance(actions, dict):
+            for name, row in actions.items():
+                if isinstance(row, dict) and name not in _metrics:
+                    _metrics[name] = {
+                        "calls": int(row.get("calls") or 0),
+                        "success": int(row.get("success") or 0),
+                        "failure": int(row.get("failure") or 0),
+                        "other": int(row.get("other") or 0),
+                        "latency_ms_total": float(
+                            row.get("latency_ms_total") or 0.0),
+                        "latency_ms_max": float(
+                            row.get("latency_ms_max") or 0.0),
+                        "last_error": str(row.get("last_error") or ""),
+                    }
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _persist_metrics_locked() -> None:
+    """Atomic snapshot (tmp + replace), fail-open."""
+    path = _metrics_path()
+    tmp = path.with_name(
+        f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(
+            {"department": DEPARTMENT, "actions": _metrics,
+             "at": time.time()}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def _count(action: str, success: bool,
-           latency_ms: float | None, error: str = "") -> None:
+           latency_ms: float | None, error: str = "",
+           status: str | None = None) -> None:
+    # Label-aware: pending/denied/permission are neither success nor
+    # failure locally either — permission/force is never success and
+    # an unverified/pending outcome is not a department failure.
+    label = (status or "").strip().lower()
     with _lock:
+        _load_metrics_locked()
         row = _metrics.setdefault(action, {
-            "calls": 0, "success": 0, "failure": 0,
+            "calls": 0, "success": 0, "failure": 0, "other": 0,
             "latency_ms_total": 0.0, "latency_ms_max": 0.0,
             "last_error": ""})
+        row.setdefault("other", 0)
         row["calls"] += 1
-        row["success" if success else "failure"] += 1
+        if label in ("pending", "denied", "permission"):
+            row["other"] += 1
+        else:
+            row["success" if success else "failure"] += 1
         if error:
             row["last_error"] = error[:300]
         if latency_ms is not None:
             row["latency_ms_total"] += float(latency_ms)
             row["latency_ms_max"] = max(row["latency_ms_max"],
                                         float(latency_ms))
+        _persist_metrics_locked()
 
 
 def record_outcome(department: str, action: str, success: bool, *,
@@ -223,7 +292,7 @@ def record_outcome(department: str, action: str, success: bool, *,
     success).  Fail-open — learning never breaks training.
     """
     _count(action, success, latency_ms,
-           error="" if success else detail)
+           error="" if success else detail, status=status)
     if _suppressed.get():
         return {"department": department, "action": action,
                 "recorded": False, "suppressed": True}
@@ -243,6 +312,7 @@ def record_outcome(department: str, action: str, success: bool, *,
 def metrics() -> dict[str, Any]:
     """Per-action counters with mean/max latency (observability)."""
     with _lock:
+        _load_metrics_locked()
         actions = {name: dict(row) for name, row in _metrics.items()}
     for row in actions.values():
         calls = row["calls"] or 1
@@ -251,7 +321,8 @@ def metrics() -> dict[str, Any]:
         row["latency_ms_max"] = round(row["latency_ms_max"], 3)
     return {"department": DEPARTMENT, "actions": actions,
             "calls": sum(r["calls"] for r in actions.values()),
-            "failures": sum(r["failure"] for r in actions.values())}
+            "failures": sum(r["failure"] for r in actions.values()),
+            "store": str(_metrics_path())}
 
 
 def learning_stats() -> dict[str, Any]:
@@ -311,26 +382,27 @@ def resolve_workers(workers: int | None = None, *,
     return max(1, int(chosen))
 
 
-_tune_cache: dict[str, Any] = {"at": 0.0, "workers": None}
+_tune_cache: dict[str, Any] = {"at": 0.0, "workers": None,
+                               "tried": False}
 _tune_lock = threading.Lock()
 
 
 def _tune_workers() -> int | None:
     now = time.monotonic()
     with _tune_lock:
-        if _tune_cache["workers"] is not None \
-                and now - _tune_cache["at"] < 30.0:
+        if _tune_cache["tried"] and now - _tune_cache["at"] < 30.0:
             return _tune_cache["workers"]
+    width: int | None = None
     try:
         from ..core.runtune import build_tune
 
         sizing = build_tune().sizing
         width = max(int(sizing.tool_batch_width),
                     int(sizing.background_width))
-    except Exception:  # noqa: BLE001 - sizing is advisory
-        return None
+    except Exception:  # noqa: BLE001 - sizing advisory; negative-cache
+        width = None
     with _tune_lock:
-        _tune_cache.update(at=now, workers=width)
+        _tune_cache.update(at=now, workers=width, tried=True)
     return width
 
 
@@ -368,6 +440,7 @@ def deep_eval_evidence(
                 "report": f"deep-eval UNVERIFIED: evidence failed "
                           f"({type(exc).__name__}: {exc}) — promotion "
                           "is not deep-eval-verified (does not block)"}
+    gate = dict(gate)
     run = gate.pop("run", None)
     if isinstance(run, dict):
         gate["coverage"] = run.get("coverage")
@@ -463,9 +536,58 @@ def _deep_eval_source() -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _run_source(fn: Callable[[], dict[str, Any]],
+                timeout: float | None) -> dict[str, Any]:
+    if timeout is None:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "targets": [],
+                    "error": f"{type(exc).__name__}: {exc}"}
+    pool = ThreadPoolExecutor(max_workers=1,
+                              thread_name_prefix="self-improvement"
+                                                 "-brief1")
+    try:
+        return pool.submit(fn).result(timeout=timeout)
+    except TimeoutError:
+        return {"ok": False, "targets": [],
+                "error": f"timeout after {timeout}s; source "
+                         f"abandoned, not invented"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "targets": [],
+                "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _brief_timeout(timeout_s: float | None) -> float | None:
+    """Source-lane timeout: explicit > owner env > 60s default.
+    ``0``/negative from the owner means unlimited (wait forever)."""
+    chosen = timeout_s
+    if chosen is None:
+        raw = (os.environ.get("NM_SELF_IMPROVEMENT_BRIEF_TIMEOUT_S")
+               or "").strip()
+        if raw:
+            try:
+                chosen = float(raw)
+            except ValueError:
+                chosen = None
+    if chosen is None:
+        chosen = 60.0
+    return None if chosen <= 0 else float(chosen)
+
+
+def _priority(target: dict[str, Any]) -> float:
+    try:
+        return float(target.get("priority") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def evolution_brief(context_or_db: Any = None, *,
                     limit: int = 10,
-                    workers: int | None = None) -> dict[str, Any]:
+                    workers: int | None = None,
+                    timeout_s: float | None = None) -> dict[str, Any]:
     """Merged evolution brief from all learning organs, in parallel.
 
     Failure digest, department learning and deep-eval status are
@@ -475,6 +597,7 @@ def evolution_brief(context_or_db: Any = None, *,
     evidence.  A missing source is reported, never invented.
     """
     started = time.perf_counter()
+    limit = max(0, int(limit))
     sources: dict[str, Callable[[], dict[str, Any]]] = {
         "failure_digest": lambda: _failure_digest_source(
             context_or_db, limit),
@@ -482,39 +605,65 @@ def evolution_brief(context_or_db: Any = None, *,
         "deep_eval": _deep_eval_source,
     }
     width = resolve_workers(workers, items=len(sources))
+    timeout = _brief_timeout(timeout_s)
     results: dict[str, dict[str, Any]] = {}
     if width == 1:
-        results = {name: fn() for name, fn in sources.items()}
+        # Owner pinned one lane: still bounded per source by the
+        # timeout contract via a single worker thread per source.
+        for name, fn in sources.items():
+            results[name] = _run_source(fn, timeout)
     else:
-        with ThreadPoolExecutor(max_workers=width,
-                                thread_name_prefix="self-improvement"
-                                                   "-brief") as pool:
+        pool = ThreadPoolExecutor(
+            max_workers=width,
+            thread_name_prefix="self-improvement-brief")
+        try:
             futures = {name: pool.submit(fn)
                        for name, fn in sources.items()}
+            deadline = (None if timeout is None
+                        else time.monotonic() + timeout)
             for name, fut in futures.items():
                 try:
-                    results[name] = fut.result()
+                    remaining = (None if deadline is None else
+                                 max(0.0, deadline - time.monotonic()))
+                    results[name] = fut.result(timeout=remaining)
+                except TimeoutError:
+                    # A hung source must not starve the brief (or the
+                    # training run behind it): report it honestly,
+                    # abandon the lane, keep the other sources.
+                    results[name] = {
+                        "ok": False, "targets": [],
+                        "error": f"timeout after {timeout}s; source "
+                                 f"abandoned, not invented"}
                 except Exception as exc:  # noqa: BLE001
                     results[name] = {"ok": False, "targets": [],
                                      "error": f"{type(exc).__name__}: "
                                               f"{exc}"}
-    merged: dict[str, dict[str, Any]] = {}
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for source_name in ("failure_digest", "department_learning"):
         for target in results[source_name].get("targets") or []:
-            key = str(target.get("kind") or target.get("name")
-                      or target.get("shape") or id(target))
+            if not isinstance(target, dict):
+                continue
+            # Identity is (kind, name, shape, department): keying on
+            # kind alone collapsed every same-kind failure target
+            # into one, silently dropping distinct evolution work.
+            key = (str(target.get("kind") or ""),
+                   str(target.get("name") or ""),
+                   str(target.get("shape") or ""),
+                   str(target.get("department") or ""))
+            if not any(key):
+                key = ("", "", "", str(id(target)))
             tagged = {**target, "brief_source": source_name}
             prior = merged.get(key)
-            if prior is None or float(tagged.get("priority") or 0) \
-                    > float(prior.get("priority") or 0):
+            if prior is None or _priority(tagged) > _priority(prior):
                 merged[key] = tagged
-    targets = sorted(merged.values(),
-                     key=lambda t: -float(t.get("priority") or 0))
+    targets = sorted(merged.values(), key=lambda t: -_priority(t))
     brief = {
         "department": DEPARTMENT,
         "ok": any(r.get("ok") for r in results.values()),
         "sources": results,
-        "targets": targets[:max(0, limit)],
+        "targets": targets[:limit],
         "target_count": len(targets),
         "weakest_departments": [
             {"department": w.get("department"),
@@ -542,22 +691,53 @@ def evolution_brief(context_or_db: Any = None, *,
 def health(job: Any = None) -> dict[str, Any]:
     """Department health: specialists, pipeline, metrics, learning,
     lanes, and (when a job is handed in) its pipeline status."""
-    report: dict[str, Any] = {
-        "department": DEPARTMENT,
-        "status": "ok",
-        "specialists": SPECIALISTS,
-        "pipeline": [dict(stage) for stage in PIPELINE],
-        "metrics": metrics(),
-        "learning": learning_stats().get("shared", {}),
-        "lanes": {"workers": resolve_workers(),
-                  "owner_override_env": "NM_SELF_IMPROVEMENT_WORKERS"},
+    # Independent probes on parallel lanes: health never queues
+    # metrics behind learning behind job status serially.
+    probes: dict[str, Callable[[], Any]] = {
+        "metrics": metrics,
+        "learning": lambda: learning_stats().get("shared", {}),
+        "lanes": lambda: {"workers": resolve_workers(),
+                          "owner_override_env":
+                              "NM_SELF_IMPROVEMENT_WORKERS"},
     }
     if job is not None:
-        try:
-            report["job"] = job.status()
-        except Exception as exc:  # noqa: BLE001 - health never raises
-            report["status"] = "degraded"
-            report["job_error"] = f"{type(exc).__name__}: {exc}"
+        probes["job"] = job.status
+    width = resolve_workers(items=len(probes))
+    values: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    if width == 1:
+        for name, fn in probes.items():
+            try:
+                values[name] = fn()
+            except Exception as exc:  # noqa: BLE001
+                errors[name] = f"{type(exc).__name__}: {exc}"
+    else:
+        with ThreadPoolExecutor(
+                max_workers=width,
+                thread_name_prefix="self-improvement-health") as pool:
+            futures = {name: pool.submit(fn)
+                       for name, fn in probes.items()}
+            for name, fut in futures.items():
+                try:
+                    values[name] = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    errors[name] = f"{type(exc).__name__}: {exc}"
+    report: dict[str, Any] = {
+        "department": DEPARTMENT,
+        "status": "degraded" if errors else "ok",
+        "specialists": SPECIALISTS,
+        "pipeline": [dict(stage) for stage in PIPELINE],
+        "metrics": values.get("metrics", {}),
+        "learning": values.get("learning", {}),
+        "lanes": values.get("lanes", {}),
+    }
+    if job is not None:
+        if "job" in values:
+            report["job"] = values["job"]
+        else:
+            report["job_error"] = errors.get("job", "unknown")
+    if errors:
+        report["probe_errors"] = errors
     return report
 
 
@@ -670,6 +850,13 @@ def _full_pipeline_proof(home: Path) -> dict[str, Any]:
 
 
 def self_proof(*, full: bool = True) -> dict[str, Any]:
+    # The proof swaps NM_HOME process-wide; serialize proofs so two
+    # concurrent callers cannot restore each other's home.
+    with _proof_lock:
+        return _self_proof_locked(full=full)
+
+
+def _self_proof_locked(*, full: bool = True) -> dict[str, Any]:
     """Standalone proof in an isolated temp home, no live system.
 
     QA (honest verified/unverified, owner force, consumption) +

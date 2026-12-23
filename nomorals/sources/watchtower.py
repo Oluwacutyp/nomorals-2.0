@@ -54,7 +54,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import socket
+import threading
 import statistics
 import time
 import urllib.error
@@ -64,8 +66,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..core.lanes import INTERACTIVE, STANDARD
 from ..core.logging_setup import get_logger
 from ..scheduler.ensure import ensure_job
+from .store import (
+    atomic_json_write,
+    note_save_error,
+    parallel_map,
+    read_json_store,
+    record_outcome,
+)
 
 _log = get_logger(__name__)
 
@@ -86,6 +96,7 @@ __all__ = [
     "WatchTarget",
     "WatchtowerStore",
     "check_target",
+    "watchtower_health",
     "ensure_watchtower_job",
     "evaluate_verdict",
     "format_watchtower_reply",
@@ -495,10 +506,11 @@ def _default_fetcher(url: str, timeout: float,
         url, headers={"User-Agent": "Devon-watchtower/1.0"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
-            body = resp.read()
+            # Bounded read: a hostile/huge body must not eat the host.
+            body = resp.read(2_000_000)
             status = int(resp.status)
     except urllib.error.HTTPError as exc:
-        body = exc.read() if hasattr(exc, "read") else b""
+        body = exc.read(200_000) if hasattr(exc, "read") else b""
         status = int(exc.code)
     latency_ms = (time.perf_counter() - started) * 1000.0
     return status, body, latency_ms
@@ -515,7 +527,10 @@ def _fetch_once(url: str, timeout: float, fetcher: Any,
         return (ProbeSample(at=at, ok=False, latency_ms=None,
                             error=str(exc)[:300]), b"")
     ok = 200 <= status <= 399
-    sample = ProbeSample(at=at, ok=ok, latency_ms=float(latency_ms),
+    latency = float(latency_ms)
+    if not math.isfinite(latency) or latency < 0:
+        latency = 0.0
+    sample = ProbeSample(at=at, ok=ok, latency_ms=latency,
                          status=status,
                          error="" if ok else f"http {status}")
     return sample, body
@@ -535,16 +550,33 @@ def probe_tcp(url: str, *, timeout: float = 10.0,
     """One TCP connect probe. ``url`` is ``host[:port]`` (port 443
     when absent). A failure is a sample, never a raise."""
     at = float(now if now is not None else time.time())
-    host = url
+    host = url.strip()
     port = 443
-    if ":" in url:
-        host, _, port_s = url.rpartition(":")
+    if host.startswith("["):  # [ipv6]:port
+        end = host.find("]")
+        if end < 0:
+            return ProbeSample(at=at, ok=False,
+                               error=f"bad tcp target: {url!r}")
+        rest = host[end + 1:]
+        host = host[1:end]
+        if rest.startswith(":"):
+            try:
+                port = int(rest[1:])
+            except ValueError:
+                return ProbeSample(at=at, ok=False,
+                                   error=f"bad tcp target: {url!r}")
+        elif rest:
+            return ProbeSample(at=at, ok=False,
+                               error=f"bad tcp target: {url!r}")
+    elif host.count(":") == 1:
+        host, _, port_s = host.rpartition(":")
         try:
             port = int(port_s)
         except ValueError:
             return ProbeSample(at=at, ok=False,
                                error=f"bad tcp target: {url!r}")
-    if not host:
+    # Bare IPv6 (many colons) keeps the default port.
+    if not host or not (1 <= port <= 65535):
         return ProbeSample(at=at, ok=False,
                            error=f"bad tcp target: {url!r}")
     started = time.perf_counter()
@@ -633,18 +665,14 @@ def probe_target(target: WatchTarget, *, fetcher: Any = None,
 
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    """Atomic durable write via the shared sources store layer."""
+    atomic_json_write(path, payload)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - no store is an empty store
-        return {}
-    return raw if isinstance(raw, dict) else {}
+    """Read the store; corruption is quarantined, never eaten."""
+    data, _recovery = read_json_store(path)
+    return data
 
 
 class WatchtowerStore:
@@ -661,12 +689,60 @@ class WatchtowerStore:
 
     def __init__(self, home: Any) -> None:
         self._path = Path(home) / "data" / self._NAME
-        self._data = _read_json(self._path)
+        self._lock = threading.RLock()
+        self._defer = 0
+        self._dirty = False
+        self.last_save_error = ""
+        self._data, self.recovery = read_json_store(self._path)
 
     # -- persistence ---------------------------------------------------
     def _save(self) -> None:
-        with contextlib.suppress(Exception):
-            _atomic_json_write(self._path, self._data)
+        """Persist, or defer inside :meth:`batch` (one write total).
+
+        Save failures are recorded on the store + department health,
+        never suppressed into a durability lie.
+        """
+        with self._lock:
+            if self._defer:
+                self._dirty = True
+                return
+            try:
+                _atomic_json_write(self._path, self._data)
+                self.last_save_error = ""
+                self._dirty = False
+            except Exception as exc:  # noqa: BLE001 — reported, not hidden
+                self.last_save_error = f"{type(exc).__name__}: {exc}"
+                note_save_error(exc)
+                _log.warning("watchtower save failed: %s", exc)
+
+    @contextlib.contextmanager
+    def batch(self):
+        """Defer saves: many mutations, one durable write at exit."""
+        with self._lock:
+            self._defer += 1
+            try:
+                yield self
+            finally:
+                self._defer -= 1
+                if not self._defer and self._dirty:
+                    self._save()
+
+    def health(self) -> dict[str, Any]:
+        """Store health: census, incidents, recovery, save state."""
+        with self._lock:
+            incidents = self.list_incidents()
+            return {
+                "targets": len(self._targets()),
+                "samples": sum(len(v) for v in self._samples().values()
+                               if isinstance(v, list)),
+                "active_incidents": sum(
+                    1 for i in incidents if i.resolved_at is None),
+                "incidents": len(incidents),
+                "last_tick": self.last_tick(),
+                "last_save_error": self.last_save_error,
+                "recovery": self.recovery,
+                "status": "degraded" if self.last_save_error else "ok",
+            }
 
     def _targets(self) -> dict[str, Any]:
         raw = self._data.get("targets")
@@ -704,8 +780,13 @@ class WatchtowerStore:
         return True
 
     def list_targets(self) -> list[WatchTarget]:
-        return [WatchTarget.from_dict(raw)
-                for raw in self._targets().values()]
+        out = []
+        for raw in self._targets().values():
+            # One corrupt row never takes the whole watchlist down.
+            with contextlib.suppress(Exception):
+                if isinstance(raw, dict) and raw.get("name"):
+                    out.append(WatchTarget.from_dict(raw))
+        return out
 
     def get_target(self, name: str) -> WatchTarget | None:
         raw = self._targets().get(name)
@@ -739,7 +820,11 @@ class WatchtowerStore:
 
     def list_incidents(self, *, active_only: bool = False,
                        ) -> list[Incident]:
-        out = [Incident.from_dict(raw) for raw in self._incidents()]
+        out = []
+        for raw in self._incidents():
+            with contextlib.suppress(Exception):
+                if isinstance(raw, dict):
+                    out.append(Incident.from_dict(raw))
         if active_only:
             out = [i for i in out if i.resolved_at is None]
         return out
@@ -767,7 +852,15 @@ class WatchtowerStore:
         incident = Incident(target=name, state=state, since=now_f,
                             evidence=evidence)
         incidents.append(incident.to_dict())
-        self._data["incidents"] = incidents[-self._MAX_INCIDENTS:]
+        # Cap resolved history only: truncating the tail used to
+        # drop ACTIVE incidents of other targets.
+        active = [r for r in incidents
+                  if isinstance(r, dict) and not r.get("resolved_at")]
+        resolved = [r for r in incidents
+                    if not (isinstance(r, dict)
+                            and not r.get("resolved_at"))]
+        self._data["incidents"] = (
+            resolved[-self._MAX_INCIDENTS:] + active)
         self._save()
         return incident
 
@@ -799,8 +892,11 @@ class WatchtowerStore:
 
     # -- tick bookkeeping ----------------------------------------------
     def last_tick(self) -> float | None:
-        value = self._data.get("last_tick")
-        return None if value is None else float(value)
+        try:
+            value = float(self._data.get("last_tick"))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
 
     def set_last_tick(self, now: float) -> None:
         self._data["last_tick"] = float(now)
@@ -831,9 +927,36 @@ def check_target(store: WatchtowerStore, target: WatchTarget, *,
     and maintain its incident. Never raises — a failed probe is a
     sample, and a failed check is a result with the reason."""
     now_f = float(now if now is not None else time.time())
+    started = time.perf_counter()
     try:
         sample, feed_refs = probe_target(
             target, fetcher=fetcher, connector=connector, now=now_f)
+        return _apply_check(store, target, sample, feed_refs,
+                            signals=signals, now=now_f,
+                            started=started)
+    except Exception as exc:  # noqa: BLE001 - a check must never raise
+        record_outcome("check_target", False,
+                       detail=f"{target.name}: {exc}",
+                       status="errored")
+        return {"ok": False, "target": target.name, "state": "unknown",
+                "reason": f"check failed: {exc}", "evidence": {},
+                "incident": None, "vantage": VANTAGE,
+                "error": f"check failed: {exc}"}
+
+
+def _apply_check(store: WatchtowerStore, target: WatchTarget,
+                 sample: ProbeSample, feed_refs: list[str], *,
+                 signals: list[str] | None = None,
+                 now: float, started: float) -> dict[str, Any]:
+    """Record one probed sample, judge, maintain incident, learn.
+
+    True labels: the check executing is the department outcome; a
+    target being down is evidence about the target, not department
+    failure.  A blocked route (403/451) grades as ``denied`` — the
+    access path, never incompetence, never success.
+    """
+    now_f = now
+    try:
         store.record_sample(target.name, sample)
         merged_signals = list(feed_refs) + [str(s) for s in (signals or [])
                                             if str(s).strip()]
@@ -846,12 +969,24 @@ def check_target(store: WatchtowerStore, target: WatchTarget, *,
                 target.name, verdict.state, verdict.evidence, now=now_f)
         elif verdict.state == "ok":
             store.resolve_incident(target.name, now=now_f)
+        latency = (time.perf_counter() - started) * 1000.0
+        if sample.status in (403, 451):
+            record_outcome("check_target", False,
+                           detail=f"{target.name}: http {sample.status}",
+                           latency_ms=latency, status="denied")
+        else:
+            record_outcome("check_target", True,
+                           detail=f"{target.name}: {verdict.state}",
+                           latency_ms=latency)
         return {"ok": True, "target": target.name,
                 "state": verdict.state, "reason": verdict.reason,
                 "evidence": verdict.evidence,
                 "incident": (incident.to_dict() if incident else None),
                 "vantage": VANTAGE, "error": ""}
     except Exception as exc:  # noqa: BLE001 - a check must never raise
+        record_outcome("check_target", False,
+                       detail=f"{target.name}: {exc}",
+                       status="errored")
         return {"ok": False, "target": target.name, "state": "unknown",
                 "reason": f"check failed: {exc}", "evidence": {},
                 "incident": None, "vantage": VANTAGE,
@@ -862,7 +997,8 @@ def run_watchtower_tick_once(*, context: Any = None,
                              notifier: Any = None, home: Any = None,
                              now: float | None = None,
                              fetcher: Any = None,
-                             connector: Any = None) -> dict[str, Any]:
+                             connector: Any = None,
+                             workers: int | None = None) -> dict[str, Any]:
     """One watchtower tick: probe every watched target, page the
     owner once per escalating critical incident. Never raises.
 
@@ -886,9 +1022,34 @@ def run_watchtower_tick_once(*, context: Any = None,
                 "incidents": [], "error": ""}
     alerts = 0
     incidents: list[dict[str, Any]] = []
-    for target in targets:
-        result = check_target(store, target, fetcher=fetcher,
-                              connector=connector, now=now_f)
+    # Probes in parallel on lanes (critical targets on the reserved
+    # owner-interactive lane): one target hanging to its 10 s timeout
+    # no longer starves every target behind it in a single-file queue.
+    # Applies are serial under one batched durable write.
+    probed = parallel_map(
+        lambda t: probe_target(t, fetcher=fetcher,
+                               connector=connector, now=now_f),
+        targets, key=lambda t: f"target:{t.name}",
+        priority=lambda t: INTERACTIVE if t.critical else STANDARD,
+        workers=workers, action="probe_target", record=False)
+    results: list[dict[str, Any]] = []
+    with store.batch():
+        for target, outcome in zip(targets, probed):
+            if outcome["ok"]:
+                sample, feed_refs = outcome["value"]
+                results.append(_apply_check(
+                    store, target, sample, feed_refs, now=now_f,
+                    started=time.perf_counter()))
+            else:
+                record_outcome("check_target", False,
+                               detail=f"{target.name}: {outcome['error']}",
+                               status="errored")
+                results.append({
+                    "ok": False, "target": target.name,
+                    "state": "unknown", "incident": None,
+                    "reason": outcome["error"], "error": outcome["error"]})
+        store.set_last_tick(now_f)
+    for target, result in zip(targets, results):
         incident = result.get("incident")
         if incident is not None:
             incidents.append(incident)
@@ -905,8 +1066,8 @@ def run_watchtower_tick_once(*, context: Any = None,
                     critical=True)
                 store.mark_alerted(target.name)
                 alerts += 1
-    with contextlib.suppress(Exception):
-        store.set_last_tick(now_f)
+    record_outcome("watchtower_tick", True,
+                   detail=f"checked {len(targets)}, alerts {alerts}")
     return {"ok": True, "checked": len(targets), "alerts": alerts,
             "ran_at": now_f, "incidents": incidents, "error": ""}
 
@@ -958,3 +1119,13 @@ def format_watchtower_reply(result: dict[str, Any]) -> str:
             f"{evidence.get('baseline_deviation', 0.0):+.3f}.")
     lines.append(f"[{result.get('vantage', VANTAGE)}]")
     return "\n".join(lines)
+
+
+def watchtower_health(home: Any = None, *,
+                      context: Any = None) -> dict[str, Any]:
+    """Watchtower health/status over the durable store (no probing)."""
+    store = WatchtowerStore(_resolve_home(home, context))
+    health = store.health()
+    health["department"] = "sources"
+    health["specialist"] = "watchtower"
+    return health

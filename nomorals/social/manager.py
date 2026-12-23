@@ -31,6 +31,7 @@ from .base import (
     Account, PlatformAdapter, PostResult, PostStatus, SocialError,
     classify_http_error, RETRYABLE_ERRORS,
 )
+from .learning import record_outcome as _record_outcome
 
 __all__ = ["SocialManager", "PublishOutcome"]
 
@@ -186,8 +187,15 @@ class SocialManager:
         try:
             self.accounts.create(account.to_row())
         except Exception as exc:  # noqa: BLE001 - UNIQUE(platform, handle)
+            _record_outcome(
+                "connect", False,
+                detail=f"platform={platform} "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
             raise SocialError(f"account {handle} on {platform} already connected: {exc}") from exc
         _log.info("connected %s account %s", platform, handle)
+        _record_outcome("connect", True,
+                        detail=f"platform={platform} connected")
         return account
 
     def disconnect(self, platform: str, handle: str) -> int:
@@ -234,10 +242,14 @@ class SocialManager:
         and the ledger row); ``None`` means Devon posted as herself.
         """
         if not content or not content.strip():
+            _record_outcome("publish", False,
+                            detail="empty post content")
             raise ValidationError("post content is empty", field="content")
 
         targets = self._resolve_targets(platforms, account_handles)
         if not targets:
+            _record_outcome("publish", False,
+                            detail="no connected accounts")
             raise SocialError("no connected accounts to publish to")
 
         if self.enforce_policy:
@@ -372,16 +384,30 @@ class SocialManager:
 
         adapter = self.adapters.get(account.platform)
         if adapter is None:
+            _record_outcome(
+                "publish_one", False,
+                detail=f"platform={account.platform} no adapter")
             return PostResult(
                 platform=account.platform, ok=False,
                 error=f"no adapter registered for {account.platform}",
             )
         if not account.active:
+            _record_outcome(
+                "publish_one", False,
+                detail=f"platform={account.platform} inactive",
+                status="denied")
             return PostResult(platform=account.platform, ok=False, error="account is inactive")
 
         wait = self._rate_limit_wait(account)
         if wait is not None:
             self.stats["rate_limited"] += 1
+            # Quota/rate-limit is an access-path slice (denied),
+            # never counted as publishing incompetence.
+            _record_outcome(
+                "publish_one", False,
+                detail=f"platform={account.platform} rate limited "
+                       f"{wait:.0f}s",
+                status="denied")
             return PostResult(
                 platform=account.platform, ok=False,
                 error=f"rate limited: {wait:.0f}s until the next post is allowed",
@@ -396,6 +422,10 @@ class SocialManager:
         except ValidationError as exc:
             self._update_post(row_id, PostStatus.FAILED, error=exc.message,
                               error_code=ERROR_VALIDATION)
+            _record_outcome(
+                "publish_one", False,
+                detail=f"platform={account.platform} validation: "
+                       f"{exc.message}"[:200])
             return PostResult(platform=account.platform, ok=False,
                               error=exc.message, error_code=ERROR_VALIDATION)
 
@@ -444,6 +474,19 @@ class SocialManager:
             metrics=result.metrics,
             posted_at=self._clock() if result.ok else None,
         )
+        # True labels: posted = success; auth/policy/quota blocks
+        # are denied (access path); everything else errored.
+        _record_outcome(
+            "publish_one", bool(result.ok),
+            detail=(f"platform={account.platform} posted"
+                    if result.ok else
+                    f"platform={account.platform} "
+                    f"code={result.error_code} "
+                    f"error={result.error}"[:200]),
+            latency_ms=result.seconds * 1000,
+            status=(None if result.ok else
+                    "denied" if result.error_code in (
+                        "auth", "policy", "quota") else "errored"))
         return result
 
     def _try_browser_post(
@@ -581,6 +624,10 @@ class SocialManager:
                 "created_at": self._clock(),
             }
         )
+        # Queued is pending, never success: no post exists yet.
+        _record_outcome("schedule", False,
+                        detail=f"platform={platform} queued",
+                        status="pending")
         return row["id"]
 
     def due(self, *, now: float | None = None, limit: int = 50) -> list[dict[str, Any]]:

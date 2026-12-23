@@ -76,8 +76,10 @@ import ast
 import json
 import os
 import tempfile
+import threading
+import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -99,6 +101,15 @@ __all__ = [
     "gaps",
     "render_human",
     "render_gaps",
+    "register_domain",
+    "registered_domains",
+    "ledger_history",
+    "ledger_stats",
+    "compact_ledger",
+    "query_rows",
+    "diff_matrices",
+    "stale_after_days",
+    "clear_seed_cache",
 ]
 
 STATUSES = ("verified_live", "docs_verified", "unverified", "unknown")
@@ -131,6 +142,68 @@ _RISK = {
               "live registry; every surface quoting it inherits "
               "the error"),
 }
+
+
+#: Owner-registered domains: name -> {seeder, risk, weight}.
+#: The built-in five are the seeded charter; the owner may teach
+#: the studio new domains without limit (truly free), and recorded
+#: verifications validate against built-in + registered alike.
+_REGISTERED_DOMAINS: dict[str, dict[str, Any]] = {}
+_registry_lock = threading.Lock()
+
+
+def registered_domains() -> tuple[str, ...]:
+    """Built-in + owner-registered domain names, charter first."""
+    with _registry_lock:
+        extra = tuple(_REGISTERED_DOMAINS)
+    return DOMAINS + tuple(d for d in extra if d not in DOMAINS)
+
+
+def register_domain(name: str, seeder: Any, *, risk: str = "",
+                    weight: int = 1) -> str:
+    """Register (or replace) a verification domain.
+
+    ``seeder(root: Path) -> list[Row]`` runs on the parallel intake
+    lanes with error isolation like every built-in specialist.
+    """
+    name = (name or "").strip().lower()
+    if not name or not callable(seeder):
+        raise ValueError("register_domain needs a name and a "
+                         "callable seeder(root) -> list[Row]")
+    with _registry_lock:
+        _REGISTERED_DOMAINS[name] = {
+            "seeder": seeder, "risk": risk or _RISK.get(name, ""),
+            "weight": max(0, int(weight))}
+    clear_seed_cache()
+    _record("register_domain", True, detail=f"domain={name}")
+    return name
+
+
+def stale_after_days() -> int:
+    """Days after which a verified mark needs re-verification.
+
+    ``NM_VERIFICATION_STALE_DAYS`` (default 90; owner ``0`` =
+    never stale, unlimited).  A verification from last year is
+    evidence about last year — the matrix must say so.
+    """
+    try:
+        return max(0, int(os.environ.get(
+            "NM_VERIFICATION_STALE_DAYS", "90")))
+    except ValueError:
+        return 90
+
+
+def _record(action: str, success: bool, *, detail: str = "",
+            latency_ms: float | None = None,
+            status: str | None = None) -> None:
+    """Department-learning wiring, fail-open (lazy: no cycle)."""
+    try:
+        from .department import record_outcome
+
+        record_outcome(action, success, detail=detail,
+                       latency_ms=latency_ms, status=status)
+    except Exception:  # noqa: BLE001 — learning never breaks records
+        pass
 
 
 # ── the studio: departments, specialists, quality bar ────────────────
@@ -309,6 +382,8 @@ class Row:
     source: str = ""  # repo-relative file the seed came from
     origin: str = "seed"  # "seed" | "ledger" (owner/agent-recorded)
     extra: dict[str, Any] = field(default_factory=dict)
+    age_days: int | None = None  # since last_verified, when dated
+    stale: bool = False  # verified, but older than the stale window
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -698,16 +773,110 @@ def _tool_rows(root: Path) -> list[Row]:
     )]
 
 
-def seed_rows(root: Path | None = None) -> list[Row]:
+_SEED_SOURCES = (
+    "nomorals/llm/STATUS.md", "nomorals/llm/providers/registry.py",
+    "nomorals/voice/tts.py", "nomorals/voice/stt.py",
+    "nomorals/media/videogen/registry.py",
+    "nomorals/media/directed/lipsync.py", "nomorals/media/vocals.py",
+    "tests/registry_census.py",
+)
+_seed_cache: dict[str, Any] = {"signature": None, "rows": None}
+_seed_cache_lock = threading.Lock()
+
+
+def _seed_signature(base: Path) -> tuple:
+    parts = []
+    for rel in _SEED_SOURCES:
+        try:
+            stat = (base / rel).stat()
+            parts.append((rel, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            parts.append((rel, None, None))
+    try:
+        bridge = tuple(sorted(
+            (p.name, p.stat().st_size)
+            for p in (base / "bridge" / "bin").iterdir() if p.is_file()))
+    except OSError:
+        bridge = ()
+    with _registry_lock:
+        domains = tuple(sorted(_REGISTERED_DOMAINS))
+    return (str(base), tuple(parts), bridge, domains)
+
+
+def clear_seed_cache() -> None:
+    """Drop the seed cache (recovery / owner-forced re-seed)."""
+    with _seed_cache_lock:
+        _seed_cache.update(signature=None, rows=None)
+
+
+def _intake_specialists() -> list[tuple[str, Any]]:
+    specialists: list[tuple[str, Any]] = [
+        ("llm", _llm_rows), ("voice", _voice_rows),
+        ("media", _media_rows), ("bridge", _bridge_rows),
+        ("tools", _tool_rows)]
+    with _registry_lock:
+        specialists += [(name, spec["seeder"])
+                        for name, spec in _REGISTERED_DOMAINS.items()
+                        if name not in DOMAINS]
+    return specialists
+
+
+def seed_rows(root: Path | None = None, *,
+              use_cache: bool = True) -> list[Row]:
     """All seeded rows from repo sources.  Read-only; no imports of
-    the heavy subsystems, no network, no registry build."""
+    the heavy subsystems, no network, no registry build.
+
+    Intake specialists run on parallel lanes (registry order
+    preserved — per-key ordering), one specialist's crash becomes
+    an honest ``unknown`` row instead of sinking the matrix, and
+    results cache on the source files' (mtime, size) signature so
+    repeat summaries do not re-parse the repo.  Cached rows are
+    deep copies: callers mutate rows (ledger overlay, QA) and must
+    never poison the cache.
+    """
     base = Path(root) if root is not None else repo_root()
-    rows: list[Row] = []
-    rows += _llm_rows(base)
-    rows += _voice_rows(base)
-    rows += _media_rows(base)
-    rows += _bridge_rows(base)
-    rows += _tool_rows(base)
+    signature = _seed_signature(base) if use_cache else None
+    if use_cache:
+        with _seed_cache_lock:
+            if _seed_cache["signature"] == signature \
+                    and _seed_cache["rows"] is not None:
+                return [Row(**{**r.to_dict(),
+                               "extra": dict(r.extra)})
+                        for r in _seed_cache["rows"]]
+    specialists = _intake_specialists()
+
+    def _run(spec: tuple[str, Any]) -> list[Row]:
+        domain, seeder = spec
+        try:
+            return list(seeder(base))
+        except Exception as exc:  # noqa: BLE001 — isolation, honest row
+            _record("seed_domain", False,
+                    detail=f"errored: domain={domain} "
+                           f"{type(exc).__name__}: {exc}",
+                    status="errored")
+            return [Row(
+                name=f"{domain}:<seeder-error>", domain=domain,
+                status="unknown",
+                evidence=f"intake specialist for {domain} failed: "
+                         f"{type(exc).__name__}: {exc}; no rows "
+                         f"seeded from it this run",
+                how_to_verify="fix the seeder/source, then re-run "
+                              "`nm verify-matrix summary`",
+                risk=_RISK.get(domain, ""), source="intake")]
+
+    try:
+        from .department import parallel_map
+
+        per_domain = parallel_map(_run, specialists)
+    except Exception:  # noqa: BLE001 — lanes are an accelerator
+        per_domain = [_run(spec) for spec in specialists]
+    rows = [row for domain_rows in per_domain for row in domain_rows]
+    if use_cache:
+        with _seed_cache_lock:
+            _seed_cache.update(
+                signature=signature,
+                rows=[Row(**{**r.to_dict(), "extra": dict(r.extra)})
+                      for r in rows])
     return rows
 
 
@@ -729,6 +898,85 @@ def ledger_path(home: Path | None = None) -> Path:
     return _nm_home(home) / "verification" / "ledger.json"
 
 
+_ledger_thread_lock = threading.Lock()
+
+
+class _LedgerLock:
+    """Cross-process + in-process ledger lock.
+
+    Parallel agents recording verifications read-modify-write the
+    same JSON file; without a lock, entries silently vanish.
+    ``fcntl.flock`` on a sidecar lockfile where available, the
+    thread lock everywhere; never blocks forever on a stale lock
+    (flock dies with its holder process).
+    """
+
+    def __init__(self, home: Path | None = None) -> None:
+        self._path = ledger_path(home).with_suffix(".lock")
+        self._handle: Any = None
+
+    def __enter__(self) -> "_LedgerLock":
+        _ledger_thread_lock.acquire()
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._handle = open(self._path, "a+", encoding="utf-8")
+            try:
+                import fcntl
+
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
+            except (ImportError, OSError):
+                pass  # thread lock still applies
+        except OSError:
+            self._handle = None
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            if self._handle is not None:
+                try:
+                    import fcntl
+
+                    fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+                except (ImportError, OSError):
+                    pass
+                self._handle.close()
+        finally:
+            _ledger_thread_lock.release()
+
+
+def _write_ledger(entries: list[dict[str, Any]],
+                  home: Path | None = None) -> Path:
+    """Atomic, fsynced ledger write (schema v2; v1 files upgrade
+    in place on the next write, entries preserved verbatim)."""
+    path = ledger_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"version": 2, "entries": entries},
+                         indent=2, sort_keys=True) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=".ledger-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        try:  # directory fsync: the rename itself must survive
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
 def load_ledger(home: Path | None = None) -> tuple[list[dict[str, Any]],
                                                    str | None]:
     """``(entries, error)``.  A corrupt ledger is reported, never
@@ -743,7 +991,12 @@ def load_ledger(home: Path | None = None) -> tuple[list[dict[str, Any]],
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return [], f"ledger at {path} malformed: no entries list"
-    return [e for e in entries if isinstance(e, dict)], None
+    valid = [e for e in entries if isinstance(e, dict)]
+    if len(valid) != len(entries):
+        return valid, (f"ledger at {path} has "
+                       f"{len(entries) - len(valid)} malformed "
+                       f"entr(ies) ignored (not dicts)")
+    return valid, None
 
 
 def record_verification(name: str, domain: str, status: str,
@@ -767,9 +1020,12 @@ def record_verification(name: str, domain: str, status: str,
     result = (result or "").strip().lower()
     if not name:
         raise ValueError("record requires a capability name")
-    if domain not in DOMAINS:
+    if domain not in registered_domains():
+        _record("record_verification", False,
+                detail=f"denied: unknown domain {domain!r}",
+                status="denied")
         raise ValueError(f"unknown domain {domain!r}; "
-                         f"known: {', '.join(DOMAINS)}")
+                         f"known: {', '.join(registered_domains())}")
     if status not in STATUSES:
         raise ValueError(f"unknown status {status!r}; "
                          f"known: {', '.join(STATUSES)}")
@@ -795,28 +1051,88 @@ def record_verification(name: str, domain: str, status: str,
         "recorded_at": when or datetime.now(timezone.utc).isoformat(
             timespec="seconds"),
     }
-    entries, error = load_ledger(home)
-    if error:
-        raise ValueError(f"refusing to append over a broken ledger: "
-                         f"{error}")
-    entries.append(entry)
-    path = ledger_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"version": 1, "entries": entries},
-                         indent=2, sort_keys=True) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
-                               prefix=".ledger-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    started = time.perf_counter()
+    with _LedgerLock(home):
+        entries, error = load_ledger(home)
+        # Any ledger error blocks appends: rewriting would drop
+        # whatever could not be parsed — recovery is the owner's
+        # explicit act, never a silent side effect of recording.
+        if error:
+            _record("record_verification", False,
+                    detail=f"errored: broken ledger: {error}",
+                    status="errored")
+            raise ValueError(f"refusing to append over a broken "
+                             f"ledger: {error}")
+        entries.append(entry)
+        _write_ledger(entries, home)
+    # True labels: a passed check recorded verified is success; a
+    # failed check honestly recorded is also the department doing
+    # its job — but it teaches as failure of the capability, so it
+    # records errored, never dressed as success.
+    _record("record_verification", result == "passed",
+            detail=f"{domain}/{name} -> {status} (check {result})",
+            latency_ms=(time.perf_counter() - started) * 1000,
+            status=None if result == "passed" else "errored")
     return entry
+
+
+def ledger_history(name: str = "", domain: str = "",
+                   home: Path | None = None) -> list[dict[str, Any]]:
+    """Recorded checks, oldest first, optionally filtered — the
+    audit trail behind a row's current status."""
+    entries, _error = load_ledger(home)
+    return [e for e in entries
+            if (not name or e.get("name") == name)
+            and (not domain or e.get("domain") == domain)]
+
+
+def ledger_stats(home: Path | None = None) -> dict[str, Any]:
+    """Ledger observability: entries, capabilities, span, errors."""
+    entries, error = load_ledger(home)
+    keys = {(e.get("domain"), e.get("name")) for e in entries}
+    stamps = sorted(str(e.get("recorded_at", "")) for e in entries
+                    if e.get("recorded_at"))
+    return {"path": str(ledger_path(home)), "entries": len(entries),
+            "capabilities": len(keys), "error": error,
+            "first_recorded_at": stamps[0] if stamps else None,
+            "last_recorded_at": stamps[-1] if stamps else None,
+            "by_status": {status: sum(
+                1 for e in entries if e.get("status") == status)
+                for status in STATUSES}}
+
+
+def compact_ledger(home: Path | None = None) -> dict[str, Any]:
+    """Keep only the latest entry per capability (owner-invoked).
+
+    The full history is preserved in a timestamped backup beside
+    the ledger first — compaction is housekeeping, never amnesia.
+    """
+    with _LedgerLock(home):
+        entries, error = load_ledger(home)
+        if error:
+            raise ValueError(f"refusing to compact a broken "
+                             f"ledger: {error}")
+        latest: dict[tuple, dict[str, Any]] = {}
+        for entry in entries:
+            latest[(entry.get("domain"), entry.get("name"))] = entry
+        kept = [e for e in entries
+                if latest[(e.get("domain"), e.get("name"))] is e]
+        backup = None
+        if len(kept) != len(entries):
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+            backup_path = ledger_path(home).with_name(
+                f"ledger-backup-{stamp}.json")
+            backup_path.write_text(
+                json.dumps({"version": 2, "entries": entries},
+                           indent=2, sort_keys=True) + "\n",
+                encoding="utf-8")
+            backup = str(backup_path)
+            _write_ledger(kept, home)
+    result = {"before": len(entries), "after": len(kept),
+              "backup": backup}
+    _record("compact_ledger", True,
+            detail=f"entries {result['before']}->{result['after']}")
+    return result
 
 
 # ── matrix assembly, summary, gaps ───────────────────────────────────
@@ -890,6 +1206,8 @@ def summarize(rows: list[Row]) -> dict[str, Any]:
                         kv[0]))
     return {
         "total": len(rows),
+        "stale": sum(1 for r in rows if r.stale),
+        "stale_after_days": stale_after_days(),
         "by_status": by_status,
         "by_domain": by_domain,
         "weakest_domains": [
@@ -903,24 +1221,109 @@ def summarize(rows: list[Row]) -> dict[str, Any]:
     }
 
 
-def gaps(rows: list[Row], limit: int = 0) -> list[dict[str, Any]]:
-    """Everything not verified_live, worst first: stated-unverified
-    before silence before docs-only, weighted by domain risk."""
-    ranked = [r for r in rows if r.status != "verified_live"]
+def gaps(rows: list[Row], limit: int = 0, *,
+         include_stale: bool = True) -> list[dict[str, Any]]:
+    """Everything not freshly verified_live, worst first:
+    stated-unverified before silence before docs-only before stale
+    verified, weighted by domain risk."""
+    ranked = [r for r in rows if r.status != "verified_live"
+              or (include_stale and r.stale)]
+
+    def _severity(row: Row) -> int:
+        if row.status == "verified_live":
+            return 0  # stale: re-verify, lowest urgency
+        return _SEVERITY.get(row.status, 0)
+
+    def _weight(row: Row) -> int:
+        with _registry_lock:
+            spec = _REGISTERED_DOMAINS.get(row.domain)
+        return spec["weight"] if spec else _DOMAIN_WEIGHT.get(
+            row.domain, 0)
+
     ranked.sort(key=lambda r: (
-        -_SEVERITY.get(r.status, 0) * 10
-        - _DOMAIN_WEIGHT.get(r.domain, 0),
-        r.domain, r.name))
+        -_severity(r) * 10 - _weight(r), r.domain, r.name))
     out = []
     for rank, row in enumerate(ranked, start=1):
         entry = row.to_dict()
         entry["rank"] = rank
         entry["gap_reason"] = (
+            f"stale verified_live in {row.domain} "
+            f"(age {row.age_days}d > {stale_after_days()}d window; "
+            f"re-verify)"
+            if row.status == "verified_live" and row.stale else
             f"{row.status} in {row.domain} "
             f"(severity {_SEVERITY.get(row.status, 0)}, "
             f"domain weight {_DOMAIN_WEIGHT.get(row.domain, 0)})")
         out.append(entry)
     return out[:limit] if limit and limit > 0 else out
+
+
+def query_rows(rows: list[Row], *, domain: str = "", status: str = "",
+               text: str = "", stale_only: bool = False,
+               limit: int = 0) -> list[dict[str, Any]]:
+    """Filter rows by domain/status/free text/staleness (the list
+    surface every consumer otherwise re-implements serially)."""
+    needle = text.strip().lower()
+    out = []
+    for row in rows:
+        if domain and row.domain != domain:
+            continue
+        if status and row.status != status:
+            continue
+        if stale_only and not row.stale:
+            continue
+        if needle and needle not in (
+                f"{row.domain} {row.name} {row.evidence}").lower():
+            continue
+        out.append(row.to_dict())
+        if limit and limit > 0 and len(out) >= limit:
+            break
+    return out
+
+
+def diff_matrices(before: dict[str, Any],
+                  after: dict[str, Any]) -> dict[str, Any]:
+    """What changed between two build_matrix outputs: added,
+    removed, status transitions (upgrades AND downgrades named)."""
+    def _index(matrix: dict[str, Any]) -> dict[tuple, dict]:
+        return {(r["domain"], r["name"]): r
+                for r in matrix.get("rows", [])}
+
+    old, new = _index(before), _index(after)
+    transitions = []
+    for key in sorted(old.keys() & new.keys()):
+        if old[key]["status"] != new[key]["status"]:
+            transitions.append({
+                "domain": key[0], "name": key[1],
+                "was": old[key]["status"], "now": new[key]["status"]})
+    return {
+        "added": [{"domain": k[0], "name": k[1],
+                   "status": new[k]["status"]}
+                  for k in sorted(new.keys() - old.keys())],
+        "removed": [{"domain": k[0], "name": k[1],
+                     "status": old[k]["status"]}
+                    for k in sorted(old.keys() - new.keys())],
+        "transitions": transitions,
+        "unchanged": sum(1 for k in old.keys() & new.keys()
+                         if old[k]["status"] == new[k]["status"]),
+    }
+
+
+def _parse_date(raw: str) -> date | None:
+    """ISO date or datetime -> date; None when unparseable."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    # Month/year precision is a stated date in the seed sources
+    # ("2026-10"); read it as the start of that period.
+    if len(text) == 7 and text[4] == "-":
+        text += "-01"
+    elif len(text) == 4 and text.isdigit():
+        text += "-01-01"
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
 
 
 def run_evidence_qa(rows: list[Row]) -> dict[str, Any]:
@@ -935,8 +1338,13 @@ def run_evidence_qa(rows: list[Row]) -> dict[str, Any]:
     Mutates ``rows`` in place; returns the QA report.
     """
     violations: list[dict[str, Any]] = []
+    known_domains = set(registered_domains())
+    window = stale_after_days()
+    today = date.today()
     for row in rows:
         problem = ""
+        if row.domain not in known_domains:
+            problem = f"domain {row.domain!r} is not registered"
         if row.status not in STATUSES:
             problem = f"status {row.status!r} is not in the charter"
         elif row.status == "verified_live" and not row.evidence.strip():
@@ -945,17 +1353,38 @@ def run_evidence_qa(rows: list[Row]) -> dict[str, Any]:
             problem = "verified_live without a stated last-verified date"
         elif row.status == "docs_verified" and not row.evidence.strip():
             problem = "docs_verified without evidence"
+        elif row.status in ("verified_live", "docs_verified") \
+                and row.last_verified:
+            parsed = _parse_date(row.last_verified)
+            if parsed is None:
+                problem = (f"last-verified date "
+                           f"{row.last_verified!r} is unparseable")
+            elif parsed > today:
+                problem = (f"last-verified date "
+                           f"{row.last_verified!r} is in the future")
         if problem:
+            demote = row.status in ("verified_live", "docs_verified") \
+                or row.status not in STATUSES
             violations.append({
                 "domain": row.domain, "name": row.name,
-                "was": row.status, "now": "unknown",
+                "was": row.status,
+                "now": "unknown" if demote else row.status,
                 "problem": problem})
-            row.evidence = (
-                f"{row.evidence} [Evidence QA demoted "
-                f"{row.status} -> unknown: {problem}]").strip()
-            row.status = "unknown"
-            row.last_verified = ""
-        elif row.status in ("unverified", "unknown") and row.last_verified:
+            if demote:
+                row.evidence = (
+                    f"{row.evidence} [Evidence QA demoted "
+                    f"{row.status} -> unknown: {problem}]").strip()
+                row.status = "unknown"
+                row.last_verified = ""
+        # Freshness: stamp age/stale on every dated verified row.
+        parsed = _parse_date(row.last_verified) \
+            if row.last_verified else None
+        row.age_days = (today - parsed).days if parsed else None
+        row.stale = bool(
+            window and row.status in ("verified_live", "docs_verified")
+            and row.age_days is not None and row.age_days > window)
+        if not problem and row.status in ("unverified", "unknown") \
+                and row.last_verified:
             violations.append({
                 "domain": row.domain, "name": row.name,
                 "was": row.status, "now": row.status,
@@ -1012,6 +1441,7 @@ def build_matrix(root: Path | None = None,
     direction → summary.  Read-only: writes nothing.  The pipeline
     stages and per-department workload are part of the output, so
     the operation is inspectable alongside its conclusions."""
+    started = time.perf_counter()
     rows = seed_rows(root)
     seeded_count = len(rows)
     entries, error = load_ledger(home)
@@ -1042,7 +1472,15 @@ def build_matrix(root: Path | None = None,
          "action": "publish summary with pipeline",
          "rows_out": len(rows)},
     ]
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    _record("build_matrix", error is None,
+            detail=f"rows={len(rows)} gaps={len(gap_rows)} "
+                   f"demoted={qa['demoted']}"
+                   + (f" ledger_error={error}" if error else ""),
+            latency_ms=elapsed_ms,
+            status=None if error is None else "errored")
     return {
+        "elapsed_ms": round(elapsed_ms, 2),
         "rows": [r.to_dict() for r in rows],
         "summary": summarize(rows),
         "ledger": ledger,

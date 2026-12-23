@@ -70,7 +70,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import NoMoralsError, http_status_of
-from ..core.failures import record_failure
+from .failures import record_failure
 from ..core.http import HttpClient, HttpResponse
 from ..core.logging_setup import get_logger
 from ..documents.errors import DocumentError
@@ -81,6 +81,7 @@ from ..tools.browser import parse_html
 from ..tools.web import RobotsCache
 from .corpus import CanonCorpus, ManifestEntry
 from .errors import CorpusError, IngestError
+from .learning import record_outcome as _record_outcome
 
 __all__ = [
     "ArchiveIngestor",
@@ -549,25 +550,62 @@ class ArchiveIngestor:
         printing the text came from — the Gutenberg scholarly-rigor
         criticism) into the manifest notes when the entry has none.
         """
-        entry.validate()
-        data = self.fetch_bytes(entry.source_url)
+        try:
+            entry.validate()
+            data = self.fetch_bytes(entry.source_url)
+        except Exception as exc:
+            _record_outcome(
+                "ingest_entry", False,
+                detail=f"slug={entry.slug} "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
+            raise
         digest = hashlib.sha256(data).hexdigest()
         if entry.sha256 == digest and entry.ingested_at:
+            _record_outcome(
+                "ingest_entry", True,
+                detail=f"slug={entry.slug} already ingested, "
+                       f"unchanged bytes")
             return entry  # already ingested, unchanged bytes
         filename = self._filename_for(entry.source_url, f"{entry.slug}.bin")
-        text = self.parse(data, filename)
-        if edition and not entry.notes:
-            entry.notes = f"source edition: {edition[:300]}"
         try:
-            self.corpus.get(entry.slug)
-        except CorpusError:
-            self.corpus.register(entry)
-        return self.corpus.ingest_text(entry.slug, text)
+            text = self.parse(data, filename)
+            if edition and not entry.notes:
+                entry.notes = f"source edition: {edition[:300]}"
+            try:
+                self.corpus.get(entry.slug)
+            except CorpusError:
+                self.corpus.register(entry)
+            result = self.corpus.ingest_text(entry.slug, text)
+        except Exception as exc:
+            _record_outcome(
+                "ingest_entry", False,
+                detail=f"slug={entry.slug} "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
+            raise
+        _record_outcome("ingest_entry", True,
+                        detail=f"slug={entry.slug} ingested "
+                               f"{len(text)} chars")
+        return result
 
     def ingest_text(self, slug: str, text: str, *,
                     translator: str = "") -> ManifestEntry:
         """Direct text ingest passthrough to the corpus."""
-        return self.corpus.ingest_text(slug, text, translator=translator)
+        try:
+            result = self.corpus.ingest_text(
+                slug, text, translator=translator)
+        except Exception as exc:
+            _record_outcome(
+                "ingest_text", False,
+                detail=f"slug={slug} "
+                       f"{type(exc).__name__}: {exc}"[:200],
+                status="errored")
+            raise
+        _record_outcome("ingest_text", True,
+                        detail=f"slug={slug} ingested "
+                               f"{len(text or '')} chars")
+        return result
 
     # ── search ────────────────────────────────────────────────────────
     #: Search backends tried in order (each can be disabled via the
@@ -623,6 +661,7 @@ class ArchiveIngestor:
         merged: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         failures: list[str] = []
+        answered = 0  # backends that responded (even empty)
         for name in order:
             t0 = time.perf_counter()
             try:
@@ -635,6 +674,7 @@ class ArchiveIngestor:
                 _record_wisdom_search(reg, name, [],
                                       time.perf_counter() - t0, exc)
                 continue
+            answered += 1
             _record_wisdom_search(reg, name, found,
                                   time.perf_counter() - t0, None)
             for cand in found:
@@ -668,6 +708,7 @@ class ArchiveIngestor:
                     _record_wisdom_grown(reg, grown, [],
                                          time.perf_counter() - t0, exc)
                     continue
+                answered += 1
                 _record_wisdom_grown(reg, grown, found,
                                      time.perf_counter() - t0, None)
                 for cand in found:
@@ -678,10 +719,24 @@ class ArchiveIngestor:
                         merged.append(cand)
                     if len(merged) >= max_results:
                         break
-        if not merged:
+        if not merged and not answered:
+            # Every backend actually failed — that is an error.
+            # (Wave-13: backends that answered with zero candidates
+            # used to raise this too, with an empty failure list —
+            # an honest empty hunt is [], not a backend outage.)
+            _record_outcome(
+                "search", False,
+                detail=f"all backends failed: "
+                       f"{'; '.join(failures)}"[:200],
+                status="errored")
             raise IngestError(
                 query, "every search backend failed: "
                 + "; ".join(failures))
+        _record_outcome(
+            "search", bool(merged),
+            detail=(f"{len(merged)} candidates, "
+                    f"{answered} backends answered, "
+                    f"{len(failures)} failed"))
         return merged[:max_results]
 
     def _search_gutendex(self, query: str, tradition: str,

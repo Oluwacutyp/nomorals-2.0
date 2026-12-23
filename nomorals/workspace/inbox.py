@@ -68,6 +68,22 @@ log = get_logger(__name__)
 
 #: background sweep cadence for InboxWatcher
 SWEEP_INTERVAL_S = 120.0
+#: Parallel sweep width: NM_INBOX_SWEEP_WORKERS (default 4, 0 =
+#: unlimited — one worker per pending item, owner choice).  A serial
+#: sweep let one slow handler (research/media) block every room and
+#: every owner-priority item behind it for the whole backlog.
+register_cap("NM_INBOX_SWEEP_WORKERS", 4, area="workspace",
+             what="parallel inbox sweep workers (0 = unlimited)")
+
+
+def sweep_workers(requested: int | None = None) -> int:
+    if requested is not None:
+        return max(0, int(requested))
+    try:
+        return max(0, int(os.environ.get("NM_INBOX_SWEEP_WORKERS", "4")
+                          or 0))
+    except ValueError:
+        return 4
 #: a `processing` item older than this is presumed crashed → back to `pending`
 STALE_PROCESSING_S = 30 * 60.0
 #: intake caps (spec §3) — configurable, 0 = unlimited
@@ -1561,6 +1577,22 @@ class Inbox:
         item.status, item.error = "failed", error[:2000]
         return item
 
+    def _learn(self, action: str, success: bool, *,
+               status: str | None = None, detail: str = "",
+               started: float | None = None) -> None:
+        """True-label department learning, fail-open: processed =
+        success, handler/classify/finish failure = errored,
+        needs_input = denied (the route needs the owner; the
+        department was not incompetent and it is not success)."""
+        try:
+            from .department import record_workspace_outcome
+            record_workspace_outcome(
+                action, success, status=status, detail=detail[:200],
+                latency_ms=((time.time() - started) * 1000.0
+                            if started else None))
+        except Exception:  # noqa: BLE001 - learning never breaks intake
+            pass
+
     def process(self, item: InboxItem) -> InboxItem:
         """Classify + act on one item. Idempotent via _claim()."""
         if not self._claim(item.id):
@@ -1570,59 +1602,151 @@ class Inbox:
             intent = self.classify(item)
         except Exception as exc:  # noqa: BLE001 - classification must not kill sweeps
             log.error("inbox: classify failed for %s: %s", item.id, exc)
+            self._learn("inbox_classify", False, status="errored",
+                        detail=str(exc), started=started)
             return self._fail(item, "", f"classify: {exc}")
         handler = self.handlers.get(intent)
         if handler is None:
+            self._learn("inbox_process", False, status="denied",
+                        detail=f"no handler for intent {intent!r}",
+                        started=started)
             return self._fail(item, intent, f"no handler for intent {intent!r}")
         try:
             result = handler(self, item)
         except Exception as exc:  # noqa: BLE001 - one bad item never kills a sweep
             log.error("inbox: handler %s failed for %s: %s",
                       intent, item.id, exc)
+            self._learn(f"inbox_{intent}", False, status="errored",
+                        detail=str(exc), started=started)
             return self._fail(item, intent, f"{intent}: {exc}")
         outcome = "processed"
         if intent == "needs_input" or result.disposition == "stay":
             outcome = "needs_input"
-        item = self._finish(item, intent, result, outcome)
+        try:
+            item = self._finish(item, intent, result, outcome)
+        except Exception as exc:  # noqa: BLE001
+            # A finish failure (move/DB) must not strand the item in
+            # `processing` until the 30-min stale recovery: fail it
+            # honestly now so it is visible and retryable.
+            log.error("inbox: finish failed for %s: %s", item.id, exc)
+            self._learn(f"inbox_{intent}", False, status="errored",
+                        detail=f"finish: {exc}", started=started)
+            return self._fail(item, intent, f"finish: {exc}")
         item._notify_line = redact_secrets(result.notify)  # noqa: SLF001
         log.info("inbox: %s → %s (%s, %.1fs)", item.name, intent,
                  item.status, time.time() - started)
+        if outcome == "needs_input":
+            self._learn(f"inbox_{intent}", False, status="denied",
+                        detail="needs owner input", started=started)
+        else:
+            self._learn(f"inbox_{intent}", True, started=started)
         return item
 
-    def sweep(self) -> dict[str, Any]:
-        """One sweep cycle: oldest pending first. Returns a report."""
+    def sweep(self, *, workers: int | None = None,
+              max_items: int = 0) -> dict[str, Any]:
+        """One sweep cycle, parallel and fair.
+
+        Scheduling: owner-priority items first; then effective
+        priority (declared priority + aging, +1 per 10 min waited,
+        capped below the owner band so nothing starves forever and
+        aged background never jumps the owner); within that, rooms
+        round-robin so one room's backlog cannot monopolise the
+        sweep.  Items run on ``workers`` threads (default
+        ``NM_INBOX_SWEEP_WORKERS`` = 4, 0 = unlimited): one slow
+        handler blocks only its own worker, never every room.
+        A note that targets another pending file still runs BEFORE
+        that file (dependency phase), everything else is parallel.
+        ``max_items`` bounds one cycle (0 = all pending).
+        """
         if not self._sweep_lock.acquire(blocking=False):
             return {"swept": False, "reason": "sweep already running"}
+        started = time.time()
         try:
             table = self._items_table()
             if table is not None:
                 rows = table.find({"status": "pending"})
-                rows.sort(key=lambda r: (-int(r["priority"]),
-                                         float(r["received_at"])))
                 pending = [self._row_to_item(r) for r in rows]
             else:
                 pending = [self._row_to_item(r) for r in self.db.query(
-                    "SELECT * FROM inbox_items WHERE status='pending'"
-                    " ORDER BY priority DESC, received_at ASC")]
-            # a note that names another pending file must run BEFORE that
-            # file's default intent consumes it (e.g. `@square photo.jpg`)
+                    "SELECT * FROM inbox_items WHERE status='pending'")]
+            now = time.time()
+            def eff(it: InboxItem) -> float:
+                aged = it.priority + min(
+                    9.0, max(0.0, now - it.received_at) / 600.0)
+                return aged if it.priority >= 10 else min(9.0, aged)
+            pending.sort(key=lambda it: (-eff(it), it.received_at))
+            # per-room round-robin (owner band stays strictly first)
+            owner = [it for it in pending if it.priority >= 10]
+            rest = [it for it in pending if it.priority < 10]
+            by_room: dict[str, list[InboxItem]] = {}
+            for it in rest:
+                by_room.setdefault(it.room or "", []).append(it)
+            fair: list[InboxItem] = []
+            while by_room:
+                for room in list(by_room):
+                    fair.append(by_room[room].pop(0))
+                    if not by_room[room]:
+                        del by_room[room]
+            pending = owner + fair
+            if max_items and max_items > 0:
+                pending = pending[:max_items]
+            # directive dependency: targeted files wait for their note
             by_path = {it.path: it for it in pending}
             targeted: set[str] = set()
             for it in pending:
                 if it.kind == "note":
+                    # Sidecar dependency: a note beside a pending
+                    # media file (same stem) is claimed BY the media
+                    # item — the note must wait, or parallel sweep
+                    # processes it as a plain summary before the
+                    # media handler can consume it.
+                    p = Path(it.path)
+                    for mext in IMAGE_EXTS | VIDEO_EXTS:
+                        sibling = str(p.parent / f"{p.stem}{mext}")
+                        if sibling in by_path:
+                            targeted.add(it.path)
+                            break
                     try:
                         d = self._directive_for(it)
                     except Exception:  # noqa: BLE001 - never break a sweep
                         d = None
                     if d and d[2] and d[2] != it.path and d[2] in by_path:
                         targeted.add(d[2])
-            pending.sort(key=lambda it: (it.path in targeted, -it.priority,
-                                         it.received_at))
+            phase1 = [it for it in pending if it.path not in targeted]
+            phase2 = [it for it in pending if it.path in targeted]
+            width = sweep_workers(workers)
+            results: dict[str, InboxItem] = {}
+            def run_phase(items: list[InboxItem]) -> None:
+                if not items:
+                    return
+                n = len(items) if width == 0 else min(width, len(items))
+                if n <= 1:
+                    for it in items:
+                        results[it.id] = self.process(it)
+                    return
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(
+                        max_workers=n,
+                        thread_name_prefix="nm-inbox-sweep") as pool:
+                    futures = {pool.submit(self.process, it): it
+                               for it in items}
+                    for fut, it in futures.items():
+                        try:
+                            results[it.id] = fut.result()
+                        except Exception as exc:  # noqa: BLE001
+                            # process() already fails items honestly;
+                            # this is a last-resort guard so one item
+                            # never kills the sweep report.
+                            log.error("inbox sweep item %s crashed: %s",
+                                      it.id, exc)
+                            results[it.id] = it
+            run_phase(phase1)
+            run_phase(phase2)
             lines: list[str] = []
             counts: dict[str, int] = {}
             intents: dict[str, int] = {}
-            for row_item in pending:
-                item = self.process(row_item)
+            for row_item in pending:  # report in scheduled order
+                item = results.get(row_item.id, row_item)
                 counts[item.status] = counts.get(item.status, 0) + 1
                 key = item.intent or item.status
                 intents[key] = intents.get(key, 0) + 1
@@ -1637,7 +1761,9 @@ class Inbox:
                 title, _, body = lines[0][2:].partition(": ")
                 self._notify("inbox", f"inbox: {title}", body)
             return {"swept": True, "pending_found": len(pending),
-                    "counts": counts, "intents": intents}
+                    "counts": counts, "intents": intents,
+                    "workers": width,
+                    "duration_s": round(time.time() - started, 3)}
         finally:
             self._sweep_lock.release()
 

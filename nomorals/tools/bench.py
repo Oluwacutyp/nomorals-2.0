@@ -17,7 +17,7 @@ def register(registry: Any) -> Any:
                      "stats, doctor and run history. Parallel lanes, "
                      "honest baselines, learns success and failure."),
         capability="fs.read",
-        parameters={"action": "str — status|metrics|learning|doctor|history"},
+        parameters={"action": "str — status|metrics|learning|doctor|history|dept-speed"},
     )
     def _tool(action: str = "status") -> dict[str, Any]:
         from .. import bench as _b
@@ -30,10 +30,12 @@ def register(registry: Any) -> Any:
             return {"ok": True, "learning": _b.learning_stats()}
         if action == "doctor":
             return {"ok": True, "doctor": _b.doctor()}
+        if action in ("dept-speed", "dept_speed", "speed-proof"):
+            return {"ok": True, "speed_proofs": _b.department_speed_proofs()}
         if action == "history":
             return {"ok": True, "history": _b.run_history()}
         return {"ok": False, "error": f"unknown action {action!r}",
                 "actions": ["status", "metrics", "learning", "doctor",
-                            "history"]}
+                            "history", "dept-speed"]}
 
     return _tool

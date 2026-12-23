@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,7 @@ from .department import (
     learning_stats,
     metrics as department_metrics,
     record_outcome,
+    resolve_workers,
     verification_summary,
 )
 
@@ -105,6 +107,9 @@ class TrainingJobResult:
     verification: dict[str, Any] = field(default_factory=dict)
     #: Deep-eval gate evidence (ok/verified/status/report) or {}.
     deep_eval: dict[str, Any] = field(default_factory=dict)
+    #: Every mission a resume leg drove (run() resuming several
+    #: interrupted pipelines reports all of them, never just [0]).
+    resumed: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -125,6 +130,7 @@ class TrainingJobResult:
             "error": self.error,
             "verification": self.verification,
             "deep_eval": self.deep_eval,
+            "resumed": self.resumed,
         }
 
 
@@ -201,6 +207,57 @@ class SelfImprovementJob:
         #: honestly cannot force).
         self._owner_force: dict[str, Any] = {}
 
+    def _clone(self) -> "SelfImprovementJob":
+        """Per-mission job for parallel resume lanes: shared context/
+        policy/provider/deep-eval/owner-force, private mutable state
+        (collection, last deep-eval) so lanes never race each other."""
+        clone = SelfImprovementJob(
+            self.context, policy=self.policy, provider=self.provider,
+            collector=self.collector,
+            deep_eval_responder=self.deep_eval_responder,
+            deep_eval_baseline=self.deep_eval_baseline,
+            deep_eval_measurable=self.deep_eval_measurable)
+        clone._owner_force = dict(self._owner_force)
+        return clone
+
+    def _drive_resumes(self, mission_ids: list[str], *,
+                       max_iterations: int,
+                       ) -> list[TrainingJobResult]:
+        """Resume claimed missions on parallel lanes, input order.
+
+        Every claim is released in a finally per mission — one
+        mission raising can never leak the others' claims into
+        _IN_FLIGHT and starve every future run as "already in
+        flight".  A raising mission becomes its own failed result;
+        the rest still drive.  Width is profile-aware with the
+        unlimited owner override (resolve_workers).
+        """
+        def _one(mission_id: str) -> TrainingJobResult:
+            job = self._clone()
+            runner = _PipelineRunner(job, job.context, store=job.store)
+            try:
+                mission_result = runner.resume(
+                    mission_id, max_iterations=max_iterations,
+                    reflect=True)
+                return job._result(
+                    mission_result, job.status()["decision"])
+            except Exception as exc:  # noqa: BLE001 - per-mission result
+                return TrainingJobResult(
+                    status="failed", mission_id=mission_id,
+                    error=f"{type(exc).__name__}: {exc}")
+            finally:
+                _IN_FLIGHT.discard(mission_id)
+
+        if len(mission_ids) <= 1:
+            return [_one(m) for m in mission_ids]
+        width = resolve_workers(items=len(mission_ids))
+        if width == 1:
+            return [_one(m) for m in mission_ids]
+        with ThreadPoolExecutor(
+                max_workers=width,
+                thread_name_prefix="self-improvement-resume") as pool:
+            return list(pool.map(_one, mission_ids))
+
     @property
     def data_dir(self) -> Path:
         settings = self.context.settings
@@ -212,17 +269,36 @@ class SelfImprovementJob:
         return settings.resolve(settings.training.output_dir)
 
     def status(self) -> dict[str, Any]:
-        state = policy_status(self.db, policy=self.policy)
+        # Independent probes on parallel lanes; status is called
+        # under the run-claim lock, so it must never queue serially.
+        probes = {
+            "policy": lambda: policy_status(self.db, policy=self.policy),
+            "runs": self.runs.stats,
+            "learning": lambda: learning_stats().get("shared", {}),
+            "department_metrics": department_metrics,
+        }
+        width = resolve_workers(items=len(probes))
+        if width == 1:
+            values = {name: fn() for name, fn in probes.items()}
+        else:
+            with ThreadPoolExecutor(
+                    max_workers=width,
+                    thread_name_prefix="self-improvement-status") as pool:
+                futures = {name: pool.submit(fn)
+                           for name, fn in probes.items()}
+                values = {name: fut.result()
+                          for name, fut in futures.items()}
+        state = values["policy"]
         decision: PolicyDecision = state.pop("decision")
         state["policy"] = dict(vars(self.policy))
         state.update(
             {
                 "decision": decision.to_dict(),
-                "runs": self.runs.stats(),
+                "runs": values["runs"],
                 "provider": self.provider,
                 "department": "self_improvement",
-                "learning": learning_stats().get("shared", {}),
-                "department_metrics": department_metrics(),
+                "learning": values["learning"],
+                "department_metrics": values["department_metrics"],
                 "deep_eval": self._last_deep_eval or {
                     "verified": False, "status": "not_run",
                     "report": "deep-eval UNVERIFIED: not run yet"},
@@ -247,7 +323,7 @@ class SelfImprovementJob:
         result = self.collector.collect(
             limit=limit,
             output_dir=self.data_dir,
-            name=f"collected-{int(time.time())}",
+            name=f"collected-{time.time_ns()}",
             register=True,
         )
         self._collection = result
@@ -265,14 +341,29 @@ class SelfImprovementJob:
         that one is a crash victim and stays resumable.
         """
         live: set[str] = set(_IN_FLIGHT)
-        for mission in self.store.list(active_only=True):
-            if mission.metadata.get("pipeline") != "collect-curate-train-evaluate-promote":
-                continue
+        candidates = [
+            m for m in self.store.list(active_only=True)
+            if (m.metadata or {}).get("pipeline") == _PIPELINE_TAG]
+
+        def _alive(mission: Any) -> str | None:
             try:
-                if mission_liveness(mission).get("alive"):
-                    live.add(mission.id)
-            except Exception:  # noqa: BLE001 - a bad row must not block training
-                continue
+                return mission.id if mission_liveness(
+                    mission).get("alive") else None
+            except Exception:  # noqa: BLE001 - bad row never blocks
+                return None
+
+        if len(candidates) > 1:
+            width = resolve_workers(items=len(candidates))
+            if width > 1:
+                with ThreadPoolExecutor(
+                        max_workers=width,
+                        thread_name_prefix="self-improvement-live") as pool:
+                    found = list(pool.map(_alive, candidates))
+            else:
+                found = [_alive(m) for m in candidates]
+        else:
+            found = [_alive(m) for m in candidates]
+        live.update(mid for mid in found if mid)
         return live
 
     def run(
@@ -315,10 +406,13 @@ class SelfImprovementJob:
         never persisted).  Force is recorded as forced, never as
         verified.
         """
-        if owner_force_promote:
-            self._owner_force = {
-                "approver": approver, "reason": reason,
-                "confirmation_token": confirmation_token}
+        # Force is per-call, never sticky: a skipped/failed call must
+        # not leave a live confirmation token armed for the next run
+        # on this job instance.
+        self._owner_force = ({
+            "approver": approver, "reason": reason,
+            "confirmation_token": confirmation_token}
+            if owner_force_promote else {})
         started = time.perf_counter()
         # Claim exactly one pipeline under the run lock (2026-12-04):
         # liveness check, resume-claim, create-claim, all atomically.
@@ -357,7 +451,7 @@ class SelfImprovementJob:
             # the crash: trigger metrics alone cannot tell an unfinished
             # run from a completed one.
             resumable = [m for m in self.store.resumable()
-                         if m.metadata.get("pipeline") == _PIPELINE_TAG
+                         if (m.metadata or {}).get("pipeline") == _PIPELINE_TAG
                          and m.id not in live]
             if resumable:
                 for m in resumable:
@@ -402,21 +496,25 @@ class SelfImprovementJob:
                     metadata={"pipeline": _PIPELINE_TAG, "provider": self.provider},
                 )
                 _IN_FLIGHT.add(mission.id)
-        # Drive outside the lock.
+        # Drive outside the lock, on parallel lanes: several
+        # interrupted pipelines resume concurrently (per-mission job
+        # clones), every claim released even if one raises, and
+        # every result reported — never just the first.
         if to_resume:
-            results: list[TrainingJobResult] = []
-            for mission_id in to_resume:
-                runner = _PipelineRunner(self, self.context,
-                                         store=self.store)
-                try:
-                    mission_result = runner.resume(
-                        mission_id, max_iterations=max_iterations,
-                        reflect=True)
-                    results.append(self._result(
-                        mission_result, self.status()["decision"]))
-                finally:
-                    _IN_FLIGHT.discard(mission_id)
-            return self._finish(results[0], "run_resume", started)
+            try:
+                results = self._drive_resumes(
+                    to_resume, max_iterations=max_iterations)
+            finally:
+                self._owner_force = {}
+            head = results[0]
+            head.resumed = [r.to_dict() for r in results]
+            if len(results) > 1 and any(
+                    r.status != MissionStatus.DONE for r in results):
+                head.error = head.error or "; ".join(
+                    f"{r.mission_id}: {r.status} {r.error}".strip()
+                    for r in results
+                    if r.status != MissionStatus.DONE)
+            return self._finish(head, "run_resume", started)
         # `mission` and `decision` are set here: the lock block returns
         # on every other path (live skip, policy skip) or sets them.
         runner = _PipelineRunner(self, self.context, store=self.store)
@@ -424,45 +522,58 @@ class SelfImprovementJob:
             mission_result = runner.run(mission, max_iterations=max_iterations, reflect=True)
         finally:
             _IN_FLIGHT.discard(mission.id)
+            self._owner_force = {}
         return self._finish(
             self._result(mission_result, decision), "run", started)
 
-    def resume(self, mission_id: str, *, max_iterations: int = 8) -> TrainingJobResult:
+    def resume(self, mission_id: str, *, max_iterations: int = 8,
+               owner_force_promote: bool = False,
+               approver: str = "", reason: str = "",
+               confirmation_token: str = "") -> TrainingJobResult:
         """Resume a previously interrupted pipeline mission after a crash.
 
-        A pipeline mission another call already claimed (in flight) is
-        not driven twice: the caller gets a skipped result instead.
+        A mission another call already claimed (in flight) is not
+        driven twice: the caller gets a skipped result instead.
+        Owner force can be supplied fresh on resume (the token is
+        never persisted, so a crash-resume honestly needs it again);
+        it is per-call and cleared afterwards, never sticky.
         """
-        is_pipeline = False
-        try:
-            mission = self.store.get(mission_id)
-            is_pipeline = ((mission.metadata or {}).get("pipeline")
-                           == _PIPELINE_TAG)
-        except Exception:  # noqa: BLE001 - unknown id: drive as before
-            pass
-        if is_pipeline:
-            with _RUN_LOCK:
-                if mission_id in _IN_FLIGHT:
-                    return TrainingJobResult(
-                        status="skipped",
-                        skipped=True,
-                        reason="training already in flight "
-                        f"(mission {mission_id})",
-                        decision=self.status()["decision"],
-                    )
-                _IN_FLIGHT.add(mission_id)
+        self._owner_force = ({
+            "approver": approver, "reason": reason,
+            "confirmation_token": confirmation_token}
+            if owner_force_promote else {})
+        with _RUN_LOCK:
+            if mission_id in _IN_FLIGHT:
+                self._owner_force = {}
+                record_outcome(
+                    "self_improvement", "resume", False,
+                    detail=f"training already in flight (mission "
+                           f"{mission_id}); pending, not success",
+                    status="pending")
+                return TrainingJobResult(
+                    status="skipped",
+                    skipped=True,
+                    reason="training already in flight "
+                    f"(mission {mission_id})",
+                    decision=self.status()["decision"],
+                )
+            _IN_FLIGHT.add(mission_id)
         started = time.perf_counter()
         runner = _PipelineRunner(self, self.context, store=self.store)
         try:
             mission_result = runner.resume(mission_id, max_iterations=max_iterations, reflect=True)
         finally:
-            if is_pipeline:
-                _IN_FLIGHT.discard(mission_id)
+            _IN_FLIGHT.discard(mission_id)
+            self._owner_force = {}
         return self._finish(
             self._result(mission_result, self.status()["decision"]),
             "resume", started)
 
-    def resume_all(self, *, max_iterations: int = 8) -> list[TrainingJobResult]:
+    def resume_all(self, *, max_iterations: int = 8,
+                   owner_force_promote: bool = False,
+                   approver: str = "", reason: str = "",
+                   confirmation_token: str = "",
+                   ) -> list[TrainingJobResult]:
         """Resume every interrupted automatic-training mission, newest first.
 
         Missions that are genuinely still running (fresh heartbeat / live
@@ -471,23 +582,26 @@ class SelfImprovementJob:
         run lock, so two concurrent callers cannot resume the same
         mission.
         """
+        self._owner_force = ({
+            "approver": approver, "reason": reason,
+            "confirmation_token": confirmation_token}
+            if owner_force_promote else {})
         live = self._live_pipeline_mission_ids()
         with _RUN_LOCK:
             targets = [m for m in self.store.resumable()
-                       if m.metadata.get("pipeline") == _PIPELINE_TAG
+                       if (m.metadata or {}).get("pipeline") == _PIPELINE_TAG
                        and m.id not in live
                        and m.id not in _IN_FLIGHT]
             for m in targets:
                 _IN_FLIGHT.add(m.id)
-        results: list[TrainingJobResult] = []
-        for mission in targets:
-            runner = _PipelineRunner(self, self.context, store=self.store)
-            try:
-                mission_result = runner.resume(mission.id, max_iterations=max_iterations, reflect=True)
-                results.append(self._result(mission_result, self.status()["decision"]))
-            finally:
-                _IN_FLIGHT.discard(mission.id)
-        return results
+        try:
+            # Parallel lanes, per-mission clones, every claim
+            # released and every result returned even if one raises.
+            return self._drive_resumes(
+                [m.id for m in targets],
+                max_iterations=max_iterations)
+        finally:
+            self._owner_force = {}
 
     # ── pipeline steps -----------------------------------------------------
     def _step_collect(self, mission: Any) -> dict[str, Any]:
@@ -638,12 +752,35 @@ class SelfImprovementJob:
             self.runs.fail(run, error=error)
             raise RuntimeError(error)
 
-        result = backend.train(
-            train_examples, eval_examples,
-            output_dir=model_dir,
-            base_model=base_model_override or run.base_model,
-            settings=settings,
-        )
+        # Retraining an existing run invalidates every downstream
+        # verdict: a stale gate_passed/deep-eval from the previous
+        # artifact must never be reused for the new model.
+        if run.gate_passed is not None or pipeline.get("deep_eval"):
+            run.gate_passed = None
+            run.error = ""
+            for key in ("deep_eval", "gate_passed", "promoted",
+                        "forced_promotion"):
+                pipeline.pop(key, None)
+            mission.state["pipeline"] = pipeline
+            self.runs.save(run)
+            self.store.save(mission)
+        try:
+            result = backend.train(
+                train_examples, eval_examples,
+                output_dir=model_dir,
+                base_model=base_model_override or run.base_model,
+                settings=settings,
+            )
+        except Exception as exc:
+            # A measured training failure is recorded on the run
+            # (errored), not left RUNNING forever; a crash-resume
+            # can still retrain it (complete() resurrects FAILED).
+            try:
+                self.runs.fail(
+                    run, error=f"{type(exc).__name__}: {exc}")
+            except Exception:  # noqa: BLE001 - settled run: keep cause
+                pass
+            raise
         self.runs.complete(run, metrics=result.metrics, output_path=result.output_path)
         pipeline["run_id"] = run.id
         pipeline["model_path"] = result.output_path
@@ -654,6 +791,46 @@ class SelfImprovementJob:
             "info": result.info,
         }
 
+    def _deep_eval_gate(self, run: Any, pipeline: dict[str, Any],
+                        passed: bool,
+                        deep: dict[str, Any] | None = None) -> bool:
+        """Deep-eval gate evidence (honest verified/unverified): a
+        measured regression/below-bar run is verified failure and
+        blocks promotion; no responder / mock / partial is
+        UNVERIFIED — recorded, never blocking, never recorded as
+        verification.  Owner force at promote is preserved."""
+        if deep is None:
+            deep = deep_eval_evidence(
+                self.deep_eval_responder, self.deep_eval_baseline,
+                measurable=self.deep_eval_measurable)
+        self._last_deep_eval = deep
+        pipeline["deep_eval"] = deep
+        run.metadata["deep_eval"] = {
+            k: deep.get(k) for k in
+            ("ok", "verified", "status", "report", "score")}
+        if deep.get("verified") and deep.get("ok") is False:
+            passed = False
+            run.gate_passed = False
+            run.metadata["deep_eval_blocked"] = True
+            record_outcome(
+                "self_improvement", "deep_eval_gate", False,
+                detail=f"errored: verified deep-eval failure: "
+                       f"{deep.get('report', '')[:200]}",
+                status="errored")
+        elif deep.get("verified") and deep.get("ok"):
+            record_outcome(
+                "self_improvement", "deep_eval_gate", True,
+                detail="verified deep-eval pass")
+        else:
+            record_outcome(
+                "self_improvement", "deep_eval_gate", False,
+                detail=f"deep-eval unverified ({deep.get('status')}): "
+                       "pending evidence, not success",
+                status="pending")
+        self.runs.save(run)
+        pipeline["gate_passed"] = passed
+        return passed
+
     def _step_evaluate(self, mission: Any) -> dict[str, Any]:
         pipeline = mission.state.setdefault("pipeline", {})
         run = self.runs.get(pipeline["run_id"])
@@ -662,7 +839,29 @@ class SelfImprovementJob:
             # "no metrics to evaluate" complaint from the gate machinery
             raise RuntimeError(f"training failed: {run.error}")
         if run.gate_passed is not None:
-            return {"run_id": run.id, "gate_passed": run.gate_passed, "reused": True}
+            # Reuse the regression gate, but deep-eval evidence must
+            # still exist: a crash between runs.evaluate() persisting
+            # gate_passed and the deep-eval leg used to skip deep-eval
+            # forever, so a measured regression could never block.
+            deep = pipeline.get("deep_eval") or (
+                run.metadata or {}).get("deep_eval") or {}
+            if deep:
+                self._last_deep_eval = deep
+                pipeline["deep_eval"] = deep
+                pipeline["gate_passed"] = run.gate_passed
+                return {"run_id": run.id,
+                        "gate_passed": run.gate_passed,
+                        "deep_eval_status": deep.get("status"),
+                        "deep_eval_verified": deep.get("verified"),
+                        "reused": True}
+            passed = self._deep_eval_gate(run, pipeline,
+                                          bool(run.gate_passed))
+            return {"run_id": run.id, "gate_passed": passed,
+                    "deep_eval_status":
+                        pipeline["deep_eval"].get("status"),
+                    "deep_eval_verified":
+                        pipeline["deep_eval"].get("verified"),
+                    "reused": True}
         # Evaluation gate (AA-07): the run's "score" used to come from
         # training loss alone — the golden battery (objective checks
         # on the trained model's own generations) and the unified gate
@@ -677,6 +876,16 @@ class SelfImprovementJob:
         # the run, not silent. A grading failure degrades to the
         # loss-only score, recorded the same way.
         golden_payload: dict[str, Any] = {}
+        # Deep-eval evidence is independent of golden grading: run
+        # it on its own lane concurrently instead of serially after
+        # the golden battery (no starving evaluate behind either).
+        deep_pool = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="self-improvement-deep-eval")
+        deep_future = deep_pool.submit(
+            deep_eval_evidence, self.deep_eval_responder,
+            self.deep_eval_baseline,
+            measurable=self.deep_eval_measurable)
         if run.output_path:
             if (run.backend or "").strip().lower() == "native":
                 try:
@@ -720,45 +929,18 @@ class SelfImprovementJob:
                           "has no local artifact loader")
                 run.metadata["golden_skipped"] = reason
                 golden_payload = {"golden_skipped": reason}
-        passed = self.runs.evaluate(
-            run,
-            metric="score",
-            tolerance=float(self.context.settings.training.regression_tolerance),
-        )
-        # Deep-eval gate evidence (honest verified/unverified): a
-        # measured regression/below-bar run is verified failure and
-        # blocks promotion; no responder / mock / partial is
-        # UNVERIFIED — recorded, never blocking, never recorded as
-        # verification.  Owner force at promote is preserved.
-        deep = deep_eval_evidence(
-            self.deep_eval_responder, self.deep_eval_baseline,
-            measurable=self.deep_eval_measurable)
-        self._last_deep_eval = deep
-        pipeline["deep_eval"] = deep
-        run.metadata["deep_eval"] = {
-            k: deep.get(k) for k in
-            ("ok", "verified", "status", "report", "score")}
-        if deep.get("verified") and deep.get("ok") is False:
-            passed = False
-            run.gate_passed = False
-            run.metadata["deep_eval_blocked"] = True
-            record_outcome(
-                "self_improvement", "deep_eval_gate", False,
-                detail=f"errored: verified deep-eval failure: "
-                       f"{deep.get('report', '')[:200]}",
-                status="errored")
-        elif deep.get("verified") and deep.get("ok"):
-            record_outcome(
-                "self_improvement", "deep_eval_gate", True,
-                detail="verified deep-eval pass")
-        else:
-            record_outcome(
-                "self_improvement", "deep_eval_gate", False,
-                detail=f"deep-eval unverified ({deep.get('status')}): "
-                       "pending evidence, not success",
-                status="pending")
-        self.runs.save(run)
-        pipeline["gate_passed"] = passed
+        try:
+            passed = self.runs.evaluate(
+                run,
+                metric="score",
+                tolerance=float(
+                    self.context.settings.training.regression_tolerance),
+            )
+            deep = deep_future.result()
+        finally:
+            deep_pool.shutdown(wait=False, cancel_futures=True)
+        passed = self._deep_eval_gate(run, pipeline, bool(passed),
+                                      deep=deep)
         return {"run_id": run.id, "gate_passed": passed,
                 "metrics": run.metrics,
                 "deep_eval_status": deep.get("status"),
@@ -791,10 +973,19 @@ class SelfImprovementJob:
             pipeline["promoted"] = promoted
             pipeline["forced_promotion"] = bool(promoted)
             if promoted:
+                # Force/permission is never success and never
+                # verified: it grades only the access path.
                 record_outcome(
-                    "self_improvement", "force_promote", True,
+                    "self_improvement", "force_promote", False,
                     detail="owner force-promoted despite gate; "
-                           "forced, not verified")
+                           "forced, not verified",
+                    status="permission")
+            else:
+                record_outcome(
+                    "self_improvement", "force_promote", False,
+                    detail="denied: registry gate mode refused "
+                           "owner force",
+                    status="denied")
             return {"run_id": run.id, "promoted": promoted,
                     "gate_passed": run.gate_passed, "forced": True}
         promoted = self.runs.promote(run)
@@ -808,6 +999,17 @@ class SelfImprovementJob:
                 "self_improvement", "promote", False,
                 detail="errored: promotion rejected by gate",
                 status="errored")
+        elif run.gate_passed:
+            record_outcome(
+                "self_improvement", "promote", False,
+                detail="errored: gate passed but promotion refused",
+                status="errored")
+        else:
+            record_outcome(
+                "self_improvement", "promote", False,
+                detail="promotion pending: gate not evaluated; "
+                       "pending, not success",
+                status="pending")
         return {"run_id": run.id, "promoted": promoted, "gate_passed": run.gate_passed}
 
     def _finish(self, result: TrainingJobResult, action: str,

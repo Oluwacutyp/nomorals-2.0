@@ -45,8 +45,10 @@ to audit — the reply says so where the provider says so.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -59,6 +61,13 @@ from pathlib import Path
 from typing import Any
 
 from ..core.logging_setup import get_logger
+from .store import (
+    atomic_json_write,
+    note_save_error,
+    parallel_map,
+    read_json_store,
+    record_outcome,
+)
 
 _log = get_logger(__name__)
 
@@ -377,36 +386,77 @@ class LearningCollection:
         self.path: Path | None = (
             Path(home) / _COLLECTION_FILENAME if home is not None else None)
         self.entries: dict[str, CollectionEntry] = {}
-        if self.path is not None and self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                for raw in data.get("entries", {}).values():
-                    entry = CollectionEntry.from_dict(raw)
-                    self.entries[entry.slug] = entry
-            except Exception:  # noqa: BLE001 — corrupt store reseeds
-                _log.warning("learning collection unreadable; reseeding",
-                             exc_info=True)
-                self.entries = {}
+        self._lock = threading.RLock()
+        self._defer = 0
+        self._dirty = False
+        self.last_save_error = ""
+        self.recovery: dict[str, Any] = {"quarantined": None, "error": ""}
+        self.skipped_rows = 0
+        if self.path is not None:
+            # Corruption quarantines (preserved), never silently eaten
+            # and overwritten; one bad row skips, the rest survive.
+            data, self.recovery = read_json_store(self.path)
+            raw_entries = data.get("entries")
+            if isinstance(raw_entries, dict):
+                for raw in raw_entries.values():
+                    try:
+                        entry = CollectionEntry.from_dict(raw)
+                    except Exception:  # noqa: BLE001 — skip bad row
+                        self.skipped_rows += 1
+                        continue
+                    if entry.slug:
+                        self.entries[entry.slug] = entry
         if not self.entries:
             for entry in SEED_ENTRIES:
                 self.entries[entry.slug] = entry
             self._save()
+
+    @contextlib.contextmanager
+    def batch(self):
+        """Defer saves: many mutations, one durable write at exit."""
+        with self._lock:
+            self._defer += 1
+            try:
+                yield self
+            finally:
+                self._defer -= 1
+                if not self._defer and self._dirty:
+                    self._save()
+
+    def health(self) -> dict[str, Any]:
+        """Collection health: census by health state + recovery."""
+        with self._lock:
+            by_health: dict[str, int] = {}
+            for entry in self.entries.values():
+                by_health[entry.health_status] = \
+                    by_health.get(entry.health_status, 0) + 1
+            return {"entries": len(self.entries), "by_health": by_health,
+                    "subjects": len(self.subjects()),
+                    "skipped_rows": self.skipped_rows,
+                    "last_save_error": self.last_save_error,
+                    "recovery": self.recovery,
+                    "status": "degraded" if self.last_save_error else "ok"}
 
     # -- persistence ------------------------------------------------------
 
     def _save(self) -> None:
         if self.path is None:
             return
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({
-                "entries": {s: e.to_dict()
-                            for s, e in self.entries.items()},
-            }, indent=2, sort_keys=True), encoding="utf-8")
-            tmp.replace(self.path)
-        except Exception:  # noqa: BLE001 — the collection stays in memory
-            _log.warning("learning collection save failed", exc_info=True)
+        with self._lock:
+            if self._defer:
+                self._dirty = True
+                return
+            try:
+                atomic_json_write(self.path, {
+                    "entries": {s: e.to_dict()
+                                for s, e in self.entries.items()},
+                })
+                self.last_save_error = ""
+                self._dirty = False
+            except Exception as exc:  # noqa: BLE001 — reported in health
+                self.last_save_error = f"{type(exc).__name__}: {exc}"
+                note_save_error(exc)
+                _log.warning("learning collection save failed", exc_info=True)
 
     # -- mutation ---------------------------------------------------------
 
@@ -553,7 +603,8 @@ def check_entry(entry: CollectionEntry, *,
 def refresh_health(collection: LearningCollection, *,
                    fetcher: Fetcher | None = None,
                    now: float | None = None,
-                   max_age_s: float = HEALTH_MAX_AGE_S) -> dict[str, Any]:
+                   max_age_s: float = HEALTH_MAX_AGE_S,
+                   workers: int | None = None) -> dict[str, Any]:
     """Re-probe every entry whose check is missing or stale.
 
     Never raises per entry. Returns the count checked and the slugs
@@ -561,23 +612,45 @@ def refresh_health(collection: LearningCollection, *,
     with them; this function never deletes.
     """
     now = time.time() if now is None else now
-    checked = 0
+    stale = [e for e in list(collection.entries.values())
+             if not (e.checked_at is not None
+                     and now - e.checked_at < max_age_s)]
+    # Probes in parallel on lanes (per-entry key): one entry hanging
+    # to its timeout no longer starves the whole refresh serially.
+    outcomes = parallel_map(
+        lambda e: check_entry(e, fetcher=fetcher, now=now), stale,
+        key=lambda e: f"entry:{e.slug}", workers=workers,
+        action="refresh_health_entry", record=False)
     live = 0
     flagged: list[str] = []
-    for entry in list(collection.entries.values()):
-        if (entry.checked_at is not None
-                and now - entry.checked_at < max_age_s):
-            continue
-        fresh = check_entry(entry, fetcher=fetcher, now=now)
-        collection.entries[fresh.slug] = fresh
-        checked += 1
-        if fresh.health_status == "verified-live":
-            live += 1
-        else:
-            flagged.append(fresh.slug)
-    if checked:
-        collection._save()
-    return {"checked": checked, "live": live, "flagged": flagged}
+    with collection.batch():
+        for entry, outcome in zip(stale, outcomes):
+            if not outcome["ok"]:
+                record_outcome("refresh_health_entry", False,
+                               detail=f"{entry.slug}: {outcome['error']}",
+                               status="errored")
+                flagged.append(entry.slug)
+                continue
+            fresh = outcome["value"]
+            collection.entries[fresh.slug] = fresh
+            collection._save()  # deferred: one write for the batch
+            if fresh.health_status == "verified-live":
+                live += 1
+                record_outcome("refresh_health_entry", True,
+                               detail=fresh.slug)
+            else:
+                flagged.append(fresh.slug)
+                # Bot/geo walls are a blocked route (denied access
+                # path); dead/unverifiable is a true failure label.
+                blocked = fresh.health_status in ("bot-blocked",
+                                                  "geo-blocked")
+                record_outcome(
+                    "refresh_health_entry", False,
+                    detail=f"{fresh.slug}: {fresh.health_status}",
+                    status="denied" if blocked else "errored")
+    record_outcome("refresh_health", True,
+                   detail=f"checked {len(stale)}, live {live}")
+    return {"checked": len(stale), "live": live, "flagged": flagged}
 
 
 # ── live search: the second rung ───────────────────────────────────────────
@@ -769,17 +842,27 @@ class LiveLearningSearch:
         return out
 
     def search_all(self, query: str, *,
-                   limit: int = 5) -> list[CollectionEntry]:
-        """All live rungs, de-duplicated by URL, in rung order."""
+                   limit: int = 5,
+                   workers: int | None = None) -> list[CollectionEntry]:
+        """All live rungs in parallel, de-duplicated by URL, rung order.
+
+        The rungs are independent network calls; running them
+        serially made the slowest directory set the latency for all.
+        Results still merge in rung order, one dead rung never kills
+        search, and each rung teaches success/failure.
+        """
+        rungs = (self.search_openculture, self.search_archive,
+                 self.search_openlibrary)
+        outcomes = parallel_map(
+            lambda rung: rung(query, limit=limit), list(rungs),
+            key=lambda rung: f"rung:{rung.__name__}", workers=workers,
+            action="live_search_rung")
         seen: set[str] = set()
         out: list[CollectionEntry] = []
-        for rung in (self.search_openculture, self.search_archive,
-                     self.search_openlibrary):
-            try:
-                found = rung(query, limit=limit)
-            except Exception:  # noqa: BLE001 — one dead rung never kills search
+        for outcome in outcomes:
+            if not outcome["ok"]:
                 continue
-            for entry in found:
+            for entry in outcome["value"]:
                 if entry.url in seen:
                     continue
                 seen.add(entry.url)
@@ -855,6 +938,9 @@ def learn_free(collection: LearningCollection, subject: str, *,
             live.append(entry)
     except Exception:  # noqa: BLE001 — live search is best-effort
         live = []
+    record_outcome("learn_free", True,
+                   detail=f"{subject}: {len(vetted)} vetted, "
+                          f"{len(live)} live")
     return {
         "ok": True,
         "subject": subject,

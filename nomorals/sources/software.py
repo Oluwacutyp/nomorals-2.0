@@ -31,8 +31,10 @@ every skill herself, and the alternatives list says so.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -42,6 +44,12 @@ from typing import Any
 
 from ..core.http import HttpClient
 from ..core.logging_setup import get_logger
+from .store import (
+    atomic_json_write,
+    note_save_error,
+    read_json_store,
+    record_outcome,
+)
 
 _log = get_logger(__name__)
 
@@ -751,42 +759,92 @@ class SoftwareCatalog:
             Path(home) / _CATALOG_FILENAME if home is not None else None)
         self.records: dict[str, SoftwareRecord] = {}
         self.edges: list[AlternativeEdge] = []
-        if self.path is not None and self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-                for rec in data.get("records", {}).values():
-                    record = SoftwareRecord.from_dict(rec)
-                    self.records[record.slug] = record
-                self.edges = [AlternativeEdge.from_dict(e)
-                              for e in data.get("edges", [])]
-            except Exception:  # noqa: BLE001 — corrupt store reseeds
-                _log.warning("software catalogue unreadable; reseeding",
-                             exc_info=True)
-                self.records = {}
-                self.edges = []
+        self._lock = threading.RLock()
+        self._defer = 0
+        self._dirty = False
+        self.last_save_error = ""
+        self.recovery: dict[str, Any] = {"quarantined": None, "error": ""}
+        self.skipped_rows = 0
+        if self.path is not None:
+            # Corruption quarantines; one bad row skips, rest survive.
+            data, self.recovery = read_json_store(self.path)
+            raw_records = data.get("records")
+            if isinstance(raw_records, dict):
+                for rec in raw_records.values():
+                    try:
+                        record = SoftwareRecord.from_dict(rec)
+                    except Exception:  # noqa: BLE001 — skip bad row
+                        self.skipped_rows += 1
+                        continue
+                    if record.slug:
+                        self.records[record.slug] = record
+            raw_edges = data.get("edges")
+            if isinstance(raw_edges, list):
+                for raw in raw_edges:
+                    try:
+                        self.edges.append(AlternativeEdge.from_dict(raw))
+                    except Exception:  # noqa: BLE001 — skip bad edge
+                        self.skipped_rows += 1
         if not self.records:
             for rec in SEED_RECORDS:
                 self.records[rec.slug] = rec
             self.edges = [AlternativeEdge(f, t, n)
                           for f, t, n in SEED_EDGES]
             self._save()
+        self._edge_keys = {(e.from_slug, e.to_slug) for e in self.edges}
+
+    @contextlib.contextmanager
+    def batch(self):
+        """Defer saves: a page merge is one durable write, not N."""
+        with self._lock:
+            self._defer += 1
+            try:
+                yield self
+            finally:
+                self._defer -= 1
+                if not self._defer and self._dirty:
+                    self._save()
+
+    def health(self) -> dict[str, Any]:
+        """Catalogue health: census, edges, recovery, save state."""
+        with self._lock:
+            return {"records": len(self.records),
+                    "edges": len(self.edges),
+                    "open_source": sum(1 for r in self.records.values()
+                                       if r.open_source),
+                    "skipped_rows": self.skipped_rows,
+                    "last_save_error": self.last_save_error,
+                    "recovery": self.recovery,
+                    "status": "degraded" if self.last_save_error else "ok"}
+
+    def upsert_many(self, records: list[SoftwareRecord]) -> int:
+        """Batch upsert with ONE durable write (was one per record)."""
+        with self.batch():
+            for record in records:
+                self.upsert(record)
+        return len(records)
 
     # -- persistence ------------------------------------------------------
 
     def _save(self) -> None:
         if self.path is None:
             return
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps({
-                "records": {s: r.to_dict()
-                            for s, r in self.records.items()},
-                "edges": [e.to_dict() for e in self.edges],
-            }, indent=2, sort_keys=True), encoding="utf-8")
-            tmp.replace(self.path)
-        except Exception:  # noqa: BLE001 — the catalogue stays in memory
-            _log.warning("software catalogue save failed", exc_info=True)
+        with self._lock:
+            if self._defer:
+                self._dirty = True
+                return
+            try:
+                atomic_json_write(self.path, {
+                    "records": {s: r.to_dict()
+                                for s, r in self.records.items()},
+                    "edges": [e.to_dict() for e in self.edges],
+                })
+                self.last_save_error = ""
+                self._dirty = False
+            except Exception as exc:  # noqa: BLE001 — reported in health
+                self.last_save_error = f"{type(exc).__name__}: {exc}"
+                note_save_error(exc)
+                _log.warning("software catalogue save failed", exc_info=True)
 
     # -- mutation ---------------------------------------------------------
 
@@ -818,9 +876,10 @@ class SoftwareCatalog:
     def add_edge(self, from_slug: str, to_slug: str, note: str = "") -> None:
         if from_slug == to_slug:
             return
-        if any(e.from_slug == from_slug and e.to_slug == to_slug
-               for e in self.edges):
+        # O(1) index check; the old scan made page merges O(n^2).
+        if (from_slug, to_slug) in self._edge_keys:
             return
+        self._edge_keys.add((from_slug, to_slug))
         self.edges.append(AlternativeEdge(from_slug, to_slug, note))
         self._save()
 
@@ -995,8 +1054,10 @@ class AlternativeToSource:
         if not html:
             return []
         records = parse_search_page(html)
-        for rec in records:
-            self.catalog.upsert(rec)
+        self.catalog.upsert_many(records)
+        record_outcome("software_search", bool(records),
+                       detail=f"{query}: {len(records)} records",
+                       status=None if records else "errored")
         return records[: max(limit, 0)]
 
     def alternatives(
@@ -1019,13 +1080,24 @@ class AlternativeToSource:
             html = ""
         if html:
             records, _total = parse_alternatives_page(html)
-            for rec in records:
-                self.catalog.upsert(rec)
-                self.catalog.add_edge(
-                    slug, rec.slug, "same task: listed as an alternative")
-            if self.catalog.record(slug) is None and records:
-                self.catalog.upsert(SoftwareRecord(
-                    name=name, slug=slug, source="alternativeto"))
+            # One batched durable write for the whole page merge.
+            with self.catalog.batch():
+                for rec in records:
+                    self.catalog.upsert(rec)
+                    self.catalog.add_edge(
+                        slug, rec.slug,
+                        "same task: listed as an alternative")
+                if self.catalog.record(slug) is None and records:
+                    self.catalog.upsert(SoftwareRecord(
+                        name=name, slug=slug, source="alternativeto"))
+            record_outcome("software_alternatives", True,
+                           detail=f"{slug}: {len(records)} merged")
+        else:
+            # Dead network answers from seeds; the fetch failure
+            # still teaches as failure, never dressed as success.
+            record_outcome("software_alternatives", False,
+                           detail=f"{slug}: live fetch empty, seeds served",
+                           status="errored")
         return self.catalog.alternatives_for(
             slug, platform=platform, license_tier=license_tier,
             open_source=open_source, limit=limit)

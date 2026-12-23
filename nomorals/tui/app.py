@@ -21,13 +21,16 @@ def _require_curses() -> None:
         raise RuntimeError(
             "TUI is unavailable: curses is not installed "
             "(on Windows: pip install windows-curses)")
+import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..core.logging_setup import get_logger
 from .model import DEFAULT_BINDINGS, KeyAction, Panel, TuiState, action_for, render
 
-__all__ = ["TuiApp", "run"]
+__all__ = ["TuiApp", "run", "CURSES_AVAILABLE"]
 
 _log = get_logger(__name__)
 
@@ -61,6 +64,22 @@ class TuiApp:
             self.state.load_history()
         self._screen: Any = None
         self._running = False
+        # Submit lanes: every submit is tracked (sequence +
+        # generation).  Owner keys never wait behind a submit —
+        # they run on the input thread — and submits run in
+        # parallel lanes (unlimited by default, owner-bounded via
+        # NM_TUI_SUBMIT_WORKERS).  Busy is a refcount over the
+        # current generation, so one finishing submit can never
+        # clear another's busy flag, and Cancel actually retires
+        # the generation: stale completions cannot touch status,
+        # busy, or the scrollback error surface.
+        self._submit_lock = threading.Lock()
+        self._submit_seq = 0
+        self._generation = 0
+        self._inflight: dict[int, int] = {}  # seq -> generation
+        self._pool: ThreadPoolExecutor | None = None
+        self._last_frame: list[tuple[str, str]] = []
+        self._last_size: tuple[int, int] = (0, 0)
 
     # ── key handling ─────────────────────────────────────────────────────────
 
@@ -104,8 +123,7 @@ class TuiApp:
             state.complete_tab()
             return True
         if action is KeyAction.CANCEL:
-            state.set_idle()
-            state.status = "cancelled"
+            self.cancel_submits()
             return True
         if action is KeyAction.CLEAR:
             state.clear()
@@ -151,6 +169,11 @@ class TuiApp:
             state.scroll_bottom()
         elif len(key) == 1 and key.isprintable() and self.state.focus is Panel.INPUT:
             state.insert(key)
+        elif len(key) > 1 and self.state.focus is Panel.INPUT \
+                and not key.startswith("\x1b"):
+            # Paste delivered as one string: one undo unit, never
+            # a self-submitting sequence of lines.
+            state.insert_paste(key)
         return True
 
     def _handle_palette(self, key: str) -> bool:
@@ -222,44 +245,142 @@ class TuiApp:
             state.search_type(key)
         return True
 
+    def cancel_submits(self) -> int:
+        """Retire the current submit generation (owner cancel).
+
+        In-flight handlers keep running (a thread cannot be killed
+        safely) but their completions are stale: they cannot clear
+        busy, overwrite status, or surface errors.  Returns how
+        many submits were retired.  Recorded under the true label:
+        owner-closed route = ``denied``, never failure/success.
+        """
+        with self._submit_lock:
+            retired = sum(1 for gen in self._inflight.values()
+                          if gen == self._generation)
+            self._generation += 1
+        self.state.set_idle()
+        self.state.status = "cancelled"
+        if retired:
+            self._record("submit_cancelled", False,
+                         detail=f"owner cancelled {retired} submit(s)",
+                         status="denied")
+        return retired
+
+    def inflight(self) -> int:
+        """Submits currently running in the current generation."""
+        with self._submit_lock:
+            return sum(1 for gen in self._inflight.values()
+                       if gen == self._generation)
+
+    def _record(self, action: str, success: bool, *, detail: str = "",
+                latency_ms: float | None = None,
+                status: str | None = None) -> None:
+        """Department-learning wiring, fail-open: learning never
+        breaks the terminal."""
+        try:
+            from .department import record_outcome
+
+            record_outcome(action, success, detail=detail,
+                           latency_ms=latency_ms, status=status)
+        except Exception:  # noqa: BLE001 — fail-open by contract
+            _log.debug("tui learning record unavailable", exc_info=True)
+
     def _submit_text(self, text: str) -> bool:
-        """Echo a line, record it in history, and run the submit handler."""
+        """Echo a line, record it in history, and run the handler
+        on a tracked submit lane."""
         state = self.state
         text = text.strip()
         if not text:
             return True
         state.record_history(text)
+        if state.history_path:
+            # Durable now, not only at clean exit: a crash must not
+            # eat the session's history (atomic write in the model).
+            if not state.save_history():
+                self._record("history_save", False,
+                             detail="errored: history save failed",
+                             status="errored")
         state.say(f"{state.prompt}{text}", kind="user")
         state.set_busy()
+        with self._submit_lock:
+            self._submit_seq += 1
+            seq, generation = self._submit_seq, self._generation
+            self._inflight[seq] = generation
         if self._screen is None:
             # Embedded/test mode: run inline so the caller sees the
             # result before handle() returns.
-            self._run_submit(text)
+            self._run_submit(text, seq, generation)
         else:
-            # Live mode: run in the background so the loop keeps
-            # redrawing and the busy indicator is actually visible.
-            worker = threading.Thread(
-                target=self._run_submit, args=(text,), daemon=True
-            )
-            worker.start()
+            # Live mode: parallel lane so the input loop (the owner
+            # lane) keeps redrawing and accepting keys.
+            self._dispatch(text, seq, generation)
         return True
 
-    def _run_submit(self, text: str) -> None:
-        """Run the submit handler, reporting failures without killing the UI."""
+    def _dispatch(self, text: str, seq: int, generation: int) -> None:
+        try:
+            workers = int(os.environ.get("NM_TUI_SUBMIT_WORKERS", "0"))
+        except ValueError:
+            workers = 0
+        if workers > 0:
+            with self._submit_lock:
+                if self._pool is None:
+                    self._pool = ThreadPoolExecutor(
+                        max_workers=workers,
+                        thread_name_prefix="tui-submit")
+                pool = self._pool
+            pool.submit(self._run_submit, text, seq, generation)
+        else:
+            # Owner default: unlimited lanes, one thread per submit,
+            # tracked so busy/cancel stay truthful.
+            threading.Thread(
+                target=self._run_submit, args=(text, seq, generation),
+                daemon=True, name=f"tui-submit-{seq}").start()
+
+    def _run_submit(self, text: str, seq: int | None = None,
+                    generation: int | None = None) -> None:
+        """Run the submit handler, reporting failures without
+        killing the UI; stale generations report to learning only."""
+        started = time.perf_counter()
+        if seq is None:  # direct call (tests / embedded drivers)
+            with self._submit_lock:
+                self._submit_seq += 1
+                seq, generation = self._submit_seq, self._generation
+                self._inflight[seq] = generation
+        outcome, detail, status = True, "submit completed", None
         try:
             self.on_submit(text)
         except KeyboardInterrupt:  # noqa: E106 - /quit arrives as KeyboardInterrupt; stop the loop
+            outcome, detail, status = False, "quit via handler", "denied"
             self.stop()
         except Exception as exc:  # noqa: BLE001 - one bad command must not kill the UI
-            self.state.error(f"{type(exc).__name__}: {exc}")
+            outcome = False
+            detail = f"errored: {type(exc).__name__}: {exc}"
+            status = "errored"
+            with self._submit_lock:
+                current = generation == self._generation
+            if current:
+                self.state.error(f"{type(exc).__name__}: {exc}")
         finally:
-            self.state.set_idle()
+            with self._submit_lock:
+                self._inflight.pop(seq, None)
+                still_busy = any(gen == self._generation
+                                 for gen in self._inflight.values())
+                current = generation == self._generation
+            if current and not still_busy:
+                self.state.set_idle()
+            self._record("submit", outcome, detail=detail,
+                         latency_ms=(time.perf_counter() - started) * 1000,
+                         status=status)
 
     def _viewport_height(self) -> int:
-        _require_curses()
         if self._screen is None:
             return 20
-        return max(3, curses.LINES - 2)
+        try:
+            height, _width = self._screen.getmaxyx()
+        except Exception:  # noqa: BLE001 — fall back to curses globals
+            _require_curses()
+            height = curses.LINES
+        return max(3, height - 2)
 
     # ── drawing ──────────────────────────────────────────────────────────────
 
@@ -273,8 +394,14 @@ class TuiApp:
             curses.curs_set(0 if self.state.help_visible else 1)
         except curses.error:  # noqa: E103 - some terminals reject cursor visibility changes
             pass
-        self._screen.erase()
-        for index, (text, kind) in enumerate(frame.rows[:height]):
+        rows = frame.rows[:height]
+        full = (height, width) != self._last_size \
+            or len(rows) != len(self._last_frame)
+        if full:
+            self._screen.erase()
+        for index, (text, kind) in enumerate(rows):
+            if not full and self._last_frame[index] == (text, kind):
+                continue  # unchanged row: no repaint, no flicker
             attribute = curses.A_NORMAL
             if curses.has_colors():
                 attribute = curses.color_pair(_KINDS.get(kind, 0))
@@ -285,9 +412,14 @@ class TuiApp:
             if kind in ("search", "palette_sel"):
                 attribute |= curses.A_REVERSE
             try:
-                self._screen.addnstr(index, 0, text, width - 1, attribute)
+                # Pad to clear leftovers from a longer previous row.
+                self._screen.addnstr(
+                    index, 0, text.ljust(max(0, width - 1)),
+                    width - 1, attribute)
             except curses.error:  # noqa: E103 - writing the bottom-right cell always raises; ignore it
                 pass
+        self._last_frame = list(rows)
+        self._last_size = (height, width)
         try:
             self._screen.move(frame.cursor_row, frame.cursor_col)
         except curses.error:  # noqa: E103 - cursor off-screen; refresh still paints the frame

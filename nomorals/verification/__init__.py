@@ -11,6 +11,15 @@ See :mod:`nomorals.verification.matrix`.
 
 from .matrix import (
     DEPARTMENTS,
+    clear_seed_cache,
+    compact_ledger,
+    diff_matrices,
+    ledger_history,
+    ledger_stats,
+    query_rows,
+    register_domain,
+    registered_domains,
+    stale_after_days,
     DOMAINS,
     STATUSES,
     Row,
@@ -28,15 +37,29 @@ from .matrix import (
     seed_rows,
     summarize,
 )
+from .department import (
+    SPECIALISTS,
+    health,
+    learning_stats,
+    main,
+    metrics,
+    parallel_map,
+    qa_self_check,
+    record_outcome,
+    resolve_workers,
+    self_proof,
+)
 
 __all__ = [
     "DEPARTMENTS",
+    "clear_seed_cache", "compact_ledger", "diff_matrices",
+    "ledger_history", "ledger_stats", "query_rows",
+    "register_domain", "registered_domains", "stale_after_days",
     "DOMAINS",
     "STATUSES",
     "Row",
     "build_matrix",
-    "department_report",
-    "gaps",
+    "department_report", "gaps",
     "ledger_path",
     "load_ledger",
     "org_chart",
@@ -47,4 +70,8 @@ __all__ = [
     "run_evidence_qa",
     "seed_rows",
     "summarize",
+    # corporation surface (department organ)
+    "SPECIALISTS", "health", "learning_stats", "main", "metrics",
+    "parallel_map", "qa_self_check", "record_outcome",
+    "resolve_workers", "self_proof",
 ]
